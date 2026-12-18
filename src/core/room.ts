@@ -55,6 +55,8 @@ interface QueueItem {
   /** "user", an agent id, or "review" for automatic reviews (no advisor-return routing). */
   askedBy?: string;
   review?: ReviewRequest;
+  /** The author's turn after a review sent it back: its @reviewer replies don't start a new exchange. */
+  reviewedBy?: string;
 }
 
 const RECENT_CONTEXT = 20;
@@ -796,8 +798,13 @@ export class Room {
     if (role === 'leader' && this.settings.mode === 'parallel') {
       for (const t of this.parseTasks(text)) void this.createTask(t.agentId, t.description, profile.id);
     }
-    const mentions = this.parseMentions(text, false).filter((id) => id !== profile.id);
-    const targets: QueueItem[] = mentions.map((id) => ({ agentId: id, askedBy: profile.id }));
+    // Replying to a review with "@reviewer thanks" would start a back-and-forth; a fix gets re-reviewed anyway.
+    const mentions = this.parseMentions(text, false).filter((id) => id !== profile.id && id !== item.reviewedBy);
+    const targets: QueueItem[] = mentions.map((id) => ({
+      agentId: id,
+      askedBy: profile.id,
+      reviewedBy: item.review && id === item.review.authorId ? profile.id : undefined,
+    }));
     if (!targets.length && this.settings.mode !== 'chat' && role === 'advisor' && item.askedBy && item.askedBy !== 'user' && item.askedBy !== 'review') {
       // Advisor answers flow back to whoever asked.
       targets.push({ agentId: item.askedBy, askedBy: profile.id });

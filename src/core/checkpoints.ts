@@ -71,8 +71,9 @@ export class Checkpoints {
       }, opts.timeoutMs ?? 60000);
       child.stdout.on('data', (d: Buffer) => out.push(d));
       child.stderr.on('data', (d: Buffer) => err.push(d));
-      child.on('error', (e) => {
+      child.on('error', (e: any) => {
         clearTimeout(timer);
+        if (e?.code === 'ENOENT') this.disabled = 'git을 찾지 못했어. Git for Windows를 설치하면 켜져';
         resolve({ code: -1, stdout: '', stderr: e.message, timedOut });
       });
       child.on('close', (code) => {
