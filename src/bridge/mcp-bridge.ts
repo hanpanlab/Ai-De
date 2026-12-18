@@ -35,7 +35,12 @@ function send(msg: unknown): void {
   process.stdout.write(JSON.stringify(msg) + '\n');
 }
 
-function post(tool: string, args: unknown): Promise<{ ok: boolean; text?: string; error?: string }> {
+/** Calls under way, by JSON-RPC id: a cancel from the agent closes the request, which stops the asked agent. */
+const inflight = new Map<string, http.ClientRequest>();
+/** Cancelled calls get no reply (MCP: a cancelled request is not answered). */
+const cancelled = new Set<string>();
+
+function post(tool: string, args: unknown, id: unknown): Promise<{ ok: boolean; text?: string; error?: string }> {
   return new Promise((resolve) => {
     const body = JSON.stringify({ agent: AGENT, args });
     const req = http.request(
@@ -54,6 +59,12 @@ function post(tool: string, args: unknown): Promise<{ ok: boolean; text?: string
         res.on('error', (e) => resolve({ ok: false, error: e.message }));
       },
     );
+    const key = JSON.stringify(id ?? null);
+    inflight.set(key, req);
+    const done = () => {
+      if (inflight.get(key) === req) inflight.delete(key);
+    };
+    req.on('close', done);
     req.on('error', (e) => resolve({ ok: false, error: `AgentIDE 서버에 연결하지 못했어: ${e.message}` }));
     req.end(body);
   });
@@ -70,12 +81,22 @@ async function handle(m: any): Promise<void> {
       });
     case 'ping':
       return reply({});
+    case 'notifications/cancelled': {
+      const key = JSON.stringify(m.params?.requestId ?? null);
+      const req = inflight.get(key);
+      if (!req) return;
+      inflight.delete(key);
+      cancelled.add(key);
+      req.destroy();
+      return;
+    }
     case 'tools/list':
       return reply({ tools: TOOLS });
     case 'tools/call': {
       const name = String(m.params?.name ?? '');
       if (!TOOLS.some((t) => t.name === name)) return reply({ content: [{ type: 'text', text: `없는 도구야: ${name}` }], isError: true });
-      const r = await post(name, m.params?.arguments ?? {});
+      const r = await post(name, m.params?.arguments ?? {}, m.id);
+      if (cancelled.delete(JSON.stringify(m.id ?? null))) return;
       return reply(r.ok ? { content: [{ type: 'text', text: r.text ?? '' }] } : { content: [{ type: 'text', text: r.error ?? '실패했어' }], isError: true });
     }
     default:

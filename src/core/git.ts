@@ -41,6 +41,12 @@ export async function commitAll(wt: string, message: string, agentName: string):
   return true;
 }
 
+/** True when the working tree has edits or untracked files that are not committed. */
+export async function hasChanges(dir: string): Promise<boolean> {
+  const r = await git(dir, ['status', '--porcelain']);
+  return r.code === 0 && r.stdout.trim() !== '';
+}
+
 export async function diffStat(repo: string, base: string, ref: string): Promise<string> {
   const r = await git(repo, ['diff', '--stat', `${base}..${ref}`]);
   return r.stdout.trim();

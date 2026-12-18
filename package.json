@@ -13,6 +13,7 @@
     "test:headless": "tsx scripts/headless-room.ts",
     "test:mock-api": "tsx scripts/mock-api-test.ts",
     "test:room": "tsx scripts/room-test.ts",
+    "test:driver": "node scripts/build.mjs && tsx scripts/driver-test.ts",
     "test:server": "node scripts/build.mjs && tsx scripts/server-test.ts",
     "release": "node scripts/release.mjs"
   },

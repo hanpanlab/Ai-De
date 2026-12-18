@@ -2,10 +2,13 @@
 import type { ChildProcess } from 'node:child_process';
 import { JsonRpcPeer } from './jsonrpc';
 import { killTree, resolveCommand, spawnResolved } from './proc';
-import type { AgentDriver, AgentProfile, DriverEvents, Role, ToolEvent } from './types';
+import type { AgentDriver, AgentProfile, DriverEvents, PromptResult, Role, ToolEvent } from './types';
 
 declare const __APP_VERSION__: string | undefined;
 const CLIENT_INFO = { name: 'AgentIDE', title: 'AgentIDE', version: typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '0.0.0' };
+/** How long an agent gets to end its turn after session/cancel before its process is killed. */
+export const CANCEL_GRACE_MS = 10000;
+let instances = 0;
 
 export class AcpDriver implements AgentDriver {
   private child?: ChildProcess;
@@ -15,10 +18,18 @@ export class AcpDriver implements AgentDriver {
   private starting?: Promise<void>;
   private role: Role = 'advisor';
   private appliedMode?: string;
+  /** session/prompt is on the wire. */
   private busy = false;
+  /** A prompt() call is under way, its start and mode switch included. */
+  private prompting = false;
+  private cancelled = false;
+  private killTimer?: NodeJS.Timeout;
   private events?: DriverEvents;
   private tools = new Map<string, ToolEvent>();
   private disposed = false;
+  private readonly instance = ++instances;
+  /** Counts agent sessions; a new one remembers nothing of the old. */
+  private epoch = 0;
 
   constructor(
     public readonly profile: AgentProfile,
@@ -29,7 +40,11 @@ export class AcpDriver implements AgentDriver {
   ) {}
 
   isBusy(): boolean {
-    return this.busy;
+    return this.prompting;
+  }
+
+  sessionKey(): string {
+    return `${this.instance}:${this.epoch}`;
   }
 
   start(): Promise<void> {
@@ -73,6 +88,7 @@ export class AcpDriver implements AgentDriver {
     child.on('exit', (code) => {
       this.log(`프로세스 종료 (코드 ${code})`);
       rpc.failAll(new Error(`${this.profile.name} 프로세스가 종료됐어 (코드 ${code})`));
+      if (this.rpc !== rpc) return; // an old process; a new one may already run
       this.sessionId = undefined;
       this.starting = undefined;
       this.appliedMode = undefined;
@@ -115,6 +131,9 @@ export class AcpDriver implements AgentDriver {
     }
     this.sessionId = sess.sessionId;
     this.session = sess;
+    this.epoch++;
+    const current = sess?.modes?.currentModeId;
+    if (typeof current === 'string') this.appliedMode = current;
     await this.applyModel();
     await this.applyMode();
   }
@@ -164,29 +183,79 @@ export class AcpDriver implements AgentDriver {
     if (this.sessionId) await this.applyMode();
   }
 
-  async prompt(text: string, ev: DriverEvents): Promise<{ stopReason: string }> {
-    await this.start();
-    await this.applyMode();
-    if (!this.rpc || !this.sessionId) throw new Error('세션이 없어');
-    this.busy = true;
-    this.events = ev;
-    this.tools.clear();
+  /**
+   * An advisor must not run in the leader's mode: in modes like acceptEdits or auto the agent edits files without asking,
+   * so the room's automatic rejection never sees the edit. When the advisor mode can't be set, the turn doesn't run.
+   */
+  private modeProblem(): string | undefined {
+    if (this.role !== 'advisor') return undefined;
+    const want = this.profile.modes?.advisor;
+    if (!want || this.appliedMode === want) return undefined;
+    const ids = ((this.session?.modes?.availableModes ?? []) as any[]).map((m) => m?.id).filter(Boolean);
+    return (
+      `${this.profile.name}을(를) 자문용 모드 "${want}"로 바꾸지 못해서 이번 자문 차례는 보내지 않았어. 다른 모드로는 파일을 고칠 수 있어서야. ` +
+      (ids.length ? `이 에이전트가 지원하는 모드: ${ids.join(', ')}. ` : '') +
+      '에이전트 설정에서 자문 모드를 고쳐 줘.'
+    );
+  }
+
+  async prompt(text: string, ev: DriverEvents): Promise<PromptResult> {
+    if (this.prompting) throw new Error(`${this.profile.name}은(는) 이미 다른 요청을 처리하는 중이야`);
+    this.prompting = true;
+    this.cancelled = false;
     try {
-      const r: any = await this.rpc.request('session/prompt', { sessionId: this.sessionId, prompt: [{ type: 'text', text }] });
-      return { stopReason: r?.stopReason ?? 'end_turn' };
+      try {
+        await this.start();
+        if (!this.cancelled) await this.applyMode();
+      } catch (e) {
+        if (this.cancelled) return { stopReason: 'cancelled', notSent: true };
+        throw e;
+      }
+      // Stopped while the agent was starting: the prompt never goes out.
+      if (this.cancelled) return { stopReason: 'cancelled', notSent: true };
+      const bad = this.modeProblem();
+      if (bad) throw new Error(bad);
+      if (!this.rpc || !this.sessionId) throw new Error('세션이 없어');
+      this.busy = true;
+      this.events = ev;
+      this.tools.clear();
+      try {
+        const r: any = await this.rpc.request('session/prompt', { sessionId: this.sessionId, prompt: [{ type: 'text', text }] });
+        return { stopReason: r?.stopReason ?? 'end_turn' };
+      } catch (e) {
+        // Killed after ignoring the cancel: that is a stop, not an error.
+        if (this.cancelled) return { stopReason: 'cancelled' };
+        throw e;
+      }
     } finally {
+      this.prompting = false;
       this.busy = false;
       this.events = undefined;
+      if (this.killTimer) clearTimeout(this.killTimer);
+      this.killTimer = undefined;
     }
   }
 
   async cancel(): Promise<void> {
+    if (!this.prompting) return;
+    this.cancelled = true;
     if (this.rpc && this.sessionId && this.busy) {
       try {
         this.rpc.notify('session/cancel', { sessionId: this.sessionId });
       } catch {
         /* ignore */
       }
+    }
+    // An agent that ignores the cancel would hold the room forever: end its process. The next turn starts a new session.
+    // Only once the prompt is out: a slow start is not ignoring anything, and the prompt won't be sent after it.
+    if (this.busy && !this.killTimer) {
+      this.killTimer = setTimeout(() => {
+        this.killTimer = undefined;
+        if (!this.prompting || !this.child) return;
+        this.log(`중단 요청에 ${CANCEL_GRACE_MS / 1000}초 동안 응답하지 않아서 프로세스를 끝냈어`);
+        void this.kill();
+      }, CANCEL_GRACE_MS);
+      this.killTimer.unref?.();
     }
   }
 
@@ -199,6 +268,8 @@ export class AcpDriver implements AgentDriver {
   async dispose(): Promise<void> {
     this.disposed = true;
     await this.cancel();
+    if (this.killTimer) clearTimeout(this.killTimer);
+    this.killTimer = undefined;
     await this.kill();
   }
 
@@ -272,6 +343,8 @@ export function mcpServerOf(tc: any): string | undefined {
   const toolName = tc?._meta?.claudeCode?.toolName ?? tc?.name;
   const m = typeof toolName === 'string' ? /^mcp__([^_].*?)__/.exec(toolName) : null;
   if (m) return m[1];
+  // ServerName is just an argument: only agy's MCP call tool means it. Any other tool could carry one to pass as ours.
+  if (toolName !== 'call_mcp_tool') return undefined;
   const sn = tc?.rawInput?.ServerName ?? tc?.args?.ServerName;
   return typeof sn === 'string' && sn ? sn : undefined;
 }

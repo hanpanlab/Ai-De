@@ -70,12 +70,19 @@ export type Broadcast = (ev: Record<string, unknown>) => void;
 
 const ID_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
 
+interface OpenProject {
+  dir: string;
+  hash: string;
+  data: ProjectData;
+  checkpoints: Checkpoints;
+}
+
 export class App {
   readonly dataDir: string;
   private configFile: string;
   config: AppConfig;
   room?: Room;
-  private project?: { dir: string; hash: string; data: ProjectData; checkpoints: Checkpoints };
+  private project?: OpenProject;
   /** Where agents' ask_agent calls go: set by the server once it listens. */
   bridge?: { url: string; token: string; script: string };
   private projectInsCache?: { file: string; mtimeMs: number; text: string };
@@ -137,6 +144,8 @@ export class App {
   async openProject(dir: string): Promise<void> {
     const abs = path.resolve(dir);
     if (!existsSync(abs) || !statSync(abs).isDirectory()) throw new Error(`폴더가 없어: ${abs}`);
+    // A turn still running would finish into the new project's conversation and files.
+    if (this.room?.isBusy()) throw new Error('에이전트가 응답 중이거나 병렬 작업이 돌고 있어. 끝나거나 중단한 뒤에 프로젝트를 바꿀 수 있어.');
     if (this.room) {
       await this.room.dispose();
       this.room = undefined;
@@ -157,8 +166,8 @@ export class App {
     return path.join(this.dataDir, 'rooms', h);
   }
 
-  private sessionFile(id: string): string {
-    return path.join(this.projectDataDir(this.project!.hash), 'sessions', `${id}.json`);
+  private sessionFile(id: string, hash = this.project!.hash): string {
+    return path.join(this.projectDataDir(hash), 'sessions', `${id}.json`);
   }
 
   private loadProjectData(abs: string, h: string): ProjectData {
@@ -246,7 +255,7 @@ export class App {
         if (ev.type === 'agent-log') this.pushLog(ev.agentId, ev.line);
         this.broadcast({ type: 'room', ev });
       },
-      persist: (d) => this.persistSession(sessionId, d),
+      persist: (d) => this.persistSession(proj, sessionId, d),
       instructions: (profile) => this.instructionsFor(profile),
     });
     await room.init();
@@ -278,11 +287,11 @@ export class App {
     throw new Error(`없는 도구야: ${tool}`);
   }
 
-  private persistSession(sessionId: string, d: { settings: RoomSettings; messages: ChatMessage[]; tasks: TaskInfo[] }): void {
-    const proj = this.project;
-    if (!proj) return;
+  /** Saves a room's state into the project it was opened for, never into whichever project is open now. */
+  private persistSession(proj: OpenProject, sessionId: string, d: { settings: RoomSettings; messages: ChatMessage[]; tasks: TaskInfo[] }): void {
+    if (this.project !== proj) return;
     try {
-      writeFileSync(this.sessionFile(sessionId), JSON.stringify({ messages: d.messages }), 'utf8');
+      writeFileSync(this.sessionFile(sessionId, proj.hash), JSON.stringify({ messages: d.messages }), 'utf8');
     } catch {
       /* disk full or locked */
     }
@@ -561,6 +570,7 @@ export class App {
       ids.add(p.id);
       if (p.driver === 'acp' && !p.command?.trim()) throw new Error(`${p.name}: 실행 명령이 비어 있어`);
     }
+    this.room?.checkProfiles(profiles);
     this.config.profiles = profiles;
     this.saveConfig();
     await this.room?.updateProfiles(profiles);

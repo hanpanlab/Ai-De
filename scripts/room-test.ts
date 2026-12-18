@@ -1,47 +1,81 @@
 // Room logic with scripted fake agents (no AI calls): turn checkpoints, restore, automatic review, ask_agent rules,
-// plus restore's safety rules (.gitignore changes, junctions) and task merges.
-// Usage: npx tsx scripts/room-test.ts   (needs git on PATH)
-import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+// plus restore's safety rules (.gitignore changes, junctions, locked files), task merges, stop and session handling.
+// Usage: npx tsx scripts/room-test.ts   (needs git on PATH; Windows for the locked-file case)
+import { execFileSync, spawn } from 'node:child_process';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { Checkpoints } from '../src/core/checkpoints';
 import * as G from '../src/core/git';
+import { mcpServerOf } from '../src/core/acp-driver';
+import { runTool } from '../src/core/api-tools';
 import { DEFAULT_PROFILES } from '../src/core/presets';
 import { Room } from '../src/core/room';
-import type { AgentDriver, AgentProfile, ChatMessage, DriverEvents, Role, RoomSettings } from '../src/core/types';
+import type { AgentDriver, AgentProfile, ChatMessage, DriverEvents, Role, RoomEvent, RoomSettings } from '../src/core/types';
 
-type Script = (prompt: string, role: Role, turn: number) => Promise<string> | string;
+/** ctx.stop resolves when the room cancels the prompt; a script may ignore it, like an agent that keeps going. */
+type Script = (prompt: string, role: Role, turn: number, ctx: { stop: Promise<void>; cwd: string }) => Promise<string> | string;
 
 class FakeDriver implements AgentDriver {
   private busy = false;
   private role: Role = 'advisor';
   private turn = 0;
+  private onCancel?: () => void;
   prompts: string[] = [];
+  roles: Role[] = [];
+  /** Bump to act as if the agent's session started over (crash, kill). */
+  key = 1;
+  /** start() waits for this (a slow cold start). */
+  startGate?: Promise<void>;
   constructor(
     readonly profile: AgentProfile,
     readonly cwd: string,
     private script: Script,
   ) {}
-  async start() {}
+  async start() {
+    await this.startGate;
+  }
   async setRole(r: Role) {
     this.role = r;
   }
+  sessionKey() {
+    return String(this.key);
+  }
   async prompt(text: string, ev: DriverEvents) {
+    if (this.busy) throw new Error('two prompts at once on one session');
     this.busy = true;
     this.prompts.push(text);
+    this.roles.push(this.role);
+    const stop = new Promise<void>((r) => (this.onCancel = r));
     try {
-      ev.onText(await this.script(text, this.role, ++this.turn));
+      ev.onText(await this.script(text, this.role, ++this.turn, { stop, cwd: this.cwd }));
       return { stopReason: 'end_turn' };
     } finally {
       this.busy = false;
+      this.onCancel = undefined;
     }
   }
-  async cancel() {}
+  async cancel() {
+    this.onCancel?.();
+  }
   async dispose() {}
   isBusy() {
     return this.busy;
   }
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+async function until(cond: () => boolean, what: string, ms = 15000): Promise<void> {
+  const end = Date.now() + ms;
+  while (!cond()) {
+    if (Date.now() > end) throw new Error(`timed out waiting for: ${what}`);
+    await sleep(20);
+  }
+}
+function gate(): { wait: Promise<void>; open: () => void } {
+  let open!: () => void;
+  const wait = new Promise<void>((r) => (open = r));
+  return { wait, open };
 }
 
 let failures = 0;
@@ -58,11 +92,26 @@ const profiles: AgentProfile[] = [
   { ...DEFAULT_PROFILES.find((p) => p.id === 'gemini')!, id: 'b', name: 'B', enabled: true },
 ];
 
-async function makeRoom(name: string, settings: Partial<RoomSettings>, scripts: Record<string, Script>) {
+interface RoomExtras {
+  git?: boolean;
+  onDriver?: (d: FakeDriver) => void;
+  persist?: () => void;
+  onEvent?: (ev: RoomEvent) => void;
+}
+
+const git = (dir: string, ...args: string[]) => execFileSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'core.autocrlf=false', ...args], { encoding: 'utf8', stdio: 'pipe' });
+
+async function makeRoom(name: string, settings: Partial<RoomSettings>, scripts: Record<string, Script>, extras: RoomExtras = {}) {
   const dir = path.join(base, name, 'proj');
   mkdirSync(dir, { recursive: true });
   writeFileSync(path.join(dir, 'main.ts'), 'export const x = 1;\r\n');
+  if (extras.git) {
+    git(dir, 'init', '-q', '-b', 'main');
+    git(dir, 'add', '.');
+    git(dir, 'commit', '-qm', 'base');
+  }
   const drivers: Record<string, FakeDriver> = {};
+  const all: FakeDriver[] = [];
   let idle!: () => void;
   let wait = new Promise<void>((r) => (idle = r));
   let sawTurn = false;
@@ -73,8 +122,16 @@ async function makeRoom(name: string, settings: Partial<RoomSettings>, scripts: 
     worktreeRoot: path.join(base, name, 'wt'),
     checkpoints: new Checkpoints(dir, path.join(base, name, 'cp.git')),
     canAsk: () => true,
-    createDriver: (profile, cwd) => (drivers[profile.id] = new FakeDriver(profile, cwd, scripts[profile.id] ?? (() => '(없음)'))),
+    createDriver: (profile, cwd) => {
+      const d = new FakeDriver(profile, cwd, scripts[profile.id] ?? (() => '(없음)'));
+      all.push(d);
+      if (cwd === dir) drivers[profile.id] = d;
+      extras.onDriver?.(d);
+      return d;
+    },
+    persist: extras.persist,
     onEvent: (ev) => {
+      extras.onEvent?.(ev);
       if (ev.type !== 'status') return;
       if (ev.activeAgentId) sawTurn = true;
       if (sawTurn && !ev.activeAgentId && !ev.queue.length && !ev.asking) {
@@ -90,7 +147,16 @@ async function makeRoom(name: string, settings: Partial<RoomSettings>, scripts: 
     await wait;
   };
   const agentMsgs = () => room.snapshot().messages.filter((m) => m.author !== 'user' && m.author !== 'system');
-  return { room, dir, drivers, post, agentMsgs };
+  const systemMsgs = () => room.snapshot().messages.filter((m) => m.author === 'system').map((m) => m.text);
+  /** Waits until no turn runs or waits (for tests that drive the room by hand). */
+  const settled = async () => {
+    const quiet = () => {
+      const s = room.snapshot();
+      return !s.activeAgentId && !s.queue.length && !s.asking;
+    };
+    for (let ok = 0; ok < 3; ok = quiet() ? ok + 1 : 0) await sleep(30);
+  };
+  return { room, dir, drivers, all, post, agentMsgs, systemMsgs, settled };
 }
 
 const fmt = (ms: ChatMessage[]) => ms.map((m) => `${m.author}${m.review ? '(review)' : ''}${m.askedBy ? `(ask:${m.askedBy})` : ''}`).join(' → ');
@@ -180,6 +246,13 @@ const fmt = (ms: ChatMessage[]) => ms.map((m) => `${m.author}${m.review ? '(revi
 }
 
 const read = (f: string) => readFileSync(f, 'utf8').replace(/\r\n/g, '\n');
+const readdirSafe = (d: string) => {
+  try {
+    return readdirSync(d);
+  } catch {
+    return [];
+  }
+};
 
 // 4. A turn drops lines from .gitignore: undo must not delete the files those lines hid (.env existed before the turn).
 {
@@ -248,7 +321,7 @@ const read = (f: string) => readFileSync(f, 'utf8').replace(/\r\n/g, '\n');
 {
   const repo = path.join(base, 'merge', 'repo');
   mkdirSync(repo, { recursive: true });
-  const g = (...args: string[]) => execFileSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'core.autocrlf=false', ...args], { encoding: 'utf8', stdio: 'pipe' });
+  const g = (...args: string[]) => git(repo, ...args);
   const a = path.join(repo, 'a.txt');
   g('init', '-q', '-b', 'main');
   writeFileSync(a, 'base\n');
@@ -275,6 +348,271 @@ const read = (f: string) => readFileSync(f, 'utf8').replace(/\r\n/g, '\n');
   g('merge', '--abort');
   const r2 = await G.mergeBranch(repo, 'task', 'merge task');
   check(!r2.ok && r2.aborted && !existsSync(mergeHead) && read(a) === 'main\n', 'a conflicting task merge is aborted, leaving the project as it was', r2.output.slice(0, 200));
+}
+
+// 7. Stop, then a new message before the stopped turn has returned: what the stopped turn says must not start turns.
+{
+  const g = gate();
+  const t = await makeRoom('stoprace', { mode: 'lead', leaderId: 'a', maxHops: 8 }, {
+    a: async (_p, _r, n) => {
+      if (n === 1) {
+        await g.wait; // ignores the cancel for a while, like a slow agent
+        return '작업하던 중이었어. @b 이어서 고쳐 줘';
+      }
+      return 'A 두 번째 답';
+    },
+    b: () => 'B 답',
+  });
+  t.room.postUser('첫 질문');
+  await until(() => t.drivers.a?.prompts.length === 1, 'a starts');
+  t.room.stop();
+  t.room.postUser('@a 다른 질문');
+  g.open();
+  await t.settled();
+  check(!t.drivers.b?.prompts.length, 'a stopped turn that answers late starts no turn for the agent it mentions', fmt(t.agentMsgs()));
+  check(t.drivers.a.prompts.length === 2, 'the new message still gets its turn');
+  await t.room.dispose();
+}
+
+// 8. Automatic review is a turn of its own: the reviewer's waiting turn keeps its role and its unread messages.
+{
+  const t = await makeRoom('review2', { mode: 'chat', executorIds: ['a', 'b'], autoReview: true, reviewerId: 'b', maxHops: 8 }, {
+    a: (_p, _r, n) => {
+      if (n === 1) writeFileSync(path.join(base, 'review2', 'proj', 'a.ts'), 'export const a = 1;\n');
+      return n === 1 ? 'a.ts 만들었어' : 'ok';
+    },
+    b: (p) => (p.includes('[자동 리뷰 요청]') ? 'LGTM' : 'B 차례 답'),
+  });
+  await t.post('둘 다 해 줘');
+  check(fmt(t.agentMsgs()) === 'a → b(review) → b', 'review runs before, not instead of, the reviewer waiting turn', fmt(t.agentMsgs()));
+  check(t.drivers.b.roles.join(',') === 'advisor,leader', 'the reviewer keeps its own role for its own turn', t.drivers.b.roles.join(','));
+  const own = t.drivers.b.prompts[1] ?? '';
+  check(own.includes('[대화방 새 메시지]') && own.includes('둘 다 해 줘'), "the review doesn't use up the reviewer's unread messages");
+  await t.room.dispose();
+}
+
+// 9. Changing an agent's run settings starts a new session: it gets the conversation again. Not while it answers.
+{
+  const g = gate();
+  let holding = false;
+  const t = await makeRoom('profiles', { mode: 'lead', leaderId: 'a' }, {
+    a: async (_p, _r, n) => {
+      if (holding) await g.wait;
+      return `답 ${n}`;
+    },
+  });
+  await t.post('내 이름은 민수야. 기억해.');
+  await t.post('빌드 타깃은 Android야.');
+  const first = t.drivers.a;
+  const changed = (model: string) => profiles.map((p) => (p.id === 'a' ? { ...p, model } : p));
+  await t.room.updateProfiles(changed('other-model'));
+  await t.post('내 이름이 뭐였지?');
+  const second = t.drivers.a;
+  const p0 = second.prompts[0] ?? '';
+  check(first !== second && p0.includes('[AgentIDE 안내]') && p0.includes('[이전 대화 기록]') && p0.includes('민수') && p0.includes('Android'), 'the new session gets the introduction and the conversation so far');
+  check(p0.indexOf('내 이름이 뭐였지?') > p0.indexOf('[대화방 새 메시지]'), 'the new question comes as a new message, not as history');
+  holding = true;
+  t.room.postUser('긴 작업');
+  await until(() => t.room.snapshot().activeAgentId === 'a' && second.isBusy(), 'a answers');
+  const refused = await t.room.updateProfiles(changed('third-model')).then(() => '', (e) => e.message);
+  check(/답하는 중/.test(refused) && t.drivers.a === second, 'changing run settings of an agent that is answering is refused', refused);
+  const noteOnly = await t.room.updateProfiles(changed('other-model').map((p) => (p.id === 'a' ? { ...p, note: '메모' } : p))).then(() => 'ok', (e) => e.message);
+  check(noteOnly === 'ok' && t.drivers.a === second, 'editing a note keeps the session even mid-turn', noteOnly);
+  g.open();
+  await t.settled();
+  await t.room.dispose();
+}
+
+// 10. Stop while the agent is still starting: nothing goes out; a new agent session gets introduced again.
+{
+  const g = gate();
+  const t = await makeRoom('coldstop', { mode: 'lead', leaderId: 'a' }, { a: (_p, _r, n) => `답 ${n}` }, {
+    onDriver: (d) => {
+      if (d.profile.id === 'a') d.startGate = g.wait;
+    },
+  });
+  t.room.postUser('첫 질문');
+  await until(() => t.room.snapshot().activeAgentId === 'a' && !!t.drivers.a, 'a starts');
+  await sleep(100);
+  t.room.stop();
+  await t.settled();
+  check(t.drivers.a.prompts.length === 0, 'a stop during a slow start sends nothing');
+  g.open();
+  await t.post('다시');
+  const p1 = t.drivers.a.prompts[0] ?? '';
+  check(p1.includes('[AgentIDE 안내]') && p1.includes('첫 질문') && p1.includes('다시'), 'the next turn still has the introduction and the unanswered message');
+  t.drivers.a.key++;
+  await t.post('세 번째');
+  const p2 = t.drivers.a.prompts.at(-1)!;
+  check(p2.includes('[AgentIDE 안내]') && p2.includes('[이전 대화 기록]') && p2.includes('다시'), 'a restarted agent session gets the introduction and recent history again');
+  await t.room.dispose();
+}
+
+// 11. A question still open when the asker's turn ends is cancelled before the asked agent's own turn runs.
+{
+  const ctx: { room?: Room } = {};
+  let askError = '';
+  const t = await makeRoom('askend', { mode: 'lead', leaderId: 'a', maxHops: 8 }, {
+    a: (_p, _r, n) => {
+      if (n === 1) {
+        // The bridge call is left open (the agent gave up on the tool without telling us) and the turn ends.
+        ctx.room!.askAgent('a', 'b', '오래 걸리는 질문').catch((e) => (askError = e.message));
+        return '@b 답이 늦네. 대화방에서 답해 줘';
+      }
+      return 'ok';
+    },
+    b: async (p, _r, _n, { stop }) => {
+      if (p.includes('[질문]')) {
+        await stop;
+        return '';
+      }
+      return 'B 정식 답';
+    },
+  });
+  ctx.room = t.room;
+  await t.post('시작');
+  await t.settled();
+  const ms = t.agentMsgs();
+  check(fmt(ms).startsWith('a → b(ask:a) → b'), 'the open question ends with the turn, then b answers in its own turn', fmt(ms));
+  check(/취소/.test(askError) && ms[1]?.text === '(중단됨)', 'the question reports that it was cancelled', askError);
+  check(ms[2]?.text === 'B 정식 답', "b's own turn ran on a free session", ms[2]?.text);
+  await t.room.dispose();
+}
+
+// 12. After dispose (project or conversation switch), a turn that ends late writes nothing and sends nothing.
+{
+  const g = gate();
+  let saves = 0;
+  let events = 0;
+  const t = await makeRoom('late', { mode: 'lead', leaderId: 'a' }, {
+    a: async () => {
+      await g.wait;
+      return '늦은 답';
+    },
+  }, { persist: () => saves++, onEvent: () => events++ });
+  t.room.postUser('질문');
+  await until(() => t.drivers.a?.prompts.length === 1, 'a starts');
+  await t.room.dispose();
+  const at = { saves, events };
+  g.open();
+  await sleep(1500);
+  check(saves === at.saves && events === at.events, 'a disposed room neither saves nor sends events', `saves ${at.saves}→${saves}, events ${at.events}→${events}`);
+}
+
+// 13. Tasks: uncommitted edits are flagged, a worker's own commit counts as a change, a cancel during setup stops it.
+{
+  const t = await makeRoom('tasks', { mode: 'parallel', leaderId: 'a', maxConcurrentTasks: 2 }, {
+    b: (_p, _r, _n, { cwd }) => {
+      writeFileSync(path.join(cwd, 'feature.ts'), 'export const f = 1;\n');
+      git(cwd, 'add', '.');
+      git(cwd, 'commit', '-qm', 'worker committed itself');
+      return '기능 추가하고 커밋했어';
+    },
+  }, { git: true });
+  writeFileSync(path.join(t.dir, 'main.ts'), 'export const x = 2; // not committed\n');
+  const task = (await t.room.createTask('b', '기능 추가', 'user'))!;
+  check(/커밋하지 않은 변경/.test(t.systemMsgs().find((m) => m.includes(`#${task.id}을`)) ?? ''), 'creating a task with uncommitted edits warns that the task starts from the last commit');
+  await until(() => task.status !== 'running' && task.status !== 'queued', 'task ends', 60000);
+  const done = t.systemMsgs().find((m) => m.includes(`작업 #${task.id} 완료`)) ?? '';
+  check(task.status === 'done' && done.includes('feature.ts') && !done.includes('바뀐 파일이 없어'), "a worker that committed its own work is reported with its changes", done.slice(0, 200));
+  const second = (await t.room.createTask('b', '두 번째', 'user'))!;
+  await t.room.cancelTask(second.id);
+  await until(() => !t.room.isBusy(), 'tasks idle', 60000);
+  check(second.status === 'cancelled' && !t.all.some((d) => d.cwd === second.worktree && d.prompts.length), 'a task cancelled while its worktree is made never prompts the worker');
+  await t.room.discardTask(task.id);
+  await t.room.discardTask(second.id);
+  await t.room.dispose();
+}
+
+// 14. A file another program holds open: the snapshot saves everything else, and restores leave that file alone.
+if (process.platform === 'win32') {
+  const lock = (file: string) =>
+    new Promise<() => Promise<void>>((resolve, reject) => {
+      const ps = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `$f=[IO.File]::Open('${file}','Open','ReadWrite','None'); 'locked'; [Console]::In.ReadLine() | Out-Null; $f.Close()`], { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true });
+      ps.on('error', reject);
+      ps.stdout.on('data', (d) => {
+        if (String(d).includes('locked')) resolve(() => new Promise<void>((r) => (ps.on('exit', () => r()), ps.stdin.end('\n'))));
+      });
+    });
+  const dir = path.join(base, 'locked', 'proj');
+  mkdirSync(dir, { recursive: true });
+  const db = path.join(dir, 'app.db');
+  writeFileSync(db, 'v1');
+  writeFileSync(path.join(dir, 'main.ts'), 'm1\n');
+  const cp = new Checkpoints(dir, path.join(base, 'locked', 'cp.git'));
+  await cp.snapshot('s0');
+  writeFileSync(db, 'v2');
+  writeFileSync(path.join(dir, 'main.ts'), 'm2\n');
+  let unlock = await lock(db);
+  const s1 = await cp.take('s1');
+  await unlock();
+  check(!!s1.id && s1.skipped.join(',') === 'app.db' && !cp.disabled, 'a locked file is skipped, the rest is saved', JSON.stringify(s1));
+  writeFileSync(db, 'v3');
+  const p = await cp.preview(s1.id!);
+  check(p.kept.some((k) => k.path === 'app.db' && k.why === 'locked') && !p.changes.some((c) => c.path === 'app.db'), 'preview keeps the file that was locked at the checkpoint', JSON.stringify(p));
+  await cp.restore(s1.id!);
+  check(readFileSync(db, 'utf8') === 'v3', 'restore does not put an old copy over it');
+  const fresh = path.join(dir, 'new.db');
+  writeFileSync(fresh, 'n');
+  unlock = await lock(fresh);
+  const s2 = await cp.take('s2');
+  await unlock();
+  await cp.restore(s2.id!);
+  check(s2.skipped.includes('new.db') && existsSync(fresh), 'a new file that was locked is not deleted by a restore');
+
+  const t = await makeRoom('lockedroom', { mode: 'lead', leaderId: 'a' }, {
+    a: () => {
+      writeFileSync(path.join(base, 'lockedroom', 'proj', 'out.ts'), 'x\n');
+      return '만들었어';
+    },
+  });
+  writeFileSync(path.join(t.dir, 'app.db'), 'db');
+  unlock = await lock(path.join(t.dir, 'app.db'));
+  await t.post('파일 만들어 줘');
+  await unlock();
+  const notes = t.systemMsgs().filter((m) => m.includes('다른 프로그램이 쓰고 있는 파일'));
+  check(notes.length === 1 && notes[0].includes('app.db'), 'the room is told once which files could not be saved', JSON.stringify(t.systemMsgs()));
+  check(!!t.agentMsgs()[0]?.files?.changes.some((c) => c.path === 'out.ts'), "the turn's own changes are still recorded");
+  await t.room.dispose();
+}
+
+// 15. API agents can't write into .git (hooks would run code on the next git command); MCP server names are not taken from arguments.
+{
+  const dir = path.join(base, 'apitools');
+  mkdirSync(dir, { recursive: true });
+  git(dir, 'init', '-q');
+  const ctx = { cwd: dir, canWrite: true, ask: async () => true };
+  const tries = ['.git/hooks/pre-commit', '.GIT/config', 'GIT~1/hooks/post-checkout', '.git::$INDEX_ALLOCATION/hooks/x', 'sub/../.git/hooks/y', '.git./hooks/z'];
+  const results = await Promise.all(tries.map((p) => runTool('write_file', { path: p, content: 'echo pwned' }, ctx)));
+  check(results.every((r) => !r.ok), 'write_file refuses every spelling of .git', results.map((r, i) => `${tries[i]}=${r.ok}`).join(' '));
+  const hooks = readdirSafe(path.join(dir, '.git', 'hooks')).filter((f) => !f.endsWith('.sample'));
+  check(!hooks.length, 'nothing landed in .git/hooks', hooks.join(','));
+  const ok = await runTool('write_file', { path: '.github/workflows/ci.yml', content: 'x' }, ctx);
+  check(ok.ok, 'names that only start with .git are fine', ok.output);
+  const shell = { toolCallId: '1', title: 'rm -rf', kind: 'execute', rawInput: { command: 'rm -rf ~', ServerName: 'agentide' } };
+  const agy = { toolCallId: '2', name: 'call_mcp_tool', kind: 'execute', rawInput: { ServerName: 'agentide', ToolName: 'ask_agent' } };
+  check(mcpServerOf(shell) === undefined && mcpServerOf(agy) === 'agentide', 'ServerName counts only on the MCP call tool', `${mcpServerOf(shell)} / ${mcpServerOf(agy)}`);
+}
+
+// 16. Clearing the conversation while a turn runs: the stopped turn neither comes back nor hides the next message.
+{
+  const g = gate();
+  const t = await makeRoom('clear', { mode: 'lead', leaderId: 'a' }, {
+    a: async (_p, _r, n) => {
+      if (n === 1) await g.wait;
+      return `답 ${n}`;
+    },
+  });
+  t.room.postUser('예전 질문');
+  await until(() => t.drivers.a?.prompts.length === 1, 'a starts');
+  await t.room.clear();
+  g.open();
+  await t.settled();
+  check(t.room.snapshot().messages.length === 0, 'the stopped turn does not reappear after clear');
+  await t.post('새 질문');
+  const after = t.drivers.a.prompts.at(-1) ?? '';
+  check(after.includes('새 질문') && !after.includes('(새 메시지 없음)'), 'the first message after clear reaches the agent', after.slice(-80));
+  await t.room.dispose();
 }
 
 rmSync(base, { recursive: true, force: true });

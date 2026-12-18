@@ -7,7 +7,7 @@ import { bumpFs, DiffView, useApp, type Ctx } from './util';
 const STATUS_LABEL: Record<string, string> = { A: '추가', M: '수정', D: '삭제' };
 /** In a restore preview the change goes from now to the checkpoint. */
 const RESTORE_LABEL: Record<string, string> = { A: '다시 생김', M: '이전 내용으로', D: '지워짐' };
-const KEPT_LABEL: Record<KeptFile['why'], string> = { ignored: '.gitignore에 있음', link: '프로젝트 밖으로 이어진 링크 폴더' };
+const KEPT_LABEL: Record<KeptFile['why'], string> = { ignored: '.gitignore에 있음', link: '프로젝트 밖으로 이어진 링크 폴더', locked: '저장할 때 다른 프로그램이 쓰고 있던 파일' };
 
 function turnBusy(ctx: Ctx): boolean {
   const r = ctx.state.room;

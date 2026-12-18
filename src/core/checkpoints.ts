@@ -7,6 +7,35 @@ import { appendFileSync, existsSync, lstatSync, mkdirSync, promises as fsp, read
 import path from 'node:path';
 import type { FileChange, KeptFile } from './types';
 
+export interface Snapshot {
+  id: string | null;
+  /** Files left out because they couldn't be read (another program has them open). */
+  skipped: string[];
+  error?: string;
+}
+
+const SKIPPED_TAG = 'AgentIDE-Skipped: ';
+
+/**
+ * The files `git add --ignore-errors` couldn't read, or undefined when it failed for another reason. Only per-file read
+ * errors are acceptable; anything fatal means the index wasn't written.
+ */
+function unreadable(stderr: string): string[] | undefined {
+  const out: string[] = [];
+  for (const line of stderr.split(/\r?\n/)) {
+    const l = line.trim();
+    if (!l || l.startsWith('warning:') || l.startsWith('hint:')) continue;
+    const m = /^error: unable to index file '(.+)'$/.exec(l);
+    if (m) {
+      out.push(m[1]);
+      continue;
+    }
+    if (/^error: (open|read)\(".*"\)|^error: (short read|read error)/.test(l)) continue;
+    return undefined;
+  }
+  return out.length ? out : undefined;
+}
+
 const MAX_NEW_FILES = 30_000;
 const MAX_NEW_BYTES = 1024 * 1024 * 1024;
 /** Bigger files are left out of snapshots (and so never restored), instead of copying them into the app data folder. */
@@ -207,38 +236,67 @@ export class Checkpoints {
   }
 
   private async snapshotInner(label: string): Promise<string | null> {
-    if (this.disabled) return null;
+    return (await this.takeInner(label)).id;
+  }
+
+  private async takeInner(label: string): Promise<Snapshot> {
+    const fail = (error: string): Snapshot => ({ id: null, skipped: [], error });
+    if (this.disabled) return fail(this.disabled);
     await this.init();
+    if (this.disabled) return fail(this.disabled);
     const env = { GIT_INDEX_FILE: this.indexFile() };
-    if (!(await this.guardNewFiles())) return null;
+    if (!(await this.guardNewFiles())) return fail(this.disabled || '새 파일 목록을 읽지 못했어');
     const first = !existsSync(env.GIT_INDEX_FILE);
-    const add = await this.run(['add', '-A', '--', '.'], { env, timeoutMs: first ? 180000 : 90000 });
-    if (add.code !== 0) {
+    // A file another program holds open (a database, a log) can't be read; save everything else instead of nothing.
+    const add = await this.run(['add', '-A', '--ignore-errors', '--', '.'], { env, timeoutMs: first ? 180000 : 90000 });
+    const skipped = add.code === 1 ? unreadable(add.stderr) : undefined;
+    if (add.code !== 0 && !skipped) {
       try {
         unlinkSync(env.GIT_INDEX_FILE + '.lock');
       } catch {
         /* no stale lock */
       }
       if (add.timedOut) this.disabled = '파일을 저장하는 데 시간이 너무 걸려';
-      return null;
+      return fail(add.timedOut ? '파일을 저장하는 데 시간이 너무 걸려' : add.stderr.trim().split(/\r?\n/).slice(-2).join(' ').slice(0, 300) || `git add 실패 (코드 ${add.code})`);
     }
     const wt = await this.run(['write-tree'], { env });
-    if (wt.code !== 0) return null;
+    if (wt.code !== 0) return fail(wt.stderr.trim().slice(0, 300) || 'write-tree 실패');
     const tree = wt.stdout.trim();
-    if (this.last?.tree === tree) return this.last.commit;
-    const args = ['commit-tree', tree, '-m', label];
+    const locked = skipped ?? [];
+    if (this.last?.tree === tree && !locked.length) return { id: this.last.commit, skipped: [] };
+    // Skipped files keep an older copy (or none) in this checkpoint; the list tells restore to leave them alone.
+    const message = locked.length ? `${label}\n\n${SKIPPED_TAG}${JSON.stringify(locked)}` : label;
+    const args = ['commit-tree', tree, '-m', message];
     if (this.last) args.push('-p', this.last.commit);
     const ct = await this.run(args);
-    if (ct.code !== 0) return null;
+    if (ct.code !== 0) return fail(ct.stderr.trim().slice(0, 300) || 'commit-tree 실패');
     const commit = ct.stdout.trim();
     await this.run(['update-ref', 'refs/heads/main', commit]);
     this.last = { tree, commit };
-    return commit;
+    return { id: commit, skipped: locked };
   }
 
   /** Saves the project's files. Returns the checkpoint id (unchanged files give the previous id), or null when off or failed. */
   snapshot(label: string): Promise<string | null> {
-    return this.lock(() => this.snapshotInner(label).catch(() => null));
+    return this.take(label).then((r) => r.id);
+  }
+
+  /** Like snapshot, with the files that couldn't be read (locked by another program) and why it failed. */
+  take(label: string): Promise<Snapshot> {
+    return this.lock(() => this.takeInner(label).catch((e: any): Snapshot => ({ id: null, skipped: [], error: String(e?.message ?? e) })));
+  }
+
+  /** Files a checkpoint couldn't save because another program had them open. */
+  private async skippedIn(commit: string): Promise<string[]> {
+    const r = await this.run(['cat-file', 'commit', commit]);
+    const line = r.stdout.split(/\r?\n/).find((l) => l.startsWith(SKIPPED_TAG));
+    if (!line) return [];
+    try {
+      const list = JSON.parse(line.slice(SKIPPED_TAG.length));
+      return Array.isArray(list) ? list.filter((x): x is string => typeof x === 'string') : [];
+    } catch {
+      return [];
+    }
   }
 
   private async changesInner(from: string, to: string): Promise<FileChange[]> {
@@ -333,8 +391,11 @@ export class Checkpoints {
     const cache = new Map<string, boolean>();
     const kept: KeptFile[] = [];
     const rest: FileChange[] = [];
+    // Either side may hold an old copy of a locked file (or lack it): writing or deleting it would lose its real content.
+    const locked = new Set([...(await this.skippedIn(now)), ...(await this.skippedIn(target))]);
     for (const c of all) {
-      if (this.linkOn(c.path, cache)) kept.push({ path: c.path, why: 'link' });
+      if (locked.has(c.path)) kept.push({ path: c.path, why: 'locked' });
+      else if (this.linkOn(c.path, cache)) kept.push({ path: c.path, why: 'link' });
       else rest.push(c);
     }
     const ignored = await this.ignoredIn(target, rest.filter((c) => c.status === 'D').map((c) => c.path));

@@ -1,0 +1,125 @@
+// The ACP driver against a fake agent process (scripts/fake-acp.mjs), and the ask_agent bridge against a fake server.
+// No AI calls. Covers stop while starting, an agent that ignores stop, advisor mode failures, one prompt at a time and
+// a cancelled bridge call. Usage: node scripts/build.mjs && npx tsx scripts/driver-test.ts
+import { spawn } from 'node:child_process';
+import http from 'node:http';
+import path from 'node:path';
+import { AcpDriver, CANCEL_GRACE_MS } from '../src/core/acp-driver';
+import { DEFAULT_PROFILES } from '../src/core/presets';
+import type { AgentProfile, DriverEvents, Role } from '../src/core/types';
+
+const root = path.resolve(import.meta.dirname, '..');
+const FAKE = path.join(root, 'scripts', 'fake-acp.mjs');
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+let failures = 0;
+function check(ok: boolean, what: string, detail = ''): void {
+  console.log(`${ok ? 'PASS' : 'FAIL'} ${what}${detail ? ` — ${detail}` : ''}`);
+  if (!ok) failures++;
+}
+
+function make(mode: string, role: Role = 'leader') {
+  const logs: string[] = [];
+  const profile: AgentProfile = { ...DEFAULT_PROFILES.find((p) => p.id === 'claude')!, id: 'f', name: 'Fake', command: '$node', args: [FAKE, mode], model: '' };
+  const d = new AcpDriver(profile, root, (l) => logs.push(l));
+  let text = '';
+  const ev: DriverEvents = { onText: (c) => (text += c), onTool: () => undefined, onPermission: async () => null };
+  const ready = d.setRole(role);
+  return { d, logs, ev, text: () => text, ready };
+}
+
+// Stop pressed while the agent process is still starting: the prompt never goes out.
+{
+  const t = make('slowstart');
+  await t.ready;
+  const p = t.d.prompt('wrong prompt', t.ev);
+  await sleep(300);
+  check(t.d.isBusy(), 'busy from the moment prompt() is called, start included');
+  await t.d.cancel();
+  const r = await p;
+  check(r.stopReason === 'cancelled' && r.notSent === true && !t.text(), 'a cancel during start keeps the prompt from being sent', JSON.stringify(r));
+  const r2 = await t.d.prompt('right prompt', t.ev);
+  check(r2.stopReason === 'end_turn' && t.text().includes('prompt 1 received'), 'the session works for the next prompt', t.text());
+  await t.d.dispose();
+}
+
+// One prompt at a time on a session.
+{
+  const t = make('ok');
+  await t.ready;
+  const first = t.d.prompt('one', t.ev);
+  const second = await t.d.prompt('two', t.ev).then(() => 'sent', (e) => e.message);
+  check(/이미 다른 요청/.test(second), 'a second prompt while one runs is rejected', second);
+  check((await first).stopReason === 'end_turn', 'the first prompt is not disturbed');
+  await t.d.dispose();
+}
+
+// An agent that ignores session/cancel is ended after the grace period; the turn ends as stopped, not failed.
+{
+  const t = make('hang');
+  await t.ready;
+  const key = (await t.d.start(), t.d.sessionKey());
+  const t0 = Date.now();
+  const p = t.d.prompt('x', t.ev).then((r) => r.stopReason, (e) => `error: ${e.message}`);
+  await sleep(500);
+  await t.d.cancel();
+  const how = await p;
+  const took = Date.now() - t0;
+  check(how === 'cancelled' && took >= CANCEL_GRACE_MS && took < CANCEL_GRACE_MS + 8000, 'an agent that ignores stop is ended after the grace period', `${how} after ${took} ms`);
+  check(t.logs.some((l) => l.includes('응답하지 않아서')), 'the agent log says why it was ended');
+  await t.d.start();
+  check(t.d.sessionKey() !== key, 'the next start is a new session (the room re-introduces itself)', `${key} → ${t.d.sessionKey()}`);
+  await t.d.dispose();
+}
+
+// An advisor turn does not run when the read-only mode can't be set.
+for (const mode of ['nomode', 'modefail']) {
+  const t = make(mode, 'advisor');
+  await t.ready;
+  const r = await t.d.prompt('review this', t.ev).then((x) => `sent: ${x.stopReason}`, (e) => e.message);
+  check(/자문용 모드/.test(r) && !t.text(), `advisor prompt refused when the mode is ${mode === 'nomode' ? 'missing' : 'rejected'}`, r.slice(0, 120));
+  await t.d.setRole('leader');
+  const ok = await t.d.prompt('lead', t.ev).then((x) => x.stopReason, (e) => e.message);
+  check(ok === 'end_turn', `the leader role still works (${mode})`, ok);
+  await t.d.dispose();
+}
+
+// The bridge closes its call to AgentIDE when the agent cancels the tool call, so the asked agent is stopped.
+{
+  let open = 0;
+  let closedEarly = 0;
+  const srv = http.createServer((req, res) => {
+    req.resume();
+    req.on('end', () => open++);
+    res.on('close', () => {
+      if (!res.writableEnded) {
+        closedEarly++;
+        open--;
+      }
+    });
+  });
+  await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r));
+  const port = (srv.address() as any).port;
+  const child = spawn(process.execPath, [path.join(root, 'dist', 'mcp-bridge.js')], {
+    env: { ...process.env, AGENTIDE_BRIDGE_URL: `http://127.0.0.1:${port}`, AGENTIDE_BRIDGE_TOKEN: 'tok', AGENTIDE_AGENT: 'a' },
+    stdio: ['pipe', 'pipe', 'inherit'],
+  });
+  let out = '';
+  child.stdout.on('data', (d) => (out += d));
+  const send = (o: unknown) => child.stdin.write(JSON.stringify(o) + '\n');
+  send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 't', version: '0' } } });
+  send({ jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'ask_agent', arguments: { agent: 'b', question: 'q' } } });
+  const until = Date.now() + 5000;
+  while (open < 1 && Date.now() < until) await sleep(50);
+  check(open === 1, 'bridge call reaches the server');
+  send({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: 5, reason: 'timeout' } });
+  await sleep(800);
+  check(open === 0 && closedEarly === 1, 'notifications/cancelled closes the call', `open ${open}, closed early ${closedEarly}`);
+  check(!out.includes('"id":5'), 'no reply is sent for the cancelled call');
+  child.stdin.end();
+  srv.closeAllConnections();
+  srv.close();
+}
+
+console.log(failures ? `\n${failures}개 실패` : '\n모두 통과');
+process.exit(failures ? 1 : 0);

@@ -77,11 +77,53 @@ function keptNote(kept: KeptFile[]): string {
   };
   const ignored = show('ignored');
   const link = show('link');
+  const locked = show('locked');
   return (
     `\n그대로 둔 파일 ${kept.length}개:` +
     (ignored ? ` ${ignored} (되돌린 .gitignore에 있어서)` : '') +
-    (link ? ` ${link} (프로젝트 밖으로 이어진 링크 폴더라서)` : '')
+    (link ? ` ${link} (프로젝트 밖으로 이어진 링크 폴더라서)` : '') +
+    (locked ? ` ${locked} (다른 프로그램이 쓰고 있어서 저장해 두지 못한 파일이라)` : '')
   );
+}
+
+/** One main-room turn. stop() marks it and wakes whatever the turn is waiting on. */
+interface Turn {
+  stopped: boolean;
+  /** Resolves when the turn is stopped; race slow steps against it. */
+  wake: Promise<void>;
+  stop(): void;
+}
+
+function newTurn(): Turn {
+  let fire!: () => void;
+  const wake = new Promise<void>((r) => (fire = r));
+  const t: Turn = {
+    stopped: false,
+    wake,
+    stop: () => {
+      t.stopped = true;
+      fire();
+    },
+  };
+  return t;
+}
+
+/** Waits for p, or less if the signal aborts first (p keeps running). */
+function raceAbort<T>(p: Promise<T>, signal: AbortSignal): Promise<T | undefined> {
+  if (signal.aborted) {
+    p.catch(() => undefined);
+    return Promise.resolve(undefined);
+  }
+  return Promise.race([p, new Promise<undefined>((r) => signal.addEventListener('abort', () => r(undefined), { once: true }))]);
+}
+
+/** Fields that change how an agent's process runs; editing others (note, color, instructions) keeps its session. */
+function processKey(p: AgentProfile): string {
+  return JSON.stringify({ ...p, note: undefined, color: undefined, instructions: undefined });
+}
+
+function taskEnded(t: TaskInfo): boolean {
+  return t.status === 'cancelled' || t.status === 'discarded';
 }
 
 function shortId(): string {
@@ -104,12 +146,15 @@ export class Room {
   private introduced = new Set<string>();
   /** Instructions each agent's session last received, to re-send them after an edit. */
   private insSeen = new Map<string, string>();
-  /** Messages before this index were already answered before the current agent sessions started. */
-  private historyEnd = 0;
+  /** Per agent: messages before this index were already answered before its current session started. */
+  private historyEnd = new Map<string, number>();
+  /** Per agent: the driver and session its introduction went to; a different one means the agent starts over. */
+  private sessionMark = new Map<string, { driver: AgentDriver; key: string }>();
   private queue: QueueItem[] = [];
   private hopsLeft = 0;
   private pumping = false;
-  private stopRequested = false;
+  /** The main-room turn under way; stop() marks it, so a later message can't revive what it would do next. */
+  private turn?: Turn;
   private active?: string;
   private activeDriver?: AgentDriver;
   private permissions = new Map<string, { info: PermissionRequestInfo; resolve: (v: string | null) => void }>();
@@ -122,7 +167,12 @@ export class Room {
   private reviewsLeft = 0;
   private asking?: { from: string; to: string };
   private askDriver?: AgentDriver;
+  private askAbort?: AbortController;
+  private askSettled?: Promise<void>;
   private cpNoted = false;
+  private snapFailed = false;
+  private lockedNoted = '';
+  private disposed = false;
 
   constructor(private opts: RoomOptions) {
     this.projectDir = opts.projectDir;
@@ -131,9 +181,7 @@ export class Room {
     this.messages = (opts.messages ?? []).map((m) => ({ ...m, streaming: false }));
     this.tasks = (opts.tasks ?? []).map((t) => (t.status === 'running' || t.status === 'queued' ? { ...t, status: 'cancelled', error: '앱이 다시 시작돼서 중단됐어' } : t));
     // Fresh agent sessions after a restart get the recent context once, marked as already answered.
-    this.historyEnd = this.messages.length;
-    const start = Math.max(0, this.messages.length - RECENT_CONTEXT);
-    for (const p of this.profiles) this.cursor.set(p.id, start);
+    for (const p of this.profiles) this.resetSession(p.id, this.messages.length);
   }
 
   async init(): Promise<void> {
@@ -158,6 +206,8 @@ export class Room {
   }
 
   private emit(ev: RoomEvent): void {
+    // A disposed room's late events (a stopped turn ending) belong to no window and no file any more.
+    if (this.disposed) return;
     try {
       this.opts.onEvent(ev);
     } catch {
@@ -166,6 +216,8 @@ export class Room {
   }
 
   private emitMessage(m: ChatMessage, force = false): void {
+    // A turn stopped by "clear" ends after its message is gone: don't bring it back in the window.
+    if (!this.messages.includes(m)) return;
     if (force) {
       const t = this.emitTimers.get(m.id);
       if (t) clearTimeout(t);
@@ -198,7 +250,7 @@ export class Room {
   }
 
   private schedulePersist(): void {
-    if (!this.opts.persist || this.persistTimer) return;
+    if (!this.opts.persist || this.persistTimer || this.disposed) return;
     this.persistTimer = setTimeout(() => {
       this.persistTimer = undefined;
       this.flush();
@@ -206,7 +258,7 @@ export class Room {
   }
 
   flush(): void {
-    if (!this.opts.persist) return;
+    if (!this.opts.persist || this.disposed) return;
     if (this.persistTimer) {
       clearTimeout(this.persistTimer);
       this.persistTimer = undefined;
@@ -221,6 +273,7 @@ export class Room {
       const drop = this.messages.length - MAX_KEEP;
       this.messages.splice(0, drop);
       for (const [k, v] of this.cursor) this.cursor.set(k, Math.max(0, v - drop));
+      for (const [k, v] of this.historyEnd) this.historyEnd.set(k, Math.max(0, v - drop));
       this.emit({ type: 'messages-reset', messages: this.messages });
     }
     this.emitMessage(m, true);
@@ -241,20 +294,35 @@ export class Room {
     return this.profiles.find((p) => p.id === id);
   }
 
-  async updateProfiles(profiles: AgentProfile[]): Promise<void> {
-    // Fields that don't change how the agent process runs; editing them keeps the agent's session.
-    const key = (p: AgentProfile) => JSON.stringify({ ...p, note: undefined, color: undefined, instructions: undefined });
-    const old = new Map(this.profiles.map((p) => [p.id, key(p)]));
-    this.profiles = profiles;
-    for (const [id, d] of [...this.drivers]) {
+  /** Agents whose running session these profiles would end. */
+  private changedAgents(profiles: AgentProfile[]): string[] {
+    const out: string[] = [];
+    for (const id of this.drivers.keys()) {
       const now = profiles.find((p) => p.id === id);
-      if (!now || !now.enabled || key(now) !== old.get(id)) {
-        this.drivers.delete(id);
-        this.introduced.delete(id);
-        await d.dispose();
-      }
+      const old = this.profile(id);
+      if (!now || !now.enabled || !old || processKey(now) !== processKey(old)) out.push(id);
     }
-    for (const p of profiles) if (!this.cursor.has(p.id)) this.cursor.set(p.id, Math.max(0, this.messages.length - RECENT_CONTEXT));
+    return out;
+  }
+
+  /** Throws when saving these profiles would end the session of an agent that is answering right now. */
+  checkProfiles(profiles: AgentProfile[]): void {
+    const busy = this.changedAgents(profiles).find((id) => this.active === id || this.asking?.to === id || this.asking?.from === id);
+    if (busy) throw new Error(`${this.profile(busy)?.name ?? busy}이(가) 답하는 중이라 실행 설정을 바꿀 수 없어. 끝나거나 중단한 뒤에 저장해 줘.`);
+  }
+
+  async updateProfiles(profiles: AgentProfile[]): Promise<void> {
+    this.checkProfiles(profiles);
+    const changed = this.changedAgents(profiles);
+    this.profiles = profiles;
+    for (const id of changed) {
+      const d = this.drivers.get(id)!;
+      this.drivers.delete(id);
+      // The new process remembers nothing: its first turn gets the recent conversation again.
+      this.resetSession(id);
+      await d.dispose();
+    }
+    for (const p of profiles) if (!this.cursor.has(p.id)) this.resetSession(p.id, this.messages.length);
   }
 
   updateSettings(patch: Partial<RoomSettings>): RoomSettings {
@@ -309,7 +377,6 @@ export class Room {
   postUser(text: string): void {
     const trimmed = text.trim();
     if (!trimmed) return;
-    this.stopRequested = false;
     this.roundUser = this.addMessage({ author: 'user', kind: 'text', text: trimmed });
     this.reviewsLeft = MAX_REVIEWS;
 
@@ -337,18 +404,24 @@ export class Room {
     void this.pump();
   }
 
+  /** A turn of this agent is waiting; reviews are separate turns and counted apart. */
+  private queued(agentId: string, review = false): boolean {
+    return this.queue.some((q) => q.agentId === agentId && !!q.review === review);
+  }
+
   private enqueue(item: QueueItem): boolean {
-    if (this.queue.some((q) => q.agentId === item.agentId)) return false;
+    if (this.queued(item.agentId, !!item.review)) return false;
     this.queue.push(item);
     this.emitStatus();
     return true;
   }
 
   stop(): void {
-    this.stopRequested = true;
+    this.turn?.stop();
     const dropped = this.queue.length;
     this.queue = [];
     void this.activeDriver?.cancel();
+    this.askAbort?.abort();
     void this.askDriver?.cancel();
     for (const [, p] of this.permissions) p.resolve(null);
     this.permissions.clear();
@@ -362,12 +435,25 @@ export class Room {
     if (this.isBusy()) return false;
     for (const [, d] of this.drivers) await d.dispose();
     this.drivers.clear();
-    this.introduced.clear();
-    this.insSeen.clear();
-    this.historyEnd = this.messages.length;
-    const start = Math.max(0, this.messages.length - RECENT_CONTEXT);
-    for (const p of this.profiles) this.cursor.set(p.id, start);
+    for (const p of this.profiles) this.resetSession(p.id);
     return true;
+  }
+
+  /** The agent's next session starts over: what it had already seen comes back once as history (the last few messages). */
+  private resetSession(id: string, seen = this.cursor.get(id) ?? this.messages.length): void {
+    this.introduced.delete(id);
+    this.insSeen.delete(id);
+    this.sessionMark.delete(id);
+    this.historyEnd.set(id, seen);
+    this.cursor.set(id, Math.max(0, seen - RECENT_CONTEXT));
+  }
+
+  /** Call after the driver started: a new session (crash, kill after a stop, new process) gets introduced again. */
+  private syncSession(id: string, driver: AgentDriver): void {
+    const key = driver.sessionKey?.() ?? '';
+    const mark = this.sessionMark.get(id);
+    if (mark && (mark.driver !== driver || mark.key !== key)) this.resetSession(id);
+    this.sessionMark.set(id, { driver, key });
   }
 
   /** True while a turn runs, turns are queued or a task is running. */
@@ -384,11 +470,8 @@ export class Room {
     this.stop();
     for (const [, d] of this.drivers) await d.dispose();
     this.drivers.clear();
-    this.introduced.clear();
-    this.insSeen.clear();
     this.messages = [];
-    this.historyEnd = 0;
-    for (const p of this.profiles) this.cursor.set(p.id, 0);
+    for (const p of this.profiles) this.resetSession(p.id, 0);
     this.emit({ type: 'messages-reset', messages: [] });
     this.schedulePersist();
   }
@@ -416,7 +499,7 @@ export class Room {
     if (this.pumping) return;
     this.pumping = true;
     try {
-      while (this.queue.length && !this.stopRequested) {
+      while (this.queue.length) {
         const item = this.queue.shift()!;
         await this.runTurn(item);
       }
@@ -431,6 +514,7 @@ export class Room {
   /** What the agent hasn't seen: history (answered before its session started) and fresh messages. */
   private collectDelta(agentId: string): { history: ChatMessage[]; fresh: ChatMessage[] } {
     const from = this.cursor.get(agentId) ?? 0;
+    const end = this.historyEnd.get(agentId) ?? 0;
     const history: ChatMessage[] = [];
     const fresh: ChatMessage[] = [];
     for (let i = from; i < this.messages.length; i++) {
@@ -438,7 +522,7 @@ export class Room {
       if (m.streaming || m.kind === 'error') continue;
       if (m.kind === 'system' && !m.share) continue;
       if (m.taskId && m.author !== 'user') continue; // task progress lives in its own worktree session
-      if (i < this.historyEnd) history.push(m);
+      if (i < end) history.push(m);
       else if (m.author !== agentId && m.askedBy !== agentId) fresh.push(m); // an answer to its own question came back as the tool result
     }
     return { history, fresh };
@@ -552,6 +636,8 @@ export class Room {
     // A reviewer only reads, whatever its usual role.
     const role: Role = item.review ? 'advisor' : this.roleOf(profile.id);
     const driver = this.mainDriver(profile);
+    const turn = newTurn();
+    this.turn = turn;
     this.active = profile.id;
     this.activeDriver = driver;
     this.emitStatus();
@@ -560,10 +646,28 @@ export class Room {
       this.roundUser.checkpoint = before;
       this.emitMessage(this.roundUser, true);
     }
-    if (this.stopRequested) return;
+    if (turn.stopped) return;
+    // Start the session before writing the prompt: a new one (after a crash, a kill or a settings change) needs the
+    // introduction and recent history again. A stop during a slow start ends the turn before anything is sent.
+    let startError: unknown;
+    try {
+      await Promise.race([driver.start(), turn.wake]);
+      if (!turn.stopped) {
+        this.syncSession(profile.id, driver);
+        await Promise.race([driver.setRole(role), turn.wake]);
+      }
+    } catch (e) {
+      startError = e;
+    }
+    if (turn.stopped) return;
     const extra = item.review ? await this.reviewBlock(item.review).catch((e) => `[자동 리뷰 요청] 변경 내용을 읽지 못했어 (${e?.message ?? e}). 리뷰는 건너뛰어도 돼.\n`) : '';
+    if (turn.stopped) return;
     const delta = this.collectDelta(profile.id);
-    const prompt = this.buildPrompt(profile, role, delta, extra);
+    const intro = { was: this.introduced.has(profile.id), ins: this.insSeen.get(profile.id) };
+    // A review is an extra turn: the room's new messages are context only and stay unread for the reviewer's own turn.
+    const prompt = item.review
+      ? this.buildPrompt(profile, role, { history: [], fresh: delta.fresh.slice(-8) }, extra, true)
+      : this.buildPrompt(profile, role, delta, extra);
     const msg = this.addMessage({
       author: profile.id,
       kind: 'text',
@@ -571,11 +675,11 @@ export class Room {
       streaming: true,
       review: item.review ? { authorId: item.review.authorId, taskId: item.review.taskId } : undefined,
     });
-    const ownIndex = this.messages.length - 1;
     let failed = false;
+    let notSent = !!startError;
     try {
-      await driver.setRole(role);
-      await driver.prompt(prompt, {
+      if (startError) throw startError;
+      const r = await driver.prompt(prompt, {
         onText: (c) => {
           msg.text += c;
           this.emitMessage(msg);
@@ -594,16 +698,28 @@ export class Room {
         },
         onPermission: (ask) => this.decidePermission(profile, role, ask),
       });
+      notSent = !!r.notSent;
     } catch (e: any) {
       failed = true;
       msg.kind = 'error';
       msg.text = (msg.text ? msg.text + '\n\n' : '') + `오류: ${e?.message ?? e}`;
     } finally {
       msg.streaming = false;
-      if (!msg.text.trim()) msg.text = this.stopRequested ? '(중단됨)' : '(빈 응답)';
+      if (!msg.text.trim()) msg.text = turn.stopped ? '(중단됨)' : '(빈 응답)';
       this.emitMessage(msg, true);
-      this.cursor.set(profile.id, ownIndex + 1);
+      if (notSent) {
+        // The agent never got this prompt: its next one must still carry the introduction and these messages.
+        if (!intro.was) this.introduced.delete(profile.id);
+        if (intro.ins === undefined) this.insSeen.delete(profile.id);
+        else this.insSeen.set(profile.id, intro.ins);
+      } else if (!item.review) {
+        // Where the message is now: the transcript may have been trimmed or cleared during the turn.
+        const at = this.messages.indexOf(msg);
+        if (at >= 0) this.cursor.set(profile.id, at + 1);
+      }
     }
+    // A question the agent asked mid-turn must not outlive the turn (it would hold the other agent's session).
+    await this.endAsk(profile.id);
     // Record what the turn changed on disk, even when it failed or was stopped, so it can be undone.
     const after = before ? await this.snap(`@${profile.id} 차례 뒤`) : null;
     if (before && after && before !== after) {
@@ -617,7 +733,7 @@ export class Room {
         /* the files stay, only the list is missing */
       }
     }
-    if (failed || this.stopRequested) return;
+    if (failed || turn.stopped) return;
     if (msg.files && this.settings.autoReview && !item.review) this.enqueueReview({ authorId: profile.id, before: msg.files.before, after: msg.files.after });
     this.route(profile, role, msg.text, item);
   }
@@ -627,12 +743,28 @@ export class Room {
   private async snap(label: string): Promise<string | null> {
     const cp = this.opts.checkpoints;
     if (!cp) return null;
-    const id = await cp.snapshot(label);
-    if (cp.disabled && !this.cpNoted) {
-      this.cpNoted = true;
-      this.system(`이 프로젝트에서는 턴 되돌리기를 껐어: ${cp.disabled}`);
+    const r = await cp.take(label);
+    if (cp.disabled) {
+      if (!this.cpNoted) {
+        this.cpNoted = true;
+        this.system(`이 프로젝트에서는 턴 되돌리기를 껐어: ${cp.disabled}`);
+      }
+      return r.id;
     }
-    return id;
+    if (!r.id) {
+      // Once per run of failures, so a broken store doesn't flood the room.
+      if (!this.snapFailed) this.system(`되돌리기 지점을 만들지 못해서 이번 차례는 되돌릴 수 없어: ${r.error ?? '알 수 없는 오류'}`);
+      this.snapFailed = true;
+      return null;
+    }
+    this.snapFailed = false;
+    const locked = r.skipped.join('\n');
+    if (locked && locked !== this.lockedNoted) {
+      const names = r.skipped.slice(0, 5).join(', ') + (r.skipped.length > 5 ? ` 외 ${r.skipped.length - 5}개` : '');
+      this.system(`다른 프로그램이 쓰고 있는 파일은 되돌리기 지점에 저장하지 못했어: ${names}. 되돌릴 때 이 파일들은 건드리지 않아.`);
+    }
+    this.lockedNoted = locked;
+    return r.id;
   }
 
   private requireCheckpoints(): Checkpoints {
@@ -685,17 +817,10 @@ export class Room {
     if (this.reviewsLeft <= 0) return;
     const reviewer = this.pickReviewer(review.authorId);
     if (!reviewer) return;
-    const existing = this.queue.find((q) => q.agentId === reviewer);
-    if (existing) {
-      if (existing.review) return;
-      existing.review = review;
-      this.queue.splice(this.queue.indexOf(existing), 1);
-      this.queue.unshift(existing);
-    } else {
-      if (this.hopsLeft <= 0) return;
-      this.hopsLeft--;
-      this.queue.unshift({ agentId: reviewer, askedBy: 'review', review });
-    }
+    // A review is a turn of its own; a turn the reviewer already has waiting keeps its place and its purpose.
+    if (this.queued(reviewer, true) || this.hopsLeft <= 0) return;
+    this.hopsLeft--;
+    this.queue.unshift({ agentId: reviewer, askedBy: 'review', review });
     this.reviewsLeft--;
     this.emitStatus();
   }
@@ -761,57 +886,86 @@ export class Room {
     const driver = this.mainDriver(target);
     if (driver.isBusy()) throw new Error(`${target.name}은(는) 지금 다른 일을 하는 중이야.`);
     this.hopsLeft--;
+    const turn = this.turn;
     const ask =
       `[질문] ${this.label(callerId)}가 자기 턴 도중에 너에게 묻고 있어. 네 답은 @${callerId}에게 바로 전달되고 대화방에도 보여.\n` +
       '- 이 질문에만 짧고 정확하게 답해.\n- 파일을 고치거나 명령을 실행하지 마. 필요하면 파일을 읽기만 해.\n- 답에 @이름 을 쓰지 마.\n' +
       `질문: ${q}\n`;
-    // Recent room messages as context only: the target's cursor stays, so its own turn still gets them.
-    const prompt = this.buildPrompt(target, 'advisor', { history: [], fresh: this.collectDelta(target.id).fresh.slice(-8) }, ask, true);
     const msg = this.addMessage({ author: target.id, kind: 'text', text: '', streaming: true, askedBy: callerId, question: q.slice(0, 2000) });
+    // Ends the question: the asker gave up (bridge call closed), the user pressed stop, or the asker's turn ended.
+    const ac = new AbortController();
+    const onCallerAbort = () => ac.abort();
+    signal?.addEventListener('abort', onCallerAbort);
+    if (signal?.aborted) ac.abort();
+    ac.signal.addEventListener('abort', () => void driver.cancel());
+    let settle!: () => void;
+    this.askSettled = new Promise<void>((r) => (settle = r));
+    this.askAbort = ac;
     this.asking = { from: callerId, to: target.id };
     this.askDriver = driver;
     this.emitStatus();
-    const onAbort = () => void driver.cancel();
-    signal?.addEventListener('abort', onAbort);
     let error: string | undefined;
     try {
-      await driver.setRole('advisor');
-      await driver.prompt(prompt, {
-        onText: (c) => {
-          msg.text += c;
-          this.emitMessage(msg);
-        },
-        onThought: (c) => {
-          msg.thought = (msg.thought ?? '') + c;
-          this.emitMessage(msg);
-        },
-        onTool: (t) => {
-          const tools = (msg.tools ??= []);
-          const i = tools.findIndex((x) => x.id === t.id);
-          if (i >= 0) tools[i] = t;
-          else tools.push(t);
-          this.checkAdvisorTool(target, 'advisor', t);
-          this.emitMessage(msg);
-        },
-        onPermission: (a) => this.decidePermission(target, 'advisor', a),
-      });
+      await raceAbort(driver.start(), ac.signal);
+      if (!ac.signal.aborted) {
+        this.syncSession(target.id, driver);
+        await raceAbort(driver.setRole('advisor'), ac.signal);
+      }
+      if (!ac.signal.aborted) {
+        const intro = { was: this.introduced.has(target.id), ins: this.insSeen.get(target.id) };
+        // Recent room messages as context only: the target's cursor stays, so its own turn still gets them.
+        const prompt = this.buildPrompt(target, 'advisor', { history: [], fresh: this.collectDelta(target.id).fresh.slice(-8) }, ask, true);
+        const r = await driver.prompt(prompt, {
+          onText: (c) => {
+            msg.text += c;
+            this.emitMessage(msg);
+          },
+          onThought: (c) => {
+            msg.thought = (msg.thought ?? '') + c;
+            this.emitMessage(msg);
+          },
+          onTool: (t) => {
+            const tools = (msg.tools ??= []);
+            const i = tools.findIndex((x) => x.id === t.id);
+            if (i >= 0) tools[i] = t;
+            else tools.push(t);
+            this.checkAdvisorTool(target, 'advisor', t);
+            this.emitMessage(msg);
+          },
+          onPermission: (a) => this.decidePermission(target, 'advisor', a),
+        });
+        if (r.notSent) {
+          if (!intro.was) this.introduced.delete(target.id);
+          if (intro.ins === undefined) this.insSeen.delete(target.id);
+          else this.insSeen.set(target.id, intro.ins);
+        }
+      }
     } catch (e: any) {
       error = String(e?.message ?? e);
       msg.kind = 'error';
       msg.text = (msg.text ? msg.text + '\n\n' : '') + `오류: ${error}`;
     } finally {
-      signal?.removeEventListener('abort', onAbort);
+      signal?.removeEventListener('abort', onCallerAbort);
       msg.streaming = false;
-      const cancelled = !!signal?.aborted || this.stopRequested;
+      const cancelled = ac.signal.aborted || !!turn?.stopped;
       if (!msg.text.trim()) msg.text = cancelled ? '(중단됨)' : '(빈 응답)';
       this.emitMessage(msg, true);
       this.asking = undefined;
       this.askDriver = undefined;
+      this.askAbort = undefined;
+      settle();
       this.emitStatus();
     }
-    if (signal?.aborted || this.stopRequested) throw new Error('질문이 취소됐어');
+    if (ac.signal.aborted || turn?.stopped) throw new Error('질문이 취소됐어');
     if (error) throw new Error(`${target.name}이(가) 답하지 못했어: ${error}`);
     return msg.text.trim();
+  }
+
+  /** Cancels a question the agent asked and waits until the asked agent has stopped. */
+  private async endAsk(askerId: string): Promise<void> {
+    if (this.asking?.from !== askerId) return;
+    this.askAbort?.abort();
+    await this.askSettled;
   }
 
   private route(profile: AgentProfile, role: Role, text: string, item: QueueItem): void {
@@ -830,7 +984,7 @@ export class Room {
       targets.push({ agentId: item.askedBy, askedBy: profile.id });
     }
     for (const t of targets) {
-      if (this.queue.some((q) => q.agentId === t.agentId)) continue;
+      if (this.queued(t.agentId)) continue;
       if (this.hopsLeft <= 0) {
         this.system(`에이전트끼리 주고받는 횟수 한도(${this.settings.maxHops}회)에 닿아서 멈췄어. 이어가려면 메시지를 보내 줘.`);
         return;
@@ -891,6 +1045,8 @@ export class Room {
       this.system('병렬 작업을 하려면 커밋이 최소 하나 있어야 해.');
       return undefined;
     }
+    // The worktree starts from the last commit: edits not committed yet are not in it.
+    const dirty = await G.hasChanges(this.projectDir).catch(() => false);
     const id = shortId();
     const task: TaskInfo = {
       id,
@@ -906,7 +1062,12 @@ export class Room {
     };
     this.tasks.push(task);
     this.emitTasks();
-    this.system(`작업 #${id}을 @${agentId}에게 맡겼어: ${task.title}`, true, id);
+    this.system(
+      `작업 #${id}을 @${agentId}에게 맡겼어: ${task.title}` +
+        (dirty ? '\n⚠ 프로젝트에 아직 커밋하지 않은 변경이 있어. 작업은 마지막 커밋에서 시작해서 그 변경은 작업 폴더에 없어. 필요하면 먼저 커밋해 줘.' : ''),
+      true,
+      id,
+    );
     this.startQueuedTasks();
     return task;
   }
@@ -932,9 +1093,15 @@ export class Room {
     try {
       mkdirSync(this.opts.worktreeRoot, { recursive: true });
       await G.createWorktree(this.projectDir, task.worktree, task.branch, task.baseCommit);
+      // Cancelled or discarded while the worktree was being made: don't start the agent (discard's cleanup may have run too early).
+      if (taskEnded(task)) {
+        if ((task.status as string) === 'discarded') await G.removeWorktree(this.projectDir, task.worktree, task.branch);
+        return;
+      }
       const driver = this.opts.createDriver(profile, task.worktree, (line) => this.emit({ type: 'agent-log', agentId: profile.id, line: `[#${task.id}] ${line}` }), { taskId: task.id });
       this.taskDrivers.set(task.id, driver);
       await driver.setRole('worker');
+      if (taskEnded(task)) return;
       const prompt =
         this.preamble(profile, 'worker', task.worktree, this.instructionsFor(profile)) +
         `[작업 #${task.id}] (요청: ${this.label(task.createdBy)})\n${task.description}\n\n` +
@@ -953,9 +1120,11 @@ export class Room {
         },
         onPermission: (ask) => this.decidePermission(profile, 'worker', ask, task.id),
       });
-      if ((task.status as string) === 'cancelled' || (task.status as string) === 'discarded') return;
-      const committed = await G.commitAll(task.worktree, `AgentIDE #${task.id} (${profile.name}): ${task.title}`, profile.name);
-      task.diffStat = committed ? await G.diffStat(this.projectDir, task.baseCommit, task.branch) : '';
+      if (taskEnded(task)) return;
+      await G.commitAll(task.worktree, `AgentIDE #${task.id} (${profile.name}): ${task.title}`, profile.name);
+      // Judge by the branch, not by this commit: the agent may have committed its work itself.
+      task.diffStat = await G.diffStat(this.projectDir, task.baseCommit, task.branch);
+      const committed = !!task.diffStat;
       task.summary = msg.text.trim().slice(-800);
       task.status = 'done';
       this.system(
@@ -967,7 +1136,7 @@ export class Room {
       );
       if (committed && this.settings.autoReview) this.reviewTask(task);
     } catch (e: any) {
-      if ((task.status as string) !== 'cancelled' && (task.status as string) !== 'discarded') {
+      if (!taskEnded(task)) {
         task.status = 'failed';
         task.error = String(e?.message ?? e);
         this.system(`작업 #${task.id} 실패: ${task.error}`, true, task.id);
@@ -987,8 +1156,7 @@ export class Room {
   /** Asks another agent to review a finished task before the user merges it. */
   private reviewTask(task: TaskInfo): void {
     const reviewer = this.pickReviewer(task.agentId);
-    if (!reviewer || this.queue.some((q) => q.agentId === reviewer)) return;
-    if (!this.active && !this.queue.length) this.stopRequested = false;
+    if (!reviewer || this.queued(reviewer, true)) return;
     this.queue.push({ agentId: reviewer, askedBy: 'review', review: { authorId: task.agentId, taskId: task.id } });
     this.emitStatus();
     void this.pump();
@@ -1053,6 +1221,9 @@ export class Room {
   async dispose(): Promise<void> {
     this.stop();
     this.flush();
+    this.disposed = true;
+    for (const t of this.emitTimers.values()) clearTimeout(t);
+    this.emitTimers.clear();
     const all = [...this.drivers.values(), ...this.taskDrivers.values()];
     this.drivers.clear();
     this.taskDrivers.clear();

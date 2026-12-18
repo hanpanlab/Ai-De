@@ -78,6 +78,36 @@ function safePath(cwd: string, p: unknown): string {
   return abs;
 }
 
+/** A name Windows opens as .git: any case, trailing dots/spaces dropped, an NTFS stream suffix (".git::$INDEX_ALLOCATION"). */
+function isGitName(seg: string): boolean {
+  return seg.split(':')[0].replace(/[. ]+$/, '').toLowerCase() === '.git';
+}
+
+/**
+ * Where a write really lands, for write_file/edit_file. Writes into .git (hooks, config) would run code on the next git
+ * command, and edits are auto-approved, so they are refused. The nearest existing folder is resolved on disk, which also
+ * catches 8.3 short names (GIT~1) and links that point outside the working folder.
+ */
+async function writablePath(cwd: string, p: unknown): Promise<string> {
+  const abs = safePath(cwd, p);
+  const rel = path.relative(cwd, abs);
+  if (rel.split(/[\\/]+/).some(isGitName)) throw new Error('.git 폴더 안은 쓸 수 없어');
+  let base = abs;
+  const rest: string[] = [];
+  while (!(await fs.stat(base).then(() => true, () => false))) {
+    const up = path.dirname(base);
+    if (up === base) break;
+    rest.unshift(path.basename(base));
+    base = up;
+  }
+  const realCwd = await fs.realpath(cwd).catch(() => cwd);
+  const real = path.join(await fs.realpath(base).catch(() => base), ...rest);
+  const r = path.relative(realCwd, real);
+  if (r.startsWith('..') || path.isAbsolute(r)) throw new Error(`작업 폴더 밖으로 이어진 경로라 쓸 수 없어: ${String(p)}`);
+  if (r.split(/[\\/]+/).some(isGitName)) throw new Error('.git 폴더 안은 쓸 수 없어');
+  return abs;
+}
+
 async function walk(dir: string, depth: number, out: string[], base: string, limit: number): Promise<void> {
   if (out.length >= limit) return;
   let entries: import('node:fs').Dirent[];
@@ -207,7 +237,7 @@ export async function runTool(name: string, args: any, ctx: ToolCtx): Promise<To
         return { ok: true, output: hits.join('\n') || '(일치 없음)' };
       }
       case 'write_file': {
-        const file = safePath(ctx.cwd, args?.path);
+        const file = await writablePath(ctx.cwd, args?.path);
         const content = String(args?.content ?? '');
         if (!(await ctx.ask('edit', `쓰기 ${path.relative(ctx.cwd, file)}`, content.slice(0, 4000)))) return { ok: false, output: '사용자가 거부했어' };
         await fs.mkdir(path.dirname(file), { recursive: true });
@@ -215,7 +245,7 @@ export async function runTool(name: string, args: any, ctx: ToolCtx): Promise<To
         return { ok: true, output: `썼어: ${path.relative(ctx.cwd, file)} (${content.length}자)` };
       }
       case 'edit_file': {
-        const file = safePath(ctx.cwd, args?.path);
+        const file = await writablePath(ctx.cwd, args?.path);
         const oldText = String(args?.old_text ?? '');
         const newText = String(args?.new_text ?? '');
         const text = await fs.readFile(file, 'utf8');

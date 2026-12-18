@@ -67,7 +67,7 @@ export interface FileChange {
  */
 export interface KeptFile {
   path: string;
-  why: 'ignored' | 'link';
+  why: 'ignored' | 'link' | 'locked';
 }
 
 /** Files an agent turn (or a restore) changed, between two checkpoints of the project. */
@@ -198,15 +198,26 @@ export interface DriverEvents {
   onPermission(req: PermissionAsk): Promise<string | null>;
 }
 
+export interface PromptResult {
+  stopReason: string;
+  /** Cancelled before the prompt reached the agent (e.g. stopped while it was starting). */
+  notSent?: boolean;
+}
+
 export interface AgentDriver {
   readonly profile: AgentProfile;
   readonly cwd: string;
   start(): Promise<void>;
   setRole(role: Role): Promise<void>;
-  prompt(text: string, ev: DriverEvents): Promise<{ stopReason: string }>;
+  /** One at a time: a second call while one runs is rejected. */
+  prompt(text: string, ev: DriverEvents): Promise<PromptResult>;
+  /** Stops the running prompt; a cancel during its start keeps the prompt from going out. */
   cancel(): Promise<void>;
   dispose(): Promise<void>;
+  /** True from the moment prompt() is called until it returns. */
   isBusy(): boolean;
+  /** Changes when the agent's conversation memory starts over (a new session or process). */
+  sessionKey?(): string;
 }
 
 export const DEFAULT_SETTINGS: RoomSettings = {
