@@ -159,6 +159,8 @@ export class Room {
   private activeDriver?: AgentDriver;
   private permissions = new Map<string, { info: PermissionRequestInfo; resolve: (v: string | null) => void }>();
   private emitTimers = new Map<string, NodeJS.Timeout>();
+  /** What windows already have of each streaming message, so the next update sends only what was added. */
+  private sent = new Map<string, { text: number; thought: number; tools: string }>();
   private persistTimer?: NodeJS.Timeout;
   private gitRepo = false;
   private warned = new Set<string>();
@@ -222,7 +224,7 @@ export class Room {
       const t = this.emitTimers.get(m.id);
       if (t) clearTimeout(t);
       this.emitTimers.delete(m.id);
-      this.emit({ type: 'message', message: { ...m, tools: m.tools ? [...m.tools] : undefined } });
+      this.sendMessage(m, true);
       this.schedulePersist();
       return;
     }
@@ -231,9 +233,32 @@ export class Room {
       m.id,
       setTimeout(() => {
         this.emitTimers.delete(m.id);
-        this.emit({ type: 'message', message: { ...m, tools: m.tools ? [...m.tools] : undefined } });
+        if (this.messages.includes(m)) this.sendMessage(m, false);
       }, 80),
     );
+  }
+
+  /**
+   * Sends a message to the windows. While it streams, only the added text goes out: resending a long answer whole every
+   * 80 ms pushed over a hundred times its size. Starts, ends and anything that isn't an append go out whole.
+   */
+  private sendMessage(m: ChatMessage, whole: boolean): void {
+    const thought = m.thought ?? '';
+    const tools = m.tools?.length ? JSON.stringify(m.tools) : '';
+    const prev = this.sent.get(m.id);
+    if (!whole && prev && m.streaming && m.text.length >= prev.text && thought.length >= prev.thought) {
+      const ev: Extract<RoomEvent, { type: 'message-delta' }> = { type: 'message-delta', id: m.id, at: prev.text, text: m.text.slice(prev.text) };
+      if (thought.length > prev.thought) {
+        ev.thoughtAt = prev.thought;
+        ev.thought = thought.slice(prev.thought);
+      }
+      if (tools !== prev.tools) ev.tools = m.tools ? [...m.tools] : [];
+      this.emit(ev);
+    } else {
+      this.emit({ type: 'message', message: { ...m, tools: m.tools ? [...m.tools] : undefined } });
+    }
+    if (m.streaming) this.sent.set(m.id, { text: m.text.length, thought: thought.length, tools });
+    else this.sent.delete(m.id);
   }
 
   private emitStatus(): void {
@@ -471,6 +496,7 @@ export class Room {
     for (const [, d] of this.drivers) await d.dispose();
     this.drivers.clear();
     this.messages = [];
+    this.sent.clear();
     for (const p of this.profiles) this.resetSession(p.id, 0);
     this.emit({ type: 'messages-reset', messages: [] });
     this.schedulePersist();

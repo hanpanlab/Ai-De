@@ -174,6 +174,11 @@ export interface RoomSnapshot {
 
 export type RoomEvent =
   | { type: 'message'; message: ChatMessage }
+  /**
+   * A streaming message grew: `text` replaces everything from offset `at` on (the same for `thought`), `tools` replaces
+   * the tool list. Answers only grow while they stream, so each update carries just the new part.
+   */
+  | { type: 'message-delta'; id: string; at: number; text: string; thoughtAt?: number; thought?: string; tools?: ToolEvent[] }
   | { type: 'messages-reset'; messages: ChatMessage[] }
   | { type: 'tasks'; tasks: TaskInfo[] }
   | { type: 'permissions'; permissions: PermissionRequestInfo[] }

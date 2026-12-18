@@ -60,10 +60,31 @@ function upsertMessage(list: ChatMessage[], m: ChatMessage): ChatMessage[] {
   return [...list, m];
 }
 
+/** Adds a streaming update to the message the window has; it needs everything before the update's offset. */
+function applyDelta(list: ChatMessage[], ev: { id: string; at: number; text: string; thoughtAt?: number; thought?: string; tools?: ChatMessage['tools'] }): ChatMessage[] {
+  let i = list.length - 1;
+  while (i >= 0 && list[i].id !== ev.id) i--;
+  if (i < 0) return list;
+  const m = list[i];
+  // A missed update leaves a hole; the whole message arrives when the answer ends.
+  if (ev.at > m.text.length) return list;
+  const next: ChatMessage = { ...m, text: m.text.slice(0, ev.at) + ev.text };
+  if (ev.thought !== undefined && ev.thoughtAt !== undefined) {
+    const t = m.thought ?? '';
+    if (ev.thoughtAt <= t.length) next.thought = t.slice(0, ev.thoughtAt) + ev.thought;
+  }
+  if (ev.tools) next.tools = ev.tools;
+  const out = list.slice();
+  out[i] = next;
+  return out;
+}
+
 function roomEvent(room: RoomSnapshot, ev: any): RoomSnapshot {
   switch (ev.type) {
     case 'message':
       return { ...room, messages: upsertMessage(room.messages, ev.message as ChatMessage) };
+    case 'message-delta':
+      return { ...room, messages: applyDelta(room.messages, ev) };
     case 'messages-reset':
       return { ...room, messages: ev.messages };
     case 'tasks':

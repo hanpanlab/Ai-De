@@ -11,10 +11,11 @@ import { mcpServerOf } from '../src/core/acp-driver';
 import { runTool } from '../src/core/api-tools';
 import { DEFAULT_PROFILES } from '../src/core/presets';
 import { Room } from '../src/core/room';
+import { initialState, reducer, type UiState } from '../src/ui/store';
 import { NotSentError, type AgentDriver, type AgentProfile, type ChatMessage, type DriverEvents, type Role, type RoomEvent, type RoomSettings } from '../src/core/types';
 
 /** ctx.stop resolves when the room cancels the prompt; a script may ignore it, like an agent that keeps going. */
-type Script = (prompt: string, role: Role, turn: number, ctx: { stop: Promise<void>; cwd: string }) => Promise<string> | string;
+type Script = (prompt: string, role: Role, turn: number, ctx: { stop: Promise<void>; cwd: string; ev: DriverEvents }) => Promise<string> | string;
 
 class FakeDriver implements AgentDriver {
   private busy = false;
@@ -55,7 +56,7 @@ class FakeDriver implements AgentDriver {
     this.roles.push(this.role);
     const stop = new Promise<void>((r) => (this.onCancel = r));
     try {
-      ev.onText(await this.script(text, this.role, ++this.turn, { stop, cwd: this.cwd }));
+      ev.onText(await this.script(text, this.role, ++this.turn, { stop, cwd: this.cwd, ev }));
       return { stopReason: 'end_turn' };
     } finally {
       this.busy = false;
@@ -645,6 +646,56 @@ if (process.platform === 'win32') {
   await t.post('다음 질문');
   const p = t.drivers.a.prompts[0] ?? '';
   check(p.includes('[AgentIDE 안내]') && p.includes('놓치면 안 되는 질문') && p.includes('다음 질문'), 'the next prompt carries the introduction and the message the refused turn never delivered');
+  await t.room.dispose();
+}
+
+// 19. A long streamed answer: windows get only the added text, and rebuild exactly what the room holds (also one that
+// connects halfway through and starts from a snapshot).
+{
+  const events: RoomEvent[] = [];
+  let late: UiState | undefined;
+  let lateFrom = 0;
+  let room!: Room;
+  const t = await makeRoom(
+    'stream',
+    { mode: 'lead', leaderId: 'a' },
+    {
+      a: async (_p, _r, _n, { ev }) => {
+        for (let i = 0; i < 400; i++) {
+          ev.onText(`${i}번째 줄: 긴 답의 일부야. `.repeat(3) + '\n');
+          if (i % 50 === 0) ev.onThought?.(`생각 ${i} `);
+          if (i % 100 === 0) ev.onTool({ id: `t${i}`, title: `도구 ${i}`, kind: 'read', status: 'in_progress' });
+          if (i % 100 === 40) ev.onTool({ id: `t${i - 40}`, title: `도구 ${i - 40}`, kind: 'read', status: 'completed' });
+          if (i === 200) {
+            late = reducer(initialState, { type: 'event', ev: { type: 'state', state: { room: structuredClone(room.snapshot()) } } });
+            lateFrom = events.length;
+          }
+          if (i % 10 === 0) await sleep(25);
+        }
+        return '끝.';
+      },
+    },
+    { onEvent: (ev) => events.push(ev) },
+  );
+  room = t.room;
+  let ui = reducer(initialState, { type: 'event', ev: { type: 'state', state: { room: structuredClone(t.room.snapshot()) } } });
+  await t.post('길게 설명해 줘');
+  for (const ev of events) ui = reducer(ui, { type: 'event', ev: { type: 'room', ev } });
+  for (const ev of events.slice(lateFrom)) late = reducer(late!, { type: 'event', ev: { type: 'room', ev } });
+  const server = t.room.snapshot().messages.at(-1)!;
+  const shown = ui.room!.messages.find((m) => m.id === server.id);
+  const shownLate = late!.room!.messages.find((m) => m.id === server.id);
+  const same = (m?: ChatMessage) => !!m && m.text === server.text && (m.thought ?? '') === (server.thought ?? '') && JSON.stringify(m.tools) === JSON.stringify(server.tools);
+  check(same(shown), 'a window following the stream ends with the exact answer');
+  check(same(shownLate), 'a window that joined halfway ends with the exact answer');
+  // Midway too: the deltas alone (no final whole message) rebuild the text so far.
+  let mid = reducer(initialState, { type: 'event', ev: { type: 'state', state: { room: { ...t.room.snapshot(), messages: [] } } } });
+  for (const ev of events.filter((e) => !(e.type === 'message' && e.message.id === server.id && !e.message.streaming))) mid = reducer(mid, { type: 'event', ev: { type: 'room', ev } });
+  const midText = mid.room!.messages.find((m) => m.id === server.id)?.text ?? '';
+  check(midText.length > server.text.length * 0.9 && server.text.startsWith(midText), 'the updates alone rebuild the streamed text', `${midText.length}/${server.text.length}`);
+  const pushed = events.filter((e) => e.type === 'message' || e.type === 'message-delta').reduce((n, e) => n + JSON.stringify(e).length, 0);
+  check(pushed < server.text.length * 4, 'what is pushed stays near the answer size', `${pushed} chars for a ${server.text.length}-char answer`);
+  check(events.some((e) => e.type === 'message-delta'), 'streaming used delta updates');
   await t.room.dispose();
 }
 
