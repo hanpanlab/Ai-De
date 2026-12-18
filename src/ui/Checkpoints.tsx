@@ -1,12 +1,13 @@
 // Turn checkpoints in the chat: which files a turn changed, its diff, and putting files back.
 import { useEffect, useState } from 'react';
-import type { ChatMessage, FileChange, TurnFiles } from '../core/types';
+import type { ChatMessage, FileChange, KeptFile, TurnFiles } from '../core/types';
 import { editorGuard } from './FileEditor';
 import { bumpFs, DiffView, useApp, type Ctx } from './util';
 
 const STATUS_LABEL: Record<string, string> = { A: '추가', M: '수정', D: '삭제' };
 /** In a restore preview the change goes from now to the checkpoint. */
 const RESTORE_LABEL: Record<string, string> = { A: '다시 생김', M: '이전 내용으로', D: '지워짐' };
+const KEPT_LABEL: Record<KeptFile['why'], string> = { ignored: '.gitignore에 있음', link: '프로젝트 밖으로 이어진 링크 폴더' };
 
 function turnBusy(ctx: Ctx): boolean {
   const r = ctx.state.room;
@@ -19,10 +20,11 @@ export async function restoreTo(ctx: Ctx, id: string, title: string): Promise<vo
     ctx.toast('에이전트가 답하는 중에는 되돌릴 수 없어. 끝나거나 ■ 중단한 뒤에 해 줘.');
     return;
   }
-  const p = await ctx.act<{ changes: FileChange[] }>('checkpoint.preview', { id });
+  const p = await ctx.act<{ changes: FileChange[]; kept?: KeptFile[] }>('checkpoint.preview', { id });
   if (!p) return;
+  const kept = p.kept ?? [];
   if (!p.changes.length) {
-    ctx.toast('바꿀 파일이 없어. 이미 그 상태야.', 'info');
+    ctx.toast(kept.length ? `바꿀 파일이 없어. 그대로 둘 파일만 ${kept.length}개 있어.` : '바꿀 파일이 없어. 이미 그 상태야.', 'info');
     return;
   }
   const list = p.changes
@@ -30,10 +32,18 @@ export async function restoreTo(ctx: Ctx, id: string, title: string): Promise<vo
     .map((c) => `· ${c.path} (${RESTORE_LABEL[c.status] ?? c.status})`)
     .join('\n');
   const more = p.changes.length > 12 ? `\n… 외 ${p.changes.length - 12}개` : '';
+  const keptList = kept.length
+    ? `\n\n그대로 둘 파일 ${kept.length}개:\n` +
+      kept
+        .slice(0, 6)
+        .map((k) => `· ${k.path} (${KEPT_LABEL[k.why]})`)
+        .join('\n') +
+      (kept.length > 6 ? `\n… 외 ${kept.length - 6}개` : '')
+    : '';
   const dirty = editorGuard.dirty ? '\n\n편집기에 저장하지 않은 편집이 있어. 같은 파일이면 디스크 내용과 달라져.' : '';
   const ok = await ctx.confirm({
     title,
-    body: `파일 ${p.changes.length}개가 바뀌어:\n${list}${more}\n\n지금 상태는 따로 저장해 둬서 '되돌리기 취소'로 다시 돌아올 수 있어. .gitignore에 있는 파일은 건드리지 않아.${dirty}`,
+    body: `파일 ${p.changes.length}개가 바뀌어:\n${list}${more}${keptList}\n\n지금 상태는 따로 저장해 둬서 '되돌리기 취소'로 다시 돌아올 수 있어. 되돌린 뒤의 .gitignore에 있는 파일은 지우지 않아.${dirty}`,
     ok: '되돌리기',
     danger: true,
   });

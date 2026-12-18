@@ -61,6 +61,15 @@ export interface FileChange {
   status: string;
 }
 
+/**
+ * A file a restore leaves as it is: one the restored .gitignore ignores (it may predate the turn, like .env), or one
+ * under a folder that is a link (junction/symlink) and so leads out of the project.
+ */
+export interface KeptFile {
+  path: string;
+  why: 'ignored' | 'link';
+}
+
 /** Files an agent turn (or a restore) changed, between two checkpoints of the project. */
 export interface TurnFiles {
   before: string;

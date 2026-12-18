@@ -10,6 +10,7 @@ import {
   type AgentProfile,
   type ChatMessage,
   type FileChange,
+  type KeptFile,
   type PermissionAsk,
   type PermissionRequestInfo,
   type Role,
@@ -66,6 +67,22 @@ const MAX_LISTED = 200;
 /** Automatic reviews per user message (each fix gets re-reviewed, up to this many). */
 const MAX_REVIEWS = 2;
 const REVIEW_DIFF_MAX = 40_000;
+
+/** The files a restore left alone, for the restore notice. */
+function keptNote(kept: KeptFile[]): string {
+  if (!kept.length) return '';
+  const show = (why: KeptFile['why']) => {
+    const list = kept.filter((k) => k.why === why).map((k) => k.path);
+    return list.length ? list.slice(0, 6).join(', ') + (list.length > 6 ? ` 외 ${list.length - 6}개` : '') : '';
+  };
+  const ignored = show('ignored');
+  const link = show('link');
+  return (
+    `\n그대로 둔 파일 ${kept.length}개:` +
+    (ignored ? ` ${ignored} (되돌린 .gitignore에 있어서)` : '') +
+    (link ? ` ${link} (프로젝트 밖으로 이어진 링크 폴더라서)` : '')
+  );
+}
 
 function shortId(): string {
   return randomUUID().slice(0, 8);
@@ -626,7 +643,7 @@ export class Room {
   }
 
   /** Files that restoring this checkpoint would change. */
-  checkpointPreview(id: string): Promise<FileChange[]> {
+  checkpointPreview(id: string): Promise<{ changes: FileChange[]; kept: KeptFile[] }> {
     return this.requireCheckpoints().preview(id);
   }
 
@@ -641,11 +658,14 @@ export class Room {
     const n = r.changes.length;
     const names = r.changes.slice(0, 8).map((c) => c.path).join(', ') + (n > 8 ? ` 외 ${n - 8}개` : '');
     const failed = r.errors.length ? `\n되돌리지 못한 파일이 있어: ${r.errors.join('; ').slice(0, 600)}` : '';
+    const left = keptNote(r.kept);
     this.addMessage({
       author: 'system',
       kind: 'system',
       share: n > 0,
-      text: n ? `사용자가 프로젝트 파일 ${n}개를 이전 상태로 되돌렸어: ${names}. 에이전트들은 이 파일들을 다시 읽고 작업해.${failed}` : '바꿀 파일이 없었어. 이미 그 상태야.',
+      text: n
+        ? `사용자가 프로젝트 파일 ${n}개를 이전 상태로 되돌렸어: ${names}. 에이전트들은 이 파일들을 다시 읽고 작업해.${failed}${left}`
+        : `바꿀 파일이 없었어. 이미 그 상태야.${left}`,
       files: n ? { before: r.backup, after: id, changes: r.changes.slice(0, MAX_LISTED), total: n } : undefined,
       undo: n ? r.backup : undefined,
     });
@@ -1002,7 +1022,8 @@ export class Room {
     if (t.status !== 'done') throw new Error('완료된 작업만 병합할 수 있어');
     const r = await G.mergeBranch(this.projectDir, t.branch, `AgentIDE: 작업 #${t.id} 병합 (${t.agentId}): ${t.title}`);
     if (!r.ok) {
-      this.system(`작업 #${t.id} 병합 실패. 병합은 취소했어.\n${r.output.slice(0, 1500)}`);
+      const what = r.aborted ? '충돌이 나서 병합을 취소했고, 프로젝트는 병합 전 그대로야.' : '프로젝트는 건드리지 않았어.';
+      this.system(`작업 #${t.id} 병합 실패. ${what}\n${r.output.slice(0, 1500)}`);
       throw new Error('병합 실패: ' + r.output.slice(0, 300));
     }
     await G.removeWorktree(this.projectDir, t.worktree, t.branch);

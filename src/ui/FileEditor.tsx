@@ -7,6 +7,8 @@ interface FileData {
   text: string;
   truncated: boolean;
   binary: boolean;
+  /** Not UTF-8 (CP949 and the like): read-only, since saving would replace its characters. */
+  legacy?: boolean;
   size: number;
   mtimeMs: number;
   eol: 'crlf' | 'lf';
@@ -35,7 +37,7 @@ export function FileEditor({ rel }: { rel: string | null }) {
     setDirtyState(v);
   };
 
-  const editable = !!data && !data.binary && !data.truncated;
+  const editable = !!data && !data.binary && !data.truncated && !data.legacy;
 
   const load = async (path: string) => {
     try {
@@ -124,7 +126,8 @@ export function FileEditor({ rel }: { rel: string | null }) {
         }
         savedText.current = r.text;
         setData(r);
-        if (ed.current && !r.binary && !r.truncated && !d.binary && !d.truncated) ed.current.setText(r.text);
+        const canEdit = (f: FileData) => !f.binary && !f.truncated && !f.legacy;
+        if (ed.current && canEdit(r) && canEdit(d)) ed.current.setText(r.text);
         else setLoadId((n) => n + 1);
         setDirty(false);
       })
@@ -214,6 +217,13 @@ export function FileEditor({ rel }: { rel: string | null }) {
       ) : data.truncated ? (
         <>
           <div className="hint" style={{ marginBottom: 6 }}>200KB가 넘는 파일이라 앞부분만 읽기 전용으로 보여 줘. 편집은 VS Code로 해 줘.</div>
+          <div className="file-view">{data.text}</div>
+        </>
+      ) : data.legacy ? (
+        <>
+          <div className="hint" style={{ marginBottom: 6 }}>
+            UTF-8이 아닌 파일이야 (CP949 같은 옛 인코딩으로 보여 줘). 앱에서 저장하면 글자가 깨져서 읽기 전용이야. 편집은 VS Code로 해 줘.
+          </div>
           <div className="file-view">{data.text}</div>
         </>
       ) : (

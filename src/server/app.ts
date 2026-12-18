@@ -48,6 +48,24 @@ const PROJECT_INSTRUCTIONS_FILE = 'AGENTIDE.md';
 const READ_LIMIT = 200_000;
 const NEW_SESSION_TITLE = '새 대화';
 
+function isUtf8(bytes: Uint8Array): boolean {
+  try {
+    new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Text that isn't UTF-8, for viewing: Korean Windows files are mostly CP949 (a superset of EUC-KR). */
+function decodeLegacy(bytes: Uint8Array): string {
+  try {
+    return new TextDecoder('euc-kr').decode(bytes);
+  } catch {
+    return Buffer.from(bytes).toString('latin1');
+  }
+}
+
 export type Broadcast = (ev: Record<string, unknown>) => void;
 
 const ID_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
@@ -588,7 +606,17 @@ export class App {
       .sort((a, b) => Number(b.dir) - Number(a.dir) || a.name.localeCompare(b.name));
   }
 
-  async readFile(rel: string): Promise<{ text: string; truncated: boolean; binary: boolean; size: number; mtimeMs: number; eol: 'crlf' | 'lf'; bom: boolean }> {
+  async readFile(rel: string): Promise<{
+    text: string;
+    truncated: boolean;
+    binary: boolean;
+    /** Not valid UTF-8 (CP949 and the like): shown read-only, decoded as CP949, since saving would replace its bytes. */
+    legacy: boolean;
+    size: number;
+    mtimeMs: number;
+    eol: 'crlf' | 'lf';
+    bom: boolean;
+  }> {
     const abs = this.projectPath(rel);
     const st = await fsp.stat(abs);
     const fh = await fsp.open(abs, 'r');
@@ -596,13 +624,17 @@ export class App {
       const len = Math.min(st.size, READ_LIMIT);
       const buf = Buffer.alloc(len);
       await fh.read(buf, 0, len, 0);
+      const truncated = st.size > len;
       const binary = buf.subarray(0, 8000).includes(0);
       const bom = len >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf;
-      const text = binary ? '' : buf.toString('utf8', bom ? 3 : 0);
+      const body = buf.subarray(bom ? 3 : 0);
+      // A cut file may end inside a character, so only a whole file is checked (cut files are read-only anyway).
+      const legacy = !binary && !truncated && !isUtf8(body);
+      const text = binary ? '' : legacy ? decodeLegacy(body) : body.toString('utf8');
       // Editors work in LF; remember the file's line ending so saving doesn't rewrite every line.
       const crlf = (text.match(/\r\n/g) ?? []).length;
       const lf = (text.match(/\n/g) ?? []).length - crlf;
-      return { text, truncated: st.size > len, binary, size: st.size, mtimeMs: st.mtimeMs, eol: crlf > lf ? 'crlf' : 'lf', bom };
+      return { text, truncated, binary, legacy, size: st.size, mtimeMs: st.mtimeMs, eol: crlf > lf ? 'crlf' : 'lf', bom };
     } finally {
       await fh.close();
     }
@@ -632,14 +664,11 @@ export class App {
       e.code = 'CONFLICT';
       throw e;
     }
-    const head = Buffer.alloc(Math.min(st.size, 8000));
-    const fh = await fsp.open(abs, 'r');
-    try {
-      await fh.read(head, 0, head.length, 0);
-    } finally {
-      await fh.close();
-    }
-    if (head.includes(0)) throw new Error('바이너리 파일은 저장할 수 없어');
+    const old = await fsp.readFile(abs);
+    if (old.subarray(0, 8000).includes(0)) throw new Error('바이너리 파일은 저장할 수 없어');
+    const oldBom = old.length >= 3 && old[0] === 0xef && old[1] === 0xbb && old[2] === 0xbf;
+    // Saving writes UTF-8: a CP949 file would have every Korean character replaced.
+    if (!isUtf8(old.subarray(oldBom ? 3 : 0))) throw new Error('UTF-8이 아닌 파일(CP949 등)이라 앱에서 저장하면 글자가 깨져. VS Code로 열어 줘.');
     let out = text.replace(/\r\n/g, '\n');
     if (opts.eol === 'crlf') out = out.replace(/\n/g, '\r\n');
     await fsp.writeFile(abs, (opts.bom ? '\uFEFF' : '') + out, 'utf8');

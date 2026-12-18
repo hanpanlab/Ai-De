@@ -292,7 +292,7 @@ const actions: Record<string, Handler> = {
   'task.merge': (b) => app.requireRoom().mergeTask(String(b.id)),
   'task.discard': (b) => app.requireRoom().discardTask(String(b.id)),
   'task.diff': async (b) => ({ diff: await app.requireRoom().taskDiff(String(b.id)) }),
-  'checkpoint.preview': async (b) => ({ changes: await app.requireRoom().checkpointPreview(String(b.id ?? '')) }),
+  'checkpoint.preview': (b) => app.requireRoom().checkpointPreview(String(b.id ?? '')),
   'checkpoint.restore': (b) => app.requireRoom().checkpointRestore(String(b.id ?? '')),
   'checkpoint.diff': (b) => app.requireRoom().checkpointDiff(String(b.from ?? ''), String(b.to ?? '')),
   'fs.list': (b) => app.listDir(String(b.rel ?? '')),
@@ -314,7 +314,16 @@ const actions: Record<string, Handler> = {
 };
 
 let port = 0;
-const server = http.createServer(async (req, res) => {
+// A bad request (a malformed URL, say) must only fail that request: an error thrown here would otherwise end the process.
+const server = http.createServer((req, res) => {
+  handle(req, res).catch((e: any) => {
+    console.error(`요청을 처리하지 못했어 (${req.method} ${String(req.url).slice(0, 200)}):`, e?.message ?? e);
+    if (!res.headersSent) res.writeHead(e instanceof URIError || e?.code === 'ERR_INVALID_URL' ? 400 : 500).end();
+    else res.destroy();
+  });
+});
+
+async function handle(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
   const allowedHosts = [`127.0.0.1:${port}`, `localhost:${port}`];
   if (!allowedHosts.includes(String(req.headers.host))) {
     res.writeHead(421).end('wrong host');
@@ -420,7 +429,7 @@ const server = http.createServer(async (req, res) => {
     'Content-Security-Policy': "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'",
   });
   res.end(readFileSync(file));
-});
+}
 
 function scheduleIdleExit(): void {
   if (flag('--keep-alive') || !everConnected || clients.size > 0 || idleTimer) return;
@@ -447,6 +456,13 @@ async function shutdown(reason: string): Promise<void> {
 }
 process.on('SIGINT', () => void shutdown('Ctrl+C로 종료해'));
 process.on('SIGTERM', () => void shutdown('종료 신호를 받았어'));
+// A stray rejected promise is logged instead of ending the app mid-turn. A thrown exception leaves the process in an
+// unknown state, so it still ends, but through shutdown() so conversations are saved first.
+process.on('unhandledRejection', (e: any) => console.error('처리되지 않은 오류:', e?.stack ?? e));
+process.on('uncaughtException', (e: any) => {
+  console.error('처리되지 않은 예외:', e?.stack ?? e);
+  void shutdown('예상하지 못한 오류로 종료해');
+});
 
 // A fixed address by default, so the window's saved settings (notifications on/off) and Edge's notification permission
 // carry over between runs. Taken by something else: any free port.

@@ -55,7 +55,7 @@ gh repo clone heekwankim0401-collab/agent-ide
 - 그 시점 뒤에 바뀐 파일은 누가 바꿨든 전부 돌아가. 내가 직접 고친 파일도 마찬가지야. 그래서 되돌리기 전에 바뀔 파일 목록을 보여 주고 물어. 되돌린 뒤에는 `↷ 되돌리기 취소`로 바로 전 상태로 돌아갈 수 있어. 에이전트들에게도 어떤 파일이 되돌려졌는지 알려 줘.
 - 스냅숏은 앱 데이터 폴더의 별도 저장소에 쌓여서 프로젝트의 `.git`은 건드리지 않아. git 저장소가 아닌 폴더에서도 돼. 다만 PC에 git이 설치돼 있어야 해(없으면 한 번 알려 주고 꺼져).
 - 에이전트가 답하는 동안 내가 저장한 파일도 그 턴의 `파일 n개 변경`에 같이 잡혀.
-- `.gitignore`에 든 파일, 20MB가 넘는 파일, 폴더 안의 다른 git 저장소는 저장하지도 되돌리지도 않아. 새 파일이 3만 개나 1GB를 넘으면(예: `.gitignore` 없는 `node_modules`) 그 프로젝트에서는 되돌리기를 끄고 알려 줘.
+- `.gitignore`에 든 파일, 20MB가 넘는 파일, 폴더 안의 다른 git 저장소, 프로젝트 밖으로 이어진 링크 폴더(정션·심볼릭 링크) 안의 파일은 저장하지도 되돌리지도 않아. 에이전트가 `.gitignore`에서 줄을 빼도, 되돌린 뒤의 `.gitignore`가 무시하는 파일(`.env` 같은)은 지우지 않고 확인 창에 "그대로 둘 파일"로 보여 줘. 새 파일이 3만 개나 1GB를 넘으면(예: `.gitignore` 없는 `node_modules`) 그 프로젝트에서는 되돌리기를 끄고 알려 줘.
 - 병렬 작업은 각자 브랜치에서 하니까 대상이 아니야. 작업 결과는 병합 전에 폐기하면 돼.
 
 ### 자동 리뷰
@@ -106,7 +106,8 @@ npm run build        # dist/server.js, dist/ui/
 npm run typecheck
 npm run dev          # 창이 닫혀도 서버 유지 (--keep-alive)
 npm run test:mock-api
-npm run test:room       # 가짜 에이전트로 되돌리기·자동 리뷰·ask_agent 규칙 확인 (git 필요)
+npm run test:room       # 가짜 에이전트로 되돌리기·자동 리뷰·ask_agent 규칙, 작업 병합 확인 (git 필요)
+npm run test:server     # 빌드한 서버에 잘못된 URL, UTF-8이 아닌 파일 읽기·저장 확인 (AI 호출 없음)
 npm run test:headless   # 실제 Claude·Gemini로 리더+자문 왕복 (구독 사용량 소모)
 npm run release      # out/release/AgentIDE-Setup-<버전>.exe 만들기 (--publish: GitHub 릴리스로 올리기)
 ```

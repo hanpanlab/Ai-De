@@ -1,0 +1,89 @@
+// The built HTTP server against bad requests, and the editor's reads and saves of non-UTF-8 files. No AI calls: it never
+// posts a chat message, so no agent starts. Usage: npm run test:server   (builds first)
+import { spawn } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+
+let failures = 0;
+function check(ok: boolean, what: string, detail = ''): void {
+  console.log(`${ok ? 'PASS' : 'FAIL'} ${what}${detail ? ` — ${detail}` : ''}`);
+  if (!ok) failures++;
+}
+
+const base = path.join(os.tmpdir(), 'agentide-server-test');
+rmSync(base, { recursive: true, force: true });
+const data = path.join(base, 'data');
+const proj = path.join(base, 'proj');
+mkdirSync(data, { recursive: true });
+mkdirSync(proj, { recursive: true });
+// "한글\r\n// 안녕\r\n" in CP949.
+const cp949 = Buffer.from('c7d1b1db0d0a2f2f20bec8b3e70d0a', 'hex');
+writeFileSync(path.join(proj, 'cp949.txt'), cp949);
+writeFileSync(path.join(proj, 'utf8.txt'), '한글\n');
+
+const child = spawn(process.execPath, ['dist/server.js', '--no-open', '--keep-alive', '--port', '0', '--project', proj], {
+  cwd: path.resolve(import.meta.dirname, '..'),
+  env: { ...process.env, AGENTIDE_DATA_DIR: data },
+  stdio: ['ignore', 'pipe', 'pipe'],
+});
+let log = '';
+let exited: number | null | undefined;
+child.stdout.on('data', (d) => (log += d));
+child.stderr.on('data', (d) => (log += d));
+child.on('exit', (code) => (exited = code));
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const info = path.join(data, 'server.json');
+for (let i = 0; i < 100 && !existsSync(info) && exited === undefined; i++) await sleep(100);
+if (!existsSync(info)) {
+  console.log('서버가 뜨지 않았어:\n' + log);
+  child.kill();
+  process.exit(1);
+}
+const { port, token } = JSON.parse(readFileSync(info, 'utf8')) as { port: number; token: string };
+
+function req(method: string, p: string, body?: unknown): Promise<{ status: number; body: string }> {
+  return new Promise((resolve) => {
+    const headers: Record<string, string> = body === undefined ? {} : { 'content-type': 'application/json', 'x-agentide-token': token };
+    const r = http.request({ host: '127.0.0.1', port, method, path: p, headers, agent: false }, (res) => {
+      let s = '';
+      res.on('data', (d) => (s += d));
+      res.on('end', () => resolve({ status: res.statusCode ?? 0, body: s }));
+    });
+    r.on('error', (e: any) => resolve({ status: 0, body: `ERR ${e.code}` }));
+    r.end(body === undefined ? undefined : JSON.stringify(body));
+  });
+}
+const api = async (action: string, body: Record<string, unknown>) => JSON.parse((await req('POST', `/api/${action}`, body)).body);
+
+try {
+  // 1. Malformed URLs (no token needed) used to end the server process.
+  const bad1 = await req('GET', '/%E0%A4%A');
+  const bad2 = await req('GET', '//');
+  await sleep(300);
+  check(bad1.status === 400 && bad2.status === 400, 'malformed URLs get 400', `${bad1.status}, ${bad2.status}`);
+  check(exited === undefined, 'the server is still running after them', String(exited));
+  const ui = await req('GET', '/');
+  check(ui.status === 200, 'normal requests still work', String(ui.status));
+
+  // 2. A CP949 file opens read-only, shown decoded, and the server refuses to save over it.
+  const r = await api('fs.read', { rel: 'cp949.txt' });
+  check(r.ok && r.result.legacy === true && r.result.text.includes('한글'), 'a CP949 file reads as legacy, decoded', JSON.stringify(r.result?.text));
+  const w = await api('fs.write', { rel: 'cp949.txt', text: r.result.text, eol: 'crlf', baseMtime: r.result.mtimeMs });
+  check(!w.ok && /UTF-8/.test(w.error), 'saving it is refused', w.error);
+  check(readFileSync(path.join(proj, 'cp949.txt')).equals(cp949), 'its bytes are unchanged');
+
+  // 3. UTF-8 files still read and save as before.
+  const u = await api('fs.read', { rel: 'utf8.txt' });
+  check(u.ok && u.result.legacy === false && u.result.text === '한글\n', 'a UTF-8 file reads normally', JSON.stringify(u.result));
+  const uw = await api('fs.write', { rel: 'utf8.txt', text: '한글 수정\n', eol: 'lf', baseMtime: u.result.mtimeMs });
+  check(uw.ok && readFileSync(path.join(proj, 'utf8.txt'), 'utf8') === '한글 수정\n', 'a UTF-8 file saves', uw.error ?? '');
+} finally {
+  child.kill();
+  for (let i = 0; i < 50 && exited === undefined; i++) await sleep(100);
+  rmSync(base, { recursive: true, force: true });
+}
+console.log(failures ? `\n${failures}개 실패` : '\n모두 통과');
+process.exit(failures ? 1 : 0);

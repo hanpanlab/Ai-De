@@ -1,9 +1,12 @@
-// Room logic with scripted fake agents (no AI calls): turn checkpoints, restore, automatic review, ask_agent rules.
+// Room logic with scripted fake agents (no AI calls): turn checkpoints, restore, automatic review, ask_agent rules,
+// plus restore's safety rules (.gitignore changes, junctions) and task merges.
 // Usage: npx tsx scripts/room-test.ts   (needs git on PATH)
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { Checkpoints } from '../src/core/checkpoints';
+import * as G from '../src/core/git';
 import { DEFAULT_PROFILES } from '../src/core/presets';
 import { Room } from '../src/core/room';
 import type { AgentDriver, AgentProfile, ChatMessage, DriverEvents, Role, RoomSettings } from '../src/core/types';
@@ -174,6 +177,104 @@ const fmt = (ms: ChatMessage[]) => ms.map((m) => `${m.author}${m.review ? '(revi
   const last = t.drivers.b.prompts.at(-1)!;
   check(last.includes('[대화방 새 메시지]') && last.includes('B에게 물어봐'), "answering a question doesn't use up the asked agent's unread messages");
   await t.room.dispose();
+}
+
+const read = (f: string) => readFileSync(f, 'utf8').replace(/\r\n/g, '\n');
+
+// 4. A turn drops lines from .gitignore: undo must not delete the files those lines hid (.env existed before the turn).
+{
+  const dir = path.join(base, 'ignore', 'proj');
+  mkdirSync(path.join(dir, 'secrets'), { recursive: true });
+  writeFileSync(path.join(dir, '.gitignore'), '.env\nsecrets/\n');
+  writeFileSync(path.join(dir, '.env'), 'KEY=1\n');
+  writeFileSync(path.join(dir, 'secrets', 'key.pem'), 'pem\n');
+  writeFileSync(path.join(dir, 'main.ts'), 'v1\n');
+  const cp = new Checkpoints(dir, path.join(base, 'ignore', 'cp.git'));
+  const before = (await cp.snapshot('before'))!;
+  writeFileSync(path.join(dir, '.gitignore'), '# 정리함\n');
+  writeFileSync(path.join(dir, 'main.ts'), 'v2\n');
+  writeFileSync(path.join(dir, 'new.ts'), 'new\n');
+  const after = (await cp.snapshot('after'))!;
+  const turn = await cp.changes(before, after);
+  check(turn.some((c) => c.path === '.env' && c.status === 'A'), 'setup: the un-ignored .env shows up as added', JSON.stringify(turn));
+  const p = await cp.preview(before);
+  const kept = p.kept.map((k) => `${k.why} ${k.path}`).sort().join(',');
+  check(kept === 'ignored .env,ignored secrets/key.pem', 'preview keeps files the restored .gitignore ignores', kept);
+  check(!p.changes.some((c) => c.path === '.env'), 'preview does not list them as deleted');
+  const r = await cp.restore(before);
+  check(existsSync(path.join(dir, '.env')) && existsSync(path.join(dir, 'secrets', 'key.pem')), 'restore leaves .env and secrets/key.pem on disk');
+  check(!existsSync(path.join(dir, 'new.ts')), 'restore still deletes a file the turn created');
+  check(read(path.join(dir, 'main.ts')) === 'v1\n' && read(path.join(dir, '.gitignore')) === '.env\nsecrets/\n', 'restore puts edited files and .gitignore back');
+  check(!r.errors.length, 'restore reports no errors', r.errors.join('; '));
+}
+
+// 5. A junction to a folder outside the project: its files are not saved, and a restore never writes through it.
+{
+  const root = path.join(base, 'junction');
+  const dir = path.join(root, 'proj');
+  const outside = path.join(root, 'outside');
+  mkdirSync(dir, { recursive: true });
+  mkdirSync(outside, { recursive: true });
+  writeFileSync(path.join(outside, 'precious.txt'), 'outside v1\n');
+  writeFileSync(path.join(dir, 'main.ts'), 'v1\n');
+  symlinkSync(outside, path.join(dir, 'link'), 'junction');
+  const cp = new Checkpoints(dir, path.join(root, 'cp.git'));
+  const s1 = (await cp.snapshot('s1'))!;
+  writeFileSync(path.join(outside, 'precious.txt'), 'outside v2\n');
+  writeFileSync(path.join(outside, 'new-outside.txt'), 'n\n');
+  writeFileSync(path.join(dir, 'main.ts'), 'v2\n');
+  const s2 = (await cp.snapshot('s2'))!;
+  const ch = (await cp.changes(s1, s2)).map((c) => c.path).join(',');
+  check(ch === 'main.ts', 'files under a junction are not saved', ch);
+  await cp.restore(s1);
+  check(read(path.join(outside, 'precious.txt')) === 'outside v2\n' && existsSync(path.join(outside, 'new-outside.txt')), 'restore leaves files outside the project alone');
+  check(read(path.join(dir, 'main.ts')) === 'v1\n', 'restore still puts project files back');
+
+  // A checkpoint saved while "link" was a real folder (or by an older version that followed junctions).
+  const dir2 = path.join(root, 'proj2');
+  mkdirSync(path.join(dir2, 'link'), { recursive: true });
+  writeFileSync(path.join(dir2, 'link', 'precious.txt'), 'inside v1\n');
+  const cp2 = new Checkpoints(dir2, path.join(root, 'cp2.git'));
+  const old = (await cp2.snapshot('old'))!;
+  rmSync(path.join(dir2, 'link'), { recursive: true });
+  symlinkSync(outside, path.join(dir2, 'link'), 'junction');
+  const p = await cp2.preview(old);
+  check(p.kept.some((k) => k.why === 'link' && k.path === 'link/precious.txt') && !p.changes.length, 'preview of an old checkpoint keeps paths under the junction', JSON.stringify(p));
+  await cp2.restore(old);
+  check(read(path.join(outside, 'precious.txt')) === 'outside v2\n', 'restoring an old checkpoint does not write through the junction');
+}
+
+// 6. Task merge: a merge the user has under way is left alone; a task merge that conflicts is taken back.
+{
+  const repo = path.join(base, 'merge', 'repo');
+  mkdirSync(repo, { recursive: true });
+  const g = (...args: string[]) => execFileSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'core.autocrlf=false', ...args], { encoding: 'utf8', stdio: 'pipe' });
+  const a = path.join(repo, 'a.txt');
+  g('init', '-q', '-b', 'main');
+  writeFileSync(a, 'base\n');
+  g('add', '.');
+  g('commit', '-qm', 'base');
+  g('checkout', '-qb', 'feature');
+  writeFileSync(a, 'feature\n');
+  g('commit', '-qam', 'feature');
+  g('checkout', '-qb', 'task', 'main');
+  writeFileSync(a, 'task\n');
+  g('commit', '-qam', 'task');
+  g('checkout', '-q', 'main');
+  writeFileSync(a, 'main\n');
+  g('commit', '-qam', 'main');
+  try {
+    g('merge', 'feature');
+  } catch {
+    /* conflict, as intended */
+  }
+  writeFileSync(a, 'HAND-RESOLVED\n');
+  const mergeHead = path.join(repo, '.git', 'MERGE_HEAD');
+  const r1 = await G.mergeBranch(repo, 'task', 'merge task');
+  check(!r1.ok && !r1.aborted && existsSync(mergeHead) && read(a) === 'HAND-RESOLVED\n', "the user's merge in progress is left alone", r1.output);
+  g('merge', '--abort');
+  const r2 = await G.mergeBranch(repo, 'task', 'merge task');
+  check(!r2.ok && r2.aborted && !existsSync(mergeHead) && read(a) === 'main\n', 'a conflicting task merge is aborted, leaving the project as it was', r2.output.slice(0, 200));
 }
 
 rmSync(base, { recursive: true, force: true });

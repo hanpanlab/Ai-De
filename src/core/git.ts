@@ -1,4 +1,6 @@
 // Thin git wrapper for worktree-based parallel tasks and diff views.
+import { existsSync } from 'node:fs';
+import path from 'node:path';
 import { run } from './proc';
 
 export async function git(cwd: string, args: string[], timeoutMs = 60000) {
@@ -57,13 +59,38 @@ export async function workingDiff(dir: string): Promise<{ diff: string; status: 
   return { diff: d.stdout, status: s.stdout };
 }
 
-export async function mergeBranch(repo: string, branch: string, message: string): Promise<{ ok: boolean; output: string }> {
+/** A merge, rebase, cherry-pick or revert the user has under way in the repository, or undefined. */
+export async function operationInProgress(repo: string): Promise<string | undefined> {
+  for (const [ref, name] of [
+    ['MERGE_HEAD', '병합(merge)'],
+    ['CHERRY_PICK_HEAD', 'cherry-pick'],
+    ['REVERT_HEAD', 'revert'],
+  ]) {
+    if ((await git(repo, ['rev-parse', '-q', '--verify', ref])).code === 0) return name;
+  }
+  for (const dir of ['rebase-merge', 'rebase-apply']) {
+    const p = await git(repo, ['rev-parse', '--git-path', dir]);
+    if (p.code === 0 && existsSync(path.resolve(repo, p.stdout.trim()))) return 'rebase';
+  }
+  return undefined;
+}
+
+/**
+ * Merges a task branch. A merge that stops on conflicts is aborted, so the project is left as it was; a merge the user
+ * already had under way is never touched (aborting it would throw away their conflict resolution).
+ * `aborted` says whether a merge was started and then taken back.
+ */
+export async function mergeBranch(repo: string, branch: string, message: string): Promise<{ ok: boolean; output: string; aborted: boolean }> {
+  const busy = await operationInProgress(repo);
+  if (busy) return { ok: false, aborted: false, output: `프로젝트에서 진행 중인 git 작업(${busy})이 있어. 그걸 끝내거나 취소한 뒤에 병합해 줘.` };
   const r = await git(repo, [...(await identityArgs(repo, 'merge')), 'merge', '--no-ff', '--no-edit', '-m', message, branch]);
-  if (r.code === 0) return { ok: true, output: r.stdout.trim() };
+  if (r.code === 0) return { ok: true, aborted: false, output: r.stdout.trim() };
   const out = (r.stdout + '\n' + r.stderr).trim();
+  // MERGE_HEAD was not there before (checked above), so one now is this merge's own.
   const mh = await git(repo, ['rev-parse', '-q', '--verify', 'MERGE_HEAD']);
-  if (mh.code === 0) await git(repo, ['merge', '--abort']);
-  return { ok: false, output: out };
+  if (mh.code !== 0) return { ok: false, aborted: false, output: out };
+  await git(repo, ['merge', '--abort']);
+  return { ok: false, aborted: true, output: out };
 }
 
 export async function removeWorktree(repo: string, wtPath: string, branch?: string): Promise<void> {

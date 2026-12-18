@@ -1,10 +1,11 @@
 // Turn checkpoints: snapshots of the project's files kept in a private git store (outside the project), so the user can
 // put files back the way they were before a turn. Works for projects without git too, and never touches the user's own
-// .git, index or refs. Files the project's .gitignore ignores are neither saved nor restored.
+// .git, index or refs. Files the project's .gitignore ignores are neither saved nor restored, and neither is anything
+// under a folder that is a link (junction or symlink), since that leads out of the project.
 import { spawn } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, promises as fsp, readdirSync, readFileSync, rmdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, lstatSync, mkdirSync, promises as fsp, readdirSync, readFileSync, rmdirSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import type { FileChange } from './types';
+import type { FileChange, KeptFile } from './types';
 
 const MAX_NEW_FILES = 30_000;
 const MAX_NEW_BYTES = 1024 * 1024 * 1024;
@@ -45,9 +46,12 @@ export class Checkpoints {
     return next;
   }
 
-  private run(args: string[], opts: { env?: Record<string, string>; input?: string; timeoutMs?: number; cwd?: string; raw?: boolean } = {}): Promise<GitResult> {
+  private run(
+    args: string[],
+    opts: { env?: Record<string, string>; input?: string; timeoutMs?: number; cwd?: string; raw?: boolean; workTree?: string } = {},
+  ): Promise<GitResult> {
     const full = [
-      ...(opts.raw ? [] : [`--git-dir=${this.store}`, `--work-tree=${this.workTree}`]),
+      ...(opts.raw ? [] : [`--git-dir=${this.store}`, `--work-tree=${opts.workTree ?? this.workTree}`]),
       '-c', 'core.autocrlf=false',
       '-c', 'core.safecrlf=false',
       '-c', 'core.longpaths=true',
@@ -108,18 +112,77 @@ export class Checkpoints {
     return path.join(this.store, 'snap-index');
   }
 
-  /** Leaves out huge files and stops for folders that would copy too much (e.g. node_modules without a .gitignore). */
+  /**
+   * The first folder on the way to a project path that is a link (junction or symlink), or undefined. Git walks into
+   * junctions as if they were folders, so without this their files would be saved, and a restore would delete or
+   * overwrite files outside the project. `cache` keeps lstat results for one pass.
+   */
+  private linkOn(rel: string, cache: Map<string, boolean>): string | undefined {
+    const parts = rel.split('/');
+    let cur = '';
+    for (let i = 0; i < parts.length - 1; i++) {
+      if (!parts[i]) continue;
+      cur = cur ? `${cur}/${parts[i]}` : parts[i];
+      let link = cache.get(cur);
+      if (link === undefined) {
+        try {
+          link = lstatSync(path.join(this.workTree, cur)).isSymbolicLink();
+        } catch {
+          link = false;
+        }
+        cache.set(cur, link);
+      }
+      if (link) return cur;
+    }
+    return undefined;
+  }
+
+  private addExcludes(paths: string[]): void {
+    if (!paths.length) return;
+    const esc = (p: string) => '/' + p.replace(/([\\*?[\]!#])/g, '\\$1');
+    const file = path.join(this.store, 'info', 'exclude');
+    let have = '';
+    try {
+      have = readFileSync(file, 'utf8');
+    } catch {
+      /* none yet */
+    }
+    const known = new Set(have.split(/\r?\n/));
+    const add = paths.map(esc).filter((l) => !known.has(l));
+    if (add.length) appendFileSync(file, add.join('\n') + '\n', 'utf8');
+  }
+
+  /**
+   * Leaves out link folders and huge files, and stops for folders that would copy too much (e.g. node_modules without
+   * a .gitignore).
+   */
   private async guardNewFiles(): Promise<boolean> {
-    const r = await this.run(['ls-files', '--others', '--exclude-standard', '-z'], { env: { GIT_INDEX_FILE: this.indexFile() }, timeoutMs: 120000 });
+    const env = { GIT_INDEX_FILE: this.indexFile() };
+    const r = await this.run(['ls-files', '--others', '--exclude-standard', '-z'], { env, timeoutMs: 120000 });
     if (r.timedOut) {
       this.disabled = '프로젝트 파일이 너무 많아서 목록을 읽는 데 시간이 너무 걸려';
       return false;
     }
     if (r.code !== 0) return true;
     const entries = r.stdout.split('\0').filter(Boolean);
+    // Link folders: the new files under them, and files saved before this check existed (they would keep being updated).
+    const cache = new Map<string, boolean>();
+    const tracked = existsSync(env.GIT_INDEX_FILE) ? await this.run(['ls-files', '--cached', '-z'], { env, timeoutMs: 120000 }) : undefined;
+    const trackedFiles = tracked?.code === 0 ? tracked.stdout.split('\0').filter(Boolean) : [];
+    const links = new Set<string>();
+    for (const f of [...entries, ...trackedFiles]) {
+      const l = this.linkOn(f, cache);
+      if (l) links.add(l);
+    }
+    if (links.size) {
+      this.addExcludes([...links].map((l) => l + '/'));
+      const drop = trackedFiles.filter((f) => this.linkOn(f, cache));
+      if (drop.length) await this.run(['update-index', '--force-remove', '-z', '--stdin'], { env, input: drop.join('\0') + '\0' });
+    }
+    const outside = (f: string) => !!this.linkOn(f, cache);
     // Nested repositories show up as "dir/": git can't snapshot them as files, and they have their own history.
-    const nested = entries.filter((f) => f.endsWith('/'));
-    const files = entries.filter((f) => !f.endsWith('/'));
+    const nested = entries.filter((f) => f.endsWith('/') && !outside(f));
+    const files = entries.filter((f) => !f.endsWith('/') && !outside(f));
     if (files.length > MAX_NEW_FILES) {
       this.disabled = `새 파일이 ${files.length}개라서 너무 많아 (.gitignore에 node_modules 같은 폴더를 넣어 줘)`;
       return false;
@@ -139,19 +202,7 @@ export class Checkpoints {
       this.disabled = `새 파일이 ${Math.round(total / 1048576)}MB라서 너무 커 (.gitignore에 빌드 결과 폴더를 넣어 줘)`;
       return false;
     }
-    if (big.length || nested.length) {
-      const esc = (p: string) => '/' + p.replace(/([\\*?[\]!#])/g, '\\$1');
-      const file = path.join(this.store, 'info', 'exclude');
-      let have = '';
-      try {
-        have = readFileSync(file, 'utf8');
-      } catch {
-        /* none yet */
-      }
-      const known = new Set(have.split(/\r?\n/));
-      const add = [...big, ...nested].map(esc).filter((l) => !known.has(l));
-      if (add.length) appendFileSync(file, add.join('\n') + '\n', 'utf8');
-    }
+    this.addExcludes([...big, ...nested]);
     return true;
   }
 
@@ -232,13 +283,76 @@ export class Checkpoints {
     });
   }
 
-  /** What restoring would change: the current files against the checkpoint. */
-  preview(target: string): Promise<FileChange[]> {
+  /**
+   * Which of these paths the checkpoint's own .gitignore files ignore (with the store's excludes and the user's global
+   * ones), judged without touching the project: the checkpoint's .gitignore files are put in a scratch folder.
+   */
+  private async ignoredIn(target: string, paths: string[]): Promise<Set<string>> {
+    const out = new Set<string>();
+    if (!paths.length) return out;
+    const tmp = path.join(this.store, 'ignore-tree');
+    const env = { GIT_INDEX_FILE: path.join(this.store, 'ignore-index') };
+    rmSync(tmp, { recursive: true, force: true });
+    mkdirSync(tmp, { recursive: true });
+    try {
+      const ls = await this.run(['ls-tree', '-r', '-z', '--name-only', target]);
+      if (ls.code !== 0) throw new Error(ls.stderr.trim());
+      const rules = ls.stdout.split('\0').filter((f) => f === '.gitignore' || f.endsWith('/.gitignore'));
+      if (rules.length) {
+        const rt = await this.run(['read-tree', target], { env });
+        if (rt.code !== 0) throw new Error(rt.stderr.trim());
+        const co = await this.run(['checkout-index', '-f', '-z', '--stdin'], { env, input: rules.join('\0') + '\0', workTree: tmp, cwd: tmp });
+        if (co.code !== 0) throw new Error(co.stderr.trim());
+      }
+      // --no-index: our snapshots list these files, which would otherwise count as tracked (never ignored).
+      const ci = await this.run(['check-ignore', '--no-index', '-z', '--stdin'], { input: paths.join('\0') + '\0', workTree: tmp, cwd: tmp });
+      // Exit 1 means none is ignored.
+      if (ci.code === 0) {
+        for (const p of ci.stdout.split('\0')) if (p) out.add(p);
+      } else if (ci.code !== 1) throw new Error(ci.stderr.trim());
+      return out;
+    } catch (e: any) {
+      throw new Error(`되돌릴 상태의 .gitignore를 확인하지 못했어: ${e?.message ?? e}`);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+      try {
+        unlinkSync(env.GIT_INDEX_FILE);
+      } catch {
+        /* not written */
+      }
+    }
+  }
+
+  /**
+   * The changes a restore from `now` to `target` makes, and the files it leaves alone: anything under a link folder, and
+   * files that exist now but that the target's .gitignore ignores. A turn that drops a line from .gitignore makes files
+   * like .env show up as new; deleting them on undo would destroy files that were there before the turn.
+   */
+  private async planRestore(now: string, target: string): Promise<{ changes: FileChange[]; kept: KeptFile[] }> {
+    const all = await this.changesInner(now, target);
+    const cache = new Map<string, boolean>();
+    const kept: KeptFile[] = [];
+    const rest: FileChange[] = [];
+    for (const c of all) {
+      if (this.linkOn(c.path, cache)) kept.push({ path: c.path, why: 'link' });
+      else rest.push(c);
+    }
+    const ignored = await this.ignoredIn(target, rest.filter((c) => c.status === 'D').map((c) => c.path));
+    const changes: FileChange[] = [];
+    for (const c of rest) {
+      if (c.status === 'D' && ignored.has(c.path)) kept.push({ path: c.path, why: 'ignored' });
+      else changes.push(c);
+    }
+    return { changes, kept };
+  }
+
+  /** What restoring would change (the current files against the checkpoint), and what it would leave alone. */
+  preview(target: string): Promise<{ changes: FileChange[]; kept: KeptFile[] }> {
     return this.lock(async () => {
       if (!(await this.valid(target))) throw new Error('없는 체크포인트야. 오래돼서 지워졌을 수 있어.');
       const now = await this.snapshotInner('미리 보기');
       if (!now) throw new Error(this.disabled ? `되돌리기가 꺼져 있어: ${this.disabled}` : '지금 파일 상태를 저장하지 못했어');
-      return this.changesInner(now, target);
+      return this.planRestore(now, target);
     });
   }
 
@@ -246,12 +360,12 @@ export class Checkpoints {
    * Puts the project's files back to a checkpoint. The current state is saved first (backup), so the restore itself can be
    * undone by restoring the backup.
    */
-  restore(target: string): Promise<{ backup: string; changes: FileChange[]; errors: string[] }> {
+  restore(target: string): Promise<{ backup: string; changes: FileChange[]; kept: KeptFile[]; errors: string[] }> {
     return this.lock(async () => {
       if (!(await this.valid(target))) throw new Error('없는 체크포인트야. 오래돼서 지워졌을 수 있어.');
       const backup = await this.snapshotInner('되돌리기 전');
       if (!backup) throw new Error(this.disabled ? `되돌리기가 꺼져 있어: ${this.disabled}` : '지금 파일 상태를 저장하지 못했어');
-      const changes = await this.changesInner(backup, target);
+      const { changes, kept } = await this.planRestore(backup, target);
       const errors: string[] = [];
       // Deletions first, so a folder that becomes a file (or the reverse) has room.
       for (const c of changes.filter((x) => x.status === 'D')) {
@@ -263,7 +377,20 @@ export class Checkpoints {
           if (e?.code !== 'ENOENT') errors.push(`${c.path}: ${e?.message ?? e}`);
         }
       }
-      const write = changes.filter((x) => x.status !== 'D').map((x) => x.path);
+      // A folder still standing where a file goes holds files the restore keeps (or never saved): a forced checkout would
+      // delete the whole folder, so leave that file out.
+      const write = changes
+        .filter((x) => x.status !== 'D')
+        .map((x) => x.path)
+        .filter((p) => {
+          try {
+            if (!statSync(path.join(this.workTree, p)).isDirectory()) return true;
+          } catch {
+            return true;
+          }
+          errors.push(`${p}: 같은 이름의 폴더에 남겨 둘 파일이 있어서 건너뛰었어`);
+          return false;
+        });
       if (write.length) {
         const env = { GIT_INDEX_FILE: path.join(this.store, 'restore-index') };
         try {
@@ -281,7 +408,7 @@ export class Checkpoints {
       }
       // The next turn's "before" should be the restored state.
       await this.snapshotInner('되돌린 뒤');
-      return { backup, changes, errors };
+      return { backup, changes, kept, errors };
     });
   }
 
