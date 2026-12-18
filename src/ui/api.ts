@@ -30,15 +30,32 @@ export async function call<T = any>(action: string, body: Record<string, unknown
 }
 
 export function connectEvents(onEvent: (ev: any) => void, onStatus: (connected: boolean) => void): () => void {
-  const es = new EventSource(`/api/events?t=${encodeURIComponent(token)}`);
-  es.onopen = () => onStatus(true);
-  es.onerror = () => onStatus(false);
-  es.onmessage = (m) => {
-    try {
-      onEvent(JSON.parse(m.data));
-    } catch {
-      /* ignore malformed */
-    }
+  let es: EventSource | undefined;
+  let closed = false;
+  let retry: number | undefined;
+  const open = () => {
+    es = new EventSource(`/api/events?t=${encodeURIComponent(token)}`);
+    es.onopen = () => onStatus(true);
+    es.onerror = () => {
+      onStatus(false);
+      // The browser retries by itself unless the stream was closed for good; then retry here (e.g. while the server restarts).
+      if (es?.readyState === EventSource.CLOSED && !closed) {
+        window.clearTimeout(retry);
+        retry = window.setTimeout(open, 2000);
+      }
+    };
+    es.onmessage = (m) => {
+      try {
+        onEvent(JSON.parse(m.data));
+      } catch {
+        /* ignore malformed */
+      }
+    };
   };
-  return () => es.close();
+  open();
+  return () => {
+    closed = true;
+    window.clearTimeout(retry);
+    es?.close();
+  };
 }

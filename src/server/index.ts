@@ -9,6 +9,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setAppRoot } from '../core/proc';
 import { App } from './app';
+import { Updater } from './updater';
 
 const args = process.argv.slice(2);
 const flag = (name: string) => args.includes(name);
@@ -56,6 +57,42 @@ function openWindow(url: string): void {
   }
 }
 
+// ---------------------------------------------------------------- restart after an update
+
+// The old server passes its token and pid so the open window can reconnect to the same port with the same token.
+const inheritedToken = process.env.AGENTIDE_TOKEN;
+const restartFrom = Number(process.env.AGENTIDE_RESTART_FROM ?? 0);
+delete process.env.AGENTIDE_TOKEN;
+delete process.env.AGENTIDE_RESTART_FROM;
+
+function pidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+if (restartFrom) {
+  const until = Date.now() + 20000;
+  while (pidAlive(restartFrom) && Date.now() < until) await new Promise((r) => setTimeout(r, 200));
+}
+
+/** Identifies the UI build so an open window can tell it should reload after an update. */
+function readBuildId(): string {
+  try {
+    return readFileSync(path.join(appRoot, 'dist', 'BUILD_ID'), 'utf8').trim();
+  } catch {
+    try {
+      return String(statSync(path.join(uiDir ?? '', 'app.js')).mtimeMs);
+    } catch {
+      return 'dev';
+    }
+  }
+}
+const buildId = readBuildId();
+
 // ---------------------------------------------------------------- single instance
 
 async function existingInstance(): Promise<string | undefined> {
@@ -79,7 +116,7 @@ if (running) {
 
 // ---------------------------------------------------------------- server
 
-const token = randomBytes(24).toString('hex');
+const token = inheritedToken && /^[0-9a-f]{48}$/.test(inheritedToken) ? inheritedToken : randomBytes(24).toString('hex');
 const clients = new Set<http.ServerResponse>();
 let everConnected = false;
 let idleTimer: NodeJS.Timeout | undefined;
@@ -90,6 +127,36 @@ function broadcast(ev: Record<string, unknown>): void {
 }
 
 const app = new App(dataDir, broadcast);
+const updater = new Updater(appRoot, (update) => broadcast({ type: 'update', update }));
+const fullState = () => ({ ...app.state(), update: updater.info, buildId });
+
+async function applyUpdate(): Promise<{ restarting: boolean }> {
+  let agentsStopped = false;
+  try {
+    const needsRestart = await updater.apply(async () => {
+      agentsStopped = true;
+      await app.shutdown();
+    });
+    if (!needsRestart) return { restarting: false };
+  } catch (e) {
+    if (agentsStopped && app.config.lastProject) await app.openProject(app.config.lastProject).catch(() => undefined);
+    throw e;
+  }
+  setTimeout(restartServer, 300);
+  return { restarting: true };
+}
+
+function restartServer(): void {
+  const extra = flag('--keep-alive') ? ['--keep-alive'] : [];
+  spawn(process.execPath, [process.argv[1], '--no-open', '--port', String(port), ...extra], {
+    cwd: appRoot,
+    detached: true,
+    stdio: 'ignore',
+    windowsHide: true,
+    env: { ...process.env, AGENTIDE_TOKEN: token, AGENTIDE_RESTART_FROM: String(process.pid) },
+  }).unref();
+  void shutdown('업데이트를 적용하려고 다시 시작해');
+}
 
 function tokenOk(given: string | undefined | null): boolean {
   if (!given) return false;
@@ -134,7 +201,9 @@ function readJson(req: http.IncomingMessage): Promise<any> {
 type Handler = (body: any) => Promise<unknown> | unknown;
 const actions: Record<string, Handler> = {
   ping: () => ({ ok: true }),
-  state: () => app.state(),
+  state: () => fullState(),
+  'update.check': () => updater.check(),
+  'update.apply': () => applyUpdate(),
   'project.open': (b) => app.openProject(String(b.dir ?? '')),
   'project.pick': () => app.pickFolder(),
   'room.post': (b) => app.requireRoom().postUser(String(b.text ?? '')),
@@ -178,7 +247,7 @@ const server = http.createServer(async (req, res) => {
       return;
     }
     res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
-    res.write(`data: ${JSON.stringify({ type: 'state', state: app.state() })}\n\n`);
+    res.write(`data: ${JSON.stringify({ type: 'state', state: fullState() })}\n\n`);
     clients.add(res);
     everConnected = true;
     if (idleTimer) clearTimeout(idleTimer);
@@ -269,7 +338,19 @@ process.on('SIGINT', () => void shutdown('Ctrl+C로 종료해'));
 process.on('SIGTERM', () => void shutdown('종료 신호를 받았어'));
 
 const wantPort = Number(opt('--port') ?? 0);
-server.listen(wantPort, '127.0.0.1', async () => {
+let listenTries = 0;
+server.on('error', (e: any) => {
+  // After an update the old server may still hold the port for a moment.
+  if (e?.code === 'EADDRINUSE' && wantPort && listenTries < 25) {
+    listenTries++;
+    setTimeout(() => server.listen(wantPort, '127.0.0.1'), 400);
+    return;
+  }
+  console.error(`서버를 시작하지 못했어: ${e?.message ?? e}`);
+  process.exit(1);
+});
+server.listen(wantPort, '127.0.0.1');
+server.on('listening', async () => {
   port = (server.address() as AddressInfo).port;
   writeFileSync(lockFile, JSON.stringify({ pid: process.pid, port, token }), 'utf8');
   const url = `http://127.0.0.1:${port}/#t=${token}`;
@@ -290,4 +371,7 @@ server.listen(wantPort, '127.0.0.1', async () => {
       if (!everConnected) void shutdown('창이 연결되지 않아서 종료해');
     }, 90000).unref();
   }
+  // Look for updates shortly after start, then every 6 hours.
+  setTimeout(() => void updater.check(), 15000).unref();
+  setInterval(() => void updater.check(), 6 * 3600 * 1000).unref();
 });

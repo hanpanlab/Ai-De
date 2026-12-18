@@ -1,10 +1,19 @@
 // Bundles the server (Node) and the UI (browser) with esbuild. Usage: node scripts/build.mjs [--watch]
 import * as esbuild from 'esbuild';
-import { cpSync, mkdirSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { cpSync, mkdirSync, writeFileSync } from 'node:fs';
 
 const watch = process.argv.includes('--watch');
 mkdirSync('dist/ui', { recursive: true });
 cpSync('src/ui/index.html', 'dist/ui/index.html');
+
+// The commit this build came from: AgentIDE.cmd rebuilds when it differs from HEAD, and open windows reload when it changes.
+let buildId;
+try {
+  buildId = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+} catch {
+  buildId = `nogit-${Date.now()}`;
+}
 
 const server = {
   entryPoints: ['src/server/index.ts'],
@@ -39,4 +48,5 @@ if (watch) {
   console.log('watching…');
 } else {
   await Promise.all([esbuild.build(server), esbuild.build(ui)]);
+  writeFileSync('dist/BUILD_ID', buildId + '\n');
 }

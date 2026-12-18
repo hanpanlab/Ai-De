@@ -35,7 +35,10 @@ button { cursor: pointer; }
 
 /* ---------- header */
 .header { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 7px 12px; min-height: 46px; background: var(--panel); border-bottom: 1px solid var(--line); min-width: 0; }
-.brand { display: flex; align-items: center; gap: 8px; font-weight: 650; letter-spacing: .2px; white-space: nowrap; }
+.brand { display: flex; align-items: center; gap: 8px; font-weight: 650; letter-spacing: .2px; white-space: nowrap; background: none; border: 0; padding: 2px 4px; border-radius: 6px; }
+.brand:hover { background: var(--panel-2); }
+.update-badge { color: #c8f0d8; border-color: #2c5a44; background: #12301f; }
+.update-log { font: 12px/1.5 var(--mono); white-space: pre-wrap; background: var(--bg); border: 1px solid var(--line); border-radius: 7px; padding: 8px 10px; margin-top: 10px; max-height: 200px; overflow: auto; }
 .brand .dots { display: flex; gap: 3px; }
 .brand .dots i { width: 9px; height: 9px; border-radius: 50%; display: block; }
 .project-btn { display: flex; align-items: center; gap: 6px; max-width: 340px; min-width: 0; background: var(--panel-2); border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; color: var(--text-2); }

@@ -1,4 +1,5 @@
 import type { AgentProfile, ChatMessage, PermissionRequestInfo, RoomSettings, RoomSnapshot, TaskInfo } from '../core/types';
+import type { UpdateInfo } from '../server/updater';
 
 export interface AppConfig {
   profiles: AgentProfile[];
@@ -21,6 +22,8 @@ export interface UiState {
   room?: RoomSnapshot;
   terms: TermRun[];
   logs: Record<string, string[]>;
+  update?: UpdateInfo;
+  buildId?: string;
 }
 
 export const initialState: UiState = { connected: false, secretNames: [], terms: [], logs: {} };
@@ -68,8 +71,16 @@ export function reducer(state: UiState, action: Action): UiState {
     case 'event': {
       const ev = action.ev;
       if (ev.type === 'state') {
-        return { ...state, config: ev.state.config, secretNames: ev.state.secretNames ?? [], room: ev.state.room };
+        return {
+          ...state,
+          config: ev.state.config,
+          secretNames: ev.state.secretNames ?? [],
+          room: ev.state.room,
+          update: ev.state.update ?? state.update,
+          buildId: ev.state.buildId ?? state.buildId,
+        };
       }
+      if (ev.type === 'update') return { ...state, update: ev.update };
       if (ev.type === 'room') {
         const inner = ev.ev;
         if (inner.type === 'agent-log') {

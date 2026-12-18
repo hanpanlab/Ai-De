@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
 import type { RoomMode } from '../core/types';
 import { AgentEditor } from './AgentEditor';
+import { UpdatePanel } from './UpdatePanel';
 import { call, connectEvents } from './api';
 import { Chat } from './Chat';
 import { RightPanel } from './RightPanel';
@@ -24,6 +25,15 @@ export function App() {
   const [rightOpen, setRightOpen] = useState(true);
   const [projMenu, setProjMenu] = useState(false);
   const [everConnected, setEverConnected] = useState(false);
+  const [showUpdate, setShowUpdate] = useState(false);
+  const firstBuild = useRef<string | undefined>(undefined);
+
+  // After an update the server restarts with a new build; reload so the window runs the new UI too.
+  useEffect(() => {
+    if (!state.buildId) return;
+    if (!firstBuild.current) firstBuild.current = state.buildId;
+    else if (firstBuild.current !== state.buildId) location.reload();
+  }, [state.buildId]);
 
   useEffect(
     () =>
@@ -89,14 +99,19 @@ export function App() {
     <AppCtx.Provider value={ctx}>
       <div className="app">
         <header className="header">
-          <div className="brand">
+          <button className="brand" title="앱 정보와 업데이트" onClick={() => setShowUpdate(true)}>
             <div className="dots">
               <i style={{ background: '#d97757' }} />
               <i style={{ background: '#4285f4' }} />
               <i style={{ background: '#10a37f' }} />
             </div>
             AgentIDE
-          </div>
+          </button>
+          {!!state.update?.behind && state.update.supported && (
+            <button className="btn small update-badge" onClick={() => setShowUpdate(true)} title="새 버전이 있어">
+              ⬆ 업데이트 {state.update.behind}
+            </button>
+          )}
           <div style={{ position: 'relative', minWidth: 0 }}>
             <button className="project-btn" onClick={() => setProjMenu((v) => !v)} title={room?.projectDir ?? '프로젝트 열기'}>
               📁 <span>{room ? room.projectDir : '프로젝트 열기'}</span> ▾
@@ -180,6 +195,7 @@ export function App() {
           {rightOpen ? <RightPanel tab={tab} setTab={setTab} fileRel={fileRel} /> : <div />}
         </div>
         {editing && <AgentEditor id={editing} onClose={() => setEditing(null)} />}
+        {showUpdate && <UpdatePanel onClose={() => setShowUpdate(false)} />}
         {toastMsg && <div className={`toast ${toastMsg.kind === 'info' ? 'info' : ''}`}>{toastMsg.text}</div>}
       </div>
     </AppCtx.Provider>
