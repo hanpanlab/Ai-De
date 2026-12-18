@@ -439,7 +439,7 @@ function scheduleIdleExit(): void {
 }
 
 let shuttingDown = false;
-async function shutdown(reason: string): Promise<void> {
+async function shutdown(reason: string, exitCode = 0): Promise<void> {
   if (shuttingDown) return;
   shuttingDown = true;
   console.log(reason);
@@ -451,7 +451,7 @@ async function shutdown(reason: string): Promise<void> {
     } catch {
       /* already gone */
     }
-    process.exit(0);
+    process.exit(exitCode);
   }
 }
 process.on('SIGINT', () => void shutdown('Ctrl+C로 종료해'));
@@ -461,7 +461,7 @@ process.on('SIGTERM', () => void shutdown('종료 신호를 받았어'));
 process.on('unhandledRejection', (e: any) => console.error('처리되지 않은 오류:', e?.stack ?? e));
 process.on('uncaughtException', (e: any) => {
   console.error('처리되지 않은 예외:', e?.stack ?? e);
-  void shutdown('예상하지 못한 오류로 종료해');
+  void shutdown('예상하지 못한 오류로 종료해', 1);
 });
 
 // A fixed address by default, so the window's saved settings (notifications on/off) and Edge's notification permission
@@ -486,7 +486,16 @@ server.on('error', (e: any) => {
   process.exit(1);
 });
 server.listen(wantPort, '127.0.0.1');
-server.on('listening', async () => {
+server.on('listening', () => {
+  // Startup that fails (can't write server.json, say) must still end the process: the rejection logger above would
+  // otherwise leave a server nobody can find.
+  onListening().catch((e: any) => {
+    console.error('시작하지 못했어:', e?.stack ?? e);
+    void shutdown('시작 중 오류로 종료해', 1);
+  });
+});
+
+async function onListening(): Promise<void> {
   port = (server.address() as AddressInfo).port;
   writeFileSync(lockFile, JSON.stringify({ pid: process.pid, port, token }), 'utf8');
   app.bridge = { url: `http://127.0.0.1:${port}`, token: bridgeToken, script: path.join(here, 'mcp-bridge.js') };
@@ -511,4 +520,4 @@ server.on('listening', async () => {
   // Look for updates shortly after start, then every 6 hours.
   setTimeout(() => void updater.check(), 15000).unref();
   setInterval(() => void updater.check(), 6 * 3600 * 1000).unref();
-});
+}
