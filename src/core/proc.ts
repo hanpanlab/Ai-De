@@ -23,7 +23,7 @@ export function expandVars(s: string): string {
   return s.replace(/%([A-Za-z0-9_]+)%/g, (m, name) => process.env[name] ?? m);
 }
 
-function nodeRuntime(): { file: string; env: Record<string, string> } {
+export function nodeRuntime(): { file: string; env: Record<string, string> } {
   // Inside Electron, run the Electron binary as plain Node so no separate Node install is needed.
   if (process.versions.electron) return { file: process.execPath, env: { ELECTRON_RUN_AS_NODE: '1' } };
   return { file: process.execPath, env: {} };

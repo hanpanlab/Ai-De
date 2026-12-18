@@ -1,4 +1,4 @@
-import { createContext, useContext } from 'react';
+import { createContext, useContext, useEffect, useState } from 'react';
 import type { AgentProfile, Role, RoomSettings } from '../core/types';
 import type { Action, UiState } from './store';
 
@@ -7,14 +7,46 @@ export interface Ctx {
   dispatch: (a: Action) => void;
   act: <T = any>(action: string, body?: Record<string, unknown>) => Promise<T | undefined>;
   toast: (text: string, kind?: 'error' | 'info') => void;
-  openFile: (rel: string) => void;
+  openFile: (rel: string | null) => void;
   openAgent: (id: string | 'new') => void;
   showTab: (tab: RightTab) => void;
+  /** In-app confirm dialog (window.confirm can't be clicked by automation and looks out of place). */
+  confirm: (o: DialogOpts) => Promise<boolean>;
+  /** In-app one-line text prompt; null when cancelled. */
+  promptText: (o: DialogOpts & { value?: string; placeholder?: string }) => Promise<string | null>;
+  openPanel: (p: Panel) => void;
+}
+
+export type Panel = 'instructions' | 'plugins' | 'update';
+
+export interface DialogOpts {
+  title: string;
+  body?: string;
+  ok?: string;
+  danger?: boolean;
 }
 
 export type RightTab = 'diff' | 'tasks' | 'file' | 'term' | 'logs';
 
 export const AppCtx = createContext<Ctx>(null as any);
+
+// The file tree reloads its open folders when files are created, renamed or deleted in the app.
+let fsVersion = 0;
+const fsListeners = new Set<(v: number) => void>();
+export function bumpFs(): void {
+  fsVersion++;
+  for (const l of fsListeners) l(fsVersion);
+}
+export function useFsVersion(): number {
+  const [v, setV] = useState(fsVersion);
+  useEffect(() => {
+    fsListeners.add(setV);
+    return () => {
+      fsListeners.delete(setV);
+    };
+  }, []);
+  return v;
+}
 export const useApp = () => useContext(AppCtx);
 
 export function profileOf(state: UiState, id: string): AgentProfile | undefined {

@@ -25,7 +25,11 @@ export async function call<T = any>(action: string, body: Record<string, unknown
   });
   if (r.status === 401) throw new Error('인증이 끝났어. 창을 닫고 AgentIDE를 다시 실행해 줘.');
   const j = await r.json();
-  if (!j.ok) throw new Error(j.error ?? '알 수 없는 오류');
+  if (!j.ok) {
+    const err: Error & { code?: string } = new Error(j.error ?? '알 수 없는 오류');
+    err.code = j.code;
+    throw err;
+  }
   return j.result as T;
 }
 

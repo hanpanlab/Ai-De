@@ -1,0 +1,229 @@
+import { useEffect, useRef, useState } from 'react';
+import { call } from './api';
+import { createEditor, type EditorHandle } from './codemirror';
+import { bumpFs, useApp } from './util';
+
+interface FileData {
+  text: string;
+  truncated: boolean;
+  binary: boolean;
+  size: number;
+  mtimeMs: number;
+  eol: 'crlf' | 'lf';
+  bom: boolean;
+}
+
+/** Read by App before switching files, so unsaved edits aren't dropped silently. */
+export const editorGuard = { dirty: false };
+
+export function FileEditor({ rel }: { rel: string | null }) {
+  const { state, act, toast, confirm, promptText, openFile } = useApp();
+  const [data, setData] = useState<FileData | null>(null);
+  const [loadErr, setLoadErr] = useState<string | null>(null);
+  const [loadId, setLoadId] = useState(0);
+  const [dirty, setDirtyState] = useState(false);
+  const [changedOnDisk, setChangedOnDisk] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const holder = useRef<HTMLDivElement>(null);
+  const ed = useRef<EditorHandle | null>(null);
+  const savedText = useRef('');
+  const dataRef = useRef<FileData | null>(null);
+  dataRef.current = data;
+
+  const setDirty = (v: boolean) => {
+    editorGuard.dirty = v;
+    setDirtyState(v);
+  };
+
+  const editable = !!data && !data.binary && !data.truncated;
+
+  const load = async (path: string) => {
+    try {
+      const r = await call<FileData>('fs.read', { rel: path });
+      savedText.current = r.text;
+      setData(r);
+      setLoadErr(null);
+      setDirty(false);
+      setChangedOnDisk(false);
+      setLoadId((n) => n + 1);
+    } catch (e: any) {
+      setData(null);
+      setLoadErr(e?.message ?? String(e));
+    }
+  };
+
+  useEffect(() => {
+    setData(null);
+    setLoadErr(null);
+    setDirty(false);
+    if (rel) void load(rel);
+    return () => {
+      editorGuard.dirty = false;
+    };
+  }, [rel]);
+
+  const save = async (force = false) => {
+    const d = dataRef.current;
+    if (!rel || !d || !ed.current) return;
+    const text = ed.current.getText();
+    setSaving(true);
+    try {
+      const r = await call<{ mtimeMs: number; size: number }>('fs.write', { rel, text, baseMtime: force ? undefined : d.mtimeMs, eol: d.eol, bom: d.bom });
+      savedText.current = text;
+      setData({ ...d, mtimeMs: r.mtimeMs, size: r.size, text });
+      setDirty(false);
+      setChangedOnDisk(false);
+      toast('저장했어', 'info');
+    } catch (e: any) {
+      if (e?.code === 'CONFLICT') {
+        const ow = await confirm({
+          title: '디스크의 파일이 바뀌었어',
+          body: `${e.message}\n내 편집으로 덮어쓸까? 취소하면 편집 내용은 그대로 남아.`,
+          ok: '덮어쓰기',
+          danger: true,
+        });
+        if (ow) {
+          setSaving(false);
+          return save(true);
+        }
+      } else toast(e?.message ?? String(e));
+    }
+    setSaving(false);
+  };
+  const saveRef = useRef(save);
+  saveRef.current = save;
+
+  // (Re)create the editor for each load.
+  useEffect(() => {
+    if (!editable || !holder.current || !rel) return;
+    const h = createEditor(holder.current, {
+      text: savedText.current,
+      rel,
+      onChange: (t) => setDirty(t !== savedText.current),
+      onSave: () => void saveRef.current(),
+    });
+    ed.current = h;
+    return () => {
+      h.destroy();
+      ed.current = null;
+    };
+  }, [loadId, editable]);
+
+  // Agents edit files too: when a turn or task ends, pick up changes on disk.
+  const taskSig = state.room?.tasks.map((t) => t.status).join(',');
+  useEffect(() => {
+    const d = dataRef.current;
+    if (!rel || !d) return;
+    call<FileData>('fs.read', { rel })
+      .then((r) => {
+        if (Math.abs(r.mtimeMs - d.mtimeMs) <= 1) return;
+        if (editorGuard.dirty) {
+          setChangedOnDisk(true);
+          return;
+        }
+        savedText.current = r.text;
+        setData(r);
+        if (ed.current && !r.binary && !r.truncated && !d.binary && !d.truncated) ed.current.setText(r.text);
+        else setLoadId((n) => n + 1);
+        setDirty(false);
+      })
+      .catch(() => undefined);
+  }, [state.room?.activeAgentId, taskSig]);
+
+  if (!rel) return <div className="hint">왼쪽 파일 트리에서 파일을 골라.</div>;
+
+  const rename = async () => {
+    if (dirty) {
+      toast('먼저 저장하거나 되돌려 줘');
+      return;
+    }
+    const to = await promptText({ title: '이름 바꾸기 / 옮기기', body: '프로젝트 폴더 기준 경로야.', value: rel, ok: '바꾸기' });
+    if (!to || to === rel) return;
+    const r = await act<{ rel: string }>('fs.rename', { from: rel, to });
+    if (r) {
+      bumpFs();
+      openFile(r.rel);
+    }
+  };
+
+  const remove = async () => {
+    const ok = await confirm({ title: '파일 삭제', body: `${rel}\n휴지통으로 옮길까? 휴지통에서 되살릴 수 있어.`, ok: '휴지통으로', danger: true });
+    if (!ok) return;
+    const r = await act('fs.delete', { rel });
+    if (r !== undefined) {
+      editorGuard.dirty = false;
+      bumpFs();
+      openFile(null);
+      toast('휴지통으로 옮겼어', 'info');
+    }
+  };
+
+  const revert = async () => {
+    if (dirty && !(await confirm({ title: '되돌리기', body: '저장하지 않은 편집을 버리고 디스크의 내용으로 다시 열까?', ok: '되돌리기', danger: true }))) return;
+    await load(rel);
+  };
+
+  return (
+    <div className="file-editor">
+      <div className="tab-tools">
+        <b className="file-name" title={rel}>
+          {dirty && <span className="dirty-dot" title="저장 안 됨">●</span>}
+          {rel}
+        </b>
+        {editable && (
+          <button className="btn small primary" disabled={!dirty || saving} onClick={() => save()} title="Ctrl+S">
+            저장
+          </button>
+        )}
+        {editable && (
+          <button className="btn small" disabled={saving} onClick={revert} title="디스크에서 다시 읽기">
+            ↻
+          </button>
+        )}
+        <button className="btn small ghost" onClick={rename}>
+          이름
+        </button>
+        <button className="btn small ghost danger" onClick={remove}>
+          삭제
+        </button>
+        <button
+          className="btn small ghost"
+          onClick={async () => {
+            const opened = await act<boolean>('fs.openInCode', { rel });
+            if (opened === false) toast('VS Code(code 명령)를 못 찾아서 탐색기로 열었어', 'info');
+          }}
+        >
+          VS Code
+        </button>
+        <button className="btn small ghost" onClick={() => act('fs.reveal', { rel })}>
+          탐색기
+        </button>
+      </div>
+      {changedOnDisk && (
+        <div className="note warn-note">
+          이 파일이 디스크에서 바뀌었어 (에이전트가 고쳤을 수 있어). 저장하면 덮어쓸지 물어볼게. 디스크 내용을 보려면 ↻.
+        </div>
+      )}
+      {loadErr ? (
+        <div className="hint">열지 못했어: {loadErr}</div>
+      ) : !data ? (
+        <div className="hint">불러오는 중…</div>
+      ) : data.binary ? (
+        <div className="hint">바이너리 파일이야 ({data.size.toLocaleString()} 바이트). 앱에서는 편집할 수 없어.</div>
+      ) : data.truncated ? (
+        <>
+          <div className="hint" style={{ marginBottom: 6 }}>200KB가 넘는 파일이라 앞부분만 읽기 전용으로 보여 줘. 편집은 VS Code로 해 줘.</div>
+          <div className="file-view">{data.text}</div>
+        </>
+      ) : (
+        <>
+          <div className="cm-holder" ref={holder} />
+          <div className="hint editor-foot">
+            {data.eol.toUpperCase()}
+            {data.bom ? ' · BOM' : ''} · UTF-8 · Ctrl+S 저장 · Ctrl+F 찾기
+          </div>
+        </>
+      )}
+    </div>
+  );
+}

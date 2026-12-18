@@ -1,0 +1,252 @@
+// Plugins: declarative folders that add instructions, chat commands, agent presets and MCP servers.
+// No plugin code runs inside AgentIDE. An MCP server is a program the agent starts, so project plugins
+// (which arrive with a cloned repo) stay off until the user turns them on.
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import path from 'node:path';
+import { expandVars, nodeRuntime, which } from '../core/proc';
+import type { AgentProfile, McpServerSpec } from '../core/types';
+
+export const MANIFEST = 'agentide-plugin.json';
+const ID_RE = /^[a-z0-9][a-z0-9_-]{0,47}$/;
+const CMD_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
+const RESERVED_COMMANDS = new Set(['task']);
+
+export interface PluginCommand {
+  name: string;
+  description?: string;
+  /** Text sent in place of the command. {{args}} is what the user typed after it, {{project}} the project folder. */
+  prompt: string;
+}
+
+export interface PluginManifest {
+  id: string;
+  name?: string;
+  version?: string;
+  description?: string;
+  instructions?: string;
+  /** File in the plugin folder whose text is added to the instructions. */
+  instructionsFile?: string;
+  commands?: PluginCommand[];
+  /** Agent presets the user can add from the agent editor. */
+  agents?: Partial<AgentProfile>[];
+  mcpServers?: McpServerSpec[];
+}
+
+export type PluginScope = 'global' | 'project';
+
+export interface LoadedPlugin {
+  key: string;
+  scope: PluginScope;
+  dir: string;
+  manifest?: PluginManifest;
+  instructions: string;
+  error?: string;
+  enabled: boolean;
+}
+
+/** What the UI gets: no file contents beyond a short preview. */
+export interface PluginInfo {
+  key: string;
+  scope: PluginScope;
+  dir: string;
+  id: string;
+  name: string;
+  version?: string;
+  description?: string;
+  enabled: boolean;
+  error?: string;
+  commands: { name: string; description?: string }[];
+  agents: AgentProfile[];
+  mcpServers: { name: string; target: string }[];
+  instructions?: string;
+}
+
+function readManifest(dir: string): { manifest?: PluginManifest; instructions: string; error?: string } {
+  const file = path.join(dir, MANIFEST);
+  let m: PluginManifest;
+  try {
+    m = JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
+  } catch (e: any) {
+    return { instructions: '', error: `${MANIFEST}을 읽지 못했어: ${e?.message ?? e}` };
+  }
+  const problems: string[] = [];
+  if (!m || typeof m !== 'object') return { instructions: '', error: '매니페스트가 객체가 아니야' };
+  if (typeof m.id !== 'string' || !ID_RE.test(m.id)) problems.push('id는 영어 소문자, 숫자, -, _ 로 48자 이내여야 해');
+  const commands: PluginCommand[] = [];
+  for (const c of Array.isArray(m.commands) ? m.commands : []) {
+    if (!c || typeof c.name !== 'string' || !CMD_RE.test(c.name) || typeof c.prompt !== 'string') {
+      problems.push(`잘못된 명령: ${JSON.stringify(c)?.slice(0, 80)}`);
+      continue;
+    }
+    if (RESERVED_COMMANDS.has(c.name)) {
+      problems.push(`/${c.name}은 AgentIDE가 쓰는 명령이라 쓸 수 없어`);
+      continue;
+    }
+    commands.push({ name: c.name, description: typeof c.description === 'string' ? c.description : undefined, prompt: c.prompt });
+  }
+  const servers: McpServerSpec[] = [];
+  for (const s of Array.isArray(m.mcpServers) ? m.mcpServers : []) {
+    if (!s || typeof s.name !== 'string' || !s.name.trim() || (typeof s.command !== 'string' && typeof s.url !== 'string')) {
+      problems.push(`잘못된 MCP 서버: ${JSON.stringify(s)?.slice(0, 80)}`);
+      continue;
+    }
+    servers.push(s);
+  }
+  let instructions = typeof m.instructions === 'string' ? m.instructions : '';
+  if (typeof m.instructionsFile === 'string' && m.instructionsFile) {
+    const f = path.resolve(dir, m.instructionsFile);
+    const rel = path.relative(dir, f);
+    if (rel.startsWith('..') || path.isAbsolute(rel)) problems.push('instructionsFile은 플러그인 폴더 안에 있어야 해');
+    else {
+      try {
+        instructions = [instructions, readFileSync(f, 'utf8').replace(/^\uFEFF/, '').slice(0, 50_000)].filter((x) => x.trim()).join('\n\n');
+      } catch {
+        problems.push(`instructionsFile(${m.instructionsFile})을 읽지 못했어`);
+      }
+    }
+  }
+  return {
+    manifest: { ...m, commands, mcpServers: servers, agents: Array.isArray(m.agents) ? m.agents : [] },
+    instructions: instructions.trim(),
+    error: problems.length ? problems.join(' / ') : undefined,
+  };
+}
+
+function scan(root: string, scope: PluginScope, keyPrefix: string, isEnabled: (key: string, scope: PluginScope) => boolean): LoadedPlugin[] {
+  if (!existsSync(root)) return [];
+  const out: LoadedPlugin[] = [];
+  for (const name of readdirSync(root)) {
+    const dir = path.join(root, name);
+    try {
+      if (!statSync(dir).isDirectory() || !existsSync(path.join(dir, MANIFEST))) continue;
+    } catch {
+      continue;
+    }
+    const r = readManifest(dir);
+    const id = r.manifest?.id && ID_RE.test(r.manifest.id) ? r.manifest.id : name.toLowerCase();
+    const key = `${keyPrefix}${id}`;
+    out.push({ key, scope, dir, manifest: r.manifest, instructions: r.instructions, error: r.error, enabled: !r.manifest ? false : isEnabled(key, scope) });
+  }
+  return out.sort((a, b) => a.key.localeCompare(b.key));
+}
+
+export function loadPlugins(opts: {
+  globalDir: string;
+  projectDir?: string;
+  projectHash?: string;
+  enabledMap: Record<string, boolean>;
+}): LoadedPlugin[] {
+  // Global plugins are ones the user installed: on unless turned off. Project plugins: off unless turned on.
+  const isEnabled = (key: string, scope: PluginScope) => opts.enabledMap[key] ?? scope === 'global';
+  const list = scan(opts.globalDir, 'global', 'global:', isEnabled);
+  if (opts.projectDir && opts.projectHash) {
+    list.push(...scan(path.join(opts.projectDir, '.agentide', 'plugins'), 'project', `project:${opts.projectHash}:`, isEnabled));
+  }
+  return list;
+}
+
+function pluginVars(s: string, p: LoadedPlugin, projectDir?: string): string {
+  return expandVars(s.replace(/\$\{pluginDir\}/g, p.dir).replace(/\$\{projectDir\}/g, projectDir ?? ''));
+}
+
+/** MCP servers in the form ACP's session/new takes. stdio commands are resolved to absolute paths. */
+export function acpMcpServers(plugins: LoadedPlugin[], projectDir: string | undefined, httpOk: boolean): any[] {
+  const out: any[] = [];
+  const seen = new Set<string>();
+  for (const p of plugins) {
+    if (!p.enabled || !p.manifest) continue;
+    for (const s of p.manifest.mcpServers ?? []) {
+      const name = s.name.trim();
+      if (seen.has(name)) continue;
+      const env = Object.entries(s.env ?? {}).map(([k, v]) => ({ name: k, value: pluginVars(String(v), p, projectDir) }));
+      if (s.url) {
+        if (!httpOk) continue;
+        out.push({ type: 'http', name, url: pluginVars(s.url, p, projectDir), headers: Object.entries(s.headers ?? {}).map(([k, v]) => ({ name: k, value: pluginVars(String(v), p, projectDir) })) });
+        seen.add(name);
+        continue;
+      }
+      const args = (s.args ?? []).map((a) => pluginVars(String(a), p, projectDir));
+      let command: string;
+      if (s.command === '$node') {
+        const rt = nodeRuntime();
+        command = rt.file;
+        for (const [k, v] of Object.entries(rt.env)) env.push({ name: k, value: v });
+      } else {
+        const raw = pluginVars(s.command!, p, projectDir);
+        const local = path.isAbsolute(raw) ? raw : existsSync(path.join(p.dir, raw)) ? path.join(p.dir, raw) : raw;
+        command = which(local) ?? local;
+      }
+      // npx and friends are .cmd files: agents spawn without a shell, so go through cmd.exe.
+      if (/\.(cmd|bat)$/i.test(command)) {
+        args.unshift('/d', '/s', '/c', command);
+        command = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'cmd.exe');
+      }
+      out.push({ name, command, args, env });
+      seen.add(name);
+    }
+  }
+  return out;
+}
+
+export function pluginInfo(p: LoadedPlugin): PluginInfo {
+  const m = p.manifest;
+  return {
+    key: p.key,
+    scope: p.scope,
+    dir: p.dir,
+    id: m?.id ?? path.basename(p.dir),
+    name: m?.name || m?.id || path.basename(p.dir),
+    version: m?.version,
+    description: m?.description,
+    enabled: p.enabled,
+    error: p.error,
+    commands: (m?.commands ?? []).map((c) => ({ name: c.name, description: c.description })),
+    agents: (m?.agents ?? []).filter((a) => a && typeof a.id === 'string').map((a) => pluginAgent(a, m!)),
+    mcpServers: (m?.mcpServers ?? []).map((s) => ({ name: s.name, target: s.url ?? [s.command, ...(s.args ?? [])].join(' ') })),
+    instructions: p.instructions ? p.instructions.slice(0, 2000) : undefined,
+  };
+}
+
+function pluginAgent(a: Partial<AgentProfile>, m: PluginManifest): AgentProfile {
+  return {
+    color: '#c792ea',
+    enabled: true,
+    driver: 'acp',
+    ...a,
+    id: String(a.id),
+    name: a.name || String(a.id),
+    note: a.note ?? `플러그인 ${m.name || m.id}에서 추가`,
+  } as AgentProfile;
+}
+
+/** "/name rest" → the command's prompt, or null when no enabled plugin defines it. */
+export function expandCommand(text: string, plugins: LoadedPlugin[], projectDir: string): { text: string; command: string } | null {
+  const m = /^\/([a-z0-9][a-z0-9_-]*)(?:[ \t]+([\s\S]*))?$/i.exec(text.trim());
+  if (!m) return null;
+  const name = m[1].toLowerCase();
+  if (RESERVED_COMMANDS.has(name)) return null;
+  for (const p of plugins) {
+    if (!p.enabled) continue;
+    const c = p.manifest?.commands?.find((x) => x.name === name);
+    if (!c) continue;
+    const args = (m[2] ?? '').trim();
+    let out = c.prompt.replace(/\{\{\s*project\s*\}\}/g, projectDir);
+    out = /\{\{\s*args\s*\}\}/.test(out) ? out.replace(/\{\{\s*args\s*\}\}/g, args) : args ? `${out}\n\n${args}` : out;
+    return { text: out.trim(), command: name };
+  }
+  return null;
+}
+
+export const EXAMPLE_MANIFEST: PluginManifest = {
+  id: 'example',
+  name: '예제 플러그인',
+  version: '1.0.0',
+  description: '플러그인 형식을 보여 주는 예제야. 고쳐 쓰거나 지워도 돼.',
+  instructions: '코드를 고친 뒤에는 무엇을 왜 바꿨는지 한두 줄로 설명해.',
+  commands: [
+    { name: 'review', description: '변경 사항 리뷰', prompt: '@all 지금 작업 폴더의 변경 사항(git diff)을 리뷰해 줘. 버그와 위험한 부분을 먼저 말해. {{args}}' },
+    { name: 'explain', description: '파일이나 개념 설명', prompt: '다음을 초보자도 알 수 있게 설명해 줘: {{args}}' },
+  ],
+  agents: [],
+  mcpServers: [],
+};

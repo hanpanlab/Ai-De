@@ -1,13 +1,21 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
 import type { RoomMode } from '../core/types';
 import { AgentEditor } from './AgentEditor';
+import { InstructionsPanel } from './InstructionsPanel';
+import { PluginsPanel } from './PluginsPanel';
 import { UpdatePanel } from './UpdatePanel';
 import { call, connectEvents } from './api';
 import { Chat } from './Chat';
+import { editorGuard } from './FileEditor';
 import { RightPanel } from './RightPanel';
 import { Sidebar } from './Sidebar';
 import { initialState, reducer } from './store';
-import { AppCtx, leaderOf, profileOf, useApp, type Ctx, type RightTab } from './util';
+import { AppCtx, leaderOf, profileOf, useApp, type Ctx, type DialogOpts, type Panel, type RightTab } from './util';
+
+interface DialogState extends DialogOpts {
+  input?: { value: string; placeholder?: string };
+  resolve: (v: string | boolean | null) => void;
+}
 
 const MODES: { id: RoomMode; label: string; tip: string }[] = [
   { id: 'chat', label: '그룹 채팅', tip: '멘션이 없으면 켜진 에이전트 전원이 차례로 답해. 실행 권한은 지정한 에이전트만.' },
@@ -25,7 +33,8 @@ export function App() {
   const [rightOpen, setRightOpen] = useState(true);
   const [projMenu, setProjMenu] = useState(false);
   const [everConnected, setEverConnected] = useState(false);
-  const [showUpdate, setShowUpdate] = useState(false);
+  const [panel, setPanel] = useState<Panel | null>(null);
+  const [dialog, setDialog] = useState<DialogState | null>(null);
   const firstBuild = useRef<string | undefined>(undefined);
 
   // After an update the server restarts with a new build; reload so the window runs the new UI too.
@@ -70,16 +79,29 @@ export function App() {
     dispatch,
     act,
     toast,
-    openFile: (rel) => {
+    openFile: async (rel) => {
+      if (rel !== fileRel && editorGuard.dirty) {
+        const ok = await ctx.confirm({ title: '저장 안 한 편집', body: `${fileRel}\n저장하지 않은 편집을 버리고 다른 파일을 열까?`, ok: '버리고 열기', danger: true });
+        if (!ok) return;
+        editorGuard.dirty = false;
+      }
       setFileRel(rel);
-      setTab('file');
-      setRightOpen(true);
+      if (rel) {
+        setTab('file');
+        setRightOpen(true);
+      }
     },
     openAgent: (id) => setEditing(id),
     showTab: (t) => {
       setTab(t);
       setRightOpen(true);
     },
+    confirm: (o) => new Promise<boolean>((resolve) => setDialog({ ...o, resolve: (v) => resolve(v === true) })),
+    promptText: (o) =>
+      new Promise<string | null>((resolve) =>
+        setDialog({ ...o, input: { value: o.value ?? '', placeholder: o.placeholder }, resolve: (v) => resolve(typeof v === 'string' ? v : null) }),
+      ),
+    openPanel: (p) => setPanel(p),
   };
 
   const room = state.room;
@@ -99,7 +121,7 @@ export function App() {
     <AppCtx.Provider value={ctx}>
       <div className="app">
         <header className="header">
-          <button className="brand" title="앱 정보와 업데이트" onClick={() => setShowUpdate(true)}>
+          <button className="brand" title="앱 정보와 업데이트" onClick={() => setPanel('update')}>
             <div className="dots">
               <i style={{ background: '#d97757' }} />
               <i style={{ background: '#4285f4' }} />
@@ -108,7 +130,7 @@ export function App() {
             AgentIDE
           </button>
           {!!state.update?.behind && state.update.supported && (
-            <button className="btn small update-badge" onClick={() => setShowUpdate(true)} title="새 버전이 있어">
+            <button className="btn small update-badge" onClick={() => setPanel('update')} title="새 버전이 있어">
               ⬆ 업데이트 {state.update.behind}
             </button>
           )}
@@ -175,14 +197,15 @@ export function App() {
               ■ 중단
             </button>
           )}
+          <button className="btn ghost" onClick={() => setPanel('instructions')} title="에이전트가 따를 지침 (전체, 프로젝트, 에이전트별)">
+            지침
+          </button>
+          <button className="btn ghost" onClick={() => setPanel('plugins')} title="명령, 지침, 에이전트, MCP 서버를 더하는 플러그인">
+            플러그인
+          </button>
           {room && (
-            <button
-              className="btn ghost"
-              onClick={() => {
-                if (confirm('대화 기록을 지우고 에이전트 세션을 새로 시작할까? (작업 목록은 남아)')) act('room.clear');
-              }}
-            >
-              새 대화
+            <button className="btn ghost" disabled={busy} onClick={() => act('session.new')} title="새 대화를 시작해. 지금 대화는 왼쪽 대화 목록에 남아.">
+              ＋ 새 대화
             </button>
           )}
           <button className="icon-btn" title="오른쪽 패널" onClick={() => setRightOpen((v) => !v)}>
@@ -195,7 +218,18 @@ export function App() {
           {rightOpen ? <RightPanel tab={tab} setTab={setTab} fileRel={fileRel} /> : <div />}
         </div>
         {editing && <AgentEditor id={editing} onClose={() => setEditing(null)} />}
-        {showUpdate && <UpdatePanel onClose={() => setShowUpdate(false)} />}
+        {panel === 'update' && <UpdatePanel onClose={() => setPanel(null)} />}
+        {panel === 'instructions' && <InstructionsPanel onClose={() => setPanel(null)} />}
+        {panel === 'plugins' && <PluginsPanel onClose={() => setPanel(null)} />}
+        {dialog && (
+          <Dialog
+            d={dialog}
+            done={(v) => {
+              setDialog(null);
+              dialog.resolve(v);
+            }}
+          />
+        )}
         {toastMsg && <div className={`toast ${toastMsg.kind === 'info' ? 'info' : ''}`}>{toastMsg.text}</div>}
       </div>
     </AppCtx.Provider>
@@ -256,6 +290,43 @@ function Welcome({ onPick }: { onPick: () => void }) {
             ))}
           </div>
         )}
+      </div>
+    </div>
+  );
+}
+
+function Dialog({ d, done }: { d: DialogState; done: (v: string | boolean | null) => void }) {
+  const [value, setValue] = useState(d.input?.value ?? '');
+  const okRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!d.input) okRef.current?.focus();
+  }, []);
+  const ok = () => done(d.input ? value : true);
+  return (
+    <div className="modal-back" onMouseDown={(e) => e.target === e.currentTarget && done(d.input ? null : false)}>
+      <div className="modal dialog" role="dialog" aria-label={d.title} onKeyDown={(e) => e.key === 'Escape' && done(d.input ? null : false)}>
+        <h2>{d.title}</h2>
+        {d.body && <p className="dialog-body">{d.body}</p>}
+        {d.input && (
+          <input
+            className="inp"
+            style={{ width: '100%' }}
+            autoFocus
+            value={value}
+            placeholder={d.input.placeholder}
+            onChange={(e) => setValue(e.target.value)}
+            onKeyDown={(e) => e.key === 'Enter' && !e.nativeEvent.isComposing && value.trim() && ok()}
+          />
+        )}
+        <div className="modal-foot">
+          <div className="spacer" />
+          <button className="btn" onClick={() => done(d.input ? null : false)}>
+            취소
+          </button>
+          <button ref={okRef} className={`btn ${d.danger ? 'danger-fill' : 'primary'}`} disabled={!!d.input && !value.trim()} onClick={ok}>
+            {d.ok ?? '확인'}
+          </button>
+        </div>
       </div>
     </div>
   );

@@ -1,10 +1,25 @@
 import type { AgentProfile, ChatMessage, PermissionRequestInfo, RoomSettings, RoomSnapshot, TaskInfo } from '../core/types';
+import type { PluginInfo } from '../server/plugins';
 import type { UpdateInfo } from '../server/updater';
 
 export interface AppConfig {
   profiles: AgentProfile[];
   lastProject?: string;
   recentProjects: string[];
+  instructions?: string;
+}
+
+export interface SessionMeta {
+  id: string;
+  title: string;
+  createdAt: number;
+  updatedAt: number;
+  count: number;
+}
+
+export interface SessionsState {
+  activeId?: string;
+  list: SessionMeta[];
 }
 
 export interface TermRun {
@@ -20,13 +35,16 @@ export interface UiState {
   config?: AppConfig;
   secretNames: string[];
   room?: RoomSnapshot;
+  sessions?: SessionsState;
+  plugins: PluginInfo[];
+  pluginDir?: string;
   terms: TermRun[];
   logs: Record<string, string[]>;
   update?: UpdateInfo;
   buildId?: string;
 }
 
-export const initialState: UiState = { connected: false, secretNames: [], terms: [], logs: {} };
+export const initialState: UiState = { connected: false, secretNames: [], plugins: [], terms: [], logs: {} };
 
 export type Action = { type: 'connected'; value: boolean } | { type: 'event'; ev: any } | { type: 'term-start'; id: string; command: string };
 
@@ -76,11 +94,15 @@ export function reducer(state: UiState, action: Action): UiState {
           config: ev.state.config,
           secretNames: ev.state.secretNames ?? [],
           room: ev.state.room,
+          sessions: ev.state.sessions,
+          plugins: ev.state.plugins ?? [],
+          pluginDir: ev.state.pluginDir,
           update: ev.state.update ?? state.update,
           buildId: ev.state.buildId ?? state.buildId,
         };
       }
       if (ev.type === 'update') return { ...state, update: ev.update };
+      if (ev.type === 'sessions') return { ...state, sessions: ev.sessions };
       if (ev.type === 'room') {
         const inner = ev.ev;
         if (inner.type === 'agent-log') {

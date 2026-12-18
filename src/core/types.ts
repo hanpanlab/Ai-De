@@ -28,8 +28,22 @@ export interface AgentProfile {
   maxTokens?: number;
   /** Anthropic API only: output_config.effort. */
   effort?: 'low' | 'medium' | 'high' | 'xhigh' | 'max';
-  /** Free-form note shown in the UI (e.g. "미검증"). */
+  /** Free-form note shown in the UI (e.g. "미검증"). Not sent to the agent. */
   note?: string;
+  /** Instructions sent to this agent only. */
+  instructions?: string;
+}
+
+/** An MCP server handed to ACP agents at session start (from plugins). Either command (stdio) or url (http). */
+export interface McpServerSpec {
+  name: string;
+  /** stdio: executable. "$node" runs the app's Node. ${pluginDir} and %VAR% are expanded. */
+  command?: string;
+  args?: string[];
+  env?: Record<string, string>;
+  /** http transport (only for agents that advertise it). */
+  url?: string;
+  headers?: Record<string, string>;
 }
 
 export interface ToolEvent {

@@ -1,12 +1,29 @@
 import { useEffect, useState } from 'react';
 import type { AgentProfile } from '../core/types';
-import { Avatar, ROLE_LABEL, roleOf, useApp } from './util';
+import { Avatar, bumpFs, ROLE_LABEL, roleOf, useApp, useFsVersion } from './util';
 
 export function Sidebar({ selectedFile }: { selectedFile: string | null }) {
-  const { state, act, openAgent } = useApp();
+  const { state, act, openAgent, openFile, promptText } = useApp();
   const profiles = state.config?.profiles ?? [];
   const room = state.room;
   const [treeKey, setTreeKey] = useState(0);
+
+  const create = async (dir: boolean) => {
+    const base = selectedFile?.includes('/') ? selectedFile.slice(0, selectedFile.lastIndexOf('/') + 1) : '';
+    const rel = await promptText({
+      title: dir ? '새 폴더' : '새 파일',
+      body: '프로젝트 폴더 기준 경로야. 중간 폴더는 자동으로 만들어.',
+      value: base,
+      placeholder: dir ? 'src/utils' : 'src/main.ts',
+      ok: '만들기',
+    });
+    if (!rel) return;
+    const r = await act<{ rel: string }>('fs.create', { rel, dir });
+    if (r) {
+      bumpFs();
+      if (!dir) openFile(r.rel);
+    }
+  };
 
   const saveProfiles = (next: AgentProfile[]) => act('agents.save', { profiles: next });
   const toggleEnabled = (p: AgentProfile) => saveProfiles(profiles.map((x) => (x.id === p.id ? { ...x, enabled: !x.enabled } : x)));
@@ -18,6 +35,7 @@ export function Sidebar({ selectedFile }: { selectedFile: string | null }) {
 
   return (
     <aside className="sidebar">
+      {room && <Sessions />}
       <div className="side-section">
         <div className="side-title">
           에이전트
@@ -63,9 +81,17 @@ export function Sidebar({ selectedFile }: { selectedFile: string | null }) {
         <div className="side-title">
           파일
           {room && (
-            <button className="icon-btn" title="새로고침" onClick={() => setTreeKey((k) => k + 1)}>
-              ↻
-            </button>
+            <span style={{ display: 'flex', gap: 2 }}>
+              <button className="icon-btn" title="새 파일" onClick={() => create(false)}>
+                ＋
+              </button>
+              <button className="icon-btn" title="새 폴더" onClick={() => create(true)}>
+                ⊞
+              </button>
+              <button className="icon-btn" title="새로고침" onClick={() => setTreeKey((k) => k + 1)}>
+                ↻
+              </button>
+            </span>
           )}
         </div>
         <div className="tree">{room ? <TreeDir key={`${room.projectDir}-${treeKey}`} rel="" depth={0} open selected={selectedFile} /> : <div className="hint" style={{ padding: '0 8px' }}>프로젝트를 열면 보여.</div>}</div>
@@ -81,13 +107,38 @@ interface Entry {
 }
 
 function TreeDir({ rel, depth, open: initialOpen, selected }: { rel: string; depth: number; open?: boolean; selected: string | null }) {
-  const { act, openFile } = useApp();
+  const { act, openFile, confirm, promptText } = useApp();
   const [entries, setEntries] = useState<Entry[] | null>(null);
   const [open, setOpen] = useState<Record<string, boolean>>({});
+  const fsVersion = useFsVersion();
 
   useEffect(() => {
     if (initialOpen) act<Entry[]>('fs.list', { rel }).then((r) => setEntries(r ?? []));
-  }, [rel]);
+  }, [rel, fsVersion]);
+
+  const rename = async (e: Entry) => {
+    const to = await promptText({ title: '이름 바꾸기 / 옮기기', body: '프로젝트 폴더 기준 경로야.', value: e.rel, ok: '바꾸기' });
+    if (!to || to === e.rel) return;
+    const r = await act<{ rel: string }>('fs.rename', { from: e.rel, to });
+    if (r) {
+      bumpFs();
+      if (selected === e.rel) openFile(r.rel);
+    }
+  };
+  const remove = async (e: Entry) => {
+    const ok = await confirm({
+      title: e.dir ? '폴더 삭제' : '파일 삭제',
+      body: `${e.rel}${e.dir ? ' 폴더와 안의 파일 전부를' : '을(를)'} 휴지통으로 옮길까? 휴지통에서 되살릴 수 있어.`,
+      ok: '휴지통으로',
+      danger: true,
+    });
+    if (!ok) return;
+    const r = await act('fs.delete', { rel: e.rel });
+    if (r !== undefined) {
+      bumpFs();
+      if (selected && (selected === e.rel || selected.startsWith(e.rel + '/'))) openFile(null);
+    }
+  };
 
   if (!entries) return null;
   return (
@@ -101,11 +152,79 @@ function TreeDir({ rel, depth, open: initialOpen, selected }: { rel: string; dep
             title={e.rel}
           >
             <span className="caret">{e.dir ? (open[e.rel] ? '▾' : '▸') : ''}</span>
-            {e.dir ? '📁' : '📄'} {e.name}
+            <span className="r-name">
+              {e.dir ? '📁' : '📄'} {e.name}
+            </span>
+            <span className="r-acts" onClick={(ev) => ev.stopPropagation()}>
+              <button className="icon-btn" title="이름 바꾸기" onClick={() => rename(e)}>
+                ✎
+              </button>
+              <button className="icon-btn" title="휴지통으로" onClick={() => remove(e)}>
+                🗑
+              </button>
+            </span>
           </div>
           {e.dir && open[e.rel] && <TreeDir rel={e.rel} depth={depth + 1} open selected={selected} />}
         </div>
       ))}
     </>
+  );
+}
+
+function ago(ts: number): string {
+  const s = Math.max(0, (Date.now() - ts) / 1000);
+  if (s < 60) return '방금';
+  if (s < 3600) return `${Math.floor(s / 60)}분 전`;
+  if (s < 86400) return `${Math.floor(s / 3600)}시간 전`;
+  if (s < 86400 * 30) return `${Math.floor(s / 86400)}일 전`;
+  return new Date(ts).toLocaleDateString('ko-KR');
+}
+
+function Sessions() {
+  const { state, act, confirm, promptText } = useApp();
+  const sessions = state.sessions;
+  const room = state.room;
+  const busy = !!room?.activeAgentId || (room?.queue.length ?? 0) > 0;
+  if (!sessions) return null;
+
+  const rename = async (id: string, title: string) => {
+    const t = await promptText({ title: '대화 이름 바꾸기', value: title, ok: '바꾸기' });
+    if (t) await act('session.rename', { id, title: t });
+  };
+  const remove = async (id: string, title: string) => {
+    const ok = await confirm({ title: '대화 삭제', body: `"${title}" 대화 기록을 지울까? 되돌릴 수 없어. (병렬 작업과 파일은 그대로야)`, ok: '삭제', danger: true });
+    if (ok) await act('session.delete', { id });
+  };
+
+  return (
+    <div className="side-section sessions">
+      <div className="side-title">
+        대화
+        <button className="icon-btn" title="새 대화" disabled={busy} onClick={() => act('session.new')}>
+          ＋
+        </button>
+      </div>
+      <div className="session-list">
+        {sessions.list.map((x) => (
+          <div
+            key={x.id}
+            className={`session ${x.id === sessions.activeId ? 'on' : ''}`}
+            title={`${x.title}\n메시지 ${x.count}개`}
+            onClick={() => x.id !== sessions.activeId && act('session.switch', { id: x.id })}
+          >
+            <span className="s-title">{x.title}</span>
+            <span className="s-meta">{ago(x.updatedAt)}</span>
+            <span className="s-acts" onClick={(e) => e.stopPropagation()}>
+              <button className="icon-btn" title="이름 바꾸기" onClick={() => rename(x.id, x.title)}>
+                ✎
+              </button>
+              <button className="icon-btn" title="삭제" onClick={() => remove(x.id, x.title)}>
+                🗑
+              </button>
+            </span>
+          </div>
+        ))}
+      </div>
+    </div>
   );
 }

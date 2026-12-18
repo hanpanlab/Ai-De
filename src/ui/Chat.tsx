@@ -159,28 +159,44 @@ function Permission({ p, profile }: { p: PermissionRequestInfo; profile?: AgentP
 }
 
 function Composer({ profiles }: { profiles: AgentProfile[] }) {
-  const { act } = useApp();
+  const { act, state } = useApp();
   const [text, setText] = useState('');
-  const [pop, setPop] = useState<{ query: string; index: number } | null>(null);
+  const [pop, setPop] = useState<{ kind: '@' | '/'; query: string; index: number } | null>(null);
   const ref = useRef<HTMLTextAreaElement>(null);
+
+  const commands = useMemo(() => {
+    const list: { id: string; name: string; color: string }[] = [{ id: 'task', name: '병렬 작업: /task @이름 할 일', color: '#f0b44c' }];
+    for (const p of state.plugins) {
+      if (!p.enabled) continue;
+      for (const c of p.commands) if (!list.some((x) => x.id === c.name)) list.push({ id: c.name, name: `${c.description ?? ''} · ${p.name}`, color: '#c792ea' });
+    }
+    return list;
+  }, [state.plugins]);
 
   const candidates = useMemo(() => {
     if (!pop) return [];
     const q = pop.query.toLowerCase();
+    if (pop.kind === '/') return commands.filter((c) => c.id.startsWith(q)).slice(0, 10);
     const list = [...profiles.map((p) => ({ id: p.id, name: p.name, color: p.color })), { id: 'all', name: '전원', color: '#6f7891' }];
     return list.filter((c) => c.id.startsWith(q) || c.name.toLowerCase().startsWith(q)).slice(0, 8);
-  }, [pop, profiles]);
+  }, [pop, profiles, commands]);
 
   const updatePop = (value: string, caret: number) => {
-    const m = /(^|\s)@([\w-]*)$/.exec(value.slice(0, caret));
-    setPop(m ? { query: m[2], index: 0 } : null);
+    const before = value.slice(0, caret);
+    const slash = /^\/([\w-]*)$/.exec(before);
+    if (slash) {
+      setPop({ kind: '/', query: slash[1], index: 0 });
+      return;
+    }
+    const m = /(^|\s)@([\w-]*)$/.exec(before);
+    setPop(m ? { kind: '@', query: m[2], index: 0 } : null);
   };
 
   const insert = (id: string) => {
     const el = ref.current;
-    if (!el) return;
+    if (!el || !pop) return;
     const caret = el.selectionStart;
-    const before = text.slice(0, caret).replace(/@([\w-]*)$/, `@${id} `);
+    const before = pop.kind === '/' ? `/${id} ` : text.slice(0, caret).replace(/@([\w-]*)$/, `@${id} `);
     const next = before + text.slice(caret);
     setText(next);
     setPop(null);
@@ -204,7 +220,9 @@ function Composer({ profiles }: { profiles: AgentProfile[] }) {
         <div className="mention-pop">
           {candidates.map((c, i) => (
             <div key={c.id} className={i === pop.index ? 'on' : ''} onMouseDown={(e) => (e.preventDefault(), insert(c.id))}>
-              <Avatar name={c.name} color={c.color} size={20} /> @{c.id} <span className="hint">{c.name}</span>
+              {pop.kind === '@' ? <Avatar name={c.name} color={c.color} size={20} /> : <span style={{ color: c.color }}>⌘</span>}
+              {pop.kind}
+              {c.id} <span className="hint">{c.name}</span>
             </div>
           ))}
         </div>
@@ -214,7 +232,7 @@ function Composer({ profiles }: { profiles: AgentProfile[] }) {
           ref={ref}
           value={text}
           rows={2}
-          placeholder="메시지를 입력해. @이름으로 특정 에이전트를 부를 수 있어."
+          placeholder="메시지를 입력해. @이름으로 특정 에이전트를 부르고, /로 명령을 고를 수 있어."
           onChange={(e) => {
             setText(e.target.value);
             updatePop(e.target.value, e.target.selectionStart);

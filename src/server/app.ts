@@ -1,7 +1,7 @@
 // Application state behind the HTTP API: config, current project room, terminals, logs.
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, promises as fsp, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, promises as fsp, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { AcpDriver } from '../core/acp-driver';
 import { ApiDriver } from '../core/api-driver';
@@ -9,14 +9,43 @@ import * as G from '../core/git';
 import { DEFAULT_PROFILES } from '../core/presets';
 import { killTree, which } from '../core/proc';
 import { Room } from '../core/room';
-import type { AgentProfile, RoomEvent, RoomSettings } from '../core/types';
+import type { AgentProfile, ChatMessage, RoomEvent, RoomSettings, TaskInfo } from '../core/types';
+import { acpMcpServers, EXAMPLE_MANIFEST, expandCommand, loadPlugins, MANIFEST, pluginInfo, type LoadedPlugin } from './plugins';
 import { SecretStore } from './secrets';
 
 export interface AppConfig {
   profiles: AgentProfile[];
   lastProject?: string;
   recentProjects: string[];
+  /** Instructions for every agent in every project. */
+  instructions?: string;
+  /** Plugin on/off by key ("global:id" or "project:<hash>:id"). Missing: global on, project off. */
+  plugins?: Record<string, boolean>;
 }
+
+export interface SessionMeta {
+  id: string;
+  title: string;
+  createdAt: number;
+  updatedAt: number;
+  count: number;
+  /** The user renamed it, so don't auto-title from the first message. */
+  titled?: boolean;
+}
+
+/** Per-project data: room settings and tasks are shared by all sessions; each session keeps its own transcript. */
+interface ProjectData {
+  projectDir: string;
+  settings?: Partial<RoomSettings>;
+  tasks?: TaskInfo[];
+  activeSession?: string;
+  sessions: SessionMeta[];
+}
+
+const PROJECT_INSTRUCTIONS_FILE = 'AGENTIDE.md';
+/** The file viewer reads this much; bigger files are read-only in the app. */
+const READ_LIMIT = 200_000;
+const NEW_SESSION_TITLE = '새 대화';
 
 export type Broadcast = (ev: Record<string, unknown>) => void;
 
@@ -27,6 +56,10 @@ export class App {
   private configFile: string;
   config: AppConfig;
   room?: Room;
+  private project?: { dir: string; hash: string; data: ProjectData };
+  private projectInsCache?: { file: string; mtimeMs: number; text: string };
+  plugins: LoadedPlugin[] = [];
+  readonly pluginDir: string;
   readonly secrets: SecretStore;
   private terms = new Map<string, ChildProcess>();
   private logs = new Map<string, string[]>();
@@ -37,6 +70,9 @@ export class App {
     this.configFile = path.join(dataDir, 'config.json');
     this.secrets = new SecretStore(path.join(dataDir, 'secrets.json'));
     this.config = this.loadConfig();
+    this.pluginDir = path.join(dataDir, 'plugins');
+    mkdirSync(this.pluginDir, { recursive: true });
+    this.reloadPlugins();
   }
 
   private loadConfig(): AppConfig {
@@ -62,8 +98,17 @@ export class App {
       config: this.config,
       secretNames: this.secrets.names(),
       room: this.room?.snapshot(),
+      sessions: this.sessionsState(),
+      plugins: this.plugins.map(pluginInfo),
+      pluginDir: this.pluginDir,
       dataDir: this.dataDir,
     };
+  }
+
+  private sessionsState() {
+    if (!this.project) return undefined;
+    const { data } = this.project;
+    return { activeId: data.activeSession, list: [...data.sessions].sort((a, b) => b.updatedAt - a.updatedAt) };
   }
 
   // ---------------------------------------------------------------- project / room
@@ -76,39 +121,362 @@ export class App {
       this.room = undefined;
     }
     const h = this.hash(abs);
-    const roomFile = path.join(this.dataDir, 'rooms', `${h}.json`);
-    let saved: any = {};
+    this.project = { dir: abs, hash: h, data: this.loadProjectData(abs, h) };
+    this.reloadPlugins();
+    const data = this.project.data;
+    const sid = data.sessions.some((x) => x.id === data.activeSession) ? data.activeSession! : (data.sessions[0]?.id ?? this.addSession().id);
+    await this.startRoom(sid);
+    this.config.lastProject = abs;
+    this.config.recentProjects = [abs, ...this.config.recentProjects.filter((p) => p.toLowerCase() !== abs.toLowerCase())].slice(0, 10);
+    this.saveConfig();
+    this.broadcast({ type: 'state', state: this.state() });
+  }
+
+  private projectDataDir(h: string): string {
+    return path.join(this.dataDir, 'rooms', h);
+  }
+
+  private sessionFile(id: string): string {
+    return path.join(this.projectDataDir(this.project!.hash), 'sessions', `${id}.json`);
+  }
+
+  private loadProjectData(abs: string, h: string): ProjectData {
+    const dir = this.projectDataDir(h);
+    mkdirSync(path.join(dir, 'sessions'), { recursive: true });
+    const file = path.join(dir, 'project.json');
     try {
-      saved = JSON.parse(readFileSync(roomFile, 'utf8'));
+      const d = JSON.parse(readFileSync(file, 'utf8')) as ProjectData;
+      if (Array.isArray(d.sessions)) return d;
     } catch {
-      /* new room */
+      /* new project or first run after the single-room format */
+    }
+    const data: ProjectData = { projectDir: abs, sessions: [] };
+    // Migrate the old one-room-per-project file into the first session.
+    const legacy = path.join(this.dataDir, 'rooms', `${h}.json`);
+    if (existsSync(legacy)) {
+      try {
+        const old = JSON.parse(readFileSync(legacy, 'utf8'));
+        const messages: ChatMessage[] = Array.isArray(old.messages) ? old.messages : [];
+        const id = randomUUID().slice(0, 8);
+        const first = messages.find((m) => m.author === 'user');
+        const ts = messages.at(-1)?.ts ?? Date.now();
+        data.settings = old.settings;
+        data.tasks = old.tasks;
+        data.sessions.push({ id, title: first ? this.titleFrom(first.text) : NEW_SESSION_TITLE, createdAt: messages[0]?.ts ?? ts, updatedAt: ts, count: messages.length });
+        data.activeSession = id;
+        writeFileSync(path.join(dir, 'sessions', `${id}.json`), JSON.stringify({ messages }), 'utf8');
+        renameSync(legacy, legacy + '.migrated');
+      } catch {
+        /* unreadable legacy file: start fresh */
+      }
+    }
+    writeFileSync(file, JSON.stringify(data, null, 2), 'utf8');
+    return data;
+  }
+
+  private saveProjectData(): void {
+    if (!this.project) return;
+    try {
+      writeFileSync(path.join(this.projectDataDir(this.project.hash), 'project.json'), JSON.stringify(this.project.data, null, 2), 'utf8');
+    } catch {
+      /* disk full or locked: keep running */
+    }
+  }
+
+  private titleFrom(text: string): string {
+    const line = text.replace(/\s+/g, ' ').trim();
+    return line.length > 40 ? line.slice(0, 40) + '…' : line || NEW_SESSION_TITLE;
+  }
+
+  private addSession(): SessionMeta {
+    const now = Date.now();
+    const meta: SessionMeta = { id: randomUUID().slice(0, 8), title: NEW_SESSION_TITLE, createdAt: now, updatedAt: now, count: 0 };
+    this.project!.data.sessions.push(meta);
+    this.saveProjectData();
+    return meta;
+  }
+
+  private async startRoom(sessionId: string): Promise<void> {
+    const proj = this.project!;
+    let messages: ChatMessage[] = [];
+    try {
+      messages = JSON.parse(readFileSync(this.sessionFile(sessionId), 'utf8')).messages ?? [];
+    } catch {
+      /* new session */
     }
     const room = new Room({
-      projectDir: abs,
+      projectDir: proj.dir,
       profiles: this.config.profiles,
-      settings: saved.settings,
-      messages: saved.messages,
-      tasks: saved.tasks,
-      worktreeRoot: path.join(this.dataDir, 'worktrees', h),
+      settings: proj.data.settings,
+      messages,
+      tasks: proj.data.tasks,
+      worktreeRoot: path.join(this.dataDir, 'worktrees', proj.hash),
       createDriver: (profile, cwd, log) =>
-        profile.driver === 'api' ? new ApiDriver(profile, cwd, (name) => this.secrets.get(name), log) : new AcpDriver(profile, cwd, log),
+        profile.driver === 'api'
+          ? new ApiDriver(profile, cwd, (name) => this.secrets.get(name), log)
+          : new AcpDriver(profile, cwd, log, (httpOk) => acpMcpServers(this.plugins, this.project?.dir, httpOk)),
       onEvent: (ev: RoomEvent) => {
         if (ev.type === 'agent-log') this.pushLog(ev.agentId, ev.line);
         this.broadcast({ type: 'room', ev });
       },
-      persist: (data) => {
-        try {
-          writeFileSync(roomFile, JSON.stringify({ projectDir: abs, ...data }), 'utf8');
-        } catch {
-          /* disk full or locked: keep running */
-        }
-      },
+      persist: (d) => this.persistSession(sessionId, d),
+      instructions: (profile) => this.instructionsFor(profile),
     });
     await room.init();
     this.room = room;
-    this.config.lastProject = abs;
-    this.config.recentProjects = [abs, ...this.config.recentProjects.filter((p) => p.toLowerCase() !== abs.toLowerCase())].slice(0, 10);
+    proj.data.activeSession = sessionId;
+    this.saveProjectData();
+  }
+
+  private persistSession(sessionId: string, d: { settings: RoomSettings; messages: ChatMessage[]; tasks: TaskInfo[] }): void {
+    const proj = this.project;
+    if (!proj) return;
+    try {
+      writeFileSync(this.sessionFile(sessionId), JSON.stringify({ messages: d.messages }), 'utf8');
+    } catch {
+      /* disk full or locked */
+    }
+    proj.data.settings = d.settings;
+    proj.data.tasks = d.tasks;
+    const meta = proj.data.sessions.find((x) => x.id === sessionId);
+    if (meta) {
+      const last = d.messages.at(-1)?.ts;
+      if (d.messages.length !== meta.count && last) meta.updatedAt = last;
+      meta.count = d.messages.length;
+      if (!meta.titled && meta.title === NEW_SESSION_TITLE) {
+        const first = d.messages.find((m) => m.author === 'user');
+        if (first) meta.title = this.titleFrom(first.text);
+      }
+    }
+    this.saveProjectData();
+    this.broadcast({ type: 'sessions', sessions: this.sessionsState() });
+  }
+
+  // ---------------------------------------------------------------- sessions
+
+  private assertIdle(): void {
+    if (this.room?.isBusy()) throw new Error('에이전트가 응답 중이거나 병렬 작업이 돌고 있어. 끝나거나 중단한 뒤에 대화를 바꿀 수 있어.');
+  }
+
+  private async switchTo(sessionId: string): Promise<void> {
+    if (this.room) {
+      await this.room.dispose();
+      this.room = undefined;
+    }
+    await this.startRoom(sessionId);
+    this.broadcast({ type: 'state', state: this.state() });
+  }
+
+  async newSession(): Promise<void> {
+    if (!this.project) throw new Error('먼저 프로젝트 폴더를 열어 줘');
+    this.assertIdle();
+    await this.switchTo(this.addSession().id);
+  }
+
+  async switchSession(id: string): Promise<void> {
+    const proj = this.project;
+    if (!proj) throw new Error('먼저 프로젝트 폴더를 열어 줘');
+    if (!proj.data.sessions.some((x) => x.id === id)) throw new Error('없는 대화야');
+    if (proj.data.activeSession === id) return;
+    this.assertIdle();
+    await this.switchTo(id);
+  }
+
+  renameSession(id: string, title: string): void {
+    const meta = this.project?.data.sessions.find((x) => x.id === id);
+    if (!meta) throw new Error('없는 대화야');
+    const t = title.replace(/\s+/g, ' ').trim().slice(0, 80);
+    if (!t) throw new Error('이름이 비어 있어');
+    meta.title = t;
+    meta.titled = true;
+    this.saveProjectData();
+    this.broadcast({ type: 'sessions', sessions: this.sessionsState() });
+  }
+
+  async deleteSession(id: string): Promise<void> {
+    const proj = this.project;
+    if (!proj) throw new Error('먼저 프로젝트 폴더를 열어 줘');
+    const idx = proj.data.sessions.findIndex((x) => x.id === id);
+    if (idx < 0) throw new Error('없는 대화야');
+    const active = proj.data.activeSession === id;
+    if (active) this.assertIdle();
+    if (active && this.room) {
+      await this.room.dispose();
+      this.room = undefined;
+    }
+    proj.data.sessions.splice(idx, 1);
+    try {
+      unlinkSync(this.sessionFile(id));
+    } catch {
+      /* never saved */
+    }
+    this.saveProjectData();
+    if (active) {
+      const next = [...proj.data.sessions].sort((a, b) => b.updatedAt - a.updatedAt)[0] ?? this.addSession();
+      await this.startRoom(next.id);
+    }
+    this.broadcast({ type: 'state', state: this.state() });
+  }
+
+  // ---------------------------------------------------------------- instructions
+
+  private projectInstructionsFile(): string | undefined {
+    return this.project ? path.join(this.project.dir, PROJECT_INSTRUCTIONS_FILE) : undefined;
+  }
+
+  private projectInstructions(): string {
+    const file = this.projectInstructionsFile();
+    if (!file) return '';
+    try {
+      const st = statSync(file);
+      if (this.projectInsCache?.file === file && this.projectInsCache.mtimeMs === st.mtimeMs) return this.projectInsCache.text;
+      const text = st.size > 100_000 ? readFileSync(file, 'utf8').slice(0, 100_000) : readFileSync(file, 'utf8');
+      this.projectInsCache = { file, mtimeMs: st.mtimeMs, text: text.replace(/^\uFEFF/, '') };
+      return this.projectInsCache.text;
+    } catch {
+      return '';
+    }
+  }
+
+  /** Everything the user wants this agent to follow, as one block. Re-read each turn so edits reach running sessions. */
+  instructionsFor(profile: AgentProfile): string {
+    const parts: string[] = [];
+    const g = this.config.instructions?.trim();
+    if (g) parts.push(`## 전체 지침\n${g}`);
+    const pj = this.projectInstructions().trim();
+    if (pj) parts.push(`## 프로젝트 지침 (${PROJECT_INSTRUCTIONS_FILE})\n${pj}`);
+    for (const extra of this.extraInstructions()) parts.push(extra);
+    const own = profile.instructions?.trim();
+    if (own) parts.push(`## 너(@${profile.id})에게만 주는 지침\n${own}`);
+    if (!parts.length) return '';
+    return `[사용자 지침] 아래 규칙을 따라. 단 역할 제한(자문은 수정 금지 등)이 먼저야.\n${parts.join('\n\n')}\n[지침 끝]`;
+  }
+
+  private extraInstructions(): string[] {
+    return this.plugins.filter((p) => p.enabled && p.instructions).map((p) => `## 플러그인 지침 (${p.manifest?.name || p.manifest?.id})\n${p.instructions}`);
+  }
+
+  getInstructions() {
+    const file = this.projectInstructionsFile();
+    return {
+      global: this.config.instructions ?? '',
+      project: this.projectInstructions(),
+      projectFile: file,
+      projectExists: !!file && existsSync(file),
+      plugins: this.plugins.filter((p) => p.enabled && p.instructions).map((p) => ({ plugin: p.manifest?.name || p.key, text: p.instructions })),
+    };
+  }
+
+  // ---------------------------------------------------------------- plugins
+
+  reloadPlugins(): void {
+    try {
+      this.plugins = loadPlugins({ globalDir: this.pluginDir, projectDir: this.project?.dir, projectHash: this.project?.hash, enabledMap: this.config.plugins ?? {} });
+    } catch {
+      this.plugins = [];
+    }
+  }
+
+  refreshPlugins(): void {
+    this.reloadPlugins();
+    this.broadcast({ type: 'state', state: this.state() });
+  }
+
+  private findPlugin(key: string): LoadedPlugin {
+    const p = this.plugins.find((x) => x.key === key);
+    if (!p) throw new Error('없는 플러그인이야');
+    return p;
+  }
+
+  /** Returns whether agent sessions were restarted to pick up MCP server changes (null: nothing to restart). */
+  async togglePlugin(key: string, enabled: boolean): Promise<{ restarted: boolean | null }> {
+    const p = this.findPlugin(key);
+    if (enabled && !p.manifest) throw new Error(`이 플러그인은 켤 수 없어: ${p.error}`);
+    this.config.plugins = { ...(this.config.plugins ?? {}), [key]: enabled };
     this.saveConfig();
+    this.reloadPlugins();
+    let restarted: boolean | null = null;
+    if (p.manifest?.mcpServers?.length && this.room) restarted = await this.room.restartAgents();
+    this.broadcast({ type: 'state', state: this.state() });
+    return { restarted };
+  }
+
+  async installPlugin(src: string, overwrite: boolean): Promise<{ id: string }> {
+    const from = path.resolve(src);
+    let m: any;
+    try {
+      m = JSON.parse(readFileSync(path.join(from, MANIFEST), 'utf8').replace(/^\uFEFF/, ''));
+    } catch {
+      throw new Error(`이 폴더에 ${MANIFEST}이 없거나 읽을 수 없어`);
+    }
+    const id = String(m?.id ?? '');
+    if (!/^[a-z0-9][a-z0-9_-]{0,47}$/.test(id)) throw new Error('매니페스트의 id가 잘못됐어 (영어 소문자, 숫자, -, _)');
+    const to = path.join(this.pluginDir, id);
+    if (path.relative(from, to) === '' || !path.relative(from, this.pluginDir).startsWith('..')) throw new Error('플러그인 폴더 안의 폴더는 설치할 수 없어');
+    if (existsSync(to)) {
+      if (!overwrite) {
+        const e: any = new Error(`"${id}" 플러그인이 이미 있어`);
+        e.code = 'EXISTS';
+        throw e;
+      }
+      await fsp.rm(to, { recursive: true, force: true });
+    }
+    await fsp.cp(from, to, { recursive: true, filter: (s) => path.basename(s) !== '.git' && path.basename(s) !== 'node_modules' });
+    this.reloadPlugins();
+    // A new global plugin is on at once; give running agents its MCP servers.
+    if (this.plugins.find((x) => x.key === `global:${id}`)?.manifest?.mcpServers?.length) await this.room?.restartAgents();
+    this.broadcast({ type: 'state', state: this.state() });
+    return { id };
+  }
+
+  async removePlugin(key: string): Promise<void> {
+    const p = this.findPlugin(key);
+    if (p.scope !== 'global') throw new Error('프로젝트 플러그인은 프로젝트 폴더의 .agentide/plugins 에서 지워 줘. 여기서는 끌 수만 있어.');
+    await this.recycle(p.dir);
+    if (this.config.plugins) delete this.config.plugins[key];
+    this.saveConfig();
+    this.reloadPlugins();
+    if (p.enabled && p.manifest?.mcpServers?.length) await this.room?.restartAgents();
+    this.broadcast({ type: 'state', state: this.state() });
+  }
+
+  createExamplePlugin(): { dir: string } {
+    const dir = path.join(this.pluginDir, EXAMPLE_MANIFEST.id);
+    if (existsSync(dir)) throw new Error('example 플러그인이 이미 있어');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(path.join(dir, MANIFEST), JSON.stringify(EXAMPLE_MANIFEST, null, 2), 'utf8');
+    this.refreshPlugins();
+    return { dir };
+  }
+
+  openPluginDir(scope: 'global' | 'project'): void {
+    let dir = this.pluginDir;
+    if (scope === 'project') {
+      if (!this.project) throw new Error('먼저 프로젝트 폴더를 열어 줘');
+      dir = path.join(this.project.dir, '.agentide', 'plugins');
+      mkdirSync(dir, { recursive: true });
+    }
+    spawn('explorer.exe', [dir], { detached: true, stdio: 'ignore' }).unref();
+  }
+
+  /** Posts a user message, expanding a plugin command like "/review src" first. */
+  post(text: string): void {
+    const room = this.requireRoom();
+    const ex = expandCommand(text, this.plugins, room.projectDir);
+    room.postUser(ex ? `[/${ex.command}] ${ex.text}` : text);
+  }
+
+  saveInstructions(patch: { global?: string; project?: string }): void {
+    if (typeof patch.global === 'string') {
+      this.config.instructions = patch.global;
+      this.saveConfig();
+    }
+    if (typeof patch.project === 'string') {
+      const file = this.projectInstructionsFile();
+      if (!file) throw new Error('먼저 프로젝트 폴더를 열어 줘');
+      // Don't create an empty file in the user's project.
+      if (patch.project.trim() || existsSync(file)) writeFileSync(file, patch.project, 'utf8');
+    }
     this.broadcast({ type: 'state', state: this.state() });
   }
 
@@ -188,19 +556,110 @@ export class App {
       .sort((a, b) => Number(b.dir) - Number(a.dir) || a.name.localeCompare(b.name));
   }
 
-  async readFile(rel: string): Promise<{ text: string; truncated: boolean; binary: boolean; size: number }> {
+  async readFile(rel: string): Promise<{ text: string; truncated: boolean; binary: boolean; size: number; mtimeMs: number; eol: 'crlf' | 'lf'; bom: boolean }> {
     const abs = this.projectPath(rel);
     const st = await fsp.stat(abs);
     const fh = await fsp.open(abs, 'r');
     try {
-      const len = Math.min(st.size, 200_000);
+      const len = Math.min(st.size, READ_LIMIT);
       const buf = Buffer.alloc(len);
       await fh.read(buf, 0, len, 0);
       const binary = buf.subarray(0, 8000).includes(0);
-      return { text: binary ? '' : buf.toString('utf8'), truncated: st.size > len, binary, size: st.size };
+      const bom = len >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf;
+      const text = binary ? '' : buf.toString('utf8', bom ? 3 : 0);
+      // Editors work in LF; remember the file's line ending so saving doesn't rewrite every line.
+      const crlf = (text.match(/\r\n/g) ?? []).length;
+      const lf = (text.match(/\n/g) ?? []).length - crlf;
+      return { text, truncated: st.size > len, binary, size: st.size, mtimeMs: st.mtimeMs, eol: crlf > lf ? 'crlf' : 'lf', bom };
     } finally {
       await fh.close();
     }
+  }
+
+  /** A project path the user may change: not the project root, nothing inside .git. */
+  private editablePath(rel: string): string {
+    const abs = this.projectPath(rel);
+    const r = path.relative(this.requireRoom().projectDir, abs);
+    if (!r) throw new Error('프로젝트 폴더 자체는 바꿀 수 없어');
+    if (r.split(/[\\/]/).some((seg) => seg.toLowerCase() === '.git')) throw new Error('.git 폴더 안은 바꿀 수 없어');
+    return abs;
+  }
+
+  async writeFile(
+    rel: string,
+    text: string,
+    opts: { baseMtime?: number; eol?: 'crlf' | 'lf'; bom?: boolean },
+  ): Promise<{ mtimeMs: number; size: number }> {
+    const abs = this.editablePath(rel);
+    const st = await fsp.stat(abs).catch(() => null);
+    if (!st) throw new Error('파일이 없어. 다른 곳에서 지웠거나 이름이 바뀌었을 수 있어.');
+    if (!st.isFile()) throw new Error('파일이 아니야');
+    if (st.size > READ_LIMIT) throw new Error('200KB가 넘는 파일은 앱에서 저장할 수 없어. VS Code로 열어 줘.');
+    if (typeof opts.baseMtime === 'number' && Math.abs(st.mtimeMs - opts.baseMtime) > 1) {
+      const e: any = new Error('열어 둔 뒤에 디스크의 파일이 바뀌었어 (에이전트가 고쳤을 수 있어).');
+      e.code = 'CONFLICT';
+      throw e;
+    }
+    const head = Buffer.alloc(Math.min(st.size, 8000));
+    const fh = await fsp.open(abs, 'r');
+    try {
+      await fh.read(head, 0, head.length, 0);
+    } finally {
+      await fh.close();
+    }
+    if (head.includes(0)) throw new Error('바이너리 파일은 저장할 수 없어');
+    let out = text.replace(/\r\n/g, '\n');
+    if (opts.eol === 'crlf') out = out.replace(/\n/g, '\r\n');
+    await fsp.writeFile(abs, (opts.bom ? '\uFEFF' : '') + out, 'utf8');
+    const after = await fsp.stat(abs);
+    return { mtimeMs: after.mtimeMs, size: after.size };
+  }
+
+  async createEntry(rel: string, dir: boolean): Promise<{ rel: string }> {
+    const abs = this.editablePath(rel);
+    if (existsSync(abs)) throw new Error('같은 이름이 이미 있어');
+    await fsp.mkdir(path.dirname(abs), { recursive: true });
+    if (dir) await fsp.mkdir(abs);
+    else await fsp.writeFile(abs, '', { flag: 'wx' });
+    return { rel: path.relative(this.requireRoom().projectDir, abs).replace(/\\/g, '/') };
+  }
+
+  async renameEntry(from: string, to: string): Promise<{ rel: string }> {
+    const src = this.editablePath(from);
+    const dst = this.editablePath(to);
+    if (!existsSync(src)) throw new Error('원래 파일이 없어');
+    // Windows paths are case-insensitive: allow a case-only rename of the same entry.
+    if (existsSync(dst) && src.toLowerCase() !== dst.toLowerCase()) throw new Error('같은 이름이 이미 있어');
+    await fsp.mkdir(path.dirname(dst), { recursive: true });
+    await fsp.rename(src, dst);
+    return { rel: path.relative(this.requireRoom().projectDir, dst).replace(/\\/g, '/') };
+  }
+
+  /** Moves a file or folder to the Recycle Bin, so a mistaken delete can be undone from Windows. */
+  async deleteEntry(rel: string): Promise<void> {
+    const abs = this.editablePath(rel);
+    if (!existsSync(abs)) throw new Error('이미 없어');
+    await this.recycle(abs);
+  }
+
+  private async recycle(abs: string): Promise<void> {
+    const st = await fsp.stat(abs).catch(() => null);
+    if (!st) throw new Error('이미 없어');
+    const fn = st.isDirectory() ? 'DeleteDirectory' : 'DeleteFile';
+    const script =
+      'Add-Type -AssemblyName Microsoft.VisualBasic; ' +
+      '$p = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($env:AGENTIDE_DEL)); ' +
+      `[Microsoft.VisualBasic.FileIO.FileSystem]::${fn}($p, 'OnlyErrorDialogs', 'SendToRecycleBin')`;
+    await new Promise<void>((resolve, reject) => {
+      const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
+        windowsHide: true,
+        env: { ...process.env, AGENTIDE_DEL: Buffer.from(abs, 'utf8').toString('base64') },
+      });
+      let err = '';
+      child.stderr.on('data', (d) => (err += d.toString()));
+      child.on('error', reject);
+      child.on('close', (code) => (code === 0 && !existsSync(abs) ? resolve() : reject(new Error(`휴지통으로 옮기지 못했어. ${err.trim().slice(0, 300)}`))));
+    });
   }
 
   reveal(rel: string): void {

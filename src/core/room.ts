@@ -27,6 +27,8 @@ export interface RoomOptions {
   createDriver(profile: AgentProfile, cwd: string, log: (line: string) => void): AgentDriver;
   onEvent(ev: RoomEvent): void;
   persist?(data: { settings: RoomSettings; messages: ChatMessage[]; tasks: TaskInfo[] }): void;
+  /** The user's instructions for this agent (global, project, plugins, per-agent), already formatted. Empty when none. */
+  instructions?(profile: AgentProfile): string;
 }
 
 interface QueueItem {
@@ -55,6 +57,10 @@ export class Room {
   private taskDrivers = new Map<string, AgentDriver>();
   private cursor = new Map<string, number>();
   private introduced = new Set<string>();
+  /** Instructions each agent's session last received, to re-send them after an edit. */
+  private insSeen = new Map<string, string>();
+  /** Messages before this index were already answered before the current agent sessions started. */
+  private historyEnd = 0;
   private queue: QueueItem[] = [];
   private hopsLeft = 0;
   private pumping = false;
@@ -73,7 +79,8 @@ export class Room {
     this.settings = { ...DEFAULT_SETTINGS, ...(opts.settings ?? {}) };
     this.messages = (opts.messages ?? []).map((m) => ({ ...m, streaming: false }));
     this.tasks = (opts.tasks ?? []).map((t) => (t.status === 'running' || t.status === 'queued' ? { ...t, status: 'cancelled', error: '앱이 다시 시작돼서 중단됐어' } : t));
-    // Fresh agent sessions after a restart get the recent context once.
+    // Fresh agent sessions after a restart get the recent context once, marked as already answered.
+    this.historyEnd = this.messages.length;
     const start = Math.max(0, this.messages.length - RECENT_CONTEXT);
     for (const p of this.profiles) this.cursor.set(p.id, start);
   }
@@ -182,11 +189,13 @@ export class Room {
   }
 
   async updateProfiles(profiles: AgentProfile[]): Promise<void> {
-    const old = new Map(this.profiles.map((p) => [p.id, JSON.stringify(p)]));
+    // Fields that don't change how the agent process runs; editing them keeps the agent's session.
+    const key = (p: AgentProfile) => JSON.stringify({ ...p, note: undefined, color: undefined, instructions: undefined });
+    const old = new Map(this.profiles.map((p) => [p.id, key(p)]));
     this.profiles = profiles;
     for (const [id, d] of [...this.drivers]) {
       const now = profiles.find((p) => p.id === id);
-      if (!now || !now.enabled || JSON.stringify(now) !== old.get(id)) {
+      if (!now || !now.enabled || key(now) !== old.get(id)) {
         this.drivers.delete(id);
         this.introduced.delete(id);
         await d.dispose();
@@ -293,12 +302,32 @@ export class Room {
     if (this.active || dropped) this.system('중단했어.');
   }
 
+  /** Ends every agent session so the next turn starts a fresh one (e.g. after MCP servers change). Idle only. */
+  async restartAgents(): Promise<boolean> {
+    if (this.isBusy()) return false;
+    for (const [, d] of this.drivers) await d.dispose();
+    this.drivers.clear();
+    this.introduced.clear();
+    this.insSeen.clear();
+    this.historyEnd = this.messages.length;
+    const start = Math.max(0, this.messages.length - RECENT_CONTEXT);
+    for (const p of this.profiles) this.cursor.set(p.id, start);
+    return true;
+  }
+
+  /** True while a turn runs, turns are queued or a task is running. */
+  isBusy(): boolean {
+    return !!this.active || this.queue.length > 0 || this.tasks.some((t) => t.status === 'running' || t.status === 'queued');
+  }
+
   async clear(): Promise<void> {
     this.stop();
     for (const [, d] of this.drivers) await d.dispose();
     this.drivers.clear();
     this.introduced.clear();
+    this.insSeen.clear();
     this.messages = [];
+    this.historyEnd = 0;
     for (const p of this.profiles) this.cursor.set(p.id, 0);
     this.emit({ type: 'messages-reset', messages: [] });
     this.schedulePersist();
@@ -339,14 +368,20 @@ export class Room {
     }
   }
 
-  private collectDelta(agentId: string): ChatMessage[] {
+  /** What the agent hasn't seen: history (answered before its session started) and fresh messages. */
+  private collectDelta(agentId: string): { history: ChatMessage[]; fresh: ChatMessage[] } {
     const from = this.cursor.get(agentId) ?? 0;
-    return this.messages.slice(from).filter((m) => {
-      if (m.author === agentId || m.streaming || m.kind === 'error') return false;
-      if (m.kind === 'system') return !!m.share;
-      if (m.taskId && m.author !== 'user') return false; // task progress lives in its own worktree session
-      return true;
-    });
+    const history: ChatMessage[] = [];
+    const fresh: ChatMessage[] = [];
+    for (let i = from; i < this.messages.length; i++) {
+      const m = this.messages[i];
+      if (m.streaming || m.kind === 'error') continue;
+      if (m.kind === 'system' && !m.share) continue;
+      if (m.taskId && m.author !== 'user') continue; // task progress lives in its own worktree session
+      if (i < this.historyEnd) history.push(m);
+      else if (m.author !== agentId) fresh.push(m);
+    }
+    return { history, fresh };
   }
 
   private label(author: string): string {
@@ -372,7 +407,15 @@ export class Room {
     return t;
   }
 
-  private preamble(profile: AgentProfile, role: Role, cwd: string): string {
+  private instructionsFor(profile: AgentProfile): string {
+    try {
+      return this.opts.instructions?.(profile)?.trim() ?? '';
+    } catch {
+      return '';
+    }
+  }
+
+  private preamble(profile: AgentProfile, role: Role, cwd: string, instructions = ''): string {
     const people = ['@user (사용자)', ...this.enabledProfiles().map((p) => `@${p.id} (${p.name}${p.id === profile.id ? ', 너' : ''})`)].join(', ');
     return [
       '[AgentIDE 안내]',
@@ -385,15 +428,25 @@ export class Room {
       '- 답은 짧고 핵심만, 사용자가 쓰는 언어로 해.',
       this.roleText(role, profile),
       '[안내 끝]',
+      ...(instructions ? [instructions] : []),
       '',
     ].join('\n');
   }
 
-  private buildPrompt(profile: AgentProfile, role: Role, delta: ChatMessage[]): string {
+  private buildPrompt(profile: AgentProfile, role: Role, { history, fresh: delta }: { history: ChatMessage[]; fresh: ChatMessage[] }): string {
     let out = '';
+    const ins = this.instructionsFor(profile);
     if (!this.introduced.has(profile.id)) {
-      out += this.preamble(profile, role, this.projectDir);
+      out += this.preamble(profile, role, this.projectDir, ins);
       this.introduced.add(profile.id);
+    } else if ((this.insSeen.get(profile.id) ?? '') !== ins) {
+      out += ins ? `[지침이 바뀌었어. 이제부터 아래 지침을 따라]\n${ins}\n` : '[사용자가 지침을 모두 지웠어. 이전 지침은 더 이상 따르지 않아도 돼]\n';
+    }
+    this.insSeen.set(profile.id, ins);
+    if (history.length) {
+      out += '[이전 대화 기록] 네 세션이 새로 시작돼서 참고로 주는 거야. 이미 답이 끝난 내용이니 여기에 다시 답하지 마.\n';
+      for (const m of history) out += `${m.author === profile.id ? `@${profile.id} (너)` : this.label(m.author)}: ${m.text}\n\n`;
+      out += '[기록 끝]\n';
     }
     out += '[대화방 새 메시지]\n';
     if (!delta.length) out += '(새 메시지 없음)\n';
@@ -564,7 +617,7 @@ export class Room {
       this.taskDrivers.set(task.id, driver);
       await driver.setRole('worker');
       const prompt =
-        this.preamble(profile, 'worker', task.worktree) +
+        this.preamble(profile, 'worker', task.worktree, this.instructionsFor(profile)) +
         `[작업 #${task.id}] (요청: ${this.label(task.createdBy)})\n${task.description}\n\n` +
         `이 작업 폴더(${task.worktree})에서만 작업해. 끝나면 바꾼 내용을 3줄 이내로 요약해. git 커밋은 AgentIDE가 대신 하니 하지 않아도 돼.`;
       await driver.prompt(prompt, {

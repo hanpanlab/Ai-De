@@ -18,7 +18,7 @@ const textToEnv = (s: string) => {
 };
 
 export function AgentEditor({ id, onClose }: { id: string; onClose: () => void }) {
-  const { state, act, toast } = useApp();
+  const { state, act, toast, confirm } = useApp();
   const profiles = state.config?.profiles ?? [];
   const existing = id === 'new' ? undefined : profiles.find((p) => p.id === id);
   const [p, setP] = useState<AgentProfile>(() => structuredClone(existing ?? BLANK_ACP));
@@ -28,11 +28,20 @@ export function AgentEditor({ id, onClose }: { id: string; onClose: () => void }
   const [saving, setSaving] = useState(false);
 
   const presets = useMemo(() => DEFAULT_PROFILES.filter((d) => !profiles.some((x) => x.id === d.id)), [profiles]);
+  const pluginPresets = useMemo(
+    () => state.plugins.filter((x) => x.enabled).flatMap((x) => x.agents.map((a) => ({ value: `plugin:${x.key}:${a.id}`, label: `${a.name} (플러그인 ${x.name})`, profile: a }))),
+    [state.plugins],
+  );
   const set = <K extends keyof AgentProfile>(k: K, v: AgentProfile[K]) => setP((o) => ({ ...o, [k]: v }));
   const setMode = (role: Role, v: string) => setP((o) => ({ ...o, modes: { ...(o.modes ?? {}), [role]: v } }));
 
   const applyPreset = (value: string) => {
-    const base = value === 'blank-acp' ? BLANK_ACP : value === 'blank-api' ? BLANK_API : DEFAULT_PROFILES.find((d) => d.id === value);
+    const base =
+      value === 'blank-acp'
+        ? BLANK_ACP
+        : value === 'blank-api'
+          ? BLANK_API
+          : (pluginPresets.find((x) => x.value === value)?.profile ?? DEFAULT_PROFILES.find((d) => d.id === value));
     if (!base) return;
     const copy = structuredClone({ ...base, enabled: true });
     setP(copy);
@@ -61,7 +70,7 @@ export function AgentEditor({ id, onClose }: { id: string; onClose: () => void }
   };
 
   const remove = async () => {
-    if (!existing || !confirm(`${existing.name} 에이전트를 목록에서 지울까?`)) return;
+    if (!existing || !(await confirm({ title: '에이전트 삭제', body: `${existing.name} 에이전트를 목록에서 지울까?`, ok: '삭제', danger: true }))) return;
     const ok = await act('agents.save', { profiles: profiles.filter((x) => x.id !== existing.id) });
     if (ok !== undefined) onClose();
   };
@@ -84,6 +93,11 @@ export function AgentEditor({ id, onClose }: { id: string; onClose: () => void }
                 {presets.map((d) => (
                   <option key={d.id} value={d.id}>
                     {d.name} ({d.driver === 'acp' ? 'CLI' : 'API'})
+                  </option>
+                ))}
+                {pluginPresets.map((x) => (
+                  <option key={x.value} value={x.value}>
+                    {x.label}
                   </option>
                 ))}
                 <option value="blank-acp">빈 CLI(ACP) 에이전트</option>
@@ -164,8 +178,10 @@ export function AgentEditor({ id, onClose }: { id: string; onClose: () => void }
               <div className="full hint">API 에이전트에는 AgentIDE의 도구(파일 목록·읽기·검색·쓰기·수정·명령 실행)가 붙어. 쓰기와 실행은 역할과 승인 규칙을 따라.</div>
             </>
           )}
+          <label>지침</label>
+          <textarea className="inp" value={p.instructions ?? ''} onChange={(e) => set('instructions', e.target.value)} placeholder="이 에이전트에게만 주는 지침 (예: 리뷰할 때 보안 문제를 먼저 봐)" />
           <label>메모</label>
-          <input className="inp" value={p.note ?? ''} onChange={(e) => set('note', e.target.value)} />
+          <input className="inp" value={p.note ?? ''} onChange={(e) => set('note', e.target.value)} placeholder="화면에만 보여. 에이전트에게는 안 보내." />
         </div>
         <div className="modal-foot">
           <button className="btn primary" disabled={saving || !p.id} onClick={save}>
@@ -183,7 +199,7 @@ export function AgentEditor({ id, onClose }: { id: string; onClose: () => void }
             <button
               className="btn ghost"
               onClick={async () => {
-                if (confirm('에이전트 목록을 기본값으로 되돌릴까?')) {
+                if (await confirm({ title: '기본 목록 복원', body: '에이전트 목록을 기본값으로 되돌릴까? 추가하거나 고친 에이전트는 사라져.', ok: '복원', danger: true })) {
                   await act('agents.reset');
                   onClose();
                 }

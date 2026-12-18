@@ -206,9 +206,24 @@ const actions: Record<string, Handler> = {
   'update.apply': () => applyUpdate(),
   'project.open': (b) => app.openProject(String(b.dir ?? '')),
   'project.pick': () => app.pickFolder(),
-  'room.post': (b) => app.requireRoom().postUser(String(b.text ?? '')),
+  'room.post': (b) => app.post(String(b.text ?? '')),
   'room.stop': () => app.requireRoom().stop(),
   'room.clear': () => app.requireRoom().clear(),
+  'session.new': () => app.newSession(),
+  'session.switch': (b) => app.switchSession(String(b.id ?? '')),
+  'session.rename': (b) => app.renameSession(String(b.id ?? ''), String(b.title ?? '')),
+  'session.delete': (b) => app.deleteSession(String(b.id ?? '')),
+  'instructions.get': () => app.getInstructions(),
+  'instructions.save': (b) => app.saveInstructions({ global: b.global, project: b.project }),
+  'plugins.reload': () => app.refreshPlugins(),
+  'plugins.toggle': (b) => app.togglePlugin(String(b.key ?? ''), !!b.enabled),
+  'plugins.install': async (b) => {
+    const dir = typeof b.dir === 'string' && b.dir ? b.dir : await app.pickFolder();
+    return dir ? app.installPlugin(dir, !!b.overwrite) : null;
+  },
+  'plugins.remove': (b) => app.removePlugin(String(b.key ?? '')),
+  'plugins.example': () => app.createExamplePlugin(),
+  'plugins.openDir': (b) => app.openPluginDir(b.scope === 'project' ? 'project' : 'global'),
   'room.settings': (b) => app.updateSettings(b.patch ?? {}),
   'perm.answer': (b) => app.requireRoom().answerPermission(String(b.id), b.optionId ?? null),
   'agents.save': (b) => app.saveProfiles(b.profiles),
@@ -226,6 +241,15 @@ const actions: Record<string, Handler> = {
   'fs.list': (b) => app.listDir(String(b.rel ?? '')),
   'fs.read': (b) => app.readFile(String(b.rel ?? '')),
   'fs.reveal': (b) => app.reveal(String(b.rel ?? '')),
+  'fs.write': (b) =>
+    app.writeFile(String(b.rel ?? ''), String(b.text ?? ''), {
+      baseMtime: typeof b.baseMtime === 'number' ? b.baseMtime : undefined,
+      eol: b.eol === 'crlf' ? 'crlf' : 'lf',
+      bom: !!b.bom,
+    }),
+  'fs.create': (b) => app.createEntry(String(b.rel ?? ''), !!b.dir),
+  'fs.rename': (b) => app.renameEntry(String(b.from ?? ''), String(b.to ?? '')),
+  'fs.delete': (b) => app.deleteEntry(String(b.rel ?? '')),
   'fs.openInCode': (b) => app.openInCode(String(b.rel ?? '')),
   'git.diff': () => app.gitDiff(),
   'term.run': (b) => ({ id: app.runCommand(String(b.command ?? '')) }),
@@ -286,7 +310,7 @@ const server = http.createServer(async (req, res) => {
       const result = await handler(body);
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' }).end(JSON.stringify({ ok: true, result: result ?? null }));
     } catch (e: any) {
-      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' }).end(JSON.stringify({ ok: false, error: String(e?.message ?? e) }));
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' }).end(JSON.stringify({ ok: false, error: String(e?.message ?? e), code: typeof e?.code === 'string' ? e.code : undefined }));
     }
     return;
   }

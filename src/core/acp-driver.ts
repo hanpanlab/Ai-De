@@ -23,6 +23,8 @@ export class AcpDriver implements AgentDriver {
     public readonly profile: AgentProfile,
     public readonly cwd: string,
     private log: (line: string) => void,
+    /** MCP servers to give the agent; httpOk says whether it advertised http transport. */
+    private mcpServers?: (httpOk: boolean) => any[],
   ) {}
 
   isBusy(): boolean {
@@ -85,9 +87,24 @@ export class AcpDriver implements AgentDriver {
       exited,
     ]);
     this.log(`연결됨: ${init?.agentInfo?.name ?? '?'} ${init?.agentInfo?.version ?? ''}`);
+    let mcp: any[] = [];
+    try {
+      mcp = this.mcpServers?.(!!init?.agentCapabilities?.mcpCapabilities?.http) ?? [];
+    } catch (e: any) {
+      this.log(`MCP 서버 설정을 만들지 못했어: ${e?.message ?? e}`);
+    }
+    if (mcp.length) this.log(`MCP 서버: ${mcp.map((s) => s.name).join(', ')}`);
+    const newSession = (servers: any[]) => Promise.race([rpc.request('session/new', { cwd: this.cwd, mcpServers: servers }, 180000), exited]);
     let sess: any;
     try {
-      sess = await Promise.race([rpc.request('session/new', { cwd: this.cwd, mcpServers: [] }, 180000), exited]);
+      try {
+        sess = await newSession(mcp);
+      } catch (e: any) {
+        // A broken plugin server must not take the agent down with it.
+        if (!mcp.length || /auth/i.test(String(e?.message)) || !this.child) throw e;
+        this.log(`MCP 서버와 함께 세션을 만들지 못해서 MCP 없이 시작해: ${e?.message ?? e}`);
+        sess = await newSession([]);
+      }
     } catch (e: any) {
       if (/auth/i.test(String(e?.message))) {
         throw new Error(`${this.profile.name}: 로그인이 필요해. 터미널에서 해당 CLI로 먼저 로그인해 줘. (${e.message})`);
