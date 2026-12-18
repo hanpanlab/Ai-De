@@ -99,6 +99,9 @@ trailer.write('AGIDEPK1', 40, 'ascii');
 writeSync(out, trailer);
 closeSync(out);
 
+rmSync(stage, { recursive: true, force: true });
+rmSync(zip, { force: true });
+rmSync(stub, { force: true });
 const hash = createHash('sha256').update(readFileSync(exe)).digest('hex');
 writeFileSync(path.join(outDir, 'SHA256.txt'), `${hash}  ${path.basename(exe)}\n`);
 console.log(`\n${exe}\n${(statSync(exe).size / 1048576).toFixed(1)} MB, sha256 ${hash}`);
