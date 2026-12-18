@@ -1,10 +1,42 @@
-// In-app updates. The app folder is a git clone of the AgentIDE repository, so an update is:
-// fast-forward pull → `npm ci` when dependencies changed → build → restart (done by the server entry).
+// In-app updates, two ways:
+// - git: the app folder is a clone of the repository. Update = fast-forward pull → `npm ci` when dependencies
+//   changed → build → restart (done by the server entry).
+// - release: the app was installed from AgentIDE-Setup.exe (app/RELEASE.json). Update = download the newest
+//   GitHub release's setup exe → the server entry runs it with /update and exits; the installer swaps the files
+//   and starts the new version.
 import { execFile } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+
+export interface ReleaseInfo {
+  version: string;
+  tag: string;
+  sha?: string;
+  repo: string;
+}
+
+export type ApplyResult = { kind: 'none' } | { kind: 'restart' } | { kind: 'installer'; file: string };
+
+const SETUP_RE = /^AgentIDE-Setup-.*\.exe$/i;
+
+/** Compares dotted versions ("v0.2.10" > "0.2.9"). */
+export function compareVersions(a: string, b: string): number {
+  const pa = a.replace(/^v/i, '').split(/[.+-]/).map((x) => Number(x) || 0);
+  const pb = b.replace(/^v/i, '').split(/[.+-]/).map((x) => Number(x) || 0);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const d = (pa[i] ?? 0) - (pb[i] ?? 0);
+    if (d) return d > 0 ? 1 : -1;
+  }
+  return 0;
+}
 
 export interface UpdateInfo {
+  mode: 'git' | 'release' | 'none';
+  /** Release mode: newest release tag on GitHub. */
+  latest?: string;
   supported: boolean;
   reason?: string;
   checking: boolean;
@@ -47,13 +79,23 @@ function exec(file: string, args: string[], cwd: string, timeoutMs: number, env:
 const firstLines = (s: string, n = 6) => s.split(/\r?\n/).filter(Boolean).slice(0, n).join('\n');
 
 export class Updater {
-  info: UpdateInfo = { supported: false, checking: false, applying: false, behind: 0, ahead: 0, dirty: false, commits: [], log: [] };
+  info: UpdateInfo = { mode: 'none', supported: false, checking: false, applying: false, behind: 0, ahead: 0, dirty: false, commits: [], log: [] };
+  readonly release?: ReleaseInfo;
+  private latestAsset?: { name: string; url?: string };
 
   constructor(
     private appRoot: string,
     private onChange: (info: UpdateInfo) => void,
   ) {
-    if (!existsSync(path.join(appRoot, '.git'))) this.info.reason = '앱 폴더가 git 저장소가 아니라서 자동 업데이트를 못 해. GitHub에서 git clone으로 받은 폴더에서만 돼.';
+    try {
+      const r = JSON.parse(readFileSync(path.join(appRoot, 'RELEASE.json'), 'utf8')) as ReleaseInfo;
+      if (r?.version && r?.repo) this.release = r;
+    } catch {
+      /* not an installed copy */
+    }
+    if (this.release) this.info = { ...this.info, mode: 'release', current: this.release.version };
+    else if (existsSync(path.join(appRoot, '.git'))) this.info.mode = 'git';
+    else this.info.reason = '앱 폴더가 git 저장소도, 설치본도 아니라서 자동 업데이트를 못 해.';
   }
 
   private git(args: string[], timeoutMs = 30000) {
@@ -70,8 +112,9 @@ export class Updater {
   }
 
   async check(): Promise<UpdateInfo> {
-    if (this.info.reason && !existsSync(path.join(this.appRoot, '.git'))) return this.info;
+    if (this.info.mode === 'none') return this.info;
     if (this.info.checking || this.info.applying) return this.info;
+    if (this.info.mode === 'release') return this.checkRelease();
     this.set({ checking: true, error: undefined });
     try {
       const upstream = await this.git(['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}']);
@@ -106,10 +149,110 @@ export class Updater {
     return this.info;
   }
 
-  /** Pulls and rebuilds. `beforeInstall` lets the caller stop agent processes that hold files in node_modules. Returns true when a restart is needed. */
-  async apply(beforeInstall: () => Promise<void>): Promise<boolean> {
+  // ---------------------------------------------------------------- release mode
+
+  private async checkRelease(): Promise<UpdateInfo> {
+    const rel = this.release!;
+    this.set({ checking: true, error: undefined });
+    try {
+      let tag = '';
+      let title = '';
+      let notes = '';
+      let asset: { name: string; url?: string } | undefined;
+      // The repo may be private: gh's keyring login can read it. Without gh, the public API works only for a public repo.
+      const gh = await exec('gh', ['release', 'view', '--repo', rel.repo, '--json', 'tagName,name,body,assets'], this.appRoot, 60000, gitEnv());
+      if (gh.code === 0) {
+        const j = JSON.parse(gh.out);
+        tag = j.tagName;
+        title = j.name ?? '';
+        notes = j.body ?? '';
+        const a = (j.assets ?? []).find((x: any) => SETUP_RE.test(x.name));
+        if (a) asset = { name: a.name };
+      } else if (/release not found/i.test(gh.out)) {
+        tag = '';
+      } else {
+        const r = await fetch(`https://api.github.com/repos/${rel.repo}/releases/latest`, { headers: { accept: 'application/vnd.github+json', 'user-agent': 'AgentIDE-updater' } }).catch(() => null);
+        if (!r?.ok) {
+          const noGh = /ENOENT|not recognized/i.test(gh.out);
+          throw new Error(
+            noGh
+              ? `GitHub 저장소(${rel.repo})가 비공개라 업데이트를 확인하려면 GitHub CLI(gh)를 설치하고 gh auth login으로 로그인해 줘.`
+              : `업데이트 확인 실패 (gh release view):\n${firstLines(gh.out)}`,
+          );
+        }
+        const j: any = await r.json();
+        tag = j.tag_name;
+        title = j.name ?? '';
+        notes = j.body ?? '';
+        const a = (j.assets ?? []).find((x: any) => SETUP_RE.test(x.name));
+        if (a) asset = { name: a.name, url: a.browser_download_url };
+      }
+      const newer = !!tag && compareVersions(tag, rel.version) > 0;
+      this.latestAsset = asset;
+      this.set({
+        supported: true,
+        reason: undefined,
+        current: rel.version,
+        latest: tag || undefined,
+        behind: newer && asset ? 1 : 0,
+        ahead: 0,
+        dirty: false,
+        commits: newer ? [title || tag, ...notes.split(/\r?\n/).filter((l) => l.trim())].slice(0, 30) : [],
+        error: newer && !asset ? `새 버전 ${tag}에 설치 파일(AgentIDE-Setup-*.exe)이 없어.` : undefined,
+        checkedAt: Date.now(),
+      });
+    } catch (e: any) {
+      this.set({ error: String(e?.message ?? e), checkedAt: Date.now() });
+    } finally {
+      this.set({ checking: false });
+    }
+    return this.info;
+  }
+
+  private async downloadRelease(): Promise<string> {
+    const rel = this.release!;
+    const tag = this.info.latest!;
+    const dir = path.join(os.tmpdir(), 'agentide-update', tag.replace(/[^\w.-]/g, '_'));
+    mkdirSync(dir, { recursive: true });
+    this.say(`${tag} 설치 파일을 내려받는 중… (200MB 안팎이라 몇 분 걸릴 수 있어)`);
+    const gh = await exec('gh', ['release', 'download', tag, '--repo', rel.repo, '--pattern', 'AgentIDE-Setup-*.exe', '--dir', dir, '--clobber'], this.appRoot, 30 * 60000, gitEnv());
+    if (gh.code !== 0) {
+      const url = this.latestAsset?.url;
+      if (!url) throw new Error(`내려받기 실패 (gh release download):\n${firstLines(gh.out)}`);
+      const r = await fetch(url, { headers: { 'user-agent': 'AgentIDE-updater' } });
+      if (!r.ok || !r.body) throw new Error(`내려받기 실패: HTTP ${r.status}`);
+      await pipeline(Readable.fromWeb(r.body as any), createWriteStream(path.join(dir, this.latestAsset!.name)));
+    }
+    const file = readdirSync(dir).find((f) => SETUP_RE.test(f));
+    if (!file) throw new Error('내려받은 설치 파일을 찾지 못했어');
+    return path.join(dir, file);
+  }
+
+  /** Brings the app up to date. `beforeInstall` lets the caller stop agent processes that hold files in node_modules. */
+  async apply(beforeInstall: () => Promise<void>): Promise<ApplyResult> {
     if (this.info.applying) throw new Error('이미 업데이트 중이야');
     await this.check();
+    if (this.info.mode === 'release') {
+      if (this.info.error) throw new Error(this.info.error);
+      if (!this.info.behind) return { kind: 'none' };
+      this.set({ applying: true, error: undefined, log: [] });
+      try {
+        const file = await this.downloadRelease();
+        this.say('설치 프로그램으로 바꾸고 다시 시작하는 중…');
+        return { kind: 'installer', file };
+      } catch (e: any) {
+        this.set({ error: String(e?.message ?? e) });
+        throw e;
+      } finally {
+        this.set({ applying: false });
+      }
+    }
+    return (await this.applyGit(beforeInstall)) ? { kind: 'restart' } : { kind: 'none' };
+  }
+
+  // ---------------------------------------------------------------- git mode
+
+  private async applyGit(beforeInstall: () => Promise<void>): Promise<boolean> {
     const i = this.info;
     if (!i.supported) throw new Error(i.reason ?? '자동 업데이트를 쓸 수 없어');
     if (i.error) throw new Error(i.error);

@@ -4,6 +4,7 @@ import { spawn } from 'node:child_process';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { existsSync, readFileSync, statSync, unlinkSync, writeFileSync, mkdirSync } from 'node:fs';
 import http from 'node:http';
+import os from 'node:os';
 import type { AddressInfo } from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -132,18 +133,35 @@ const fullState = () => ({ ...app.state(), update: updater.info, buildId });
 
 async function applyUpdate(): Promise<{ restarting: boolean }> {
   let agentsStopped = false;
+  let r: Awaited<ReturnType<Updater['apply']>>;
   try {
-    const needsRestart = await updater.apply(async () => {
+    r = await updater.apply(async () => {
       agentsStopped = true;
       await app.shutdown();
     });
-    if (!needsRestart) return { restarting: false };
+    if (r.kind === 'none') return { restarting: false };
   } catch (e) {
     if (agentsStopped && app.config.lastProject) await app.openProject(app.config.lastProject).catch(() => undefined);
     throw e;
   }
-  setTimeout(restartServer, 300);
+  if (r.kind === 'installer') {
+    const file = r.file;
+    setTimeout(() => runInstaller(file), 300);
+  } else setTimeout(restartServer, 300);
   return { restarting: true };
+}
+
+/** Installed copy: the setup exe waits for this process, swaps the app files and starts the new version on the same port. */
+function runInstaller(file: string): void {
+  const installDir = path.dirname(appRoot);
+  const extra = flag('--keep-alive') ? ['--keep-alive'] : [];
+  spawn(file, ['/update', `/dir=${installDir}`, `/wait=${process.pid}`, '/relaunch', '--', '--no-open', '--port', String(port), ...extra], {
+    cwd: os.tmpdir(),
+    detached: true,
+    stdio: 'ignore',
+    env: { ...process.env, AGENTIDE_TOKEN: token, AGENTIDE_RESTART_FROM: String(process.pid) },
+  }).unref();
+  void shutdown('업데이트를 설치하려고 종료해');
 }
 
 function restartServer(): void {

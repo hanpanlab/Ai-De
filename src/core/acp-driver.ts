@@ -4,7 +4,8 @@ import { JsonRpcPeer } from './jsonrpc';
 import { killTree, resolveCommand, spawnResolved } from './proc';
 import type { AgentDriver, AgentProfile, DriverEvents, Role, ToolEvent } from './types';
 
-const CLIENT_INFO = { name: 'AgentIDE', title: 'AgentIDE', version: '0.1.0' };
+declare const __APP_VERSION__: string | undefined;
+const CLIENT_INFO = { name: 'AgentIDE', title: 'AgentIDE', version: typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '0.0.0' };
 
 export class AcpDriver implements AgentDriver {
   private child?: ChildProcess;

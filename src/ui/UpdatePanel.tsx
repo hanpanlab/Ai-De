@@ -20,7 +20,10 @@ export function UpdatePanel({ onClose }: { onClose: () => void }) {
         <h2>AgentIDE</h2>
         <div className="form" style={{ gridTemplateColumns: '120px 1fr' }}>
           <label>현재 버전</label>
-          <div>{u?.current ?? state.buildId?.slice(0, 7) ?? '알 수 없음'}</div>
+          <div>
+            {u?.mode === 'release' ? `v${u.current} (설치본)` : (u?.current ?? state.buildId?.slice(0, 7) ?? '알 수 없음')}
+            {u?.mode === 'git' && <span className="hint"> · git 폴더</span>}
+          </div>
           <label>마지막 확인</label>
           <div>{u?.checkedAt ? new Date(u.checkedAt).toLocaleString('ko-KR') : '아직 안 함'}</div>
         </div>
@@ -36,7 +39,7 @@ export function UpdatePanel({ onClose }: { onClose: () => void }) {
             <div className="note">업데이트를 확인하는 중…</div>
           ) : u.behind > 0 ? (
             <>
-              <div className="note">새 커밋 {u.behind}개가 있어.</div>
+              <div className="note">{u.mode === 'release' ? `새 버전 ${u.latest}이 나왔어.` : `새 커밋 ${u.behind}개가 있어.`}</div>
               <div className="update-log">{u.commits.join('\n')}</div>
               {u.dirty && <div className="note" style={{ marginTop: 8, color: 'var(--warn)' }}>앱 폴더에 커밋하지 않은 수정이 있어서 자동 업데이트를 못 해. 수정을 커밋하거나 되돌려 줘.</div>}
               {u.ahead > 0 && <div className="note" style={{ marginTop: 8, color: 'var(--warn)' }}>앱 폴더에 GitHub에 없는 커밋이 {u.ahead}개 있어서 자동 업데이트를 못 해. 직접 git pull 해 줘.</div>}
@@ -49,7 +52,7 @@ export function UpdatePanel({ onClose }: { onClose: () => void }) {
         </div>
 
         <div className="modal-foot">
-          <button className="btn primary" disabled={!canApply} onClick={apply} title="새 버전을 받고 빌드한 뒤 앱을 다시 시작해. 진행 중인 대화 턴은 멈춰.">
+          <button className="btn primary" disabled={!canApply} onClick={apply} title="새 버전을 받아 설치하고 앱을 다시 시작해. 진행 중인 대화 턴은 멈춰.">
             업데이트하고 다시 시작
           </button>
           <button className="btn" disabled={busy || (!!u && !u.supported && !!u.reason)} onClick={() => act('update.check')}>

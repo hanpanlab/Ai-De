@@ -1,6 +1,6 @@
 {
   "name": "agent-ide",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "여러 AI 에이전트가 한 방에서 대화하고 함께 개발하는 데스크톱 IDE",
   "type": "module",
@@ -11,7 +11,8 @@
     "dev": "node dist/server.js --keep-alive",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test:headless": "tsx scripts/headless-room.ts",
-    "test:mock-api": "tsx scripts/mock-api-test.ts"
+    "test:mock-api": "tsx scripts/mock-api-test.ts",
+    "release": "node scripts/release.mjs"
   },
   "dependencies": {
     "@agentclientprotocol/claude-agent-acp": "0.118.1",

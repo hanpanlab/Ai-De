@@ -1,11 +1,13 @@
 // Bundles the server (Node) and the UI (browser) with esbuild. Usage: node scripts/build.mjs [--watch]
 import * as esbuild from 'esbuild';
 import { execFileSync } from 'node:child_process';
-import { cpSync, mkdirSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 
 const watch = process.argv.includes('--watch');
+const version = process.env.AGENTIDE_VERSION || JSON.parse(readFileSync('package.json', 'utf8')).version;
 mkdirSync('dist/ui', { recursive: true });
 cpSync('src/ui/index.html', 'dist/ui/index.html');
+cpSync('installer/agentide.ico', 'dist/ui/favicon.ico');
 
 // The commit this build came from: AgentIDE.cmd rebuilds when it differs from HEAD, and open windows reload when it changes.
 let buildId;
@@ -24,6 +26,7 @@ const server = {
   outfile: 'dist/server.js',
   packages: 'external',
   sourcemap: true,
+  define: { __APP_VERSION__: JSON.stringify(version) },
   logLevel: 'info',
 };
 

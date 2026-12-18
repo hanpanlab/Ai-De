@@ -131,7 +131,7 @@ export function App() {
           </button>
           {!!state.update?.behind && state.update.supported && (
             <button className="btn small update-badge" onClick={() => setPanel('update')} title="새 버전이 있어">
-              ⬆ 업데이트 {state.update.behind}
+              ⬆ {state.update.mode === 'release' ? `${state.update.latest} 업데이트` : `업데이트 ${state.update.behind}`}
             </button>
           )}
           <div style={{ position: 'relative', minWidth: 0 }}>

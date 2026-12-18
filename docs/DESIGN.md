@@ -78,14 +78,46 @@ Node 로컬 서버 (src/server, 127.0.0.1 전용)
 - Node 스크립트는 `.cmd` 셸 래퍼를 거치지 않고 실행 파일 + JS 경로로 직접 띄워.
 
 ### 저장 위치
-- 앱 데이터: `%APPDATA%/agent-ide/`
-  - `config.json`: 에이전트 프로필, 최근 프로젝트
+- 앱 데이터: `%APPDATA%/agent-ide/` (환경변수 `AGENTIDE_DATA_DIR`로 바꿀 수 있어, 시험용)
+  - `config.json`: 에이전트 프로필, 최근 프로젝트, 전체 지침, 플러그인 켜짐 상태
   - `secrets.json`: 암호화된 키
-  - `rooms/<프로젝트 해시>.json`: 대화 기록과 작업 목록
+  - `rooms/<프로젝트 해시>/project.json`: 방 설정, 작업 목록, 대화 목록, 현재 대화
+  - `rooms/<프로젝트 해시>/sessions/<대화 id>.json`: 대화 기록. 예전 `rooms/<해시>.json`은 첫 대화로 옮기고 `.migrated`로 이름을 바꿔.
+  - `plugins/<id>/`: 설치한 플러그인
   - `server.json`: 실행 중인 서버의 pid·포트·토큰(단일 인스턴스용)
   - `edge-profile/`: 앱 창 전용 Edge 프로필(사용자의 평소 Edge와 분리)
 - 병렬 작업 worktree는 `%APPDATA%/agent-ide/worktrees/<프로젝트 해시>/`에 둬서, 사용자 프로젝트 폴더를 더럽히지 않아.
 - 병렬 개발은 프로젝트가 git 저장소일 때만 켜져.
+
+### 대화(세션)
+- 프로젝트마다 대화가 여러 개야. 대화를 바꾸면 에이전트 프로세스를 정리하고(다음 차례에 새 ACP 세션) 기록만 바꿔. 방 설정과 병렬 작업은 프로젝트 단위라서 그대로야.
+- 에이전트 세션이 새로 시작되면(대화 전환, 앱 재시작, 플러그인 변경) 최근 메시지 20개를 `[이전 대화 기록]`으로 따로 묶어 보내고, 다시 답하지 말라고 적어. 처음에는 이걸 새 메시지로 보내서 에이전트가 예전 질문에 또 답하는 문제가 있었어.
+- 답하는 중이거나 병렬 작업이 돌 때는 대화 전환·삭제·새 대화를 막아.
+
+### 지침
+- 전체(config) → 프로젝트(`AGENTIDE.md`) → 플러그인 → 에이전트별 순서로 합쳐서 `[사용자 지침]` 블록으로 안내문 뒤에 붙여. 역할 제한(자문은 수정 금지)이 지침보다 먼저라고 적어.
+- 에이전트별로 마지막에 보낸 지침을 기억해 두고, 바뀌면 다음 차례 프롬프트 앞에 새 지침을 붙여. 에이전트 프로세스를 다시 띄우지 않아.
+
+### 파일 편집
+- CodeMirror 6. 저장할 때 원래 줄바꿈(CRLF/LF)과 UTF-8 BOM을 되살려. 연 시점의 수정 시각과 디스크가 다르면 `CONFLICT`로 거부하고 UI가 덮어쓸지 물어.
+- 200KB가 넘거나 바이너리면 읽기 전용. 프로젝트 루트와 `.git` 안은 만들기·이름 바꾸기·삭제를 거부해.
+- 삭제는 휴지통으로 보내(PowerShell `Microsoft.VisualBasic.FileIO.FileSystem`, 경로는 base64 환경변수로 넘겨 따옴표 문제를 피해).
+
+### 플러그인
+- 폴더 하나 = 플러그인 하나, `agentide-plugin.json`이 설명서야. 앱은 플러그인 코드를 불러오지 않아.
+  ```json
+  {
+    "id": "my-plugin", "name": "이름", "version": "1.0.0", "description": "설명",
+    "instructions": "지침 문장", "instructionsFile": "INSTRUCTIONS.md",
+    "commands": [{ "name": "review", "description": "리뷰", "prompt": "{{args}} 부분을 리뷰해 줘" }],
+    "agents": [{ "name": "리뷰어", "kind": "acp", "preset": "claude", "instructions": "…" }],
+    "mcpServers": [{ "name": "tool", "command": "$node", "args": ["${pluginDir}/server.mjs"] }]
+  }
+  ```
+- `/명령`은 보내기 전에 `[/명령] 펼친 문장`으로 바뀌어. `task`는 예약어야.
+- MCP 서버는 ACP `session/new`의 `mcpServers`로 넘겨(stdio, 에이전트가 http를 지원하면 http도). `$node`는 앱의 Node, `.cmd`/`.bat`은 `cmd.exe /c`로 감싸. MCP 목록 때문에 `session/new`가 실패하면 MCP 없이 다시 시도해.
+- 전역(`%APPDATA%/agent-ide/plugins`)은 기본으로 켜지고, 프로젝트(`.agentide/plugins`)는 기본으로 꺼져. 남이 만든 저장소를 열자마자 MCP 서버가 실행되지 않게 하려는 거야.
+- MCP 서버가 있는 플러그인을 켜고 끄거나 설치·삭제하면 놀고 있는 에이전트를 다시 띄워서 바로 적용해.
 
 ### 로컬 서버 보안
 - 127.0.0.1에만 바인딩해. 실행할 때마다 무작위 토큰을 만들고, 창 URL의 `#t=`로만 넘겨(서버 로그·Referer에 안 남게).
@@ -96,17 +128,30 @@ Node 로컬 서버 (src/server, 127.0.0.1 전용)
 - `AgentIDE.cmd` → `node dist/server.js`(숨김) → Edge 앱 창. 서버가 이미 떠 있으면 새 서버를 만들지 않고 창만 열어.
 - 마지막 창이 닫히고(SSE 끊김) 20초가 지나면 서버가 에이전트 프로세스를 정리하고 종료해. 창이 90초 안에 연결되지 않아도 종료해. 개발용 `--keep-alive`는 예외.
 
+### 설치 파일
+- `npm run release`가 `out/release/AgentIDE-Setup-<버전>.exe`를 만들어. Windows에 들어 있는 것만 써: .NET Framework 4의 `csc.exe`(C# 5)로 실행 파일 두 개를 컴파일하고, `tar.exe`로 압축해.
+  - `AgentIDE.exe`(런처): 창 없이 `runtime\node.exe app\dist\server.js`를 띄워. `/uninstall`이면 바로 가기·제거 항목·앱 폴더를 지워(`install.ini`와 `app\RELEASE.json`이 있는 폴더만).
+  - 설치 프로그램: exe 뒤에 zip을 붙인 자체 압축 해제 파일. 끝 48바이트에 버전, zip 길이, 표시(`AGIDEPK1`)가 있어.
+- 설치 폴더(`%LOCALAPPDATA%\Programs\AgentIDE`): `AgentIDE.exe`, `runtime\node.exe`(빌드한 PC의 Node, 지금 v24), `app\`(dist, package.json, 운영용 node_modules, `RELEASE.json`), `install.ini`.
+- 관리자 권한 없이 현재 사용자 범위에만 설치해: HKCU 제거 항목, 시작 메뉴·바탕 화면 바로 가기.
+- 파일 교체는 `.staging`에 푼 뒤 `app`·`runtime` 폴더를 통째로 바꿔(실패하면 원래대로 되돌려). 설치 폴더의 node.exe로 돌고 있는 서버가 있으면 먼저 끝내.
+- 크기: 운영용 node_modules가 약 360MB(그중 Claude 에이전트 SDK의 Windows 실행 파일이 약 300MB)라서 설치 파일도 크게 나와.
+- 서명하지 않았어. SmartScreen 경고가 뜨고, 스마트 앱 컨트롤이 켜진 PC에서는 막혀.
+
 ### 업데이트
-- 배포는 GitHub 비공개 저장소(`heekwankim0401-collab/agent-ide`)이고, 앱 폴더는 그 저장소의 git clone이야.
-- 서버가 시작 15초 뒤와 6시간마다 `git fetch`로 확인해. 적용은 `git pull --ff-only` → (package.json·package-lock.json이 바뀌었으면 에이전트를 멈추고 `npm ci`) → `scripts/build.mjs` → 재시작.
+- 배포는 GitHub 비공개 저장소(`heekwankim0401-collab/agent-ide`)야. 앱이 어떻게 깔렸는지에 따라 두 방식으로 나뉘어.
+- **설치본** (`app/RELEASE.json`이 있음): `gh release view`로 최신 릴리스 태그를 보고, 지금 버전보다 높으면 버튼을 띄워. 적용하면 `gh release download`로 설치 파일을 임시 폴더에 받아 `/update /dir=설치폴더 /wait=<서버 pid> /relaunch -- --no-open --port <포트>`로 실행하고 서버는 종료해. 설치 프로그램은 서버가 끝나기를 기다렸다가 파일을 바꾸고, 같은 포트·토큰(환경변수로 물려받음)으로 새 서버를 띄워. 창은 다시 연결되고 BUILD_ID가 바뀐 걸 보고 새로고침해. gh가 없거나 로그인이 안 돼 있으면 공개 저장소일 때만 GitHub API로 받을 수 있어.
+- **git 폴더**: 서버가 시작 15초 뒤와 6시간마다 `git fetch`로 확인해. 적용은 `git pull --ff-only` → (package.json·package-lock.json이 바뀌었으면 에이전트를 멈추고 `npm ci`) → `scripts/build.mjs` → 재시작.
 - 재시작: 기존 서버가 새 서버를 띄우면서 포트와 토큰, 자기 pid를 넘기고 종료해. 새 서버는 이전 pid가 끝나기를 기다렸다가 같은 포트에 붙어. 창은 SSE로 다시 연결되고, `dist/BUILD_ID`(빌드한 커밋)가 바뀐 걸 보고 새로고침해.
 - 커밋 안 한 수정(추적 파일)이나 원격에 없는 커밋이 있으면 거부해. 사용자가 앱 폴더에서 직접 개발해도 덮어쓰지 않게 하려는 거야.
-- 사용자의 `GITHUB_TOKEN`(세분화 토큰)은 이 저장소를 못 읽어서, 업데이트용 git 명령만 `GITHUB_TOKEN`·`GH_TOKEN`을 빼고 실행해 gh keyring 로그인을 쓰게 했어(사용자 결정, 2026-12-18).
+- 사용자의 `GITHUB_TOKEN`(세분화 토큰)은 이 저장소를 못 읽어서, 업데이트용 git·gh 명령과 배포 스크립트의 gh만 `GITHUB_TOKEN`·`GH_TOKEN`을 빼고 실행해 gh keyring 로그인을 쓰게 했어(사용자 결정, 2026-12-18).
 - 검증: 로컬 가짜 원격으로 자동 확인 → 배지 → 적용(npm ci 포함, 약 2분) → 재시작 → 창 새로고침 → 새 버전 표시까지, 그리고 수정이 있는 폴더의 거부를 확인했어. 실제 GitHub에는 확인(fetch)만 해 봤어.
 
 ## 4. 알려진 위험
 - **스마트 앱 컨트롤(SAC)**: 켜져 있을 때 서명 없는 `electron.exe`와 vite의 rolldown 네이티브 모듈이 막혀서, Electron 대신 Node 서버 + Edge 앱 창으로 바꿨어. esbuild, tsx, node.exe는 통과했어. 사용자가 SAC를 끈 뒤(2026-12-18)에는 `electron.exe`가 더 이상 막히지 않는 것까지 확인했어(Node 모드로 실행). Electron 창 자체는 시험하지 않았어. 서버와 UI가 분리돼 있어서, 나중에 Electron 껍데기를 씌우는 건 창 띄우는 부분만 바꾸면 돼.
 - Claude 어댑터는 사용자의 Claude 설정(스킬, MCP 커넥터)을 그대로 불러와. 방 전용으로 제한하는 옵션은 후속 작업이야.
+- 플러그인의 MCP 서버는 사용자 권한으로 프로그램을 실행해. 그래서 프로젝트 플러그인은 기본으로 꺼 두고, 켤 때 확인 창을 띄워.
+- API 키 에이전트는 플러그인 MCP 서버를 못 써(자체 도구 루프만 있어).
 - Codex, Gemini CLI, 로컬 모델 프리셋은 설치·로그인 환경이 없어서 검증하지 못했어.
 
 ## 5. 실행과 검증
@@ -117,9 +162,15 @@ Node 로컬 서버 (src/server, 127.0.0.1 전용)
   - API로만 확인: 작업 diff, 병합(`--no-ff` 커밋 후 worktree·브랜치 정리), 폐기(worktree·브랜치 삭제, 본 작업 트리는 그대로). UI 버튼은 확인 창(confirm)을 띄워서 직접 누르진 않았어.
   - 서버: 토큰 없음·틀림 401, 다른 Origin 403, 다른 Host 421. `AgentIDE.cmd` 실행 → Edge 앱 창 연결, 두 번째 실행은 같은 서버에 창만 추가, 창을 다 닫으면 약 20초 뒤 서버 종료, 서버 재시작 후 대화 복원.
   - API 연결은 가짜 서버 테스트(`npm run test:mock-api`)만 통과했어. 실제 키로는 안 돌려 봤어.
-- 확인 안 한 것: 새 대화(대화 초기화), 에이전트 추가·삭제, 설정 창의 API 키 저장, 토큰이 바뀐 URL로 같은 창을 다시 열 때의 새로고침 처리, Codex·로컬 모델 프리셋.
+- 확인 안 한 것: 에이전트 추가·삭제, 설정 창의 API 키 저장, 토큰이 바뀐 URL로 같은 창을 다시 열 때의 새로고침 처리, Codex·로컬 모델 프리셋.
+- 검증한 것 (2026-12-18, 대화·지침·편집기·플러그인, 분리된 데이터 폴더에서 실제 Claude haiku·Gemini):
+  - 대화: 예전 방 파일을 첫 대화로 옮기기(방 설정 유지), 새 대화, 첫 메시지로 이름 짓기, 전환, 이름 바꾸기, 삭제. 서버 재시작 뒤에 예전 질문에 다시 답하지 않는 것.
+  - 지침: 전체 지침이 Claude·Gemini 둘 다에 적용, 대화 중에 바꾼 에이전트별 지침이 프로세스 재시작 없이 다음 답부터 적용.
+  - 편집기: CRLF+BOM 파일을 고쳐 저장해도 BOM·CRLF 유지, 밖에서 바뀐 파일 저장 시 충돌 창, 에이전트가 고친 열린 파일 자동 새로고침, 새 파일(중간 폴더 포함)·이름 바꾸기·휴지통 삭제.
+  - 플러그인: 예제 만들기, API로 설치와 중복 설치 거부, 켜고 끌 때 에이전트 재시작, `/명령` 팝업과 펼치기, MCP 도구를 Claude와 Gemini(agy 1.6.0)가 실제로 호출, 프로젝트 플러그인 기본 꺼짐, `task` 명령 이름 거부.
+  - 확인 안 한 것: http MCP 서버, 폴더 고르기 창으로 설치(네이티브 창), 설치·삭제 뒤 에이전트 재시작 경로, 줄바꿈이 섞인 파일의 저장.
 
 ## 6. 이후 단계 (MVP 이후)
 - 에이전트끼리 같은 턴 안에서 묻고 답하는 MCP 브리지(`ask_agent`, `delegate_task` 도구)
 - node-pty 기반 대화형 터미널(스마트 앱 컨트롤 통과 여부 확인 필요)
-- 패키징과 코드 서명
+- 코드 서명 (SmartScreen 경고 없애기)
