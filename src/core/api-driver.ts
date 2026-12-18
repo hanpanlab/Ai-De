@@ -1,0 +1,215 @@
+// API-connected agents: OpenAI-compatible (OpenAI, Gemini API, Ollama, LM Studio) and Anthropic (official SDK).
+import Anthropic from '@anthropic-ai/sdk';
+import { describeCall, runTool, TOOL_DEFS, type ToolCtx } from './api-tools';
+import type { AgentDriver, AgentProfile, DriverEvents, Role } from './types';
+
+const MAX_STEPS = 30;
+
+function systemPrompt(cwd: string): string {
+  // Kept constant for the whole session so the conversation prefix never changes (role goes in each user turn).
+  return [
+    'You are an AI coding agent inside AgentIDE, a desktop IDE where a user and several AI agents share one chat room.',
+    `Your working folder is: ${cwd}`,
+    'Use the provided tools to inspect files. Writing files and running commands only work when your current role allows it; the role is stated in each message.',
+    'Reply in the language the user writes in. Keep replies short and concrete.',
+  ].join('\n');
+}
+
+function supportsServerFallback(model: string): boolean {
+  return /^claude-(fable-5|opus-5|sonnet-5-5)/.test(model);
+}
+
+export class ApiDriver implements AgentDriver {
+  private role: Role = 'advisor';
+  private busy = false;
+  private abort?: AbortController;
+  private openaiHistory: any[] = [];
+  private anthropicHistory: Anthropic.Beta.BetaMessageParam[] = [];
+  private client?: Anthropic;
+
+  constructor(
+    public readonly profile: AgentProfile,
+    public readonly cwd: string,
+    private getSecret: (ref: string) => Promise<string | undefined>,
+    private log: (line: string) => void,
+  ) {}
+
+  isBusy(): boolean {
+    return this.busy;
+  }
+
+  async start(): Promise<void> {
+    if (!this.profile.model?.trim()) throw new Error(`${this.profile.name}: 모델 이름이 비어 있어. 에이전트 설정에서 넣어 줘.`);
+  }
+
+  async setRole(role: Role): Promise<void> {
+    this.role = role;
+  }
+
+  private async apiKey(): Promise<string | undefined> {
+    const ref = this.profile.apiKeyRef?.trim();
+    if (!ref) return undefined;
+    if (ref.startsWith('env:')) return process.env[ref.slice(4)];
+    return this.getSecret(ref);
+  }
+
+  private toolCtx(ev: DriverEvents, signal: AbortSignal): ToolCtx {
+    return {
+      cwd: this.cwd,
+      canWrite: this.role !== 'advisor',
+      signal,
+      ask: async (kind, title, detail) => {
+        const choice = await ev.onPermission({
+          title,
+          kind,
+          detail,
+          options: [
+            { optionId: 'allow', name: '허용', kind: 'allow_once' },
+            { optionId: 'deny', name: '거부', kind: 'reject_once' },
+          ],
+        });
+        return choice === 'allow';
+      },
+    };
+  }
+
+  async prompt(text: string, ev: DriverEvents): Promise<{ stopReason: string }> {
+    await this.start();
+    this.busy = true;
+    this.abort = new AbortController();
+    try {
+      return this.profile.apiFormat === 'anthropic' ? await this.runAnthropic(text, ev, this.abort.signal) : await this.runOpenAI(text, ev, this.abort.signal);
+    } catch (e: any) {
+      if (this.abort.signal.aborted) return { stopReason: 'cancelled' };
+      throw e;
+    } finally {
+      this.busy = false;
+      this.abort = undefined;
+    }
+  }
+
+  // ------------------------------------------------------------ OpenAI-compatible (chat completions)
+
+  private async runOpenAI(text: string, ev: DriverEvents, signal: AbortSignal): Promise<{ stopReason: string }> {
+    const base = (this.profile.baseUrl ?? '').replace(/\/+$/, '');
+    if (!base) throw new Error(`${this.profile.name}: API 주소(baseUrl)가 비어 있어`);
+    const key = await this.apiKey();
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (key) headers.Authorization = `Bearer ${key}`;
+    const tools = TOOL_DEFS.map((d) => ({ type: 'function', function: { name: d.name, description: d.description, parameters: d.parameters } }));
+    this.openaiHistory.push({ role: 'user', content: text });
+    const ctx = this.toolCtx(ev, signal);
+    for (let step = 0; step < MAX_STEPS; step++) {
+      const body: any = { model: this.profile.model, messages: [{ role: 'system', content: systemPrompt(this.cwd) }, ...this.openaiHistory], tools };
+      if (this.profile.maxTokens) body.max_tokens = this.profile.maxTokens;
+      const res = await fetch(`${base}/chat/completions`, { method: 'POST', headers, body: JSON.stringify(body), signal });
+      if (!res.ok) throw new Error(`API 오류 ${res.status}: ${(await res.text()).slice(0, 500)}`);
+      const data: any = await res.json();
+      const choice = data?.choices?.[0];
+      const m = choice?.message ?? {};
+      const calls: any[] = Array.isArray(m.tool_calls) ? m.tool_calls : [];
+      const assistant: any = { role: 'assistant', content: m.content ?? null };
+      if (calls.length) assistant.tool_calls = calls;
+      this.openaiHistory.push(assistant);
+      if (typeof m.content === 'string' && m.content) ev.onText(m.content + (calls.length ? '\n' : ''));
+      if (!calls.length) return { stopReason: choice?.finish_reason ?? 'stop' };
+      for (const tc of calls) {
+        let args: any = {};
+        let result;
+        try {
+          args = JSON.parse(tc.function?.arguments || '{}');
+        } catch {
+          result = { ok: false, output: '도구 인자 JSON을 해석하지 못했어' };
+        }
+        const name = String(tc.function?.name ?? '');
+        const def = TOOL_DEFS.find((d) => d.name === name);
+        const toolEv = { id: String(tc.id), title: describeCall(name, args), kind: def?.kind, status: 'in_progress' };
+        ev.onTool(toolEv);
+        if (!result) result = signal.aborted ? { ok: false, output: '취소됨' } : await runTool(name, args, ctx);
+        ev.onTool({ ...toolEv, status: result.ok ? 'completed' : 'failed' });
+        this.openaiHistory.push({ role: 'tool', tool_call_id: tc.id, content: result.output });
+      }
+      if (signal.aborted) return { stopReason: 'cancelled' };
+    }
+    ev.onText('\n(도구 호출 횟수 한도에 닿아 멈췄어)');
+    return { stopReason: 'max_steps' };
+  }
+
+  // ------------------------------------------------------------ Anthropic Messages API (official SDK)
+
+  private async runAnthropic(text: string, ev: DriverEvents, signal: AbortSignal): Promise<{ stopReason: string }> {
+    const key = await this.apiKey();
+    if (!this.client) {
+      this.client = new Anthropic({
+        apiKey: key ?? null,
+        baseURL: this.profile.baseUrl?.trim() || undefined,
+      });
+    }
+    const model = this.profile.model!.trim();
+    const tools: Anthropic.Beta.BetaTool[] = TOOL_DEFS.map((d) => ({ name: d.name, description: d.description, input_schema: d.parameters as Anthropic.Beta.BetaTool.InputSchema }));
+    this.anthropicHistory.push({ role: 'user', content: text });
+    const ctx = this.toolCtx(ev, signal);
+    for (let step = 0; step < MAX_STEPS; step++) {
+      const params: Anthropic.Beta.MessageCreateParamsNonStreaming = {
+        model,
+        max_tokens: this.profile.maxTokens ?? 16000,
+        system: systemPrompt(this.cwd),
+        messages: this.anthropicHistory,
+        tools,
+      };
+      if (this.profile.effort) params.output_config = { effort: this.profile.effort };
+      if (supportsServerFallback(model)) {
+        params.betas = ['server-side-fallback-2026-07-01'];
+        params.fallbacks = 'default';
+      }
+      let resp: Anthropic.Beta.BetaMessage;
+      try {
+        resp = await this.client.beta.messages.create(params, { signal });
+      } catch (e) {
+        if (e instanceof Anthropic.AuthenticationError) throw new Error(`${this.profile.name}: API 키가 없거나 틀렸어`);
+        if (e instanceof Anthropic.RateLimitError) throw new Error(`${this.profile.name}: 요청 한도에 걸렸어. 잠시 뒤 다시 해 줘.`);
+        if (e instanceof Anthropic.APIError) throw new Error(`${this.profile.name}: API 오류 ${e.status ?? ''} ${e.message}`);
+        throw e;
+      }
+      // Append the full content (thinking/fallback blocks included) so history stays append-only.
+      this.anthropicHistory.push({ role: 'assistant', content: resp.content as Anthropic.Beta.BetaContentBlockParam[] });
+      const toolUses: Anthropic.Beta.BetaToolUseBlock[] = [];
+      for (const block of resp.content) {
+        if (block.type === 'text') ev.onText(block.text);
+        else if (block.type === 'tool_use') toolUses.push(block);
+        else if (block.type === 'fallback') this.log(`${block.from.model} → ${block.to.model} (fallback)`);
+      }
+      if (resp.stop_reason === 'refusal') {
+        ev.onText(`\n(모델이 요청을 거절했어${resp.stop_details?.category ? `: ${resp.stop_details.category}` : ''})`);
+        return { stopReason: 'refusal' };
+      }
+      if (resp.stop_reason === 'max_tokens') {
+        ev.onText('\n(출력 한도에 닿아 잘렸어)');
+        return { stopReason: 'max_tokens' };
+      }
+      if (resp.stop_reason !== 'tool_use' || !toolUses.length) return { stopReason: resp.stop_reason ?? 'end_turn' };
+      const results: Anthropic.Beta.BetaToolResultBlockParam[] = [];
+      for (const tu of toolUses) {
+        const def = TOOL_DEFS.find((d) => d.name === tu.name);
+        const toolEv = { id: tu.id, title: describeCall(tu.name, tu.input), kind: def?.kind, status: 'in_progress' };
+        ev.onTool(toolEv);
+        const r = signal.aborted ? { ok: false, output: '취소됨' } : await runTool(tu.name, tu.input, ctx);
+        ev.onTool({ ...toolEv, status: r.ok ? 'completed' : 'failed' });
+        results.push({ type: 'tool_result', tool_use_id: tu.id, content: r.output, is_error: !r.ok });
+      }
+      // All results go back in one user message.
+      this.anthropicHistory.push({ role: 'user', content: results });
+      if (signal.aborted) return { stopReason: 'cancelled' };
+    }
+    ev.onText('\n(도구 호출 횟수 한도에 닿아 멈췄어)');
+    return { stopReason: 'max_steps' };
+  }
+
+  async cancel(): Promise<void> {
+    this.abort?.abort();
+  }
+
+  async dispose(): Promise<void> {
+    await this.cancel();
+  }
+}

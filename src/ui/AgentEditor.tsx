@@ -1,0 +1,199 @@
+import { useMemo, useState } from 'react';
+import { DEFAULT_PROFILES } from '../core/presets';
+import type { AgentProfile, Role } from '../core/types';
+import { useApp } from './util';
+
+const BLANK_ACP: AgentProfile = { id: '', name: '', color: '#c792ea', enabled: true, driver: 'acp', command: '', args: [], modes: {}, model: '' };
+const BLANK_API: AgentProfile = { id: '', name: '', color: '#82aaff', enabled: true, driver: 'api', apiFormat: 'openai', baseUrl: '', model: '', apiKeyRef: '' };
+
+const linesToArgs = (s: string) => s.split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
+const envToText = (env?: Record<string, string>) => Object.entries(env ?? {}).map(([k, v]) => `${k}=${v}`).join('\n');
+const textToEnv = (s: string) => {
+  const out: Record<string, string> = {};
+  for (const line of s.split(/\r?\n/)) {
+    const i = line.indexOf('=');
+    if (i > 0) out[line.slice(0, i).trim()] = line.slice(i + 1).trim();
+  }
+  return out;
+};
+
+export function AgentEditor({ id, onClose }: { id: string; onClose: () => void }) {
+  const { state, act, toast } = useApp();
+  const profiles = state.config?.profiles ?? [];
+  const existing = id === 'new' ? undefined : profiles.find((p) => p.id === id);
+  const [p, setP] = useState<AgentProfile>(() => structuredClone(existing ?? BLANK_ACP));
+  const [argsText, setArgsText] = useState((existing?.args ?? []).join('\n'));
+  const [envText, setEnvText] = useState(envToText(existing?.env));
+  const [apiKey, setApiKey] = useState('');
+  const [saving, setSaving] = useState(false);
+
+  const presets = useMemo(() => DEFAULT_PROFILES.filter((d) => !profiles.some((x) => x.id === d.id)), [profiles]);
+  const set = <K extends keyof AgentProfile>(k: K, v: AgentProfile[K]) => setP((o) => ({ ...o, [k]: v }));
+  const setMode = (role: Role, v: string) => setP((o) => ({ ...o, modes: { ...(o.modes ?? {}), [role]: v } }));
+
+  const applyPreset = (value: string) => {
+    const base = value === 'blank-acp' ? BLANK_ACP : value === 'blank-api' ? BLANK_API : DEFAULT_PROFILES.find((d) => d.id === value);
+    if (!base) return;
+    const copy = structuredClone({ ...base, enabled: true });
+    setP(copy);
+    setArgsText((copy.args ?? []).join('\n'));
+    setEnvText(envToText(copy.env));
+  };
+
+  const save = async () => {
+    const next: AgentProfile = { ...p, id: p.id.trim().toLowerCase(), name: p.name.trim() || p.id };
+    if (next.driver === 'acp') {
+      next.args = linesToArgs(argsText);
+      next.env = textToEnv(envText);
+    }
+    if (!/^[a-z0-9][a-z0-9_-]{0,31}$/.test(next.id)) {
+      toast('호출 이름은 영어 소문자, 숫자, -, _ 로 써 줘 (예: claude, gpt-api)');
+      return;
+    }
+    setSaving(true);
+    const list = existing ? profiles.map((x) => (x.id === existing.id ? next : x)) : [...profiles, next];
+    const ok = await act('agents.save', { profiles: list });
+    if (ok !== undefined && apiKey && next.apiKeyRef && !next.apiKeyRef.startsWith('env:')) {
+      await act('secrets.set', { name: next.apiKeyRef, value: apiKey });
+    }
+    setSaving(false);
+    if (ok !== undefined) onClose();
+  };
+
+  const remove = async () => {
+    if (!existing || !confirm(`${existing.name} 에이전트를 목록에서 지울까?`)) return;
+    const ok = await act('agents.save', { profiles: profiles.filter((x) => x.id !== existing.id) });
+    if (ok !== undefined) onClose();
+  };
+
+  const keySaved = !!p.apiKeyRef && state.secretNames.includes(p.apiKeyRef);
+
+  return (
+    <div className="modal-back" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+      <div className="modal">
+        <h2>{existing ? `${existing.name} 설정` : '에이전트 추가'}</h2>
+        {p.note && <div className="note" style={{ marginBottom: 12 }}>{p.note}</div>}
+        <div className="form">
+          {!existing && (
+            <>
+              <label>프리셋</label>
+              <select className="sel" defaultValue="" onChange={(e) => applyPreset(e.target.value)}>
+                <option value="" disabled>
+                  골라서 채우기…
+                </option>
+                {presets.map((d) => (
+                  <option key={d.id} value={d.id}>
+                    {d.name} ({d.driver === 'acp' ? 'CLI' : 'API'})
+                  </option>
+                ))}
+                <option value="blank-acp">빈 CLI(ACP) 에이전트</option>
+                <option value="blank-api">빈 API 에이전트</option>
+              </select>
+            </>
+          )}
+          <label>이름</label>
+          <input className="inp" value={p.name} onChange={(e) => set('name', e.target.value)} placeholder="Claude" />
+          <label>호출 이름</label>
+          <input className="inp" value={p.id} onChange={(e) => set('id', e.target.value)} placeholder="claude → 대화에서 @claude" />
+          <label>색</label>
+          <input type="color" value={p.color} onChange={(e) => set('color', e.target.value)} style={{ width: 60, height: 28, background: 'none', border: 0 }} />
+          <label>연결 방식</label>
+          <div className="seg" style={{ width: 'fit-content' }}>
+            <button className={p.driver === 'acp' ? 'on' : ''} onClick={() => set('driver', 'acp')}>
+              CLI (ACP, 구독)
+            </button>
+            <button className={p.driver === 'api' ? 'on' : ''} onClick={() => set('driver', 'api')}>
+              API 키
+            </button>
+          </div>
+
+          {p.driver === 'acp' ? (
+            <>
+              <label>실행 명령</label>
+              <input className="inp" value={p.command ?? ''} onChange={(e) => set('command', e.target.value)} placeholder="$claude-acp 또는 %LOCALAPPDATA%\agy\bin\agy.exe" />
+              <label>인자 (줄마다 하나)</label>
+              <textarea className="inp" value={argsText} onChange={(e) => setArgsText(e.target.value)} placeholder="acp" />
+              <label>모델</label>
+              <input className="inp" value={p.model ?? ''} onChange={(e) => set('model', e.target.value)} placeholder="비우면 에이전트 기본 모델" />
+              <label>자문 모드</label>
+              <input className="inp" value={p.modes?.advisor ?? ''} onChange={(e) => setMode('advisor', e.target.value)} placeholder="plan" />
+              <label>리더 모드</label>
+              <input className="inp" value={p.modes?.leader ?? ''} onChange={(e) => setMode('leader', e.target.value)} placeholder="default" />
+              <label>작업자 모드</label>
+              <input className="inp" value={p.modes?.worker ?? ''} onChange={(e) => setMode('worker', e.target.value)} placeholder="acceptEdits" />
+              <label>환경변수</label>
+              <textarea className="inp" value={envText} onChange={(e) => setEnvText(e.target.value)} placeholder="KEY=VALUE (줄마다 하나)" />
+              <div className="full hint">
+                $claude-acp 는 앱에 들어 있는 Claude ACP 어댑터야. 모드 이름은 에이전트마다 달라. 틀리면 로그 탭에 쓸 수 있는 모드 목록이 나와.
+              </div>
+            </>
+          ) : (
+            <>
+              <label>API 형식</label>
+              <select className="sel" value={p.apiFormat ?? 'openai'} onChange={(e) => set('apiFormat', e.target.value as any)}>
+                <option value="openai">OpenAI 호환 (OpenAI, Gemini API, Ollama, LM Studio)</option>
+                <option value="anthropic">Anthropic (Claude API)</option>
+              </select>
+              <label>API 주소</label>
+              <input className="inp" value={p.baseUrl ?? ''} onChange={(e) => set('baseUrl', e.target.value)} placeholder="https://api.openai.com/v1" />
+              <label>모델</label>
+              <input className="inp" value={p.model ?? ''} onChange={(e) => set('model', e.target.value)} placeholder="모델 이름" />
+              <label>키 이름</label>
+              <input className="inp" value={p.apiKeyRef ?? ''} onChange={(e) => set('apiKeyRef', e.target.value)} placeholder="openai (또는 env:OPENAI_API_KEY)" />
+              {p.apiKeyRef && !p.apiKeyRef.startsWith('env:') && (
+                <>
+                  <label>API 키</label>
+                  <input className="inp" type="password" value={apiKey} onChange={(e) => setApiKey(e.target.value)} placeholder={keySaved ? '저장된 키 있음 (바꾸려면 입력)' : '키 붙여넣기 (Windows DPAPI로 암호화해 저장)'} />
+                </>
+              )}
+              <label>최대 토큰</label>
+              <input className="inp" type="number" value={p.maxTokens ?? ''} onChange={(e) => set('maxTokens', e.target.value ? Number(e.target.value) : undefined)} placeholder="비우면 기본값" />
+              {p.apiFormat === 'anthropic' && (
+                <>
+                  <label>effort</label>
+                  <select className="sel" value={p.effort ?? ''} onChange={(e) => set('effort', (e.target.value || undefined) as any)}>
+                    <option value="">기본</option>
+                    {['low', 'medium', 'high', 'xhigh', 'max'].map((x) => (
+                      <option key={x} value={x}>
+                        {x}
+                      </option>
+                    ))}
+                  </select>
+                </>
+              )}
+              <div className="full hint">API 에이전트에는 AgentIDE의 도구(파일 목록·읽기·검색·쓰기·수정·명령 실행)가 붙어. 쓰기와 실행은 역할과 승인 규칙을 따라.</div>
+            </>
+          )}
+          <label>메모</label>
+          <input className="inp" value={p.note ?? ''} onChange={(e) => set('note', e.target.value)} />
+        </div>
+        <div className="modal-foot">
+          <button className="btn primary" disabled={saving || !p.id} onClick={save}>
+            저장
+          </button>
+          <button className="btn" onClick={onClose}>
+            취소
+          </button>
+          <div className="spacer" />
+          {existing ? (
+            <button className="btn danger" onClick={remove}>
+              삭제
+            </button>
+          ) : (
+            <button
+              className="btn ghost"
+              onClick={async () => {
+                if (confirm('에이전트 목록을 기본값으로 되돌릴까?')) {
+                  await act('agents.reset');
+                  onClose();
+                }
+              }}
+            >
+              기본 목록 복원
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

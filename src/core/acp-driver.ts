@@ -196,7 +196,7 @@ export class AcpDriver implements AgentDriver {
       const choice = await ev.onPermission({
         title: String(tc.title ?? tc.name ?? '도구 실행'),
         kind: tc.kind,
-        detail: raw ? JSON.stringify(raw, null, 2).slice(0, 4000) : undefined,
+        detail: raw ? formatRawInput(raw) : undefined,
         options,
       });
       return choice ? { outcome: { outcome: 'selected', optionId: choice } } : { outcome: { outcome: 'cancelled' } };
@@ -239,4 +239,16 @@ export class AcpDriver implements AgentDriver {
         break;
     }
   }
+}
+
+/** Shows a tool's raw input readably: multi-line strings keep real line breaks instead of JSON escapes. */
+export function formatRawInput(raw: unknown): string {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return JSON.stringify(raw, null, 2).slice(0, 4000);
+  const parts: string[] = [];
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (typeof v === 'string') parts.push(v.includes('\n') ? `${k}:\n${v}` : `${k}: ${v}`);
+    else parts.push(`${k}: ${JSON.stringify(v)}`);
+  }
+  const text = parts.join('\n');
+  return text.length > 4000 ? text.slice(0, 4000) + '\n…' : text;
 }

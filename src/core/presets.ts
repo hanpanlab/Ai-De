@@ -70,9 +70,10 @@ export const DEFAULT_PROFILES: AgentProfile[] = [
     driver: 'api',
     apiFormat: 'anthropic',
     baseUrl: 'https://api.anthropic.com',
-    model: 'claude-sonnet-5-5',
+    model: 'claude-opus-5-5',
     apiKeyRef: 'anthropic',
     maxTokens: 16000,
+    effort: 'high',
     note: '미검증. Anthropic API 키가 필요해(토큰당 과금).',
   },
   {

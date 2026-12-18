@@ -1,0 +1,95 @@
+import type { AgentProfile, ChatMessage, PermissionRequestInfo, RoomSettings, RoomSnapshot, TaskInfo } from '../core/types';
+
+export interface AppConfig {
+  profiles: AgentProfile[];
+  lastProject?: string;
+  recentProjects: string[];
+}
+
+export interface TermRun {
+  id: string;
+  command: string;
+  output: string;
+  done: boolean;
+  code?: number | null;
+}
+
+export interface UiState {
+  connected: boolean;
+  config?: AppConfig;
+  secretNames: string[];
+  room?: RoomSnapshot;
+  terms: TermRun[];
+  logs: Record<string, string[]>;
+}
+
+export const initialState: UiState = { connected: false, secretNames: [], terms: [], logs: {} };
+
+export type Action = { type: 'connected'; value: boolean } | { type: 'event'; ev: any } | { type: 'term-start'; id: string; command: string };
+
+function upsertMessage(list: ChatMessage[], m: ChatMessage): ChatMessage[] {
+  for (let i = list.length - 1; i >= 0 && i >= list.length - 60; i--) {
+    if (list[i].id === m.id) {
+      const next = list.slice();
+      next[i] = m;
+      return next;
+    }
+  }
+  if (list.some((x) => x.id === m.id)) return list.map((x) => (x.id === m.id ? m : x));
+  return [...list, m];
+}
+
+function roomEvent(room: RoomSnapshot, ev: any): RoomSnapshot {
+  switch (ev.type) {
+    case 'message':
+      return { ...room, messages: upsertMessage(room.messages, ev.message as ChatMessage) };
+    case 'messages-reset':
+      return { ...room, messages: ev.messages };
+    case 'tasks':
+      return { ...room, tasks: ev.tasks as TaskInfo[] };
+    case 'permissions':
+      return { ...room, permissions: ev.permissions as PermissionRequestInfo[] };
+    case 'status':
+      return { ...room, activeAgentId: ev.activeAgentId, queue: ev.queue };
+    case 'settings':
+      return { ...room, settings: ev.settings as RoomSettings };
+    default:
+      return room;
+  }
+}
+
+export function reducer(state: UiState, action: Action): UiState {
+  switch (action.type) {
+    case 'connected':
+      return { ...state, connected: action.value };
+    case 'term-start':
+      if (state.terms.some((t) => t.id === action.id)) return state;
+      return { ...state, terms: [...state.terms.slice(-19), { id: action.id, command: action.command, output: '', done: false }] };
+    case 'event': {
+      const ev = action.ev;
+      if (ev.type === 'state') {
+        return { ...state, config: ev.state.config, secretNames: ev.state.secretNames ?? [], room: ev.state.room };
+      }
+      if (ev.type === 'room') {
+        const inner = ev.ev;
+        if (inner.type === 'agent-log') {
+          const arr = [...(state.logs[inner.agentId] ?? []), `${new Date().toLocaleTimeString()} ${inner.line}`].slice(-300);
+          return { ...state, logs: { ...state.logs, [inner.agentId]: arr } };
+        }
+        if (!state.room) return state;
+        return { ...state, room: roomEvent(state.room, inner) };
+      }
+      if (ev.type === 'term') {
+        let terms = state.terms;
+        if (!terms.some((t) => t.id === ev.id)) terms = [...terms.slice(-19), { id: ev.id, command: ev.command ?? '', output: '', done: false }];
+        terms = terms.map((t) =>
+          t.id === ev.id
+            ? { ...t, command: ev.command ?? t.command, output: (t.output + (ev.data ?? '')).slice(-200_000), done: !!ev.done || t.done, code: ev.done ? ev.code : t.code }
+            : t,
+        );
+        return { ...state, terms };
+      }
+      return state;
+    }
+  }
+}

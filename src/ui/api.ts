@@ -1,0 +1,44 @@
+// Talks to the local AgentIDE server. The per-launch token arrives in the URL fragment and is kept in sessionStorage.
+
+function readToken(): string {
+  const fromHash = new URLSearchParams(location.hash.slice(1)).get('t');
+  if (fromHash) {
+    sessionStorage.setItem('agentide-token', fromHash);
+    history.replaceState(null, '', location.pathname);
+    return fromHash;
+  }
+  return sessionStorage.getItem('agentide-token') ?? '';
+}
+
+export const token = readToken();
+
+// A relaunch reuses this window with a new token in the fragment. A fragment change doesn't reload the page, so reload here.
+window.addEventListener('hashchange', () => {
+  if (new URLSearchParams(location.hash.slice(1)).get('t')) location.reload();
+});
+
+export async function call<T = any>(action: string, body: Record<string, unknown> = {}): Promise<T> {
+  const r = await fetch(`/api/${action}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-agentide-token': token },
+    body: JSON.stringify(body),
+  });
+  if (r.status === 401) throw new Error('인증이 끝났어. 창을 닫고 AgentIDE를 다시 실행해 줘.');
+  const j = await r.json();
+  if (!j.ok) throw new Error(j.error ?? '알 수 없는 오류');
+  return j.result as T;
+}
+
+export function connectEvents(onEvent: (ev: any) => void, onStatus: (connected: boolean) => void): () => void {
+  const es = new EventSource(`/api/events?t=${encodeURIComponent(token)}`);
+  es.onopen = () => onStatus(true);
+  es.onerror = () => onStatus(false);
+  es.onmessage = (m) => {
+    try {
+      onEvent(JSON.parse(m.data));
+    } catch {
+      /* ignore malformed */
+    }
+  };
+  return () => es.close();
+}

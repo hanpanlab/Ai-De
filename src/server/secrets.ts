@@ -1,0 +1,63 @@
+// API keys encrypted with Windows DPAPI (CurrentUser scope) through powershell.exe. Values never go on a command line.
+import { spawn } from 'node:child_process';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+
+const PS_PROTECT =
+  "Add-Type -AssemblyName System.Security; $in=[Console]::In.ReadToEnd().Trim(); $b=[Convert]::FromBase64String($in); " +
+  '$e=[Security.Cryptography.ProtectedData]::Protect($b,$null,[Security.Cryptography.DataProtectionScope]::CurrentUser); [Console]::Out.Write([Convert]::ToBase64String($e))';
+const PS_UNPROTECT =
+  "Add-Type -AssemblyName System.Security; $in=[Console]::In.ReadToEnd().Trim(); $b=[Convert]::FromBase64String($in); " +
+  '$d=[Security.Cryptography.ProtectedData]::Unprotect($b,$null,[Security.Cryptography.DataProtectionScope]::CurrentUser); [Console]::Out.Write([Convert]::ToBase64String($d))';
+
+function ps(script: string, input: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { windowsHide: true });
+    let out = '';
+    let err = '';
+    child.stdout.on('data', (d) => (out += d.toString('ascii')));
+    child.stderr.on('data', (d) => (err += d.toString()));
+    child.on('error', reject);
+    child.on('close', (code) => (code === 0 ? resolve(out.trim()) : reject(new Error(`DPAPI 실패: ${err.trim().slice(0, 300)}`))));
+    child.stdin.end(input);
+  });
+}
+
+export class SecretStore {
+  private cache = new Map<string, string>();
+  constructor(private file: string) {}
+
+  private load(): Record<string, string> {
+    if (!existsSync(this.file)) return {};
+    try {
+      return JSON.parse(readFileSync(this.file, 'utf8'));
+    } catch {
+      return {};
+    }
+  }
+
+  names(): string[] {
+    return Object.keys(this.load());
+  }
+
+  async set(name: string, value: string): Promise<void> {
+    const all = this.load();
+    if (!value) {
+      delete all[name];
+      this.cache.delete(name);
+    } else {
+      all[name] = await ps(PS_PROTECT, Buffer.from(value, 'utf8').toString('base64'));
+      this.cache.set(name, value);
+    }
+    writeFileSync(this.file, JSON.stringify(all, null, 2), 'utf8');
+  }
+
+  async get(name: string): Promise<string | undefined> {
+    if (this.cache.has(name)) return this.cache.get(name);
+    const blob = this.load()[name];
+    if (!blob) return undefined;
+    const b64 = await ps(PS_UNPROTECT, blob);
+    const value = Buffer.from(b64, 'base64').toString('utf8');
+    this.cache.set(name, value);
+    return value;
+  }
+}

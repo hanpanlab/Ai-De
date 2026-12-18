@@ -1,0 +1,293 @@
+// AgentIDE server: serves the UI on 127.0.0.1 and opens it in an Edge app window.
+// Usage: node dist/server.js [--no-open] [--keep-alive] [--port N] [--project DIR]
+import { spawn } from 'node:child_process';
+import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { existsSync, readFileSync, statSync, unlinkSync, writeFileSync, mkdirSync } from 'node:fs';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { setAppRoot } from '../core/proc';
+import { App } from './app';
+
+const args = process.argv.slice(2);
+const flag = (name: string) => args.includes(name);
+const opt = (name: string) => {
+  const i = args.indexOf(name);
+  return i >= 0 ? args[i + 1] : undefined;
+};
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+function findUp(start: string, file: string): string | undefined {
+  let dir = start;
+  for (let i = 0; i < 6; i++) {
+    if (existsSync(path.join(dir, file))) return dir;
+    const up = path.dirname(dir);
+    if (up === dir) break;
+    dir = up;
+  }
+  return undefined;
+}
+const appRoot = findUp(here, 'package.json') ?? process.cwd();
+setAppRoot(appRoot);
+const uiDir = [path.join(here, 'ui'), path.join(appRoot, 'dist', 'ui')].find((d) => existsSync(path.join(d, 'index.html')));
+
+const dataDir = process.env.AGENTIDE_DATA_DIR ?? path.join(process.env.APPDATA ?? path.join(process.env.USERPROFILE ?? '.', 'AppData', 'Roaming'), 'agent-ide');
+mkdirSync(dataDir, { recursive: true });
+const lockFile = path.join(dataDir, 'server.json');
+
+function edgePath(): string | undefined {
+  const cands = [
+    path.join(process.env['ProgramFiles(x86)'] ?? 'C:\\Program Files (x86)', 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+    path.join(process.env.ProgramFiles ?? 'C:\\Program Files', 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+  ];
+  return cands.find((c) => existsSync(c));
+}
+
+function openWindow(url: string): void {
+  const edge = edgePath();
+  if (edge) {
+    spawn(edge, [`--app=${url}`, `--user-data-dir=${path.join(dataDir, 'edge-profile')}`, '--no-first-run', '--no-default-browser-check', '--window-size=1440,920'], {
+      detached: true,
+      stdio: 'ignore',
+    }).unref();
+  } else {
+    spawn('cmd.exe', ['/c', 'start', '""', url], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
+  }
+}
+
+// ---------------------------------------------------------------- single instance
+
+async function existingInstance(): Promise<string | undefined> {
+  if (!existsSync(lockFile)) return undefined;
+  try {
+    const { port, token } = JSON.parse(readFileSync(lockFile, 'utf8'));
+    const r = await fetch(`http://127.0.0.1:${port}/api/ping`, { method: 'POST', headers: { 'x-agentide-token': token, 'content-type': 'application/json' }, body: '{}' });
+    if (r.ok) return `http://127.0.0.1:${port}/#t=${token}`;
+  } catch {
+    /* stale lock */
+  }
+  return undefined;
+}
+
+const running = await existingInstance();
+if (running) {
+  if (!flag('--no-open')) openWindow(running);
+  console.log(`이미 실행 중인 AgentIDE를 열었어: ${running.split('#')[0]}`);
+  process.exit(0);
+}
+
+// ---------------------------------------------------------------- server
+
+const token = randomBytes(24).toString('hex');
+const clients = new Set<http.ServerResponse>();
+let everConnected = false;
+let idleTimer: NodeJS.Timeout | undefined;
+
+function broadcast(ev: Record<string, unknown>): void {
+  const data = `data: ${JSON.stringify(ev)}\n\n`;
+  for (const c of clients) c.write(data);
+}
+
+const app = new App(dataDir, broadcast);
+
+function tokenOk(given: string | undefined | null): boolean {
+  if (!given) return false;
+  const a = Buffer.from(given);
+  const b = Buffer.from(token);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
+const MIME: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.ico': 'image/x-icon',
+  '.map': 'application/json',
+};
+
+function readJson(req: http.IncomingMessage): Promise<any> {
+  return new Promise((resolve, reject) => {
+    let size = 0;
+    const chunks: Buffer[] = [];
+    req.on('data', (d: Buffer) => {
+      size += d.length;
+      if (size > 5_000_000) {
+        reject(new Error('요청이 너무 커'));
+        req.destroy();
+      } else chunks.push(d);
+    });
+    req.on('end', () => {
+      try {
+        const s = Buffer.concat(chunks).toString('utf8');
+        resolve(s ? JSON.parse(s) : {});
+      } catch {
+        reject(new Error('JSON 형식이 아니야'));
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
+type Handler = (body: any) => Promise<unknown> | unknown;
+const actions: Record<string, Handler> = {
+  ping: () => ({ ok: true }),
+  state: () => app.state(),
+  'project.open': (b) => app.openProject(String(b.dir ?? '')),
+  'project.pick': () => app.pickFolder(),
+  'room.post': (b) => app.requireRoom().postUser(String(b.text ?? '')),
+  'room.stop': () => app.requireRoom().stop(),
+  'room.clear': () => app.requireRoom().clear(),
+  'room.settings': (b) => app.updateSettings(b.patch ?? {}),
+  'perm.answer': (b) => app.requireRoom().answerPermission(String(b.id), b.optionId ?? null),
+  'agents.save': (b) => app.saveProfiles(b.profiles),
+  'agents.reset': () => app.resetProfiles(),
+  'agents.logs': (b) => app.agentLogs(String(b.agentId)),
+  'secrets.set': async (b) => {
+    await app.secrets.set(String(b.name), String(b.value ?? ''));
+    broadcast({ type: 'state', state: app.state() });
+  },
+  'task.create': (b) => app.requireRoom().createTask(String(b.agentId), String(b.description ?? ''), 'user'),
+  'task.cancel': (b) => app.requireRoom().cancelTask(String(b.id)),
+  'task.merge': (b) => app.requireRoom().mergeTask(String(b.id)),
+  'task.discard': (b) => app.requireRoom().discardTask(String(b.id)),
+  'task.diff': async (b) => ({ diff: await app.requireRoom().taskDiff(String(b.id)) }),
+  'fs.list': (b) => app.listDir(String(b.rel ?? '')),
+  'fs.read': (b) => app.readFile(String(b.rel ?? '')),
+  'fs.reveal': (b) => app.reveal(String(b.rel ?? '')),
+  'fs.openInCode': (b) => app.openInCode(String(b.rel ?? '')),
+  'git.diff': () => app.gitDiff(),
+  'term.run': (b) => ({ id: app.runCommand(String(b.command ?? '')) }),
+  'term.kill': (b) => app.killCommand(String(b.id)),
+};
+
+let port = 0;
+const server = http.createServer(async (req, res) => {
+  const allowedHosts = [`127.0.0.1:${port}`, `localhost:${port}`];
+  if (!allowedHosts.includes(String(req.headers.host))) {
+    res.writeHead(421).end('wrong host');
+    return;
+  }
+  const url = new URL(req.url ?? '/', `http://127.0.0.1:${port}`);
+
+  if (url.pathname === '/api/events') {
+    if (!tokenOk(url.searchParams.get('t'))) {
+      res.writeHead(401).end();
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
+    res.write(`data: ${JSON.stringify({ type: 'state', state: app.state() })}\n\n`);
+    clients.add(res);
+    everConnected = true;
+    if (idleTimer) clearTimeout(idleTimer);
+    idleTimer = undefined;
+    const ping = setInterval(() => res.write(': ping\n\n'), 15000);
+    req.on('close', () => {
+      clearInterval(ping);
+      clients.delete(res);
+      scheduleIdleExit();
+    });
+    return;
+  }
+
+  if (url.pathname.startsWith('/api/')) {
+    if (req.method !== 'POST') {
+      res.writeHead(405).end();
+      return;
+    }
+    const origin = req.headers.origin;
+    if (origin && !allowedHosts.map((h) => `http://${h}`).includes(origin)) {
+      res.writeHead(403).end('bad origin');
+      return;
+    }
+    if (!String(req.headers['content-type'] ?? '').startsWith('application/json') || !tokenOk(req.headers['x-agentide-token'] as string)) {
+      res.writeHead(401).end();
+      return;
+    }
+    const name = url.pathname.slice(5);
+    const handler = actions[name];
+    if (!handler) {
+      res.writeHead(404, { 'Content-Type': 'application/json' }).end(JSON.stringify({ error: `없는 기능: ${name}` }));
+      return;
+    }
+    try {
+      const body = await readJson(req);
+      const result = await handler(body);
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' }).end(JSON.stringify({ ok: true, result: result ?? null }));
+    } catch (e: any) {
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' }).end(JSON.stringify({ ok: false, error: String(e?.message ?? e) }));
+    }
+    return;
+  }
+
+  // Static UI.
+  if (req.method !== 'GET' || !uiDir) {
+    res.writeHead(uiDir ? 405 : 500).end(uiDir ? '' : 'UI 빌드가 없어. npm run build 를 먼저 실행해 줘.');
+    return;
+  }
+  const rel = url.pathname === '/' ? 'index.html' : decodeURIComponent(url.pathname.slice(1));
+  const file = path.resolve(uiDir, rel);
+  if (!file.startsWith(path.resolve(uiDir)) || !existsSync(file) || !statSync(file).isFile()) {
+    res.writeHead(404).end();
+    return;
+  }
+  res.writeHead(200, {
+    'Content-Type': MIME[path.extname(file)] ?? 'application/octet-stream',
+    'Cache-Control': 'no-cache',
+    'X-Content-Type-Options': 'nosniff',
+    'Content-Security-Policy': "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'",
+  });
+  res.end(readFileSync(file));
+});
+
+function scheduleIdleExit(): void {
+  if (flag('--keep-alive') || !everConnected || clients.size > 0 || idleTimer) return;
+  idleTimer = setTimeout(() => {
+    if (clients.size === 0) void shutdown('창이 닫혀서 종료해');
+  }, 20000);
+}
+
+let shuttingDown = false;
+async function shutdown(reason: string): Promise<void> {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  console.log(reason);
+  try {
+    await app.shutdown();
+  } finally {
+    try {
+      unlinkSync(lockFile);
+    } catch {
+      /* already gone */
+    }
+    process.exit(0);
+  }
+}
+process.on('SIGINT', () => void shutdown('Ctrl+C로 종료해'));
+process.on('SIGTERM', () => void shutdown('종료 신호를 받았어'));
+
+const wantPort = Number(opt('--port') ?? 0);
+server.listen(wantPort, '127.0.0.1', async () => {
+  port = (server.address() as AddressInfo).port;
+  writeFileSync(lockFile, JSON.stringify({ pid: process.pid, port, token }), 'utf8');
+  const url = `http://127.0.0.1:${port}/#t=${token}`;
+  console.log(`AgentIDE 서버: http://127.0.0.1:${port}  (UI: ${uiDir ?? '빌드 없음'})`);
+  if (flag('--print-url')) console.log(`URL: ${url}`);
+  const project = opt('--project') ?? app.config.lastProject;
+  if (project && existsSync(project)) {
+    try {
+      await app.openProject(project);
+    } catch (e: any) {
+      console.log(`프로젝트를 열지 못했어: ${e.message}`);
+    }
+  }
+  if (!flag('--no-open')) openWindow(url);
+  // If the window never connects (Edge failed to open, etc.), don't leave the server running in the background.
+  if (!flag('--keep-alive')) {
+    setTimeout(() => {
+      if (!everConnected) void shutdown('창이 연결되지 않아서 종료해');
+    }, 90000).unref();
+  }
+});

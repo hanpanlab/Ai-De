@@ -3,18 +3,19 @@
   "version": "0.1.0",
   "private": true,
   "description": "여러 AI 에이전트가 한 방에서 대화하고 함께 개발하는 데스크톱 IDE",
-  "main": "out/main/index.js",
   "type": "module",
   "scripts": {
-    "dev": "electron-vite dev",
-    "build": "electron-vite build",
-    "start": "electron-vite preview",
+    "build": "node scripts/build.mjs",
+    "watch": "node scripts/build.mjs --watch",
+    "start": "node dist/server.js",
+    "dev": "node dist/server.js --keep-alive",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test:headless": "tsx scripts/headless-room.ts",
     "test:mock-api": "tsx scripts/mock-api-test.ts"
   },
   "dependencies": {
     "@agentclientprotocol/claude-agent-acp": "0.118.1",
+    "@anthropic-ai/sdk": "^1.22.0",
     "react-markdown": "^10.1.0",
     "remark-gfm": "^4.0.1"
   },

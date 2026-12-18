@@ -26,6 +26,8 @@ export interface AgentProfile {
   /** Name of the secret holding the API key (stored encrypted by the app). */
   apiKeyRef?: string;
   maxTokens?: number;
+  /** Anthropic API only: output_config.effort. */
+  effort?: 'low' | 'medium' | 'high' | 'xhigh' | 'max';
   /** Free-form note shown in the UI (e.g. "미검증"). */
   note?: string;
 }

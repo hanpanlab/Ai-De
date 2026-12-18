@@ -6,7 +6,7 @@
 
 | 항목 | 결정 |
 |---|---|
-| 형태 | 데스크톱 앱 (Electron + React + TypeScript, electron-vite) |
+| 형태 | 데스크톱 앱. 로컬 Node 서버(127.0.0.1) + React UI를 Edge 앱 창(`msedge --app`)으로 띄워. 빌드는 esbuild |
 | 에이전트 | Claude, GPT(Codex), Gemini, 로컬 모델. 다만 실제 검증은 Claude·Gemini만 가능 |
 | 연결 | CLI(구독 활용)와 API 키 직접 호출 둘 다 |
 | 협업 방식 | 그룹 채팅, 리더+자문단, 역할 분담 병렬 개발(git worktree)을 모두 지원 |
@@ -25,9 +25,12 @@
 ## 3. 구조
 
 ```
-Electron main ──IPC── React renderer (대화방·에이전트·파일·diff·작업·명령창)
+Edge 앱 창 (React UI: 대화방·에이전트·파일·diff·작업·명령창)
+    │  fetch POST /api/<동작>  +  SSE /api/events
+    ▼
+Node 로컬 서버 (src/server, 127.0.0.1 전용)
     │
-    └─ core (Electron 없이도 도는 Node 모듈, 헤드리스 테스트 가능)
+    └─ core (UI와 무관한 Node 모듈, 헤드리스 테스트 가능)
          ├─ Room: 공유 대화 기록, 라우팅, 역할, 루프 제한, 중단
          ├─ AgentDriver (공통 인터페이스)
          │    ├─ AcpDriver: ACP 에이전트 (agy, Claude 어댑터, codex-acp, gemini CLI …)
@@ -63,7 +66,8 @@ Electron main ──IPC── React renderer (대화방·에이전트·파일·d
 ### API 연결
 - OpenAI 호환 어댑터 하나가 OpenAI, Gemini API(`generativelanguage.googleapis.com/v1beta/openai/`), Ollama(`localhost:11434/v1`), LM Studio를 맡아. Anthropic은 별도 어댑터야.
 - API 에이전트에는 자체 도구 루프를 붙여. 경로는 작업 폴더 안으로 제한하고, 쓰기와 명령 실행은 권한 규칙을 따라.
-- API 키는 Electron `safeStorage`(Windows DPAPI)로 암호화해서 앱 데이터 폴더에 저장해. 저장소에는 절대 안 넣어.
+- API 키는 Windows DPAPI(현재 사용자 범위, PowerShell `ProtectedData`)로 암호화해서 앱 데이터 폴더에 저장해. 저장소에는 절대 안 넣어. 키 이름을 `env:변수명`으로 쓰면 환경변수에서 읽어.
+- Anthropic API는 공식 SDK(`@anthropic-ai/sdk`)로 불러. Opus 5.5·Sonnet 5.5·Fable 계열에는 서버 측 fallback(`fallbacks: "default"`)을 켜고 `refusal`·`max_tokens` 종료를 처리해.
 - **검증 범위**: API 연결은 로컬 가짜 서버로만 시험했어. 실제 키로는 아직 안 돌려 봤어.
 
 ### 프로세스와 성능 (i7-7500U, RAM 16GB)
@@ -74,18 +78,37 @@ Electron main ──IPC── React renderer (대화방·에이전트·파일·d
 
 ### 저장 위치
 - 앱 데이터: `%APPDATA%/agent-ide/`
-  - `config.json`: 에이전트 프로필
+  - `config.json`: 에이전트 프로필, 최근 프로젝트
   - `secrets.json`: 암호화된 키
-  - `rooms/<프로젝트 해시>.json`: 대화 기록
+  - `rooms/<프로젝트 해시>.json`: 대화 기록과 작업 목록
+  - `server.json`: 실행 중인 서버의 pid·포트·토큰(단일 인스턴스용)
+  - `edge-profile/`: 앱 창 전용 Edge 프로필(사용자의 평소 Edge와 분리)
 - 병렬 작업 worktree는 `%APPDATA%/agent-ide/worktrees/<프로젝트 해시>/`에 둬서, 사용자 프로젝트 폴더를 더럽히지 않아.
 - 병렬 개발은 프로젝트가 git 저장소일 때만 켜져.
 
+### 로컬 서버 보안
+- 127.0.0.1에만 바인딩해. 실행할 때마다 무작위 토큰을 만들고, 창 URL의 `#t=`로만 넘겨(서버 로그·Referer에 안 남게).
+- 모든 API는 `x-agentide-token` 헤더(SSE는 `?t=`)를 확인하고, Host가 127.0.0.1/localhost가 아니면 421, 다른 Origin이면 403, JSON이 아니면 거부해. CORS 헤더는 안 붙여.
+- 정적 파일에는 CSP(`default-src 'self'`)와 `nosniff`, `no-cache`를 붙여.
+
+### 수명
+- `AgentIDE.cmd` → `node dist/server.js`(숨김) → Edge 앱 창. 서버가 이미 떠 있으면 새 서버를 만들지 않고 창만 열어.
+- 마지막 창이 닫히고(SSE 끊김) 20초가 지나면 서버가 에이전트 프로세스를 정리하고 종료해. 창이 90초 안에 연결되지 않아도 종료해. 개발용 `--keep-alive`는 예외.
+
 ## 4. 알려진 위험
-- **스마트 앱 컨트롤**: 개발 중에는 npm의 `electron.exe`를 그대로 실행하니까 통과할 가능성이 높아(추측). 하지만 직접 패키징한 서명 없는 exe는 막힐 수 있어. 배포용 패키징은 나중 일이야.
+- **스마트 앱 컨트롤(SAC)**: 켜져 있을 때 서명 없는 `electron.exe`와 vite의 rolldown 네이티브 모듈이 막혀서, Electron 대신 Node 서버 + Edge 앱 창으로 바꿨어. esbuild, tsx, node.exe는 통과했어. 사용자가 SAC를 끈 뒤(2026-12-18)에는 `electron.exe` 실행을 확인했어. 서버와 UI가 분리돼 있어서, 나중에 Electron 껍데기를 씌우는 건 창 띄우는 부분만 바꾸면 돼.
 - Claude 어댑터는 사용자의 Claude 설정(스킬, MCP 커넥터)을 그대로 불러와. 방 전용으로 제한하는 옵션은 후속 작업이야.
 - Codex, Gemini CLI, 로컬 모델 프리셋은 설치·로그인 환경이 없어서 검증하지 못했어.
 
-## 5. 이후 단계 (MVP 이후)
+## 5. 실행과 검증
+- 설치·빌드: `npm install`, `npm run build` (esbuild로 `dist/server.js`, `dist/ui/` 생성). 타입 검사: `npm run typecheck`.
+- 실행: `AgentIDE.cmd` 더블클릭. 개발 중에는 `node dist/server.js --keep-alive`.
+- 검증한 것 (2026-12-18):
+  - 실제 Claude(haiku)·Gemini(neon-low)로 그룹 채팅, 리더+자문(편집 승인 카드로 파일 수정, 명령 거부), 병렬 작업(worktree → 자동 커밋 → diff → 병합)을 UI에서 확인했어.
+  - 서버 보안 검사(토큰 없음·틀림 401, 다른 Origin 403, 다른 Host 421), 창 닫힘 후 자동 종료, 서버 재시작 후 대화 복원.
+  - API 연결은 가짜 서버 테스트(`npm run test:mock-api`)만 통과했어. 실제 키로는 안 돌려 봤어.
+
+## 6. 이후 단계 (MVP 이후)
 - 에이전트끼리 같은 턴 안에서 묻고 답하는 MCP 브리지(`ask_agent`, `delegate_task` 도구)
 - node-pty 기반 대화형 터미널(스마트 앱 컨트롤 통과 여부 확인 필요)
 - 패키징과 코드 서명

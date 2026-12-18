@@ -1,0 +1,246 @@
+import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
+import type { RoomMode } from '../core/types';
+import { AgentEditor } from './AgentEditor';
+import { call, connectEvents } from './api';
+import { Chat } from './Chat';
+import { RightPanel } from './RightPanel';
+import { Sidebar } from './Sidebar';
+import { initialState, reducer } from './store';
+import { AppCtx, leaderOf, profileOf, useApp, type Ctx, type RightTab } from './util';
+
+const MODES: { id: RoomMode; label: string; tip: string }[] = [
+  { id: 'chat', label: '그룹 채팅', tip: '멘션이 없으면 켜진 에이전트 전원이 차례로 답해. 실행 권한은 지정한 에이전트만.' },
+  { id: 'lead', label: '리더 + 자문', tip: '리더만 파일을 고치고, 자문들은 의견만 내. 자문 답은 리더에게 돌아가.' },
+  { id: 'parallel', label: '병렬 개발', tip: '리더나 사용자가 /task @이름 으로 작업을 나누면 각자 별도 git worktree에서 작업해.' },
+];
+
+export function App() {
+  const [state, dispatch] = useReducer(reducer, initialState);
+  const [toastMsg, setToastMsg] = useState<{ text: string; kind: 'error' | 'info' } | null>(null);
+  const toastTimer = useRef<number | undefined>(undefined);
+  const [editing, setEditing] = useState<string | 'new' | null>(null);
+  const [tab, setTab] = useState<RightTab>('diff');
+  const [fileRel, setFileRel] = useState<string | null>(null);
+  const [rightOpen, setRightOpen] = useState(true);
+  const [projMenu, setProjMenu] = useState(false);
+  const [everConnected, setEverConnected] = useState(false);
+
+  useEffect(
+    () =>
+      connectEvents(
+        (ev) => dispatch({ type: 'event', ev }),
+        (c) => {
+          dispatch({ type: 'connected', value: c });
+          if (c) setEverConnected(true);
+        },
+      ),
+    [],
+  );
+
+  const toast = useCallback((text: string, kind: 'error' | 'info' = 'error') => {
+    setToastMsg({ text, kind });
+    window.clearTimeout(toastTimer.current);
+    toastTimer.current = window.setTimeout(() => setToastMsg(null), kind === 'error' ? 6000 : 2500);
+  }, []);
+
+  const act = useCallback(
+    async <T,>(action: string, body: Record<string, unknown> = {}): Promise<T | undefined> => {
+      try {
+        return await call<T>(action, body);
+      } catch (e: any) {
+        toast(e?.message ?? String(e));
+        return undefined;
+      }
+    },
+    [toast],
+  );
+
+  const ctx: Ctx = {
+    state,
+    dispatch,
+    act,
+    toast,
+    openFile: (rel) => {
+      setFileRel(rel);
+      setTab('file');
+      setRightOpen(true);
+    },
+    openAgent: (id) => setEditing(id),
+    showTab: (t) => {
+      setTab(t);
+      setRightOpen(true);
+    },
+  };
+
+  const room = state.room;
+  const profiles = state.config?.profiles ?? [];
+  const busy = !!room?.activeAgentId || (room?.queue.length ?? 0) > 0;
+  const activeName = room?.activeAgentId ? (profileOf(state, room.activeAgentId)?.name ?? room.activeAgentId) : '';
+
+  const pickProject = async () => {
+    setProjMenu(false);
+    const dir = await act<string | null>('project.pick');
+    if (dir) await act('project.open', { dir });
+  };
+
+  const setMode = (mode: RoomMode) => act('room.settings', { patch: { mode } });
+
+  return (
+    <AppCtx.Provider value={ctx}>
+      <div className="app">
+        <header className="header">
+          <div className="brand">
+            <div className="dots">
+              <i style={{ background: '#d97757' }} />
+              <i style={{ background: '#4285f4' }} />
+              <i style={{ background: '#10a37f' }} />
+            </div>
+            AgentIDE
+          </div>
+          <div style={{ position: 'relative', minWidth: 0 }}>
+            <button className="project-btn" onClick={() => setProjMenu((v) => !v)} title={room?.projectDir ?? '프로젝트 열기'}>
+              📁 <span>{room ? room.projectDir : '프로젝트 열기'}</span> ▾
+            </button>
+            {projMenu && <ProjectMenu onPick={pickProject} onClose={() => setProjMenu(false)} />}
+          </div>
+          {room && (
+            <>
+              <div className="seg" role="tablist">
+                {MODES.map((m) => (
+                  <button key={m.id} className={room.settings.mode === m.id ? 'on' : ''} title={m.tip} onClick={() => setMode(m.id)}>
+                    {m.label}
+                  </button>
+                ))}
+              </div>
+              {room.settings.mode !== 'chat' && (
+                <label className="check" title="파일을 고치는 에이전트">
+                  리더
+                  <select className="sel" value={leaderOf(profiles, room.settings) ?? ''} onChange={(e) => act('room.settings', { patch: { leaderId: e.target.value } })}>
+                    {profiles
+                      .filter((p) => p.enabled)
+                      .map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.name}
+                        </option>
+                      ))}
+                  </select>
+                </label>
+              )}
+              <label className="check" title="리더·작업자의 파일 수정 요청을 묻지 않고 허용">
+                <input type="checkbox" checked={room.settings.autoApproveEdits} onChange={(e) => act('room.settings', { patch: { autoApproveEdits: e.target.checked } })} />
+                편집 자동 승인
+              </label>
+              <label className="check" title="리더·작업자의 명령 실행 요청을 묻지 않고 허용 (주의)">
+                <input type="checkbox" checked={room.settings.autoApproveCommands} onChange={(e) => act('room.settings', { patch: { autoApproveCommands: e.target.checked } })} />
+                명령 자동 승인
+              </label>
+              <label className="check" title="사용자 메시지 하나에 에이전트끼리 주고받을 수 있는 최대 횟수">
+                왕복
+                <select className="sel" value={room.settings.maxHops} onChange={(e) => act('room.settings', { patch: { maxHops: Number(e.target.value) } })}>
+                  {[2, 4, 8, 12, 20].map((n) => (
+                    <option key={n} value={n}>
+                      {n}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </>
+          )}
+          <div className="spacer" />
+          {!state.connected && everConnected && <span className="conn-off">● 서버 연결 끊김</span>}
+          {busy && (
+            <span className="status-pill">
+              <span className="pulse" />
+              {activeName ? `${activeName} 응답 중` : '대기 중'}
+              {room && room.queue.length > 0 && ` · 대기 ${room.queue.length}`}
+            </span>
+          )}
+          {room && (
+            <button className="btn danger" disabled={!busy} onClick={() => act('room.stop')} title="진행 중인 턴과 대기열을 모두 멈춰">
+              ■ 중단
+            </button>
+          )}
+          {room && (
+            <button
+              className="btn ghost"
+              onClick={() => {
+                if (confirm('대화 기록을 지우고 에이전트 세션을 새로 시작할까? (작업 목록은 남아)')) act('room.clear');
+              }}
+            >
+              새 대화
+            </button>
+          )}
+          <button className="icon-btn" title="오른쪽 패널" onClick={() => setRightOpen((v) => !v)}>
+            {rightOpen ? '⇥' : '⇤'}
+          </button>
+        </header>
+        <div className={`main ${rightOpen ? '' : 'right-closed'}`}>
+          <Sidebar selectedFile={fileRel} />
+          {room ? <Chat /> : <Welcome onPick={pickProject} />}
+          {rightOpen ? <RightPanel tab={tab} setTab={setTab} fileRel={fileRel} /> : <div />}
+        </div>
+        {editing && <AgentEditor id={editing} onClose={() => setEditing(null)} />}
+        {toastMsg && <div className={`toast ${toastMsg.kind === 'info' ? 'info' : ''}`}>{toastMsg.text}</div>}
+      </div>
+    </AppCtx.Provider>
+  );
+}
+
+function ProjectMenu({ onPick, onClose }: { onPick: () => void; onClose: () => void }) {
+  const { state, act } = useApp();
+  const [path, setPath] = useState('');
+  const open = async (dir: string) => {
+    onClose();
+    await act('project.open', { dir });
+  };
+  return (
+    <div className="mention-pop" style={{ top: 34, bottom: 'auto', left: 0, width: 420, padding: 8 }} onMouseLeave={onClose}>
+      <button className="btn primary" style={{ width: '100%', marginBottom: 8 }} onClick={onPick}>
+        폴더 선택…
+      </button>
+      <div className="row" style={{ marginBottom: 8 }}>
+        <input className="inp" placeholder="경로 붙여넣기 (예: C:\Users\...\MyGame)" value={path} onChange={(e) => setPath(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && path && open(path)} />
+        <button className="btn" disabled={!path} onClick={() => open(path)}>
+          열기
+        </button>
+      </div>
+      {(state.config?.recentProjects ?? []).map((p) => (
+        <div key={p} onClick={() => open(p)} title={p}>
+          🕘 <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{p}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function Welcome({ onPick }: { onPick: () => void }) {
+  const { state, act } = useApp();
+  const [path, setPath] = useState('');
+  return (
+    <div className="welcome">
+      <div className="welcome-card">
+        <h1>여러 AI 에이전트와 함께 개발하기</h1>
+        <p>프로젝트 폴더를 열면 Claude, Gemini 같은 에이전트들이 한 대화방에서 서로 의견을 나누고 코드를 고쳐.</p>
+        <div className="row">
+          <button className="btn primary" onClick={onPick}>
+            📁 프로젝트 폴더 열기
+          </button>
+          <input className="inp" placeholder="또는 경로 붙여넣기" value={path} onChange={(e) => setPath(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && path && act('project.open', { dir: path })} />
+          <button className="btn" disabled={!path} onClick={() => act('project.open', { dir: path })}>
+            열기
+          </button>
+        </div>
+        {!!state.config?.recentProjects.length && (
+          <div className="recent">
+            <div className="hint">최근 프로젝트</div>
+            {state.config.recentProjects.map((p) => (
+              <button key={p} onClick={() => act('project.open', { dir: p })}>
+                {p}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
