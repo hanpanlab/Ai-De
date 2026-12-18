@@ -10,6 +10,8 @@ export const MANIFEST = 'agentide-plugin.json';
 const ID_RE = /^[a-z0-9][a-z0-9_-]{0,47}$/;
 const CMD_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
 const RESERVED_COMMANDS = new Set(['task']);
+/** MCP server names AgentIDE uses itself (ask_agent). */
+const RESERVED_SERVERS = new Set(['agentide']);
 
 export interface PluginCommand {
   name: string;
@@ -88,6 +90,10 @@ function readManifest(dir: string): { manifest?: PluginManifest; instructions: s
   for (const s of Array.isArray(m.mcpServers) ? m.mcpServers : []) {
     if (!s || typeof s.name !== 'string' || !s.name.trim() || (typeof s.command !== 'string' && typeof s.url !== 'string')) {
       problems.push(`잘못된 MCP 서버: ${JSON.stringify(s)?.slice(0, 80)}`);
+      continue;
+    }
+    if (RESERVED_SERVERS.has(s.name.trim().toLowerCase())) {
+      problems.push(`MCP 서버 이름 "${s.name}"은(는) AgentIDE가 써서 쓸 수 없어`);
       continue;
     }
     servers.push(s);

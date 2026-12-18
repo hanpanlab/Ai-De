@@ -2,6 +2,7 @@ import { memo, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import type { AgentProfile, ChatMessage, PermissionRequestInfo } from '../core/types';
+import { FilesChip, UserRestore } from './Checkpoints';
 import { Avatar, leaderOf, timeText, useApp } from './util';
 
 const KIND_LABEL: Record<string, string> = { edit: '파일 수정', execute: '명령 실행', delete: '삭제', move: '이동', read: '읽기', search: '검색', fetch: '웹', switch_mode: '모드 전환' };
@@ -85,6 +86,7 @@ const Message = memo(function Message({ m, profile }: { m: ChatMessage; profile?
     return (
       <div className={`sys ${m.share ? 'share' : ''}`}>
         <span>{m.text}</span>
+        {m.files && <FilesChip m={m} />}
       </div>
     );
   }
@@ -100,8 +102,12 @@ const Message = memo(function Message({ m, profile }: { m: ChatMessage; profile?
             {name}
           </span>
           {m.taskId && <span className="task-tag">작업 #{m.taskId}</span>}
+          {m.review && <span className="task-tag review" title={`@${m.review.authorId}의 변경을 자동으로 리뷰했어`}>리뷰 · @{m.review.authorId}{m.review.taskId ? ` #${m.review.taskId}` : ''}</span>}
+          {m.askedBy && <span className="task-tag ask" title={m.question}>@{m.askedBy}의 질문에 답</span>}
           <span className="time">{timeText(m.ts)}</span>
+          {isUser && <UserRestore m={m} />}
         </div>
+        {m.askedBy && m.question && <div className="asked">❓ {m.question.length > 300 ? m.question.slice(0, 300) + '…' : m.question}</div>}
         {m.thought && (
           <details className="thought">
             <summary>생각 과정</summary>
@@ -128,6 +134,7 @@ const Message = memo(function Message({ m, profile }: { m: ChatMessage; profile?
           )}
           {m.streaming && <span className="cursor" />}
         </div>
+        {m.files && <FilesChip m={m} />}
       </div>
     </div>
   );

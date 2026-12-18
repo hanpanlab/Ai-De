@@ -5,10 +5,11 @@ import { existsSync, mkdirSync, promises as fsp, readFileSync, renameSync, statS
 import path from 'node:path';
 import { AcpDriver } from '../core/acp-driver';
 import { ApiDriver } from '../core/api-driver';
+import { Checkpoints } from '../core/checkpoints';
 import * as G from '../core/git';
 import { DEFAULT_PROFILES } from '../core/presets';
-import { killTree, which } from '../core/proc';
-import { Room } from '../core/room';
+import { killTree, nodeRuntime, which } from '../core/proc';
+import { BRIDGE_SERVER, Room } from '../core/room';
 import type { AgentProfile, ChatMessage, RoomEvent, RoomSettings, TaskInfo } from '../core/types';
 import { acpMcpServers, EXAMPLE_MANIFEST, expandCommand, loadPlugins, MANIFEST, pluginInfo, type LoadedPlugin } from './plugins';
 import { SecretStore } from './secrets';
@@ -56,7 +57,9 @@ export class App {
   private configFile: string;
   config: AppConfig;
   room?: Room;
-  private project?: { dir: string; hash: string; data: ProjectData };
+  private project?: { dir: string; hash: string; data: ProjectData; checkpoints: Checkpoints };
+  /** Where agents' ask_agent calls go: set by the server once it listens. */
+  bridge?: { url: string; token: string; script: string };
   private projectInsCache?: { file: string; mtimeMs: number; text: string };
   plugins: LoadedPlugin[] = [];
   readonly pluginDir: string;
@@ -121,7 +124,7 @@ export class App {
       this.room = undefined;
     }
     const h = this.hash(abs);
-    this.project = { dir: abs, hash: h, data: this.loadProjectData(abs, h) };
+    this.project = { dir: abs, hash: h, data: this.loadProjectData(abs, h), checkpoints: new Checkpoints(abs, path.join(this.dataDir, 'checkpoints', `${h}.git`)) };
     this.reloadPlugins();
     const data = this.project.data;
     const sid = data.sessions.some((x) => x.id === data.activeSession) ? data.activeSession! : (data.sessions[0]?.id ?? this.addSession().id);
@@ -211,10 +214,16 @@ export class App {
       messages,
       tasks: proj.data.tasks,
       worktreeRoot: path.join(this.dataDir, 'worktrees', proj.hash),
-      createDriver: (profile, cwd, log) =>
+      createDriver: (profile, cwd, log, ctx) =>
         profile.driver === 'api'
           ? new ApiDriver(profile, cwd, (name) => this.secrets.get(name), log)
-          : new AcpDriver(profile, cwd, log, (httpOk) => acpMcpServers(this.plugins, this.project?.dir, httpOk)),
+          : new AcpDriver(profile, cwd, log, (httpOk) => [
+              ...acpMcpServers(this.plugins, this.project?.dir, httpOk),
+              // Parallel tasks run beside the room's turns, so only main-room sessions can ask other agents.
+              ...(ctx?.taskId ? [] : this.bridgeServers(profile)),
+            ]),
+      checkpoints: proj.checkpoints,
+      canAsk: (profile) => profile.driver !== 'api' && !!this.bridge,
       onEvent: (ev: RoomEvent) => {
         if (ev.type === 'agent-log') this.pushLog(ev.agentId, ev.line);
         this.broadcast({ type: 'room', ev });
@@ -226,6 +235,29 @@ export class App {
     this.room = room;
     proj.data.activeSession = sessionId;
     this.saveProjectData();
+  }
+
+  /** AgentIDE's own MCP server for one agent's session (ask_agent, list_agents). */
+  private bridgeServers(profile: AgentProfile): any[] {
+    const b = this.bridge;
+    if (!b || !existsSync(b.script)) return [];
+    const rt = nodeRuntime();
+    const env = [
+      ...Object.entries(rt.env).map(([name, value]) => ({ name, value })),
+      { name: 'AGENTIDE_BRIDGE_URL', value: b.url },
+      { name: 'AGENTIDE_BRIDGE_TOKEN', value: b.token },
+      { name: 'AGENTIDE_AGENT', value: profile.id },
+    ];
+    return [{ name: BRIDGE_SERVER, command: rt.file, args: [b.script], env }];
+  }
+
+  /** A call from an agent's AgentIDE MCP server. */
+  async bridgeCall(tool: string, agentId: string, args: any, signal: AbortSignal): Promise<string> {
+    const room = this.room;
+    if (!room) throw new Error('열린 대화방이 없어');
+    if (tool === 'list_agents') return room.listAgents(agentId);
+    if (tool === 'ask_agent') return room.askAgent(agentId, String(args?.agent ?? ''), String(args?.question ?? ''), signal);
+    throw new Error(`없는 도구야: ${tool}`);
   }
 
   private persistSession(sessionId: string, d: { settings: RoomSettings; messages: ChatMessage[]; tasks: TaskInfo[] }): void {

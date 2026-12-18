@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { call } from './api';
 import { createEditor, type EditorHandle } from './codemirror';
-import { bumpFs, useApp } from './util';
+import { bumpFs, useApp, useFsVersion } from './util';
 
 interface FileData {
   text: string;
@@ -111,6 +111,7 @@ export function FileEditor({ rel }: { rel: string | null }) {
 
   // Agents edit files too: when a turn or task ends, pick up changes on disk.
   const taskSig = state.room?.tasks.map((t) => t.status).join(',');
+  const fsVersion = useFsVersion(); // files put back from a checkpoint, renamed, created
   useEffect(() => {
     const d = dataRef.current;
     if (!rel || !d) return;
@@ -128,7 +129,7 @@ export function FileEditor({ rel }: { rel: string | null }) {
         setDirty(false);
       })
       .catch(() => undefined);
-  }, [state.room?.activeAgentId, taskSig]);
+  }, [state.room?.activeAgentId, taskSig, fsVersion]);
 
   if (!rel) return <div className="hint">왼쪽 파일 트리에서 파일을 골라.</div>;
 

@@ -46,13 +46,43 @@ function edgePath(): string | undefined {
   return cands.find((c) => existsSync(c));
 }
 
+/**
+ * Lets the app's own Edge profile show notifications from AgentIDE's address without a prompt: an app window has no
+ * address bar, so Edge's quiet permission icon would have nowhere to show. Only done while that Edge profile is closed
+ * (Edge rewrites the file on exit), and never over a choice the user made.
+ */
+function allowNotifications(profileDir: string, origin: string): void {
+  try {
+    if (existsSync(path.join(profileDir, 'lockfile'))) return;
+    const file = path.join(profileDir, 'Default', 'Preferences');
+    let prefs: any = {};
+    try {
+      prefs = JSON.parse(readFileSync(file, 'utf8'));
+    } catch {
+      /* first run */
+    }
+    if (!prefs || typeof prefs !== 'object') prefs = {};
+    const exceptions = (((prefs.profile ??= {}).content_settings ??= {}).exceptions ??= {});
+    const notifications = (exceptions.notifications ??= {});
+    const key = `${origin},*`;
+    if (notifications[key]) return;
+    notifications[key] = { last_modified: String((Date.now() + 11644473600000) * 1000), setting: 1 };
+    mkdirSync(path.dirname(file), { recursive: true });
+    writeFileSync(file, JSON.stringify(prefs), 'utf8');
+  } catch {
+    /* notifications then ask in the app */
+  }
+}
+
 function openWindow(url: string): void {
   const edge = edgePath();
   // The window outlives this server, so it must not keep the app folder as its working directory:
   // Windows can't rename a folder some process sits in, and the installer swaps the app folder on update.
   const cwd = os.tmpdir();
   if (edge) {
-    spawn(edge, [`--app=${url}`, `--user-data-dir=${path.join(dataDir, 'edge-profile')}`, '--no-first-run', '--no-default-browser-check', '--window-size=1440,920'], {
+    const profileDir = path.join(dataDir, 'edge-profile');
+    allowNotifications(profileDir, new URL(url).origin);
+    spawn(edge, [`--app=${url}`, `--user-data-dir=${profileDir}`, '--no-first-run', '--no-default-browser-check', '--window-size=1440,920'], {
       cwd,
       detached: true,
       stdio: 'ignore',
@@ -122,6 +152,8 @@ if (running) {
 // ---------------------------------------------------------------- server
 
 const token = inheritedToken && /^[0-9a-f]{48}$/.test(inheritedToken) ? inheritedToken : randomBytes(24).toString('hex');
+/** For agents' AgentIDE MCP server (ask_agent); new every run, since agents restart with the server. */
+const bridgeToken = randomBytes(24).toString('hex');
 const clients = new Set<http.ServerResponse>();
 let everConnected = false;
 let idleTimer: NodeJS.Timeout | undefined;
@@ -260,6 +292,9 @@ const actions: Record<string, Handler> = {
   'task.merge': (b) => app.requireRoom().mergeTask(String(b.id)),
   'task.discard': (b) => app.requireRoom().discardTask(String(b.id)),
   'task.diff': async (b) => ({ diff: await app.requireRoom().taskDiff(String(b.id)) }),
+  'checkpoint.preview': async (b) => ({ changes: await app.requireRoom().checkpointPreview(String(b.id ?? '')) }),
+  'checkpoint.restore': (b) => app.requireRoom().checkpointRestore(String(b.id ?? '')),
+  'checkpoint.diff': (b) => app.requireRoom().checkpointDiff(String(b.from ?? ''), String(b.to ?? '')),
   'fs.list': (b) => app.listDir(String(b.rel ?? '')),
   'fs.read': (b) => app.readFile(String(b.rel ?? '')),
   'fs.reveal': (b) => app.reveal(String(b.rel ?? '')),
@@ -304,6 +339,36 @@ const server = http.createServer(async (req, res) => {
       clients.delete(res);
       scheduleIdleExit();
     });
+    return;
+  }
+
+  // Calls from agents' AgentIDE MCP server (ask_agent). Not for browsers: no Origin, own token.
+  if (url.pathname.startsWith('/bridge/')) {
+    if (req.method !== 'POST' || req.headers.origin || !String(req.headers['content-type'] ?? '').startsWith('application/json')) {
+      res.writeHead(403).end();
+      return;
+    }
+    const given = Buffer.from(String(req.headers['x-agentide-bridge'] ?? ''));
+    const want = Buffer.from(bridgeToken);
+    if (given.length !== want.length || !timingSafeEqual(given, want)) {
+      res.writeHead(401).end();
+      return;
+    }
+    // The agent gave up on the call (timeout, cancelled turn): stop the asked agent too.
+    const abort = new AbortController();
+    res.on('close', () => {
+      if (!res.writableEnded) abort.abort();
+    });
+    const reply = (body: unknown) => {
+      if (!res.writableEnded && !res.destroyed) res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' }).end(JSON.stringify(body));
+    };
+    try {
+      const body = await readJson(req);
+      const text = await app.bridgeCall(url.pathname.slice(8), String(body.agent ?? ''), body.args ?? {}, abort.signal);
+      reply({ ok: true, text });
+    } catch (e: any) {
+      reply({ ok: false, error: String(e?.message ?? e) });
+    }
     return;
   }
 
@@ -383,13 +448,22 @@ async function shutdown(reason: string): Promise<void> {
 process.on('SIGINT', () => void shutdown('Ctrl+C로 종료해'));
 process.on('SIGTERM', () => void shutdown('종료 신호를 받았어'));
 
-const wantPort = Number(opt('--port') ?? 0);
+// A fixed address by default, so the window's saved settings (notifications on/off) and Edge's notification permission
+// carry over between runs. Taken by something else: any free port.
+const DEFAULT_PORT = 47615;
+const explicitPort = opt('--port');
+let wantPort = explicitPort ? Number(explicitPort) : DEFAULT_PORT;
 let listenTries = 0;
 server.on('error', (e: any) => {
   // After an update the old server may still hold the port for a moment.
-  if (e?.code === 'EADDRINUSE' && wantPort && listenTries < 25) {
+  if (e?.code === 'EADDRINUSE' && explicitPort && wantPort && listenTries < 25) {
     listenTries++;
     setTimeout(() => server.listen(wantPort, '127.0.0.1'), 400);
+    return;
+  }
+  if ((e?.code === 'EADDRINUSE' || e?.code === 'EACCES') && !explicitPort && wantPort) {
+    wantPort = 0;
+    server.listen(0, '127.0.0.1');
     return;
   }
   console.error(`서버를 시작하지 못했어: ${e?.message ?? e}`);
@@ -399,6 +473,7 @@ server.listen(wantPort, '127.0.0.1');
 server.on('listening', async () => {
   port = (server.address() as AddressInfo).port;
   writeFileSync(lockFile, JSON.stringify({ pid: process.pid, port, token }), 'utf8');
+  app.bridge = { url: `http://127.0.0.1:${port}`, token: bridgeToken, script: path.join(here, 'mcp-bridge.js') };
   const url = `http://127.0.0.1:${port}/#t=${token}`;
   console.log(`AgentIDE 서버: http://127.0.0.1:${port}  (UI: ${uiDir ?? '빌드 없음'})`);
   if (flag('--print-url')) console.log(`URL: ${url}`);

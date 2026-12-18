@@ -51,6 +51,23 @@ export interface ToolEvent {
   title: string;
   kind?: string;
   status: string;
+  /** MCP server the tool belongs to, when the agent says so. */
+  mcpServer?: string;
+}
+
+/** A file that differs between two checkpoints. status: A added, M modified, D deleted. */
+export interface FileChange {
+  path: string;
+  status: string;
+}
+
+/** Files an agent turn (or a restore) changed, between two checkpoints of the project. */
+export interface TurnFiles {
+  before: string;
+  after: string;
+  /** At most MAX_LISTED entries; total has the real count. */
+  changes: FileChange[];
+  total: number;
 }
 
 export type MessageKind = 'text' | 'system' | 'error';
@@ -68,6 +85,17 @@ export interface ChatMessage {
   taskId?: string;
   /** System messages are hidden from agents unless shared (e.g. task results). */
   share?: boolean;
+  /** User message: checkpoint of the files before the agents acted on it. */
+  checkpoint?: string;
+  /** Agent message: files the turn changed. System message after a restore: what the restore changed. */
+  files?: TurnFiles;
+  /** System message after a restore: checkpoint that undoes the restore. */
+  undo?: string;
+  /** An automatic review of another agent's changes. */
+  review?: { authorId: string; taskId?: string };
+  /** An answer to another agent's in-turn question (ask_agent). */
+  askedBy?: string;
+  question?: string;
 }
 
 export interface PermissionOption {
@@ -114,6 +142,10 @@ export interface RoomSettings {
   /** Max agent turns triggered by one user message. */
   maxHops: number;
   maxConcurrentTasks: number;
+  /** After an agent changes files, another agent reviews the diff. */
+  autoReview: boolean;
+  /** Reviewer for autoReview; empty: the first other enabled agent. */
+  reviewerId?: string;
 }
 
 export interface RoomSnapshot {
@@ -125,6 +157,10 @@ export interface RoomSnapshot {
   activeAgentId?: string;
   queue: string[];
   isGitRepo: boolean;
+  /** An in-turn question in progress: the active agent asked another agent. */
+  asking?: { from: string; to: string };
+  /** Why turn checkpoints are off for this project, if they are. */
+  checkpointsOff?: string;
 }
 
 export type RoomEvent =
@@ -132,7 +168,7 @@ export type RoomEvent =
   | { type: 'messages-reset'; messages: ChatMessage[] }
   | { type: 'tasks'; tasks: TaskInfo[] }
   | { type: 'permissions'; permissions: PermissionRequestInfo[] }
-  | { type: 'status'; activeAgentId?: string; queue: string[] }
+  | { type: 'status'; activeAgentId?: string; queue: string[]; asking?: { from: string; to: string } }
   | { type: 'settings'; settings: RoomSettings }
   | { type: 'agent-log'; agentId: string; line: string };
 
@@ -141,6 +177,8 @@ export interface PermissionAsk {
   kind?: string;
   detail?: string;
   options: PermissionOption[];
+  /** MCP server the tool belongs to, when the agent says so. */
+  mcpServer?: string;
 }
 
 export interface DriverEvents {
@@ -169,4 +207,5 @@ export const DEFAULT_SETTINGS: RoomSettings = {
   autoApproveCommands: false,
   maxHops: 8,
   maxConcurrentTasks: 2,
+  autoReview: false,
 };

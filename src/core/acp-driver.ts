@@ -47,7 +47,8 @@ export class AcpDriver implements AgentDriver {
   private async doStart(): Promise<void> {
     if (this.disposed) throw new Error('이미 종료된 에이전트야');
     if (!this.profile.command) throw new Error(`${this.profile.name}: 실행 명령이 비어 있어`);
-    const rc = resolveCommand(this.profile.command, this.profile.args ?? [], this.profile.env);
+    // In-turn questions to another agent (ask_agent) can take minutes; Claude Code's MCP client honours this.
+    const rc = resolveCommand(this.profile.command, this.profile.args ?? [], { MCP_TOOL_TIMEOUT: '1800000', ...(this.profile.env ?? {}) });
     const child = spawnResolved(rc, this.cwd);
     this.child = child;
     const rpc = new JsonRpcPeer(
@@ -216,6 +217,7 @@ export class AcpDriver implements AgentDriver {
         kind: tc.kind,
         detail: raw ? formatRawInput(raw) : undefined,
         options,
+        mcpServer: mcpServerOf(tc),
       });
       return choice ? { outcome: { outcome: 'selected', optionId: choice } } : { outcome: { outcome: 'cancelled' } };
     }
@@ -245,6 +247,7 @@ export class AcpDriver implements AgentDriver {
           title: String(u.title ?? prev?.title ?? u.name ?? '도구'),
           kind: u.kind ?? prev?.kind,
           status: String(u.status ?? prev?.status ?? 'pending'),
+          mcpServer: mcpServerOf(u) ?? prev?.mcpServer,
         };
         this.tools.set(id, next);
         ev?.onTool(next);
@@ -257,6 +260,20 @@ export class AcpDriver implements AgentDriver {
         break;
     }
   }
+}
+
+/**
+ * The MCP server a tool call belongs to. Claude's adapter puts it in _meta.claudeCode.mcpServer (and names tools
+ * mcp__<server>__<tool>); agy calls MCP tools through call_mcp_tool with rawInput.ServerName.
+ */
+export function mcpServerOf(tc: any): string | undefined {
+  const fromMeta = tc?._meta?.claudeCode?.mcpServer?.name;
+  if (typeof fromMeta === 'string' && fromMeta) return fromMeta;
+  const toolName = tc?._meta?.claudeCode?.toolName ?? tc?.name;
+  const m = typeof toolName === 'string' ? /^mcp__([^_].*?)__/.exec(toolName) : null;
+  if (m) return m[1];
+  const sn = tc?.rawInput?.ServerName ?? tc?.args?.ServerName;
+  return typeof sn === 'string' && sn ? sn : undefined;
 }
 
 /** Shows a tool's raw input readably: multi-line strings keep real line breaks instead of JSON escapes. */

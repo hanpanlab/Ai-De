@@ -9,6 +9,7 @@ import { Chat } from './Chat';
 import { editorGuard } from './FileEditor';
 import { RightPanel } from './RightPanel';
 import { Sidebar } from './Sidebar';
+import { useNotifications } from './notify';
 import { initialState, reducer } from './store';
 import { AppCtx, leaderOf, profileOf, useApp, type Ctx, type DialogOpts, type Panel, type RightTab } from './util';
 
@@ -106,8 +107,10 @@ export function App() {
 
   const room = state.room;
   const profiles = state.config?.profiles ?? [];
-  const busy = !!room?.activeAgentId || (room?.queue.length ?? 0) > 0;
-  const activeName = room?.activeAgentId ? (profileOf(state, room.activeAgentId)?.name ?? room.activeAgentId) : '';
+  const busy = !!room?.activeAgentId || (room?.queue.length ?? 0) > 0 || !!room?.asking;
+  const nameOf = (id: string) => profileOf(state, id)?.name ?? id;
+  const activeName = room?.activeAgentId ? nameOf(room.activeAgentId) : '';
+  const bell = useNotifications(state);
 
   const pickProject = async () => {
     setProjMenu(false);
@@ -171,6 +174,22 @@ export function App() {
                 <input type="checkbox" checked={room.settings.autoApproveCommands} onChange={(e) => act('room.settings', { patch: { autoApproveCommands: e.target.checked } })} />
                 명령 자동 승인
               </label>
+              <label className="check" title="에이전트가 파일을 바꾸면 다른 에이전트가 그 변경을 읽기 전용으로 리뷰해. 고칠 게 있으면 작성자에게 돌려보내.">
+                <input type="checkbox" checked={!!room.settings.autoReview} onChange={(e) => act('room.settings', { patch: { autoReview: e.target.checked } })} />
+                자동 리뷰
+              </label>
+              {room.settings.autoReview && (
+                <select className="sel" title="리뷰할 에이전트" value={room.settings.reviewerId ?? ''} onChange={(e) => act('room.settings', { patch: { reviewerId: e.target.value } })}>
+                  <option value="">리뷰어 자동</option>
+                  {profiles
+                    .filter((p) => p.enabled)
+                    .map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name}
+                      </option>
+                    ))}
+                </select>
+              )}
               <label className="check" title="사용자 메시지 하나에 에이전트끼리 주고받을 수 있는 최대 횟수">
                 왕복
                 <select className="sel" value={room.settings.maxHops} onChange={(e) => act('room.settings', { patch: { maxHops: Number(e.target.value) } })}>
@@ -188,7 +207,7 @@ export function App() {
           {busy && (
             <span className="status-pill">
               <span className="pulse" />
-              {activeName ? `${activeName} 응답 중` : '대기 중'}
+              {room?.asking ? `${nameOf(room.asking.from)} → ${nameOf(room.asking.to)}에게 묻는 중` : activeName ? `${activeName} 응답 중` : '대기 중'}
               {room && room.queue.length > 0 && ` · 대기 ${room.queue.length}`}
             </span>
           )}
@@ -197,6 +216,16 @@ export function App() {
               ■ 중단
             </button>
           )}
+          <button
+            className={`icon-btn bell ${bell.active ? 'on' : ''}`}
+            title={bell.title}
+            onClick={async () => {
+              const err = await bell.click();
+              if (err) toast(err);
+            }}
+          >
+            {bell.active ? '🔔' : '🔕'}
+          </button>
           <button className="btn ghost" onClick={() => setPanel('instructions')} title="에이전트가 따를 지침 (전체, 프로젝트, 에이전트별)">
             지침
           </button>

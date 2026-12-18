@@ -2,12 +2,14 @@
 import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import path from 'node:path';
+import type { Checkpoints } from './checkpoints';
 import * as G from './git';
 import {
   DEFAULT_SETTINGS,
   type AgentDriver,
   type AgentProfile,
   type ChatMessage,
+  type FileChange,
   type PermissionAsk,
   type PermissionRequestInfo,
   type Role,
@@ -15,7 +17,11 @@ import {
   type RoomSettings,
   type RoomSnapshot,
   type TaskInfo,
+  type ToolEvent,
 } from './types';
+
+/** Name of AgentIDE's own MCP server (ask_agent, list_agents) given to ACP agents. */
+export const BRIDGE_SERVER = 'agentide';
 
 export interface RoomOptions {
   projectDir: string;
@@ -24,20 +30,40 @@ export interface RoomOptions {
   messages?: ChatMessage[];
   tasks?: TaskInfo[];
   worktreeRoot: string;
-  createDriver(profile: AgentProfile, cwd: string, log: (line: string) => void): AgentDriver;
+  createDriver(profile: AgentProfile, cwd: string, log: (line: string) => void, ctx?: { taskId?: string }): AgentDriver;
   onEvent(ev: RoomEvent): void;
   persist?(data: { settings: RoomSettings; messages: ChatMessage[]; tasks: TaskInfo[] }): void;
   /** The user's instructions for this agent (global, project, plugins, per-agent), already formatted. Empty when none. */
   instructions?(profile: AgentProfile): string;
+  /** Snapshots of the project's files around each turn, for undo. */
+  checkpoints?: Checkpoints;
+  /** Whether this agent's sessions get the ask_agent tool. */
+  canAsk?(profile: AgentProfile): boolean;
+}
+
+interface ReviewRequest {
+  authorId: string;
+  /** Main-room turn: checkpoints around the author's turn. */
+  before?: string;
+  after?: string;
+  /** Finished parallel task: its branch diff. */
+  taskId?: string;
 }
 
 interface QueueItem {
   agentId: string;
+  /** "user", an agent id, or "review" for automatic reviews (no advisor-return routing). */
   askedBy?: string;
+  review?: ReviewRequest;
 }
 
 const RECENT_CONTEXT = 20;
 const MAX_KEEP = 1000;
+/** Files listed on a message; the count stays exact. */
+const MAX_LISTED = 200;
+/** Automatic reviews per user message (each fix gets re-reviewed, up to this many). */
+const MAX_REVIEWS = 2;
+const REVIEW_DIFF_MAX = 40_000;
 
 function shortId(): string {
   return randomUUID().slice(0, 8);
@@ -72,6 +98,12 @@ export class Room {
   private persistTimer?: NodeJS.Timeout;
   private gitRepo = false;
   private warned = new Set<string>();
+  /** The user message that started the current round; gets the checkpoint taken before the first turn. */
+  private roundUser?: ChatMessage;
+  private reviewsLeft = 0;
+  private asking?: { from: string; to: string };
+  private askDriver?: AgentDriver;
+  private cpNoted = false;
 
   constructor(private opts: RoomOptions) {
     this.projectDir = opts.projectDir;
@@ -101,6 +133,8 @@ export class Room {
       activeAgentId: this.active,
       queue: this.queue.map((q) => q.agentId),
       isGitRepo: this.gitRepo,
+      asking: this.asking,
+      checkpointsOff: this.opts.checkpoints ? this.opts.checkpoints.disabled : '이 방에는 되돌리기 저장소가 없어',
     };
   }
 
@@ -132,7 +166,7 @@ export class Room {
   }
 
   private emitStatus(): void {
-    this.emit({ type: 'status', activeAgentId: this.active, queue: this.queue.map((q) => q.agentId) });
+    this.emit({ type: 'status', activeAgentId: this.active, queue: this.queue.map((q) => q.agentId), asking: this.asking });
   }
 
   private emitTasks(): void {
@@ -257,7 +291,8 @@ export class Room {
     const trimmed = text.trim();
     if (!trimmed) return;
     this.stopRequested = false;
-    this.addMessage({ author: 'user', kind: 'text', text: trimmed });
+    this.roundUser = this.addMessage({ author: 'user', kind: 'text', text: trimmed });
+    this.reviewsLeft = MAX_REVIEWS;
 
     const tasks = this.parseTasks(trimmed);
     for (const t of tasks) void this.createTask(t.agentId, t.description, 'user');
@@ -295,6 +330,7 @@ export class Room {
     const dropped = this.queue.length;
     this.queue = [];
     void this.activeDriver?.cancel();
+    void this.askDriver?.cancel();
     for (const [, p] of this.permissions) p.resolve(null);
     this.permissions.clear();
     this.emitPermissions();
@@ -317,7 +353,12 @@ export class Room {
 
   /** True while a turn runs, turns are queued or a task is running. */
   isBusy(): boolean {
-    return !!this.active || this.queue.length > 0 || this.tasks.some((t) => t.status === 'running' || t.status === 'queued');
+    return this.turnRunning() || this.tasks.some((t) => t.status === 'running' || t.status === 'queued');
+  }
+
+  /** A main-room turn runs or waits (parallel tasks work in their own folders and don't count). */
+  private turnRunning(): boolean {
+    return !!this.active || this.queue.length > 0 || !!this.asking;
   }
 
   async clear(): Promise<void> {
@@ -379,7 +420,7 @@ export class Room {
       if (m.kind === 'system' && !m.share) continue;
       if (m.taskId && m.author !== 'user') continue; // task progress lives in its own worktree session
       if (i < this.historyEnd) history.push(m);
-      else if (m.author !== agentId) fresh.push(m);
+      else if (m.author !== agentId && m.askedBy !== agentId) fresh.push(m); // an answer to its own question came back as the tool result
     }
     return { history, fresh };
   }
@@ -389,6 +430,18 @@ export class Room {
     if (author === 'system') return '[AgentIDE]';
     const p = this.profile(author);
     return p ? `@${p.id} (${p.name})` : `@${author}`;
+  }
+
+  /** One transcript line for a prompt, with what kind of message it is. */
+  private line(m: ChatMessage, self?: string): string {
+    const who = m.author === self ? `@${self} (너)` : this.label(m.author);
+    const q = m.question ? (m.question.length > 200 ? m.question.slice(0, 200) + '…' : m.question) : '';
+    const tag = m.askedBy
+      ? ` [@${m.askedBy}의 질문 "${q}"에 대한 답]`
+      : m.review
+        ? ` [자동 리뷰. @${m.review.authorId}는 필요하면 고치기만 하고, 리뷰어에게 @로 따로 답하지 않아도 돼]`
+        : '';
+    return `${who}${tag}: ${m.text}\n\n`;
   }
 
   private roleText(role: Role, profile: AgentProfile): string {
@@ -426,6 +479,9 @@ export class Room {
       '- 대화방의 새 메시지는 [대화방 새 메시지] 블록으로 전달되고, 네 답은 그대로 방에 올라가.',
       '- 특정 에이전트에게 말을 걸거나 의견을 물을 때만 @이름 을 써(예: @gemini). 그냥 언급할 때는 @ 없이 이름만 써. @를 쓰면 그 에이전트 차례가 돼.',
       '- 답은 짧고 핵심만, 사용자가 쓰는 언어로 해.',
+      ...(cwd === this.projectDir && this.opts.canAsk?.(profile) && this.enabledProfiles().length > 1
+        ? ['- 작업하다가 다른 에이전트의 의견이 바로 필요하면 agentide MCP 서버의 ask_agent 도구로 물어봐. 답이 도구 결과로 바로 와서 턴을 끝내지 않고 이어 갈 수 있어. 짧은 확인용이고, 긴 논의는 @이름 으로 해.']
+        : []),
       this.roleText(role, profile),
       '[안내 끝]',
       ...(instructions ? [instructions] : []),
@@ -433,7 +489,13 @@ export class Room {
     ].join('\n');
   }
 
-  private buildPrompt(profile: AgentProfile, role: Role, { history, fresh: delta }: { history: ChatMessage[]; fresh: ChatMessage[] }): string {
+  private buildPrompt(
+    profile: AgentProfile,
+    role: Role,
+    { history, fresh: delta }: { history: ChatMessage[]; fresh: ChatMessage[] },
+    extra = '',
+    reference = false,
+  ): string {
     let out = '';
     const ins = this.instructionsFor(profile);
     if (!this.introduced.has(profile.id)) {
@@ -445,13 +507,22 @@ export class Room {
     this.insSeen.set(profile.id, ins);
     if (history.length) {
       out += '[이전 대화 기록] 네 세션이 새로 시작돼서 참고로 주는 거야. 이미 답이 끝난 내용이니 여기에 다시 답하지 마.\n';
-      for (const m of history) out += `${m.author === profile.id ? `@${profile.id} (너)` : this.label(m.author)}: ${m.text}\n\n`;
+      for (const m of history) out += this.line(m, profile.id);
       out += '[기록 끝]\n';
     }
-    out += '[대화방 새 메시지]\n';
-    if (!delta.length) out += '(새 메시지 없음)\n';
-    for (const m of delta) out += `${this.label(m.author)}: ${m.text}\n\n`;
-    out += '[끝]\n';
+    if (reference) {
+      if (delta.length) {
+        out += '[참고: 대화방 최근 메시지] 맥락용이야. 여기에 답하지 마. 네 차례가 오면 다시 전달될 수 있어.\n';
+        for (const m of delta) out += this.line(m);
+        out += '[참고 끝]\n';
+      }
+    } else {
+      out += '[대화방 새 메시지]\n';
+      if (!delta.length) out += '(새 메시지 없음)\n';
+      for (const m of delta) out += this.line(m);
+      out += '[끝]\n';
+    }
+    if (extra) out += extra;
     out += `(지금 네 역할: ${role === 'leader' ? '리더/실행 담당' : role === 'advisor' ? '자문 - 수정 금지' : '작업자'})`;
     return out;
   }
@@ -459,15 +530,29 @@ export class Room {
   private async runTurn(item: QueueItem): Promise<void> {
     const profile = this.profile(item.agentId);
     if (!profile || !profile.enabled) return;
-    const role = this.roleOf(profile.id);
+    // A reviewer only reads, whatever its usual role.
+    const role: Role = item.review ? 'advisor' : this.roleOf(profile.id);
     const driver = this.mainDriver(profile);
-    const delta = this.collectDelta(profile.id);
-    const prompt = this.buildPrompt(profile, role, delta);
-    const msg = this.addMessage({ author: profile.id, kind: 'text', text: '', streaming: true });
-    const ownIndex = this.messages.length - 1;
     this.active = profile.id;
     this.activeDriver = driver;
     this.emitStatus();
+    const before = await this.snap(`@${profile.id} 차례 전`);
+    if (before && this.roundUser && !this.roundUser.checkpoint) {
+      this.roundUser.checkpoint = before;
+      this.emitMessage(this.roundUser, true);
+    }
+    if (this.stopRequested) return;
+    const extra = item.review ? await this.reviewBlock(item.review).catch((e) => `[자동 리뷰 요청] 변경 내용을 읽지 못했어 (${e?.message ?? e}). 리뷰는 건너뛰어도 돼.\n`) : '';
+    const delta = this.collectDelta(profile.id);
+    const prompt = this.buildPrompt(profile, role, delta, extra);
+    const msg = this.addMessage({
+      author: profile.id,
+      kind: 'text',
+      text: '',
+      streaming: true,
+      review: item.review ? { authorId: item.review.authorId, taskId: item.review.taskId } : undefined,
+    });
+    const ownIndex = this.messages.length - 1;
     let failed = false;
     try {
       await driver.setRole(role);
@@ -485,7 +570,7 @@ export class Room {
           const i = tools.findIndex((x) => x.id === t.id);
           if (i >= 0) tools[i] = t;
           else tools.push(t);
-          this.checkAdvisorTool(profile, role, t.id, t.kind, t.status, t.title);
+          this.checkAdvisorTool(profile, role, t);
           this.emitMessage(msg);
         },
         onPermission: (ask) => this.decidePermission(profile, role, ask),
@@ -500,8 +585,211 @@ export class Room {
       this.emitMessage(msg, true);
       this.cursor.set(profile.id, ownIndex + 1);
     }
+    // Record what the turn changed on disk, even when it failed or was stopped, so it can be undone.
+    const after = before ? await this.snap(`@${profile.id} 차례 뒤`) : null;
+    if (before && after && before !== after) {
+      try {
+        const changes = await this.opts.checkpoints!.changes(before, after);
+        if (changes.length) {
+          msg.files = { before, after, changes: changes.slice(0, MAX_LISTED), total: changes.length };
+          this.emitMessage(msg, true);
+        }
+      } catch {
+        /* the files stay, only the list is missing */
+      }
+    }
     if (failed || this.stopRequested) return;
+    if (msg.files && this.settings.autoReview && !item.review) this.enqueueReview({ authorId: profile.id, before: msg.files.before, after: msg.files.after });
     this.route(profile, role, msg.text, item);
+  }
+
+  // ---------------------------------------------------------------- checkpoints
+
+  private async snap(label: string): Promise<string | null> {
+    const cp = this.opts.checkpoints;
+    if (!cp) return null;
+    const id = await cp.snapshot(label);
+    if (cp.disabled && !this.cpNoted) {
+      this.cpNoted = true;
+      this.system(`이 프로젝트에서는 턴 되돌리기를 껐어: ${cp.disabled}`);
+    }
+    return id;
+  }
+
+  private requireCheckpoints(): Checkpoints {
+    const cp = this.opts.checkpoints;
+    if (!cp) throw new Error('되돌리기 저장소가 없어');
+    if (cp.disabled) throw new Error(`이 프로젝트에서는 되돌리기가 꺼져 있어: ${cp.disabled}`);
+    return cp;
+  }
+
+  /** Files that restoring this checkpoint would change. */
+  checkpointPreview(id: string): Promise<FileChange[]> {
+    return this.requireCheckpoints().preview(id);
+  }
+
+  checkpointDiff(from: string, to: string): Promise<{ diff: string; truncated: boolean }> {
+    return this.requireCheckpoints().diff(from, to);
+  }
+
+  /** Puts the project's files back to a checkpoint and tells the agents which files changed. */
+  async checkpointRestore(id: string): Promise<{ total: number }> {
+    if (this.turnRunning()) throw new Error('에이전트가 답하는 중에는 되돌릴 수 없어. 끝나거나 중단한 뒤에 해 줘.');
+    const r = await this.requireCheckpoints().restore(id);
+    const n = r.changes.length;
+    const names = r.changes.slice(0, 8).map((c) => c.path).join(', ') + (n > 8 ? ` 외 ${n - 8}개` : '');
+    const failed = r.errors.length ? `\n되돌리지 못한 파일이 있어: ${r.errors.join('; ').slice(0, 600)}` : '';
+    this.addMessage({
+      author: 'system',
+      kind: 'system',
+      share: n > 0,
+      text: n ? `사용자가 프로젝트 파일 ${n}개를 이전 상태로 되돌렸어: ${names}. 에이전트들은 이 파일들을 다시 읽고 작업해.${failed}` : '바꿀 파일이 없었어. 이미 그 상태야.',
+      files: n ? { before: r.backup, after: id, changes: r.changes.slice(0, MAX_LISTED), total: n } : undefined,
+      undo: n ? r.backup : undefined,
+    });
+    return { total: n };
+  }
+
+  // ---------------------------------------------------------------- automatic review
+
+  private pickReviewer(authorId: string): string | undefined {
+    const others = this.enabledProfiles().filter((p) => p.id !== authorId);
+    const chosen = this.settings.reviewerId ? others.find((p) => p.id === this.settings.reviewerId) : undefined;
+    return (chosen ?? others[0])?.id;
+  }
+
+  /** Puts a review of the author's changes at the front of the queue. */
+  private enqueueReview(review: ReviewRequest): void {
+    if (this.reviewsLeft <= 0) return;
+    const reviewer = this.pickReviewer(review.authorId);
+    if (!reviewer) return;
+    const existing = this.queue.find((q) => q.agentId === reviewer);
+    if (existing) {
+      if (existing.review) return;
+      existing.review = review;
+      this.queue.splice(this.queue.indexOf(existing), 1);
+      this.queue.unshift(existing);
+    } else {
+      if (this.hopsLeft <= 0) return;
+      this.hopsLeft--;
+      this.queue.unshift({ agentId: reviewer, askedBy: 'review', review });
+    }
+    this.reviewsLeft--;
+    this.emitStatus();
+  }
+
+  private async reviewBlock(r: ReviewRequest): Promise<string> {
+    const who = `@${r.authorId}`;
+    let diff = '';
+    let truncated = false;
+    if (r.taskId) {
+      const t = this.tasks.find((x) => x.id === r.taskId);
+      if (t) diff = await G.diffRange(this.projectDir, t.baseCommit, t.branch);
+    } else if (r.before && r.after && this.opts.checkpoints) {
+      const d = await this.opts.checkpoints.diff(r.before, r.after, REVIEW_DIFF_MAX);
+      diff = d.diff;
+      truncated = d.truncated;
+    }
+    if (diff.length > REVIEW_DIFF_MAX) {
+      diff = diff.slice(0, REVIEW_DIFF_MAX);
+      truncated = true;
+    }
+    const lines = r.taskId
+      ? [
+          `[자동 리뷰 요청] ${who}의 병렬 작업 #${r.taskId}이 끝났어. 병합하기 전에 아래 변경을 리뷰해.`,
+          '- 버그, 빠진 처리, 위험한 부분만 짧게 짚어. 요약이나 칭찬은 빼.',
+          '- 문제가 없으면 "LGTM" 한 단어로만 답해.',
+          '- 문제가 있으면 무엇을 고쳐야 하는지 적어. @는 쓰지 마. 사용자가 병합하기 전에 볼 거야.',
+        ]
+      : [
+          `[자동 리뷰 요청] ${who}가 방금 파일을 바꿨어. 아래 변경을 리뷰해.`,
+          '- 버그, 빠진 처리, 위험한 부분만 짧게 짚어. 요약이나 칭찬은 빼.',
+          '- 문제가 없으면 "LGTM" 한 단어로만 답해.',
+          `- 고쳐야 할 게 있으면 답 맨 앞에 ${who} 를 붙여. 그러면 ${who}가 고쳐.`,
+        ];
+    lines.push('- 파일을 고치거나 명령을 실행하지 마. 필요하면 파일을 읽기만 해.');
+    if (truncated) lines.push('- 변경이 길어서 앞부분만 보여 줘. 나머지는 파일을 직접 읽어.');
+    return `${lines.join('\n')}\n\`\`\`diff\n${diff || '(변경 내용을 읽지 못했어)'}\n\`\`\`\n`;
+  }
+
+  // ---------------------------------------------------------------- in-turn questions (ask_agent)
+
+  /** For list_agents: who is in the room and what they do. */
+  listAgents(callerId: string): string {
+    const role: Record<Role, string> = { leader: '리더/실행 담당', advisor: '자문', worker: '작업자' };
+    return this.enabledProfiles()
+      .map((p) => `@${p.id} (${p.name})${p.id === callerId ? ' - 너' : ''} · 역할: ${role[this.roleOf(p.id)]}${p.driver === 'api' ? ' · API' : ''}`)
+      .join('\n');
+  }
+
+  /**
+   * The active agent asks another agent mid-turn. The other agent answers read-only on its own session; the answer goes
+   * back as the tool result and shows in the room. One question at a time, and the one answering can't ask in turn.
+   */
+  async askAgent(callerId: string, targetRaw: string, question: string, signal?: AbortSignal): Promise<string> {
+    const q = question.trim();
+    if (!q) throw new Error('question이 비어 있어');
+    if (this.active !== callerId) throw new Error('지금 대화방에서 차례인 에이전트만 물어볼 수 있어. 병렬 작업 중이거나 다른 질문에 답하는 중에는 못 해.');
+    if (this.asking) throw new Error('이미 다른 에이전트에게 묻는 중이야. 답을 받은 뒤에 다시 물어봐.');
+    const key = targetRaw.trim().replace(/^@/, '').toLowerCase();
+    const others = this.enabledProfiles().filter((p) => p.id !== callerId);
+    const target = others.find((p) => p.id.toLowerCase() === key || p.name.toLowerCase() === key);
+    if (!target) throw new Error(`"${targetRaw}" 에이전트가 없거나 꺼져 있어. 물어볼 수 있는 에이전트: ${others.map((p) => p.id).join(', ') || '(없음)'}`);
+    if (this.hopsLeft <= 0) throw new Error(`이번 메시지에서 에이전트끼리 주고받는 횟수 한도(${this.settings.maxHops}회)를 다 썼어.`);
+    const driver = this.mainDriver(target);
+    if (driver.isBusy()) throw new Error(`${target.name}은(는) 지금 다른 일을 하는 중이야.`);
+    this.hopsLeft--;
+    const ask =
+      `[질문] ${this.label(callerId)}가 자기 턴 도중에 너에게 묻고 있어. 네 답은 @${callerId}에게 바로 전달되고 대화방에도 보여.\n` +
+      '- 이 질문에만 짧고 정확하게 답해.\n- 파일을 고치거나 명령을 실행하지 마. 필요하면 파일을 읽기만 해.\n- 답에 @이름 을 쓰지 마.\n' +
+      `질문: ${q}\n`;
+    // Recent room messages as context only: the target's cursor stays, so its own turn still gets them.
+    const prompt = this.buildPrompt(target, 'advisor', { history: [], fresh: this.collectDelta(target.id).fresh.slice(-8) }, ask, true);
+    const msg = this.addMessage({ author: target.id, kind: 'text', text: '', streaming: true, askedBy: callerId, question: q.slice(0, 2000) });
+    this.asking = { from: callerId, to: target.id };
+    this.askDriver = driver;
+    this.emitStatus();
+    const onAbort = () => void driver.cancel();
+    signal?.addEventListener('abort', onAbort);
+    let error: string | undefined;
+    try {
+      await driver.setRole('advisor');
+      await driver.prompt(prompt, {
+        onText: (c) => {
+          msg.text += c;
+          this.emitMessage(msg);
+        },
+        onThought: (c) => {
+          msg.thought = (msg.thought ?? '') + c;
+          this.emitMessage(msg);
+        },
+        onTool: (t) => {
+          const tools = (msg.tools ??= []);
+          const i = tools.findIndex((x) => x.id === t.id);
+          if (i >= 0) tools[i] = t;
+          else tools.push(t);
+          this.checkAdvisorTool(target, 'advisor', t);
+          this.emitMessage(msg);
+        },
+        onPermission: (a) => this.decidePermission(target, 'advisor', a),
+      });
+    } catch (e: any) {
+      error = String(e?.message ?? e);
+      msg.kind = 'error';
+      msg.text = (msg.text ? msg.text + '\n\n' : '') + `오류: ${error}`;
+    } finally {
+      signal?.removeEventListener('abort', onAbort);
+      msg.streaming = false;
+      const cancelled = !!signal?.aborted || this.stopRequested;
+      if (!msg.text.trim()) msg.text = cancelled ? '(중단됨)' : '(빈 응답)';
+      this.emitMessage(msg, true);
+      this.asking = undefined;
+      this.askDriver = undefined;
+      this.emitStatus();
+    }
+    if (signal?.aborted || this.stopRequested) throw new Error('질문이 취소됐어');
+    if (error) throw new Error(`${target.name}이(가) 답하지 못했어: ${error}`);
+    return msg.text.trim();
   }
 
   private route(profile: AgentProfile, role: Role, text: string, item: QueueItem): void {
@@ -510,7 +798,7 @@ export class Room {
     }
     const mentions = this.parseMentions(text, false).filter((id) => id !== profile.id);
     const targets: QueueItem[] = mentions.map((id) => ({ agentId: id, askedBy: profile.id }));
-    if (!targets.length && this.settings.mode !== 'chat' && role === 'advisor' && item.askedBy && item.askedBy !== 'user') {
+    if (!targets.length && this.settings.mode !== 'chat' && role === 'advisor' && item.askedBy && item.askedBy !== 'user' && item.askedBy !== 'review') {
       // Advisor answers flow back to whoever asked.
       targets.push({ agentId: item.askedBy, askedBy: profile.id });
     }
@@ -525,11 +813,13 @@ export class Room {
     }
   }
 
-  private checkAdvisorTool(profile: AgentProfile, role: Role, toolId: string, kind: string | undefined, status: string, title: string): void {
+  private checkAdvisorTool(profile: AgentProfile, role: Role, t: ToolEvent): void {
+    const { kind, status, title } = t;
     if (role !== 'advisor') return;
+    if (t.mcpServer === BRIDGE_SERVER) return; // asking another agent is not an edit
     if (!kind || !['edit', 'delete', 'move', 'execute'].includes(kind)) return;
     if (status === 'failed' || status === 'pending') return;
-    const key = `${profile.id}:${toolId}`;
+    const key = `${profile.id}:${t.id}`;
     if (this.warned.has(key)) return;
     this.warned.add(key);
     this.system(`⚠ ${profile.name}은(는) 자문 역할인데 ${kind === 'execute' ? '명령 실행' : '파일 수정'} 도구를 썼어: ${title}`);
@@ -538,6 +828,8 @@ export class Room {
   private async decidePermission(profile: AgentProfile, role: Role, ask: PermissionAsk, taskId?: string): Promise<string | null> {
     const allow = ask.options.find((o) => o.kind === 'allow_once') ?? ask.options.find((o) => o.kind.startsWith('allow'));
     const reject = ask.options.find((o) => o.kind === 'reject_once') ?? ask.options.find((o) => o.kind.startsWith('reject'));
+    // AgentIDE's own tools (ask_agent, list_agents) only talk to the room; any role may use them.
+    if (ask.mcpServer === BRIDGE_SERVER && allow) return allow.optionId;
     if (role === 'advisor') {
       this.system(`${profile.name}의 요청을 자동 거부했어(자문 역할): ${ask.title}`);
       return reject?.optionId ?? null;
@@ -613,7 +905,7 @@ export class Room {
     try {
       mkdirSync(this.opts.worktreeRoot, { recursive: true });
       await G.createWorktree(this.projectDir, task.worktree, task.branch, task.baseCommit);
-      const driver = this.opts.createDriver(profile, task.worktree, (line) => this.emit({ type: 'agent-log', agentId: profile.id, line: `[#${task.id}] ${line}` }));
+      const driver = this.opts.createDriver(profile, task.worktree, (line) => this.emit({ type: 'agent-log', agentId: profile.id, line: `[#${task.id}] ${line}` }), { taskId: task.id });
       this.taskDrivers.set(task.id, driver);
       await driver.setRole('worker');
       const prompt =
@@ -646,6 +938,7 @@ export class Room {
         true,
         task.id,
       );
+      if (committed && this.settings.autoReview) this.reviewTask(task);
     } catch (e: any) {
       if ((task.status as string) !== 'cancelled' && (task.status as string) !== 'discarded') {
         task.status = 'failed';
@@ -662,6 +955,16 @@ export class Room {
       this.emitTasks();
       this.startQueuedTasks();
     }
+  }
+
+  /** Asks another agent to review a finished task before the user merges it. */
+  private reviewTask(task: TaskInfo): void {
+    const reviewer = this.pickReviewer(task.agentId);
+    if (!reviewer || this.queue.some((q) => q.agentId === reviewer)) return;
+    if (!this.active && !this.queue.length) this.stopRequested = false;
+    this.queue.push({ agentId: reviewer, askedBy: 'review', review: { authorId: task.agentId, taskId: task.id } });
+    this.emitStatus();
+    void this.pump();
   }
 
   private findTask(id: string): TaskInfo {

@@ -30,6 +30,17 @@ const server = {
   logLevel: 'info',
 };
 
+// AgentIDE's own MCP server (ask_agent), run by agents as a separate node process.
+const bridge = {
+  entryPoints: ['src/bridge/mcp-bridge.ts'],
+  bundle: true,
+  platform: 'node',
+  format: 'esm',
+  target: 'node22',
+  outfile: 'dist/mcp-bridge.js',
+  logLevel: 'info',
+};
+
 const ui = {
   entryPoints: { app: 'src/ui/main.tsx' },
   bundle: true,
@@ -47,9 +58,10 @@ const ui = {
 if (watch) {
   const a = await esbuild.context(server);
   const b = await esbuild.context(ui);
-  await Promise.all([a.watch(), b.watch()]);
+  const c = await esbuild.context(bridge);
+  await Promise.all([a.watch(), b.watch(), c.watch()]);
   console.log('watching…');
 } else {
-  await Promise.all([esbuild.build(server), esbuild.build(ui)]);
+  await Promise.all([esbuild.build(server), esbuild.build(ui), esbuild.build(bridge)]);
   writeFileSync('dist/BUILD_ID', buildId + '\n');
 }
