@@ -1,7 +1,7 @@
 // API-connected agents: OpenAI-compatible (OpenAI, Gemini API, Ollama, LM Studio) and Anthropic (official SDK).
 import Anthropic from '@anthropic-ai/sdk';
 import { describeCall, runTool, TOOL_DEFS, type ToolCtx } from './api-tools';
-import type { AgentDriver, AgentProfile, DriverEvents, PromptResult, Role } from './types';
+import { NotSentError, type AgentDriver, type AgentProfile, type DriverEvents, type PromptResult, type Role } from './types';
 
 const MAX_STEPS = 30;
 
@@ -74,7 +74,7 @@ export class ApiDriver implements AgentDriver {
   }
 
   async prompt(text: string, ev: DriverEvents): Promise<PromptResult> {
-    if (this.busy) throw new Error(`${this.profile.name}은(는) 이미 다른 요청을 처리하는 중이야`);
+    if (this.busy) throw new NotSentError(`${this.profile.name}은(는) 이미 다른 요청을 처리하는 중이야`);
     this.busy = true;
     this.abort = new AbortController();
     try {

@@ -701,6 +701,8 @@ export class Room {
       notSent = !!r.notSent;
     } catch (e: any) {
       failed = true;
+      // Refused before it went out (mode not set, busy): the agent still has to get these messages.
+      if (e?.notSent) notSent = true;
       msg.kind = 'error';
       msg.text = (msg.text ? msg.text + '\n\n' : '') + `오류: ${e?.message ?? e}`;
     } finally {
@@ -905,6 +907,8 @@ export class Room {
     this.askDriver = driver;
     this.emitStatus();
     let error: string | undefined;
+    let notSent = false;
+    let intro: { was: boolean; ins?: string } | undefined;
     try {
       await raceAbort(driver.start(), ac.signal);
       if (!ac.signal.aborted) {
@@ -912,7 +916,7 @@ export class Room {
         await raceAbort(driver.setRole('advisor'), ac.signal);
       }
       if (!ac.signal.aborted) {
-        const intro = { was: this.introduced.has(target.id), ins: this.insSeen.get(target.id) };
+        intro = { was: this.introduced.has(target.id), ins: this.insSeen.get(target.id) };
         // Recent room messages as context only: the target's cursor stays, so its own turn still gets them.
         const prompt = this.buildPrompt(target, 'advisor', { history: [], fresh: this.collectDelta(target.id).fresh.slice(-8) }, ask, true);
         const r = await driver.prompt(prompt, {
@@ -934,17 +938,19 @@ export class Room {
           },
           onPermission: (a) => this.decidePermission(target, 'advisor', a),
         });
-        if (r.notSent) {
-          if (!intro.was) this.introduced.delete(target.id);
-          if (intro.ins === undefined) this.insSeen.delete(target.id);
-          else this.insSeen.set(target.id, intro.ins);
-        }
+        notSent = !!r.notSent;
       }
     } catch (e: any) {
+      if (e?.notSent) notSent = true;
       error = String(e?.message ?? e);
       msg.kind = 'error';
       msg.text = (msg.text ? msg.text + '\n\n' : '') + `오류: ${error}`;
     } finally {
+      if (notSent && intro) {
+        if (!intro.was) this.introduced.delete(target.id);
+        if (intro.ins === undefined) this.insSeen.delete(target.id);
+        else this.insSeen.set(target.id, intro.ins);
+      }
       signal?.removeEventListener('abort', onCallerAbort);
       msg.streaming = false;
       const cancelled = ac.signal.aborted || !!turn?.stopped;

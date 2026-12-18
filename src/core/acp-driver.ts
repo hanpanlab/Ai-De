@@ -2,7 +2,7 @@
 import type { ChildProcess } from 'node:child_process';
 import { JsonRpcPeer } from './jsonrpc';
 import { killTree, resolveCommand, spawnResolved } from './proc';
-import type { AgentDriver, AgentProfile, DriverEvents, PromptResult, Role, ToolEvent } from './types';
+import { NotSentError, type AgentDriver, type AgentProfile, type DriverEvents, type PromptResult, type Role, type ToolEvent } from './types';
 
 declare const __APP_VERSION__: string | undefined;
 const CLIENT_INFO = { name: 'AgentIDE', title: 'AgentIDE', version: typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '0.0.0' };
@@ -200,22 +200,22 @@ export class AcpDriver implements AgentDriver {
   }
 
   async prompt(text: string, ev: DriverEvents): Promise<PromptResult> {
-    if (this.prompting) throw new Error(`${this.profile.name}은(는) 이미 다른 요청을 처리하는 중이야`);
+    if (this.prompting) throw new NotSentError(`${this.profile.name}은(는) 이미 다른 요청을 처리하는 중이야`);
     this.prompting = true;
     this.cancelled = false;
     try {
       try {
         await this.start();
         if (!this.cancelled) await this.applyMode();
-      } catch (e) {
+      } catch (e: any) {
         if (this.cancelled) return { stopReason: 'cancelled', notSent: true };
-        throw e;
+        throw new NotSentError(String(e?.message ?? e));
       }
       // Stopped while the agent was starting: the prompt never goes out.
       if (this.cancelled) return { stopReason: 'cancelled', notSent: true };
       const bad = this.modeProblem();
-      if (bad) throw new Error(bad);
-      if (!this.rpc || !this.sessionId) throw new Error('세션이 없어');
+      if (bad) throw new NotSentError(bad);
+      if (!this.rpc || !this.sessionId) throw new NotSentError('세션이 없어');
       this.busy = true;
       this.events = ev;
       this.tools.clear();

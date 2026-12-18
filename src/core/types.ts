@@ -198,6 +198,11 @@ export interface DriverEvents {
   onPermission(req: PermissionAsk): Promise<string | null>;
 }
 
+/** A prompt refused before it reached the agent (busy, mode not set, no session): the room keeps its messages unsent. */
+export class NotSentError extends Error {
+  readonly notSent = true;
+}
+
 export interface PromptResult {
   stopReason: string;
   /** Cancelled before the prompt reached the agent (e.g. stopped while it was starting). */

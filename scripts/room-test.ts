@@ -11,7 +11,7 @@ import { mcpServerOf } from '../src/core/acp-driver';
 import { runTool } from '../src/core/api-tools';
 import { DEFAULT_PROFILES } from '../src/core/presets';
 import { Room } from '../src/core/room';
-import type { AgentDriver, AgentProfile, ChatMessage, DriverEvents, Role, RoomEvent, RoomSettings } from '../src/core/types';
+import { NotSentError, type AgentDriver, type AgentProfile, type ChatMessage, type DriverEvents, type Role, type RoomEvent, type RoomSettings } from '../src/core/types';
 
 /** ctx.stop resolves when the room cancels the prompt; a script may ignore it, like an agent that keeps going. */
 type Script = (prompt: string, role: Role, turn: number, ctx: { stop: Promise<void>; cwd: string }) => Promise<string> | string;
@@ -27,6 +27,8 @@ class FakeDriver implements AgentDriver {
   key = 1;
   /** start() waits for this (a slow cold start). */
   startGate?: Promise<void>;
+  /** The next prompt is refused before it reaches the agent (e.g. the advisor mode could not be set). */
+  refuseNext?: string;
   constructor(
     readonly profile: AgentProfile,
     readonly cwd: string,
@@ -43,6 +45,11 @@ class FakeDriver implements AgentDriver {
   }
   async prompt(text: string, ev: DriverEvents) {
     if (this.busy) throw new Error('two prompts at once on one session');
+    if (this.refuseNext) {
+      const why = this.refuseNext;
+      this.refuseNext = undefined;
+      throw new NotSentError(why);
+    }
     this.busy = true;
     this.prompts.push(text);
     this.roles.push(this.role);
@@ -559,6 +566,17 @@ if (process.platform === 'win32') {
   await unlock();
   await cp.restore(s2.id!);
   check(s2.skipped.includes('new.db') && existsSync(fresh), 'a new file that was locked is not deleted by a restore');
+  mkdirSync(path.join(dir, 'sub'), { recursive: true });
+  const kr = path.join(dir, 'sub', '한글 파일.db');
+  writeFileSync(kr, 'k1');
+  await cp.snapshot('k0');
+  writeFileSync(kr, 'k2');
+  unlock = await lock(kr);
+  const s3 = await cp.take('s3');
+  await unlock();
+  writeFileSync(kr, 'k3');
+  await cp.restore(s3.id!);
+  check(s3.skipped.includes('sub/한글 파일.db') && readFileSync(kr, 'utf8') === 'k3', 'a locked file with a Korean name in a subfolder is matched the same way', JSON.stringify(s3.skipped));
 
   const t = await makeRoom('lockedroom', { mode: 'lead', leaderId: 'a' }, {
     a: () => {
@@ -612,6 +630,21 @@ if (process.platform === 'win32') {
   await t.post('새 질문');
   const after = t.drivers.a.prompts.at(-1) ?? '';
   check(after.includes('새 질문') && !after.includes('(새 메시지 없음)'), 'the first message after clear reaches the agent', after.slice(-80));
+  await t.room.dispose();
+}
+
+// 17. A prompt refused before it was sent (advisor mode not set): the agent's next turn still gets the introduction and the message.
+{
+  const t = await makeRoom('refused', { mode: 'lead', leaderId: 'a' }, { a: (_p, _r, n) => `답 ${n}` }, {
+    onDriver: (d) => {
+      if (d.profile.id === 'a') d.refuseNext = '자문용 모드로 바꾸지 못했어';
+    },
+  });
+  await t.post('놓치면 안 되는 질문');
+  check(t.agentMsgs()[0]?.kind === 'error', 'the refused turn shows as an error');
+  await t.post('다음 질문');
+  const p = t.drivers.a.prompts[0] ?? '';
+  check(p.includes('[AgentIDE 안내]') && p.includes('놓치면 안 되는 질문') && p.includes('다음 질문'), 'the next prompt carries the introduction and the message the refused turn never delivered');
   await t.room.dispose();
 }
 
