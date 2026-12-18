@@ -23,6 +23,10 @@ mkdirSync(proj, { recursive: true });
 const cp949 = Buffer.from('c7d1b1db0d0a2f2f20bec8b3e70d0a', 'hex');
 writeFileSync(path.join(proj, 'cp949.txt'), cp949);
 writeFileSync(path.join(proj, 'utf8.txt'), '한글\n');
+// Settings files cut short (a power cut mid-save in an older version): set aside, never overwritten. Made-up values only.
+const brokenConfig = '{"profiles": [{"id": "mybot", "name": "My bot"';
+writeFileSync(path.join(data, 'config.json'), brokenConfig);
+writeFileSync(path.join(data, 'secrets.json'), '{"TEST_KEY": "not-a-real-ke');
 
 const child = spawn(process.execPath, ['dist/server.js', '--no-open', '--keep-alive', '--port', '0', '--project', proj], {
   cwd: path.resolve(import.meta.dirname, '..'),
@@ -76,11 +80,29 @@ try {
   check(!w.ok && /UTF-8/.test(w.error), 'saving it is refused', w.error);
   check(readFileSync(path.join(proj, 'cp949.txt')).equals(cp949), 'its bytes are unchanged');
 
-  // 3. UTF-8 files still read and save as before.
+  // 3. Broken settings files.
+  const st = await api('state', {});
+  const bad = (await import('node:fs')).readdirSync(data).filter((n) => n.includes('.bad-'));
+  check(bad.some((n) => n.startsWith('config.json.bad-')) && bad.some((n) => n.startsWith('secrets.json.bad-')), 'broken config and key files are set aside', bad.join(', '));
+  const kept = bad.find((n) => n.startsWith('config.json.bad-'));
+  check(!!kept && readFileSync(path.join(data, kept), 'utf8') === brokenConfig, 'the set-aside file keeps its bytes');
+  check(st.result?.warnings?.length === 2, 'the window is told about both', JSON.stringify(st.result?.warnings));
+  check(JSON.parse(readFileSync(path.join(data, 'config.json'), 'utf8')).profiles.length > 0, 'a fresh config.json is written whole');
+  const dismissed = await api('warnings.dismiss', {});
+  check(dismissed.ok && (await api('state', {})).result.warnings.length === 0, 'the warning can be dismissed');
+
+  // 4. UTF-8 files still read and save as before.
   const u = await api('fs.read', { rel: 'utf8.txt' });
   check(u.ok && u.result.legacy === false && u.result.text === '한글\n', 'a UTF-8 file reads normally', JSON.stringify(u.result));
   const uw = await api('fs.write', { rel: 'utf8.txt', text: '한글 수정\n', eol: 'lf', baseMtime: u.result.mtimeMs });
   check(uw.ok && readFileSync(path.join(proj, 'utf8.txt'), 'utf8') === '한글 수정\n', 'a UTF-8 file saves', uw.error ?? '');
+
+  // 5. A name that merely starts with ".." is inside the project; "../" is not.
+  const dots = await api('fs.create', { rel: '..notes.txt', dir: false });
+  check(dots.ok && existsSync(path.join(proj, '..notes.txt')), 'a file named "..notes.txt" can be created', dots.error ?? '');
+  const up = await api('fs.create', { rel: '../outside.txt', dir: false });
+  check(!up.ok && !existsSync(path.join(base, 'outside.txt')), '"../" is still refused', up.error ?? '');
+
   // 6. Release updates check the download against the release's SHA256.
   const hex = 'ab'.repeat(32);
   check(releaseSha256({ digest: `sha256:${hex.toUpperCase()}` }, '') === hex, "GitHub's asset digest is used");

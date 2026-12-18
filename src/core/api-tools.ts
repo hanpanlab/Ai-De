@@ -2,6 +2,8 @@
 import { spawn } from 'node:child_process';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
+import { Worker } from 'node:worker_threads';
+import { leaves } from './paths';
 import { killTree } from './proc';
 
 export interface ToolDef {
@@ -17,6 +19,8 @@ export interface ToolCtx {
   /** Ask the room for permission; resolves true when allowed. */
   ask(kind: 'edit' | 'execute', title: string, detail: string): Promise<boolean>;
   signal?: AbortSignal;
+  /** For tests: a shorter search_text limit. */
+  searchTimeoutMs?: number;
 }
 
 export interface ToolResult {
@@ -74,7 +78,7 @@ function safePath(cwd: string, p: unknown): string {
   const rel = typeof p === 'string' && p.trim() ? p.trim() : '.';
   const abs = path.resolve(cwd, rel);
   const r = path.relative(cwd, abs);
-  if (r.startsWith('..') || path.isAbsolute(r)) throw new Error(`작업 폴더 밖 경로는 쓸 수 없어: ${rel}`);
+  if (leaves(r)) throw new Error(`작업 폴더 밖 경로는 쓸 수 없어: ${rel}`);
   return abs;
 }
 
@@ -103,7 +107,7 @@ async function writablePath(cwd: string, p: unknown): Promise<string> {
   const realCwd = await fs.realpath(cwd).catch(() => cwd);
   const real = path.join(await fs.realpath(base).catch(() => base), ...rest);
   const r = path.relative(realCwd, real);
-  if (r.startsWith('..') || path.isAbsolute(r)) throw new Error(`작업 폴더 밖으로 이어진 경로라 쓸 수 없어: ${String(p)}`);
+  if (leaves(r)) throw new Error(`작업 폴더 밖으로 이어진 경로라 쓸 수 없어: ${String(p)}`);
   if (r.split(/[\\/]+/).some(isGitName)) throw new Error('.git 폴더 안은 쓸 수 없어');
   return abs;
 }
@@ -129,19 +133,66 @@ async function walk(dir: string, depth: number, out: string[], base: string, lim
   }
 }
 
-async function* files(dir: string): AsyncGenerator<string> {
-  let entries: import('node:fs').Dirent[];
-  try {
-    entries = await fs.readdir(dir, { withFileTypes: true });
-  } catch {
-    return;
-  }
+/** search_text gives up after this; it runs in a worker, so a slow pattern holds up only the agent that asked. */
+export const SEARCH_TIMEOUT_MS = 60000;
+
+// The search, run in a worker thread: a pattern like (a+)+$ can run for minutes on one line, and on the server's own
+// thread that froze every window and the stop button with it.
+const SEARCH_SRC = `
+const { parentPort, workerData: w } = require('node:worker_threads');
+const fs = require('node:fs');
+const path = require('node:path');
+const re = new RegExp(w.pattern, 'i');
+const skip = new Set(w.skip);
+const hits = [];
+function walk(dir) {
+  let entries;
+  try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
   for (const e of entries) {
-    if (SKIP.has(e.name)) continue;
+    if (hits.length >= w.max) return;
+    if (skip.has(e.name)) continue;
     const full = path.join(dir, e.name);
-    if (e.isDirectory()) yield* files(full);
-    else yield full;
+    if (e.isDirectory()) { walk(full); continue; }
+    let buf;
+    try {
+      if (fs.statSync(full).size > 1000000) continue;
+      buf = fs.readFileSync(full);
+    } catch { continue; }
+    if (buf.subarray(0, 8000).includes(0)) continue;
+    const lines = buf.toString('utf8').split(/\\r?\\n/);
+    for (let i = 0; i < lines.length && hits.length < w.max; i++) {
+      if (re.test(lines[i])) hits.push(path.relative(w.cwd, full).replace(/\\\\/g, '/') + ':' + (i + 1) + ': ' + lines[i].slice(0, 300));
+    }
   }
+}
+walk(w.dir);
+parentPort.postMessage(hits);
+`;
+
+function searchText(dir: string, pattern: string, cwd: string, signal?: AbortSignal, timeoutMs = SEARCH_TIMEOUT_MS): Promise<string[]> {
+  new RegExp(pattern, 'i'); // a broken pattern fails here, with the engine's own message
+  return new Promise((resolve, reject) => {
+    const worker = new Worker(SEARCH_SRC, { eval: true, workerData: { dir, pattern, cwd, skip: [...SKIP], max: 100 } });
+    let done = false;
+    const finish = (settle: () => void) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+      void worker.terminate();
+      settle();
+    };
+    const timer = setTimeout(
+      () => finish(() => reject(new Error(`검색이 ${Math.round(timeoutMs / 1000)}초 안에 끝나지 않아서 멈췄어. 정규식을 더 단순하게 바꿔 줘 (예: (a+)+ 같은 중첩 반복 없이).`))),
+      timeoutMs,
+    );
+    const onAbort = () => finish(() => reject(new Error('중단됐어')));
+    if (signal?.aborted) return onAbort();
+    signal?.addEventListener('abort', onAbort, { once: true });
+    worker.once('message', (hits: string[]) => finish(() => resolve(hits)));
+    worker.once('error', (e) => finish(() => reject(e)));
+    worker.once('exit', (code) => finish(() => reject(new Error(`검색이 끝나지 못했어 (코드 ${code})`))));
+  });
 }
 
 function runPowerShell(command: string, cwd: string, timeoutMs: number, signal?: AbortSignal): Promise<ToolResult> {
@@ -221,19 +272,7 @@ export async function runTool(name: string, args: any, ctx: ToolCtx): Promise<To
       }
       case 'search_text': {
         const dir = safePath(ctx.cwd, args?.path);
-        const re = new RegExp(String(args?.pattern ?? ''), 'i');
-        const hits: string[] = [];
-        for await (const f of files(dir)) {
-          if (hits.length >= 100) break;
-          const st = await fs.stat(f).catch(() => undefined);
-          if (!st || st.size > 1_000_000) continue;
-          const buf = await fs.readFile(f).catch(() => undefined);
-          if (!buf || buf.subarray(0, 8000).includes(0)) continue;
-          const lines = buf.toString('utf8').split(/\r?\n/);
-          for (let i = 0; i < lines.length && hits.length < 100; i++) {
-            if (re.test(lines[i])) hits.push(`${path.relative(ctx.cwd, f).replace(/\\/g, '/')}:${i + 1}: ${lines[i].slice(0, 300)}`);
-          }
-        }
+        const hits = await searchText(dir, String(args?.pattern ?? ''), ctx.cwd, ctx.signal, ctx.searchTimeoutMs);
         return { ok: true, output: hits.join('\n') || '(일치 없음)' };
       }
       case 'write_file': {

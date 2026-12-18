@@ -1,5 +1,5 @@
 // Thin git wrapper for worktree-based parallel tasks and diff views.
-import { existsSync } from 'node:fs';
+import { existsSync, promises as fsp } from 'node:fs';
 import path from 'node:path';
 import { run } from './proc';
 
@@ -99,8 +99,18 @@ export async function mergeBranch(repo: string, branch: string, message: string)
   return { ok: false, aborted: true, output: out };
 }
 
-export async function removeWorktree(repo: string, wtPath: string, branch?: string): Promise<void> {
+/**
+ * Removes a task's worktree folder and branch. Returns the folder when it is still there (another program holds files in
+ * it), so the caller can say so instead of leaving it behind silently.
+ */
+export async function removeWorktree(repo: string, wtPath: string, branch?: string): Promise<string | undefined> {
   await git(repo, ['worktree', 'remove', '--force', wtPath]);
+  // An editor or terminal may hold the folder for a moment; links inside are removed, never followed.
+  for (let i = 0; i < 4 && existsSync(wtPath); i++) {
+    await new Promise((r) => setTimeout(r, 250 * (i + 1)));
+    await fsp.rm(wtPath, { recursive: true, force: true }).catch(() => undefined);
+  }
   await git(repo, ['worktree', 'prune']);
   if (branch) await git(repo, ['branch', '-D', branch]);
+  return existsSync(wtPath) ? wtPath : undefined;
 }

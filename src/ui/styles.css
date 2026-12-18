@@ -204,6 +204,8 @@ details.thought div { white-space: pre-wrap; border-left: 2px solid var(--line-2
 .modal-foot { display: flex; gap: 8px; margin-top: 16px; align-items: center; }
 .note { background: var(--bg); border: 1px solid var(--line); border-radius: 7px; padding: 6px 10px; color: var(--text-2); font-size: 12.5px; }
 .toast { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); background: #3a1719; border: 1px solid #6b2c30; color: #f8d0d2; padding: 8px 14px; border-radius: 8px; z-index: 60; max-width: 70vw; white-space: pre-wrap; }
+.warn-banner { position: fixed; top: 54px; left: 50%; transform: translateX(-50%); display: flex; gap: 12px; align-items: flex-start; background: #2e2614; border: 1px solid #6b5a2c; color: #f3e2bb; padding: 9px 12px; border-radius: 8px; z-index: 59; max-width: min(760px, 86vw); box-shadow: 0 6px 24px rgba(0,0,0,.35); }
+.warn-banner .warn-text { display: flex; flex-direction: column; gap: 4px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12.5px; }
 .toast.info { background: #12301f; border-color: #2c5a44; color: #c8f0d8; }
 
 /* ---------- dialogs, sessions, panels */

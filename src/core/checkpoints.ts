@@ -182,6 +182,41 @@ export class Checkpoints {
   }
 
   /**
+   * Saved paths whose name on disk now differs only in case. Windows opens a file under any case, and git (with
+   * core.ignorecase) matches untracked names to saved ones the same way, so it would keep the old spelling forever.
+   */
+  private async renamedCase(tracked: string[]): Promise<string[]> {
+    const dirs = new Set<string>(['']);
+    for (const f of tracked) {
+      for (let i = f.indexOf('/'); i >= 0; i = f.indexOf('/', i + 1)) dirs.add(f.slice(0, i));
+    }
+    const names = new Map<string, Set<string> | undefined>();
+    const list = [...dirs];
+    for (let i = 0; i < list.length; i += 32) {
+      await Promise.all(
+        list.slice(i, i + 32).map(async (d) => {
+          names.set(d, await fsp.readdir(path.join(this.workTree, d)).then((n) => new Set(n), () => undefined));
+        }),
+      );
+    }
+    const out: string[] = [];
+    for (const f of tracked) {
+      let dir = '';
+      for (const part of f.split('/')) {
+        const here = names.get(dir);
+        if (!here) break; // the folder is gone: a deletion, which git sees itself
+        if (!here.has(part)) {
+          const low = part.toLowerCase();
+          if ([...here].some((n) => n.toLowerCase() === low)) out.push(f);
+          break;
+        }
+        dir = dir ? `${dir}/${part}` : part;
+      }
+    }
+    return out;
+  }
+
+  /**
    * Leaves out link folders and huge files, and stops for folders that would copy too much (e.g. node_modules without
    * a .gitignore).
    */
@@ -208,6 +243,9 @@ export class Checkpoints {
       const drop = trackedFiles.filter((f) => this.linkOn(f, cache));
       if (drop.length) await this.run(['update-index', '--force-remove', '-z', '--stdin'], { env, input: drop.join('\0') + '\0' });
     }
+    // A rename that only changes case (readme.md -> README.md): drop the old spelling so `add` records the new one.
+    const recased = await this.renamedCase(trackedFiles.filter((f) => !this.linkOn(f, cache)));
+    if (recased.length) await this.run(['update-index', '--force-remove', '-z', '--stdin'], { env, input: recased.join('\0') + '\0' });
     const outside = (f: string) => !!this.linkOn(f, cache);
     // Nested repositories show up as "dir/": git can't snapshot them as files, and they have their own history.
     const nested = entries.filter((f) => f.endsWith('/') && !outside(f));

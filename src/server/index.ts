@@ -10,6 +10,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setAppRoot } from '../core/proc';
 import { App } from './app';
+import { writeFileAtomic } from './files';
 import { Updater } from './updater';
 
 const args = process.argv.slice(2);
@@ -56,12 +57,14 @@ function allowNotifications(profileDir: string, origin: string): void {
     if (existsSync(path.join(profileDir, 'lockfile'))) return;
     const file = path.join(profileDir, 'Default', 'Preferences');
     let prefs: any = {};
-    try {
-      prefs = JSON.parse(readFileSync(file, 'utf8'));
-    } catch {
-      /* first run */
+    if (existsSync(file)) {
+      try {
+        prefs = JSON.parse(readFileSync(file, 'utf8'));
+      } catch {
+        return; // Edge's own settings we can't read: rewriting them from nothing would reset the profile
+      }
+      if (!prefs || typeof prefs !== 'object' || Array.isArray(prefs)) return;
     }
-    if (!prefs || typeof prefs !== 'object') prefs = {};
     const exceptions = (((prefs.profile ??= {}).content_settings ??= {}).exceptions ??= {});
     const notifications = (exceptions.notifications ??= {});
     const key = `${origin},*`;
@@ -282,6 +285,7 @@ const actions: Record<string, Handler> = {
   'perm.answer': (b) => app.requireRoom().answerPermission(String(b.id), b.optionId ?? null),
   'agents.save': (b) => app.saveProfiles(b.profiles),
   'agents.reset': () => app.resetProfiles(),
+  'warnings.dismiss': () => app.dismissWarnings(),
   'agents.logs': (b) => app.agentLogs(String(b.agentId)),
   'secrets.set': async (b) => {
     await app.secrets.set(String(b.name), String(b.value ?? ''));
@@ -497,7 +501,7 @@ server.on('listening', () => {
 
 async function onListening(): Promise<void> {
   port = (server.address() as AddressInfo).port;
-  writeFileSync(lockFile, JSON.stringify({ pid: process.pid, port, token }), 'utf8');
+  writeFileAtomic(lockFile, JSON.stringify({ pid: process.pid, port, token }));
   app.bridge = { url: `http://127.0.0.1:${port}`, token: bridgeToken, script: path.join(here, 'mcp-bridge.js') };
   const url = `http://127.0.0.1:${port}/#t=${token}`;
   console.log(`AgentIDE 서버: http://127.0.0.1:${port}  (UI: ${uiDir ?? '빌드 없음'})`);

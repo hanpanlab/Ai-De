@@ -3,6 +3,7 @@
 // (which arrive with a cloned repo) stay off until the user turns them on.
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
+import { leaves } from '../core/paths';
 import { expandVars, nodeRuntime, which } from '../core/proc';
 import type { AgentProfile, McpServerSpec } from '../core/types';
 
@@ -102,7 +103,7 @@ function readManifest(dir: string): { manifest?: PluginManifest; instructions: s
   if (typeof m.instructionsFile === 'string' && m.instructionsFile) {
     const f = path.resolve(dir, m.instructionsFile);
     const rel = path.relative(dir, f);
-    if (rel.startsWith('..') || path.isAbsolute(rel)) problems.push('instructionsFile은 플러그인 폴더 안에 있어야 해');
+    if (leaves(rel)) problems.push('instructionsFile은 플러그인 폴더 안에 있어야 해');
     else {
       try {
         instructions = [instructions, readFileSync(f, 'utf8').replace(/^\uFEFF/, '').slice(0, 50_000)].filter((x) => x.trim()).join('\n\n');

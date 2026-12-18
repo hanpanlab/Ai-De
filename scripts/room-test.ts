@@ -9,6 +9,7 @@ import { Checkpoints } from '../src/core/checkpoints';
 import * as G from '../src/core/git';
 import { mcpServerOf } from '../src/core/acp-driver';
 import { runTool } from '../src/core/api-tools';
+import { leaves, within } from '../src/core/paths';
 import { DEFAULT_PROFILES } from '../src/core/presets';
 import { Room } from '../src/core/room';
 import { initialState, reducer, type UiState } from '../src/ui/store';
@@ -649,6 +650,22 @@ if (process.platform === 'win32') {
   await t.room.dispose();
 }
 
+// 18. Lead mode, the user calls leader and advisor together: when the leader then asks the advisor, the answer comes back.
+{
+  const t = await makeRoom('advret', { mode: 'lead', leaderId: 'a', maxHops: 8 }, {
+    a: (_p, _r, n) => (n === 1 ? '@b 이 설계에서 위험한 점을 알려 줘. 답을 받고 내가 고칠게.' : 'B 의견 반영해서 고쳤어'),
+    b: () => '위험: 경쟁 조건이 있어',
+  });
+  await t.post('@a @b 이 기능 설계해 줘');
+  check(fmt(t.agentMsgs()) === 'a → b → a', "the advisor's answer goes back to the leader that asked", fmt(t.agentMsgs()));
+  await t.room.clear();
+  const u = await makeRoom('advret2', { mode: 'lead', leaderId: 'a', maxHops: 8 }, { a: () => '설계안이야', b: () => '좋아 보여' });
+  await u.post('@a @b 이 기능 설계해 줘');
+  check(fmt(u.agentMsgs()) === 'a → b', "without the leader's mention the advisor answers the user only", fmt(u.agentMsgs()));
+  await t.room.dispose();
+  await u.room.dispose();
+}
+
 // 19. A long streamed answer: windows get only the added text, and rebuild exactly what the room holds (also one that
 // connects halfway through and starts from a snapshot).
 {
@@ -697,6 +714,71 @@ if (process.platform === 'win32') {
   check(pushed < server.text.length * 4, 'what is pushed stays near the answer size', `${pushed} chars for a ${server.text.length}-char answer`);
   check(events.some((e) => e.type === 'message-delta'), 'streaming used delta updates');
   await t.room.dispose();
+}
+
+// 20. API tools: a catastrophic search pattern doesn't freeze the server; names starting with ".." are inside the folder.
+{
+  const dir = path.join(base, 'apisearch');
+  mkdirSync(path.join(dir, 'src'), { recursive: true });
+  writeFileSync(path.join(dir, 'src', 'a.ts'), 'const needle = 1;\n' + 'a'.repeat(40) + 'b\n');
+  const ctx = { cwd: dir, canWrite: true, ask: async () => true, searchTimeoutMs: 1500 };
+  const found = await runTool('search_text', { pattern: 'needle' }, ctx);
+  check(found.ok && found.output === 'src/a.ts:1: const needle = 1;', 'search_text still finds matches', found.output);
+  let ticks = 0;
+  const timer = setInterval(() => ticks++, 50);
+  const started = Date.now();
+  const slow = await runTool('search_text', { pattern: '(a+)+$' }, ctx);
+  clearInterval(timer);
+  const took = Date.now() - started;
+  check(!slow.ok && /초 안에 끝나지 않아서/.test(slow.output) && took < 5000, 'a runaway pattern is stopped at the limit', `${took} ms: ${slow.output.slice(0, 60)}`);
+  check(ticks >= 15, 'the server keeps running meanwhile', `${ticks} timer ticks`);
+  const ac = new AbortController();
+  setTimeout(() => ac.abort(), 200);
+  const stopped = await runTool('search_text', { pattern: '(a+)+$' }, { ...ctx, signal: ac.signal, searchTimeoutMs: 60000 });
+  check(!stopped.ok && /중단/.test(stopped.output), 'stopping the turn ends the search', stopped.output);
+  const bad = await runTool('search_text', { pattern: '(' }, ctx);
+  check(!bad.ok && /Invalid regular expression/i.test(bad.output), 'a broken pattern gets the engine message', bad.output);
+  const dots = await runTool('write_file', { path: '..notes.txt', content: 'x' }, ctx);
+  check(dots.ok && existsSync(path.join(dir, '..notes.txt')), 'a file named "..notes.txt" can be written', dots.output);
+  const up = await runTool('write_file', { path: '../escape.txt', content: 'x' }, ctx);
+  check(!up.ok && !existsSync(path.join(base, 'escape.txt')), '"../" still leaves the folder and is refused', up.output);
+  check(!leaves('..notes.txt') && leaves('..') && leaves('..\\x') && leaves('D:\\work'), 'leaves() tells ".." prefixes from parent paths');
+  check(!within('D:\\work\\my-plugin', 'C:\\Users\\x\\plugins') && within('C:\\data', 'C:\\data\\plugins'), 'within() treats another drive as outside');
+}
+
+// 21. Checkpoints record a rename that only changes case; a task folder another program sits in is reported, not hidden.
+{
+  const dir = path.join(base, 'recase', 'proj');
+  mkdirSync(path.join(dir, 'Src'), { recursive: true });
+  writeFileSync(path.join(dir, 'readme.md'), 'hello\n');
+  writeFileSync(path.join(dir, 'Src', 'a.ts'), 'a\n');
+  const cp = new Checkpoints(dir, path.join(base, 'recase', 'cp.git'));
+  const s1 = (await cp.snapshot('s1'))!;
+  execFileSync('cmd.exe', ['/d', '/c', 'ren readme.md README.md && ren Src src'], { cwd: dir });
+  const s2 = (await cp.snapshot('s2'))!;
+  const ch = (await cp.changes(s1, s2)).map((c) => `${c.status} ${c.path}`).sort().join(', ');
+  check(ch === 'A README.md, A src/a.ts, D Src/a.ts, D readme.md', 'a case-only rename of a file and a folder is a change', ch);
+  await cp.restore(s1);
+  check(readdirSync(dir).sort().join(',') === 'Src,readme.md' && readFileSync(path.join(dir, 'readme.md'), 'utf8') === 'hello\n', 'restoring brings the old spelling and content back', readdirSync(dir).join(','));
+  const s3 = (await cp.snapshot('s3'))!;
+  check(!(await cp.changes(s1, s3)).length, 'the next checkpoint matches the restored one');
+}
+if (process.platform === 'win32') {
+  const dir = path.join(base, 'wtleft', 'proj');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(path.join(dir, 'a.txt'), 'a\n');
+  git(dir, 'init', '-q', '-b', 'main');
+  git(dir, 'add', '.');
+  git(dir, 'commit', '-q', '-m', 'init');
+  const wt = path.join(base, 'wtleft', 'wt');
+  await G.createWorktree(dir, wt, 'agentide/t1', 'HEAD');
+  const ps = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', "'in'; [Console]::In.ReadLine() | Out-Null"], { cwd: wt, stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true });
+  await new Promise<void>((r) => ps.stdout.once('data', () => r()));
+  const left = await G.removeWorktree(dir, wt, 'agentide/t1');
+  check(left === wt && existsSync(wt), 'a folder another program sits in is reported back', String(left));
+  await new Promise<void>((r) => (ps.on('exit', () => r()), ps.stdin.end('\n')));
+  const again = await G.removeWorktree(dir, wt, 'agentide/t1');
+  check(again === undefined && !existsSync(wt), 'once it is free, the folder is removed');
 }
 
 rmSync(base, { recursive: true, force: true });

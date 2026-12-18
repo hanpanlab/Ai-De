@@ -42,9 +42,11 @@ export interface UiState {
   logs: Record<string, string[]>;
   update?: UpdateInfo;
   buildId?: string;
+  /** Problems the server wants the user to see (a broken settings file was set aside). */
+  warnings: string[];
 }
 
-export const initialState: UiState = { connected: false, secretNames: [], plugins: [], terms: [], logs: {} };
+export const initialState: UiState = { connected: false, secretNames: [], plugins: [], terms: [], logs: {}, warnings: [] };
 
 export type Action = { type: 'connected'; value: boolean } | { type: 'event'; ev: any } | { type: 'term-start'; id: string; command: string };
 
@@ -120,6 +122,7 @@ export function reducer(state: UiState, action: Action): UiState {
           pluginDir: ev.state.pluginDir,
           update: ev.state.update ?? state.update,
           buildId: ev.state.buildId ?? state.buildId,
+          warnings: ev.state.warnings ?? [],
         };
       }
       if (ev.type === 'update') return { ...state, update: ev.update };

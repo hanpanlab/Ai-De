@@ -1,17 +1,19 @@
 // Application state behind the HTTP API: config, current project room, terminals, logs.
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, promises as fsp, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, promises as fsp, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { AcpDriver } from '../core/acp-driver';
 import { ApiDriver } from '../core/api-driver';
 import { Checkpoints } from '../core/checkpoints';
 import * as G from '../core/git';
+import { leaves, within } from '../core/paths';
 import { DEFAULT_PROFILES } from '../core/presets';
 import { killTree, nodeRuntime, which } from '../core/proc';
 import { BRIDGE_SERVER, Room } from '../core/room';
 import type { AgentProfile, ChatMessage, RoomEvent, RoomSettings, TaskInfo } from '../core/types';
 import { acpMcpServers, EXAMPLE_MANIFEST, expandCommand, loadPlugins, MANIFEST, pluginInfo, type LoadedPlugin } from './plugins';
+import { readJsonFile, writeFileAtomic } from './files';
 import { SecretStore } from './secrets';
 
 export interface AppConfig {
@@ -91,12 +93,16 @@ export class App {
   readonly secrets: SecretStore;
   private terms = new Map<string, ChildProcess>();
   private logs = new Map<string, string[]>();
+  /** Problems the user should know about (a broken settings file was set aside), shown until dismissed. */
+  private warnings: string[] = [];
 
   constructor(dataDir: string, private broadcast: Broadcast) {
     this.dataDir = dataDir;
     mkdirSync(path.join(dataDir, 'rooms'), { recursive: true });
     this.configFile = path.join(dataDir, 'config.json');
-    this.secrets = new SecretStore(path.join(dataDir, 'secrets.json'));
+    this.secrets = new SecretStore(path.join(dataDir, 'secrets.json'), (moved) =>
+      this.warn(`저장된 API 키 파일을 읽지 못해서 ${path.basename(moved)}(으)로 옮겨 뒀어. API 키를 다시 입력해 줘.`),
+    );
     this.config = this.loadConfig();
     this.pluginDir = path.join(dataDir, 'plugins');
     mkdirSync(this.pluginDir, { recursive: true });
@@ -104,17 +110,31 @@ export class App {
   }
 
   private loadConfig(): AppConfig {
-    try {
-      const c = JSON.parse(readFileSync(this.configFile, 'utf8')) as AppConfig;
-      if (Array.isArray(c.profiles) && c.profiles.length) return { ...c, recentProjects: c.recentProjects ?? [] };
-    } catch {
-      /* first run */
+    const r = readJsonFile<AppConfig>(this.configFile, (c) => !!c && typeof c === 'object' && Array.isArray(c.profiles));
+    if (r.moved) {
+      this.warn(
+        `설정 파일을 읽지 못해서 ${path.basename(r.moved)}(으)로 옮겨 두고 기본 설정으로 시작했어. 에이전트 설정과 전체 지침을 확인해 줘. 옛 파일은 ${path.dirname(r.moved)}에 있어.`,
+      );
     }
+    const c = r.value;
+    if (c?.profiles.length) return { ...c, recentProjects: c.recentProjects ?? [] };
     return { profiles: structuredClone(DEFAULT_PROFILES), recentProjects: [] };
   }
 
   private saveConfig(): void {
-    writeFileSync(this.configFile, JSON.stringify(this.config, null, 2), 'utf8');
+    writeFileAtomic(this.configFile, JSON.stringify(this.config, null, 2));
+  }
+
+  private warn(text: string): void {
+    if (this.warnings.includes(text)) return;
+    this.warnings.push(text);
+    // The constructor warns before the server sends anything; state() carries the list to windows that connect later.
+    if (this.config) setImmediate(() => this.broadcast({ type: 'state', state: this.state() }));
+  }
+
+  dismissWarnings(): void {
+    this.warnings = [];
+    this.broadcast({ type: 'state', state: this.state() });
   }
 
   private hash(dir: string): string {
@@ -130,6 +150,7 @@ export class App {
       plugins: this.plugins.map(pluginInfo),
       pluginDir: this.pluginDir,
       dataDir: this.dataDir,
+      warnings: this.warnings,
     };
   }
 
@@ -174,13 +195,19 @@ export class App {
     const dir = this.projectDataDir(h);
     mkdirSync(path.join(dir, 'sessions'), { recursive: true });
     const file = path.join(dir, 'project.json');
-    try {
-      const d = JSON.parse(readFileSync(file, 'utf8')) as ProjectData;
-      if (Array.isArray(d.sessions)) return d;
-    } catch {
-      /* new project or first run after the single-room format */
-    }
+    const r = readJsonFile<ProjectData>(file, (d) => !!d && typeof d === 'object' && Array.isArray(d.sessions));
+    if (r.value) return r.value;
     const data: ProjectData = { projectDir: abs, sessions: [] };
+    if (r.moved) {
+      // The conversations themselves are separate files: list them again.
+      data.sessions = this.sessionsOnDisk(path.join(dir, 'sessions'));
+      data.activeSession = data.sessions.at(-1)?.id;
+      this.warn(
+        `이 프로젝트의 대화 목록 파일을 읽지 못해서 ${path.basename(r.moved)}(으)로 옮겨 뒀어. 대화 ${data.sessions.length}개는 대화 파일에서 다시 찾았고, 대화방 설정(모드, 리더 등)과 작업 목록은 기본값으로 돌아갔어.`,
+      );
+      writeFileAtomic(file, JSON.stringify(data, null, 2));
+      return data;
+    }
     // Migrate the old one-room-per-project file into the first session.
     const legacy = path.join(this.dataDir, 'rooms', `${h}.json`);
     if (existsSync(legacy)) {
@@ -194,20 +221,43 @@ export class App {
         data.tasks = old.tasks;
         data.sessions.push({ id, title: first ? this.titleFrom(first.text) : NEW_SESSION_TITLE, createdAt: messages[0]?.ts ?? ts, updatedAt: ts, count: messages.length });
         data.activeSession = id;
-        writeFileSync(path.join(dir, 'sessions', `${id}.json`), JSON.stringify({ messages }), 'utf8');
+        writeFileAtomic(path.join(dir, 'sessions', `${id}.json`), JSON.stringify({ messages }));
         renameSync(legacy, legacy + '.migrated');
       } catch {
         /* unreadable legacy file: start fresh */
       }
     }
-    writeFileSync(file, JSON.stringify(data, null, 2), 'utf8');
+    writeFileAtomic(file, JSON.stringify(data, null, 2));
     return data;
+  }
+
+  /** The conversations found in a project's session files, oldest first (to rebuild a lost list). */
+  private sessionsOnDisk(dir: string): SessionMeta[] {
+    const out: SessionMeta[] = [];
+    let names: string[] = [];
+    try {
+      names = readdirSync(dir).filter((n) => /^[\w-]+\.json$/.test(n));
+    } catch {
+      return out;
+    }
+    for (const n of names) {
+      try {
+        const messages: ChatMessage[] = JSON.parse(readFileSync(path.join(dir, n), 'utf8')).messages;
+        if (!Array.isArray(messages)) continue;
+        const first = messages.find((m) => m.author === 'user');
+        const ts = messages.at(-1)?.ts ?? statSync(path.join(dir, n)).mtimeMs;
+        out.push({ id: n.slice(0, -5), title: first ? this.titleFrom(first.text) : NEW_SESSION_TITLE, createdAt: messages[0]?.ts ?? ts, updatedAt: ts, count: messages.length });
+      } catch {
+        /* a broken conversation file is set aside when it is opened */
+      }
+    }
+    return out.sort((a, b) => a.updatedAt - b.updatedAt);
   }
 
   private saveProjectData(): void {
     if (!this.project) return;
     try {
-      writeFileSync(path.join(this.projectDataDir(this.project.hash), 'project.json'), JSON.stringify(this.project.data, null, 2), 'utf8');
+      writeFileAtomic(path.join(this.projectDataDir(this.project.hash), 'project.json'), JSON.stringify(this.project.data, null, 2));
     } catch {
       /* disk full or locked: keep running */
     }
@@ -228,12 +278,10 @@ export class App {
 
   private async startRoom(sessionId: string): Promise<void> {
     const proj = this.project!;
-    let messages: ChatMessage[] = [];
-    try {
-      messages = JSON.parse(readFileSync(this.sessionFile(sessionId), 'utf8')).messages ?? [];
-    } catch {
-      /* new session */
-    }
+    const file = this.sessionFile(sessionId);
+    const r = readJsonFile<{ messages: ChatMessage[] }>(file, (d) => !!d && typeof d === 'object' && Array.isArray(d.messages));
+    const messages = r.value?.messages ?? [];
+    if (r.moved) this.warn(`대화 기록 파일을 읽지 못해서 ${path.basename(r.moved)}(으)로 옮겨 두고 빈 대화로 열었어. 옛 파일은 ${path.dirname(r.moved)}에 있어.`);
     const room = new Room({
       projectDir: proj.dir,
       profiles: this.config.profiles,
@@ -291,7 +339,7 @@ export class App {
   private persistSession(proj: OpenProject, sessionId: string, d: { settings: RoomSettings; messages: ChatMessage[]; tasks: TaskInfo[] }): void {
     if (this.project !== proj) return;
     try {
-      writeFileSync(this.sessionFile(sessionId, proj.hash), JSON.stringify({ messages: d.messages }), 'utf8');
+      writeFileAtomic(this.sessionFile(sessionId, proj.hash), JSON.stringify({ messages: d.messages }));
     } catch {
       /* disk full or locked */
     }
@@ -471,7 +519,8 @@ export class App {
     const id = String(m?.id ?? '');
     if (!/^[a-z0-9][a-z0-9_-]{0,47}$/.test(id)) throw new Error('매니페스트의 id가 잘못됐어 (영어 소문자, 숫자, -, _)');
     const to = path.join(this.pluginDir, id);
-    if (path.relative(from, to) === '' || !path.relative(from, this.pluginDir).startsWith('..')) throw new Error('플러그인 폴더 안의 폴더는 설치할 수 없어');
+    // Copying a folder that holds the plugin folder would copy into itself (another drive is never such a folder).
+    if (path.relative(from, to) === '' || within(from, this.pluginDir)) throw new Error('앱의 플러그인 폴더가 들어 있는 폴더는 설치할 수 없어');
     if (existsSync(to)) {
       if (!overwrite) {
         const e: any = new Error(`"${id}" 플러그인이 이미 있어`);
@@ -602,7 +651,7 @@ export class App {
     const room = this.requireRoom();
     const abs = path.resolve(room.projectDir, rel || '.');
     const r = path.relative(room.projectDir, abs);
-    if (r.startsWith('..') || path.isAbsolute(r)) throw new Error('프로젝트 밖 경로야');
+    if (leaves(r)) throw new Error('프로젝트 밖 경로야');
     return abs;
   }
 

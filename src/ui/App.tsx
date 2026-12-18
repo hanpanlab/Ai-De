@@ -259,6 +259,18 @@ export function App() {
             }}
           />
         )}
+        {state.warnings.length > 0 && (
+          <div className="warn-banner" role="alert">
+            <div className="warn-text">
+              {state.warnings.map((w) => (
+                <div key={w}>⚠ {w}</div>
+              ))}
+            </div>
+            <button className="btn" onClick={() => act('warnings.dismiss')}>
+              확인
+            </button>
+          </div>
+        )}
         {toastMsg && <div className={`toast ${toastMsg.kind === 'info' ? 'info' : ''}`}>{toastMsg.text}</div>}
       </div>
     </AppCtx.Provider>

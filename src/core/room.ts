@@ -1016,7 +1016,12 @@ export class Room {
       targets.push({ agentId: item.askedBy, askedBy: profile.id });
     }
     for (const t of targets) {
-      if (this.queued(t.agentId)) continue;
+      const waiting = this.queue.find((q) => q.agentId === t.agentId && !q.review);
+      if (waiting) {
+        // Already called by the user ("@leader @advisor"): its answer should still come back to the agent asking now.
+        if (waiting.askedBy === 'user') waiting.askedBy = t.askedBy;
+        continue;
+      }
       if (this.hopsLeft <= 0) {
         this.system(`에이전트끼리 주고받는 횟수 한도(${this.settings.maxHops}회)에 닿아서 멈췄어. 이어가려면 메시지를 보내 줘.`);
         return;
@@ -1127,7 +1132,7 @@ export class Room {
       await G.createWorktree(this.projectDir, task.worktree, task.branch, task.baseCommit);
       // Cancelled or discarded while the worktree was being made: don't start the agent (discard's cleanup may have run too early).
       if (taskEnded(task)) {
-        if ((task.status as string) === 'discarded') await G.removeWorktree(this.projectDir, task.worktree, task.branch);
+        if ((task.status as string) === 'discarded') this.noteLeftover(task, await G.removeWorktree(this.projectDir, task.worktree, task.branch));
         return;
       }
       const driver = this.opts.createDriver(profile, task.worktree, (line) => this.emit({ type: 'agent-log', agentId: profile.id, line: `[#${task.id}] ${line}` }), { taskId: task.id });
@@ -1226,19 +1231,26 @@ export class Room {
       this.system(`작업 #${t.id} 병합 실패. ${what}\n${r.output.slice(0, 1500)}`);
       throw new Error('병합 실패: ' + r.output.slice(0, 300));
     }
-    await G.removeWorktree(this.projectDir, t.worktree, t.branch);
+    const left = await G.removeWorktree(this.projectDir, t.worktree, t.branch);
     t.status = 'merged';
     this.emitTasks();
     this.system(`작업 #${t.id}을 병합했어 (@${t.agentId}): ${t.title}`, true, t.id);
+    this.noteLeftover(t, left);
+  }
+
+  /** A task folder that couldn't be deleted: say where it is, so it doesn't pile up unseen in the app's data. */
+  private noteLeftover(t: TaskInfo, left: string | undefined): void {
+    if (left) this.system(`작업 #${t.id}의 작업 폴더를 지우지 못했어. 다른 프로그램(편집기, 터미널)이 그 안의 파일을 쓰고 있을 수 있어. 그 프로그램을 닫고 직접 지워 줘: ${left}`);
   }
 
   async discardTask(id: string): Promise<void> {
     const t = this.findTask(id);
     if (t.status === 'running' || t.status === 'queued') await this.cancelTask(id);
-    await G.removeWorktree(this.projectDir, t.worktree, t.branch);
+    const left = await G.removeWorktree(this.projectDir, t.worktree, t.branch);
     t.status = 'discarded';
     this.emitTasks();
     this.system(`작업 #${t.id}을 폐기했어.`);
+    this.noteLeftover(t, left);
   }
 
   async taskDiff(id: string): Promise<string> {

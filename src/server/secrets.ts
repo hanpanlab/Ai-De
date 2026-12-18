@@ -1,6 +1,6 @@
 // API keys encrypted with Windows DPAPI (CurrentUser scope) through powershell.exe. Values never go on a command line.
 import { spawn } from 'node:child_process';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { readJsonFile, writeFileAtomic } from './files';
 
 const PS_PROTECT =
   "Add-Type -AssemblyName System.Security; $in=[Console]::In.ReadToEnd().Trim(); $b=[Convert]::FromBase64String($in); " +
@@ -24,15 +24,16 @@ function ps(script: string, input: string): Promise<string> {
 
 export class SecretStore {
   private cache = new Map<string, string>();
-  constructor(private file: string) {}
+  /** `onBroken` hears where an unreadable file was moved, so the next save can't wipe the other keys in it. */
+  constructor(
+    private file: string,
+    private onBroken?: (moved: string) => void,
+  ) {}
 
   private load(): Record<string, string> {
-    if (!existsSync(this.file)) return {};
-    try {
-      return JSON.parse(readFileSync(this.file, 'utf8'));
-    } catch {
-      return {};
-    }
+    const r = readJsonFile<Record<string, string>>(this.file, (v) => !!v && typeof v === 'object' && !Array.isArray(v));
+    if (r.moved) this.onBroken?.(r.moved);
+    return r.value ?? {};
   }
 
   names(): string[] {
@@ -48,7 +49,7 @@ export class SecretStore {
       all[name] = await ps(PS_PROTECT, Buffer.from(value, 'utf8').toString('base64'));
       this.cache.set(name, value);
     }
-    writeFileSync(this.file, JSON.stringify(all, null, 2), 'utf8');
+    writeFileAtomic(this.file, JSON.stringify(all, null, 2));
   }
 
   async get(name: string): Promise<string | undefined> {
