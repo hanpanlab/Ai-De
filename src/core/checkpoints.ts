@@ -106,7 +106,7 @@ export class Checkpoints {
       child.stderr.on('data', (d: Buffer) => err.push(d));
       child.on('error', (e: any) => {
         clearTimeout(timer);
-        if (e?.code === 'ENOENT') this.disabled = 'git을 찾지 못했어. Git for Windows를 설치하면 켜져';
+        if (e?.code === 'ENOENT') this.disabled = 'git을 찾지 못했어요. Git for Windows를 설치하면 켜져요';
         resolve({ code: -1, stdout: '', stderr: e.message, timedOut });
       });
       child.on('close', (code) => {
@@ -123,7 +123,7 @@ export class Checkpoints {
     if (!existsSync(path.join(this.store, 'HEAD'))) {
       mkdirSync(this.store, { recursive: true });
       const r = await this.run(['init', '--bare', '-q', this.store], { cwd: this.store, raw: true });
-      if (r.code !== 0) throw new Error(`되돌리기 저장소를 만들지 못했어: ${r.stderr.trim()}`);
+      if (r.code !== 0) throw new Error(`되돌리기 저장소를 만들지 못했어요: ${r.stderr.trim()}`);
     }
     mkdirSync(path.join(this.store, 'info'), { recursive: true });
     // Byte-exact copies: no line-ending conversion, no clean/smudge filters (Git LFS) from the project's .gitattributes.
@@ -224,7 +224,7 @@ export class Checkpoints {
     const env = { GIT_INDEX_FILE: this.indexFile() };
     const r = await this.run(['ls-files', '--others', '--exclude-standard', '-z'], { env, timeoutMs: 120000 });
     if (r.timedOut) {
-      this.disabled = '프로젝트 파일이 너무 많아서 목록을 읽는 데 시간이 너무 걸려';
+      this.disabled = '프로젝트 파일이 너무 많아서 목록을 읽는 데 시간이 너무 걸려요';
       return false;
     }
     if (r.code !== 0) return true;
@@ -251,7 +251,7 @@ export class Checkpoints {
     const nested = entries.filter((f) => f.endsWith('/') && !outside(f));
     const files = entries.filter((f) => !f.endsWith('/') && !outside(f));
     if (files.length > MAX_NEW_FILES) {
-      this.disabled = `새 파일이 ${files.length}개라서 너무 많아 (.gitignore에 node_modules 같은 폴더를 넣어 줘)`;
+      this.disabled = `새 파일이 ${files.length}개라서 너무 많아요 (.gitignore에 node_modules 같은 폴더를 넣어 주세요)`;
       return false;
     }
     let total = 0;
@@ -266,7 +266,7 @@ export class Checkpoints {
       }
     }
     if (total > MAX_NEW_BYTES) {
-      this.disabled = `새 파일이 ${Math.round(total / 1048576)}MB라서 너무 커 (.gitignore에 빌드 결과 폴더를 넣어 줘)`;
+      this.disabled = `새 파일이 ${Math.round(total / 1048576)}MB라서 너무 커요 (.gitignore에 빌드 결과 폴더를 넣어 주세요)`;
       return false;
     }
     this.addExcludes([...big, ...nested]);
@@ -283,7 +283,7 @@ export class Checkpoints {
     await this.init();
     if (this.disabled) return fail(this.disabled);
     const env = { GIT_INDEX_FILE: this.indexFile() };
-    if (!(await this.guardNewFiles())) return fail(this.disabled || '새 파일 목록을 읽지 못했어');
+    if (!(await this.guardNewFiles())) return fail(this.disabled || '새 파일 목록을 읽지 못했어요');
     const first = !existsSync(env.GIT_INDEX_FILE);
     // A file another program holds open (a database, a log) can't be read; save everything else instead of nothing.
     const add = await this.run(['add', '-A', '--ignore-errors', '--', '.'], { env, timeoutMs: first ? 180000 : 90000 });
@@ -294,8 +294,8 @@ export class Checkpoints {
       } catch {
         /* no stale lock */
       }
-      if (add.timedOut) this.disabled = '파일을 저장하는 데 시간이 너무 걸려';
-      return fail(add.timedOut ? '파일을 저장하는 데 시간이 너무 걸려' : add.stderr.trim().split(/\r?\n/).slice(-2).join(' ').slice(0, 300) || `git add 실패 (코드 ${add.code})`);
+      if (add.timedOut) this.disabled = '파일을 저장하는 데 시간이 너무 걸려요';
+      return fail(add.timedOut ? '파일을 저장하는 데 시간이 너무 걸려요' : add.stderr.trim().split(/\r?\n/).slice(-2).join(' ').slice(0, 300) || `git add 실패 (코드 ${add.code})`);
     }
     const wt = await this.run(['write-tree'], { env });
     if (wt.code !== 0) return fail(wt.stderr.trim().slice(0, 300) || 'write-tree 실패');
@@ -339,7 +339,7 @@ export class Checkpoints {
 
   private async changesInner(from: string, to: string): Promise<FileChange[]> {
     const r = await this.run(['diff-tree', '-r', '--no-renames', '-z', from, to]);
-    if (r.code !== 0) throw new Error(`변경 목록을 읽지 못했어: ${r.stderr.trim()}`);
+    if (r.code !== 0) throw new Error(`변경 목록을 읽지 못했어요: ${r.stderr.trim()}`);
     // Raw format: ":<mode> <mode> <sha> <sha> <status>\0<path>\0" per entry.
     const parts = r.stdout.split('\0');
     const out: FileChange[] = [];
@@ -364,7 +364,7 @@ export class Checkpoints {
   /** Files that differ between two checkpoints. */
   changes(from: string, to: string): Promise<FileChange[]> {
     return this.lock(async () => {
-      if (!(await this.valid(from)) || !(await this.valid(to))) throw new Error('없는 체크포인트야');
+      if (!(await this.valid(from)) || !(await this.valid(to))) throw new Error('없는 체크포인트예요');
       return this.changesInner(from, to);
     });
   }
@@ -372,9 +372,9 @@ export class Checkpoints {
   /** Unified diff between two checkpoints, cut at maxChars. */
   diff(from: string, to: string, maxChars = 400_000): Promise<{ diff: string; truncated: boolean }> {
     return this.lock(async () => {
-      if (!(await this.valid(from)) || !(await this.valid(to))) throw new Error('없는 체크포인트야');
+      if (!(await this.valid(from)) || !(await this.valid(to))) throw new Error('없는 체크포인트예요');
       const r = await this.run(['diff', '--no-color', '--no-ext-diff', from, to]);
-      if (r.code !== 0) throw new Error(`diff를 만들지 못했어: ${r.stderr.trim()}`);
+      if (r.code !== 0) throw new Error(`diff를 만들지 못했어요: ${r.stderr.trim()}`);
       return r.stdout.length > maxChars ? { diff: r.stdout.slice(0, maxChars), truncated: true } : { diff: r.stdout, truncated: false };
     });
   }
@@ -408,7 +408,7 @@ export class Checkpoints {
       } else if (ci.code !== 1) throw new Error(ci.stderr.trim());
       return out;
     } catch (e: any) {
-      throw new Error(`되돌릴 상태의 .gitignore를 확인하지 못했어: ${e?.message ?? e}`);
+      throw new Error(`되돌릴 상태의 .gitignore를 확인하지 못했어요: ${e?.message ?? e}`);
     } finally {
       rmSync(tmp, { recursive: true, force: true });
       try {
@@ -448,9 +448,9 @@ export class Checkpoints {
   /** What restoring would change (the current files against the checkpoint), and what it would leave alone. */
   preview(target: string): Promise<{ changes: FileChange[]; kept: KeptFile[] }> {
     return this.lock(async () => {
-      if (!(await this.valid(target))) throw new Error('없는 체크포인트야. 오래돼서 지워졌을 수 있어.');
+      if (!(await this.valid(target))) throw new Error('없는 체크포인트예요. 오래돼서 지워졌을 수 있어요.');
       const now = await this.snapshotInner('미리 보기');
-      if (!now) throw new Error(this.disabled ? `되돌리기가 꺼져 있어: ${this.disabled}` : '지금 파일 상태를 저장하지 못했어');
+      if (!now) throw new Error(this.disabled ? `되돌리기가 꺼져 있어요: ${this.disabled}` : '지금 파일 상태를 저장하지 못했어요');
       return this.planRestore(now, target);
     });
   }
@@ -461,9 +461,9 @@ export class Checkpoints {
    */
   restore(target: string): Promise<{ backup: string; changes: FileChange[]; kept: KeptFile[]; errors: string[] }> {
     return this.lock(async () => {
-      if (!(await this.valid(target))) throw new Error('없는 체크포인트야. 오래돼서 지워졌을 수 있어.');
+      if (!(await this.valid(target))) throw new Error('없는 체크포인트예요. 오래돼서 지워졌을 수 있어요.');
       const backup = await this.snapshotInner('되돌리기 전');
-      if (!backup) throw new Error(this.disabled ? `되돌리기가 꺼져 있어: ${this.disabled}` : '지금 파일 상태를 저장하지 못했어');
+      if (!backup) throw new Error(this.disabled ? `되돌리기가 꺼져 있어요: ${this.disabled}` : '지금 파일 상태를 저장하지 못했어요');
       const { changes, kept } = await this.planRestore(backup, target);
       const errors: string[] = [];
       // Deletions first, so a folder that becomes a file (or the reverse) has room.
@@ -487,7 +487,7 @@ export class Checkpoints {
           } catch {
             return true;
           }
-          errors.push(`${p}: 같은 이름의 폴더에 남겨 둘 파일이 있어서 건너뛰었어`);
+          errors.push(`${p}: 같은 이름의 폴더에 남겨 둘 파일이 있어서 건너뛰었어요`);
           return false;
         });
       if (write.length) {

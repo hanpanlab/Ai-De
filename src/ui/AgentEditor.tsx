@@ -56,7 +56,7 @@ export function AgentEditor({ id, onClose }: { id: string; onClose: () => void }
       next.env = textToEnv(envText);
     }
     if (!/^[a-z0-9][a-z0-9_-]{0,31}$/.test(next.id)) {
-      toast('호출 이름은 영어 소문자, 숫자, -, _ 로 써 줘 (예: claude, gpt-api)');
+      toast('호출 이름은 영어 소문자, 숫자, -, _ 로 써 주세요 (예: claude, gpt-api)');
       return;
     }
     setSaving(true);
@@ -70,7 +70,7 @@ export function AgentEditor({ id, onClose }: { id: string; onClose: () => void }
   };
 
   const remove = async () => {
-    if (!existing || !(await confirm({ title: '에이전트 삭제', body: `${existing.name} 에이전트를 목록에서 지울까?`, ok: '삭제', danger: true }))) return;
+    if (!existing || !(await confirm({ title: '에이전트 삭제', body: `${existing.name} 에이전트를 목록에서 지울까요?`, ok: '삭제', danger: true }))) return;
     const ok = await act('agents.save', { profiles: profiles.filter((x) => x.id !== existing.id) });
     if (ok !== undefined) onClose();
   };
@@ -138,7 +138,7 @@ export function AgentEditor({ id, onClose }: { id: string; onClose: () => void }
               <label>환경변수</label>
               <textarea className="inp" value={envText} onChange={(e) => setEnvText(e.target.value)} placeholder="KEY=VALUE (줄마다 하나)" />
               <div className="full hint">
-                $claude-acp 는 앱에 들어 있는 Claude ACP 어댑터야. 모드 이름은 에이전트마다 달라. 틀리면 로그 탭에 쓸 수 있는 모드 목록이 나와.
+                $claude-acp 는 앱에 들어 있는 Claude ACP 어댑터예요. 모드 이름은 에이전트마다 달라요. 틀리면 로그 탭에 쓸 수 있는 모드 목록이 나와요.
               </div>
             </>
           ) : (
@@ -175,13 +175,13 @@ export function AgentEditor({ id, onClose }: { id: string; onClose: () => void }
                   </select>
                 </>
               )}
-              <div className="full hint">API 에이전트에는 AgentIDE의 도구(파일 목록·읽기·검색·쓰기·수정·명령 실행)가 붙어. 쓰기와 실행은 역할과 승인 규칙을 따라.</div>
+              <div className="full hint">API 에이전트에는 Agent 아이-데의 도구(파일 목록·읽기·검색·쓰기·수정·명령 실행)가 붙어요. 쓰기와 실행은 역할과 승인 규칙을 따라요.</div>
             </>
           )}
           <label>지침</label>
           <textarea className="inp" value={p.instructions ?? ''} onChange={(e) => set('instructions', e.target.value)} placeholder="이 에이전트에게만 주는 지침 (예: 리뷰할 때 보안 문제를 먼저 봐)" />
           <label>메모</label>
-          <input className="inp" value={p.note ?? ''} onChange={(e) => set('note', e.target.value)} placeholder="화면에만 보여. 에이전트에게는 안 보내." />
+          <input className="inp" value={p.note ?? ''} onChange={(e) => set('note', e.target.value)} placeholder="화면에만 보여요. 에이전트에게는 안 보내요." />
         </div>
         <div className="modal-foot">
           <button className="btn primary" disabled={saving || !p.id} onClick={save}>
@@ -199,7 +199,7 @@ export function AgentEditor({ id, onClose }: { id: string; onClose: () => void }
             <button
               className="btn ghost"
               onClick={async () => {
-                if (await confirm({ title: '기본 목록 복원', body: '에이전트 목록을 기본값으로 되돌릴까? 추가하거나 고친 에이전트는 사라져.', ok: '복원', danger: true })) {
+                if (await confirm({ title: '기본 목록 복원', body: '에이전트 목록을 기본값으로 되돌릴까요? 추가하거나 고친 에이전트는 사라져요.', ok: '복원', danger: true })) {
                   await act('agents.reset');
                   onClose();
                 }

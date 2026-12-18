@@ -1,6 +1,8 @@
-# AgentIDE
+# Agent 아이-데
 
 여러 AI 에이전트(Claude, Gemini, GPT, 로컬 모델)가 한 대화방에서 서로 의견을 나누고 코드를 고치는 Windows 데스크톱 IDE야.
+
+예전 이름은 AgentIDE야. 화면, 바로 가기, 설치된 앱 목록에는 새 이름이 나오고, 파일·폴더 이름(`AgentIDE.exe`, `AgentIDE-Setup-<버전>.exe`, `%LOCALAPPDATA%\Programs\AgentIDE`, `%APPDATA%\agent-ide`)과 환경변수(`AGENTIDE_DATA_DIR`)는 예전 이름 그대로야. 이미 깔린 앱이 업데이트를 찾고 예전 설정과 대화를 그대로 읽게 하려는 거야.
 
 ## 설치 (설치 파일)
 
@@ -13,7 +15,7 @@ gh release download --repo heekwankim0401-collab/agent-ide --pattern "AgentIDE-S
 받은 exe를 실행하면 `%LOCALAPPDATA%\Programs\AgentIDE`에 설치하고 시작 메뉴와 바탕 화면에 바로 가기를 만들어. 관리자 권한은 필요 없어. Node.js, git, npm이 없어도 돼(Node 런타임이 들어 있어).
 
 - 서명하지 않은 exe라서 SmartScreen이 "Windows의 PC 보호" 창을 띄울 수 있어. `추가 정보` → `실행`을 눌러. 스마트 앱 컨트롤이 켜진 PC에서는 실행이 막혀.
-- 제거: 설정 → 앱 → 설치된 앱 → AgentIDE → 제거. 설정과 대화 기록(`%APPDATA%\agent-ide`)은 남겨 둬.
+- 제거: 설정 → 앱 → 설치된 앱 → Agent 아이-데 → 제거. 설정과 대화 기록(`%APPDATA%\agent-ide`)은 남겨 둬.
 - 설치 옵션: `/S`(묻지 않음), `/dir=경로`, `/shortcuts=none`.
 
 ## 설치 (git 폴더, 개발용)
@@ -34,7 +36,7 @@ gh repo clone heekwankim0401-collab/agent-ide
 
 ## 업데이트
 
-앱이 켜질 때와 6시간마다 새 버전이 있는지 확인해. 있으면 위쪽에 `⬆ 업데이트` 버튼이 떠. 왼쪽 위 `AgentIDE` 글자를 누르면 언제든 확인할 수 있어.
+앱이 켜질 때와 6시간마다 새 버전이 있는지 확인해. 있으면 위쪽에 `⬆ 업데이트` 버튼이 떠. 왼쪽 위 `Agent 아이-데` 글자를 누르면 언제든 확인할 수 있어.
 
 - **설치본**: 새 GitHub 릴리스의 설치 파일을 받아 실행하고, 설치 프로그램이 파일을 바꾼 뒤 앱을 다시 띄워. 창은 저절로 다시 연결돼. 비공개 저장소라서 GitHub CLI(`gh`)가 설치돼 있고 로그인돼 있어야 해. 받은 설치 파일을 릴리스의 SHA256과 맞춰 보고, 다르면 지우고 멈춰. 릴리스에 SHA256이 없으면 확인하지 못했다고 로그에 남기고 설치해.
 - **git 폴더**: `git pull --ff-only` → (의존성이 바뀌었으면 `npm ci`) → 빌드 → 다시 시작. 커밋하지 않은 수정이나 GitHub에 없는 커밋이 있으면 멈춰. `npm ci`나 빌드가 실패하면 업데이트 창에 "끝나지 않은 업데이트"로 남아서 다시 눌러 이어서 할 수 있어.

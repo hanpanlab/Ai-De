@@ -12,7 +12,7 @@ export function Sidebar({ selectedFile }: { selectedFile: string | null }) {
     const base = selectedFile?.includes('/') ? selectedFile.slice(0, selectedFile.lastIndexOf('/') + 1) : '';
     const rel = await promptText({
       title: dir ? '새 폴더' : '새 파일',
-      body: '프로젝트 폴더 기준 경로야. 중간 폴더는 자동으로 만들어.',
+      body: '프로젝트 폴더 기준 경로예요. 중간 폴더는 자동으로 만들어요.',
       value: base,
       placeholder: dir ? 'src/utils' : 'src/main.ts',
       ok: '만들기',
@@ -94,7 +94,7 @@ export function Sidebar({ selectedFile }: { selectedFile: string | null }) {
             </span>
           )}
         </div>
-        <div className="tree">{room ? <TreeDir key={`${room.projectDir}-${treeKey}`} rel="" depth={0} open selected={selectedFile} /> : <div className="hint" style={{ padding: '0 8px' }}>프로젝트를 열면 보여.</div>}</div>
+        <div className="tree">{room ? <TreeDir key={`${room.projectDir}-${treeKey}`} rel="" depth={0} open selected={selectedFile} /> : <div className="hint" style={{ padding: '0 8px' }}>프로젝트를 열면 보여요.</div>}</div>
       </div>
     </aside>
   );
@@ -117,7 +117,7 @@ function TreeDir({ rel, depth, open: initialOpen, selected }: { rel: string; dep
   }, [rel, fsVersion]);
 
   const rename = async (e: Entry) => {
-    const to = await promptText({ title: '이름 바꾸기 / 옮기기', body: '프로젝트 폴더 기준 경로야.', value: e.rel, ok: '바꾸기' });
+    const to = await promptText({ title: '이름 바꾸기 / 옮기기', body: '프로젝트 폴더 기준 경로예요.', value: e.rel, ok: '바꾸기' });
     if (!to || to === e.rel) return;
     const r = await act<{ rel: string }>('fs.rename', { from: e.rel, to });
     if (r) {
@@ -128,7 +128,7 @@ function TreeDir({ rel, depth, open: initialOpen, selected }: { rel: string; dep
   const remove = async (e: Entry) => {
     const ok = await confirm({
       title: e.dir ? '폴더 삭제' : '파일 삭제',
-      body: `${e.rel}${e.dir ? ' 폴더와 안의 파일 전부를' : '을(를)'} 휴지통으로 옮길까? 휴지통에서 되살릴 수 있어.`,
+      body: `${e.rel}${e.dir ? ' 폴더와 안의 파일 전부를' : '을(를)'} 휴지통으로 옮길까요? 휴지통에서 되살릴 수 있어요.`,
       ok: '휴지통으로',
       danger: true,
     });
@@ -192,7 +192,7 @@ function Sessions() {
     if (t) await act('session.rename', { id, title: t });
   };
   const remove = async (id: string, title: string) => {
-    const ok = await confirm({ title: '대화 삭제', body: `"${title}" 대화 기록을 지울까? 되돌릴 수 없어. (병렬 작업과 파일은 그대로야)`, ok: '삭제', danger: true });
+    const ok = await confirm({ title: '대화 삭제', body: `"${title}" 대화 기록을 지울까요? 되돌릴 수 없어요. (병렬 작업과 파일은 그대로예요)`, ok: '삭제', danger: true });
     if (ok) await act('session.delete', { id });
   };
 

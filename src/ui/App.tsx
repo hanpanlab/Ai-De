@@ -19,9 +19,9 @@ interface DialogState extends DialogOpts {
 }
 
 const MODES: { id: RoomMode; label: string; tip: string }[] = [
-  { id: 'chat', label: '그룹 채팅', tip: '멘션이 없으면 켜진 에이전트 전원이 차례로 답해. 실행 권한은 지정한 에이전트만.' },
-  { id: 'lead', label: '리더 + 자문', tip: '리더만 파일을 고치고, 자문들은 의견만 내. 자문 답은 리더에게 돌아가.' },
-  { id: 'parallel', label: '병렬 개발', tip: '리더나 사용자가 /task @이름 으로 작업을 나누면 각자 별도 git worktree에서 작업해.' },
+  { id: 'chat', label: '그룹 채팅', tip: '멘션이 없으면 켜진 에이전트 전원이 차례로 답해요. 실행 권한은 지정한 에이전트만.' },
+  { id: 'lead', label: '리더 + 자문', tip: '리더만 파일을 고치고, 자문들은 의견만 내요. 자문 답은 리더에게 돌아가요.' },
+  { id: 'parallel', label: '병렬 개발', tip: '리더나 사용자가 /task @이름 으로 작업을 나누면 각자 별도 git worktree에서 작업해요.' },
 ];
 
 export function App() {
@@ -82,7 +82,7 @@ export function App() {
     toast,
     openFile: async (rel) => {
       if (rel !== fileRel && editorGuard.dirty) {
-        const ok = await ctx.confirm({ title: '저장 안 한 편집', body: `${fileRel}\n저장하지 않은 편집을 버리고 다른 파일을 열까?`, ok: '버리고 열기', danger: true });
+        const ok = await ctx.confirm({ title: '저장 안 한 편집', body: `${fileRel}\n저장하지 않은 편집을 버리고 다른 파일을 열까요?`, ok: '버리고 열기', danger: true });
         if (!ok) return;
         editorGuard.dirty = false;
       }
@@ -130,10 +130,10 @@ export function App() {
               <i style={{ background: '#4285f4' }} />
               <i style={{ background: '#10a37f' }} />
             </div>
-            AgentIDE
+            Agent 아이-데
           </button>
           {!!state.update?.behind && state.update.supported && (
-            <button className="btn small update-badge" onClick={() => setPanel('update')} title="새 버전이 있어">
+            <button className="btn small update-badge" onClick={() => setPanel('update')} title="새 버전이 있어요">
               ⬆ {state.update.mode === 'release' ? `${state.update.latest} 업데이트` : `업데이트 ${state.update.behind}`}
             </button>
           )}
@@ -174,7 +174,7 @@ export function App() {
                 <input type="checkbox" checked={room.settings.autoApproveCommands} onChange={(e) => act('room.settings', { patch: { autoApproveCommands: e.target.checked } })} />
                 명령 자동 승인
               </label>
-              <label className="check" title="에이전트가 파일을 바꾸면 다른 에이전트가 그 변경을 읽기 전용으로 리뷰해. 고칠 게 있으면 작성자에게 돌려보내.">
+              <label className="check" title="에이전트가 파일을 바꾸면 다른 에이전트가 그 변경을 읽기 전용으로 리뷰해요. 고칠 게 있으면 작성자에게 돌려보내요.">
                 <input type="checkbox" checked={!!room.settings.autoReview} onChange={(e) => act('room.settings', { patch: { autoReview: e.target.checked } })} />
                 자동 리뷰
               </label>
@@ -212,7 +212,7 @@ export function App() {
             </span>
           )}
           {room && (
-            <button className="btn danger" disabled={!busy} onClick={() => act('room.stop')} title="진행 중인 턴과 대기열을 모두 멈춰">
+            <button className="btn danger" disabled={!busy} onClick={() => act('room.stop')} title="진행 중인 턴과 대기열을 모두 멈춰요">
               ■ 중단
             </button>
           )}
@@ -233,7 +233,7 @@ export function App() {
             플러그인
           </button>
           {room && (
-            <button className="btn ghost" disabled={busy} onClick={() => act('session.new')} title="새 대화를 시작해. 지금 대화는 왼쪽 대화 목록에 남아.">
+            <button className="btn ghost" disabled={busy} onClick={() => act('session.new')} title="새 대화를 시작해요. 지금 대화는 왼쪽 대화 목록에 남아요.">
               ＋ 새 대화
             </button>
           )}
@@ -311,7 +311,7 @@ function Welcome({ onPick }: { onPick: () => void }) {
     <div className="welcome">
       <div className="welcome-card">
         <h1>여러 AI 에이전트와 함께 개발하기</h1>
-        <p>프로젝트 폴더를 열면 Claude, Gemini 같은 에이전트들이 한 대화방에서 서로 의견을 나누고 코드를 고쳐.</p>
+        <p>프로젝트 폴더를 열면 Claude, Gemini 같은 에이전트들이 한 대화방에서 서로 의견을 나누고 코드를 고쳐요.</p>
         <div className="row">
           <button className="btn primary" onClick={onPick}>
             📁 프로젝트 폴더 열기

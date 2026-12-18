@@ -8,7 +8,7 @@ const MAX_STEPS = 30;
 function systemPrompt(cwd: string): string {
   // Kept constant for the whole session so the conversation prefix never changes (role goes in each user turn).
   return [
-    'You are an AI coding agent inside AgentIDE, a desktop IDE where a user and several AI agents share one chat room.',
+    'You are an AI coding agent inside Agent 아이-데 (AgentIDE), a desktop IDE where a user and several AI agents share one chat room.',
     `Your working folder is: ${cwd}`,
     'Use the provided tools to inspect files. Writing files and running commands only work when your current role allows it; the role is stated in each message.',
     'Reply in the language the user writes in. Keep replies short and concrete.',
@@ -39,7 +39,7 @@ export class ApiDriver implements AgentDriver {
   }
 
   async start(): Promise<void> {
-    if (!this.profile.model?.trim()) throw new Error(`${this.profile.name}: 모델 이름이 비어 있어. 에이전트 설정에서 넣어 줘.`);
+    if (!this.profile.model?.trim()) throw new Error(`${this.profile.name}: 모델 이름이 비어 있어요. 에이전트 설정에서 넣어 주세요.`);
   }
 
   async setRole(role: Role): Promise<void> {
@@ -74,7 +74,7 @@ export class ApiDriver implements AgentDriver {
   }
 
   async prompt(text: string, ev: DriverEvents): Promise<PromptResult> {
-    if (this.busy) throw new NotSentError(`${this.profile.name}은(는) 이미 다른 요청을 처리하는 중이야`);
+    if (this.busy) throw new NotSentError(`${this.profile.name}은(는) 이미 다른 요청을 처리하는 중이에요`);
     this.busy = true;
     this.abort = new AbortController();
     try {
@@ -93,7 +93,7 @@ export class ApiDriver implements AgentDriver {
 
   private async runOpenAI(text: string, ev: DriverEvents, signal: AbortSignal): Promise<{ stopReason: string }> {
     const base = (this.profile.baseUrl ?? '').replace(/\/+$/, '');
-    if (!base) throw new Error(`${this.profile.name}: API 주소(baseUrl)가 비어 있어`);
+    if (!base) throw new Error(`${this.profile.name}: API 주소(baseUrl)가 비어 있어요`);
     const key = await this.apiKey();
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
     if (key) headers.Authorization = `Bearer ${key}`;
@@ -132,7 +132,7 @@ export class ApiDriver implements AgentDriver {
       }
       if (signal.aborted) return { stopReason: 'cancelled' };
     }
-    ev.onText('\n(도구 호출 횟수 한도에 닿아 멈췄어)');
+    ev.onText('\n(도구 호출 횟수 한도에 닿아 멈췄어요)');
     return { stopReason: 'max_steps' };
   }
 
@@ -167,8 +167,8 @@ export class ApiDriver implements AgentDriver {
       try {
         resp = await this.client.beta.messages.create(params, { signal });
       } catch (e) {
-        if (e instanceof Anthropic.AuthenticationError) throw new Error(`${this.profile.name}: API 키가 없거나 틀렸어`);
-        if (e instanceof Anthropic.RateLimitError) throw new Error(`${this.profile.name}: 요청 한도에 걸렸어. 잠시 뒤 다시 해 줘.`);
+        if (e instanceof Anthropic.AuthenticationError) throw new Error(`${this.profile.name}: API 키가 없거나 틀렸어요`);
+        if (e instanceof Anthropic.RateLimitError) throw new Error(`${this.profile.name}: 요청 한도에 걸렸어요. 잠시 뒤 다시 해 주세요.`);
         if (e instanceof Anthropic.APIError) throw new Error(`${this.profile.name}: API 오류 ${e.status ?? ''} ${e.message}`);
         throw e;
       }
@@ -181,11 +181,11 @@ export class ApiDriver implements AgentDriver {
         else if (block.type === 'fallback') this.log(`${block.from.model} → ${block.to.model} (fallback)`);
       }
       if (resp.stop_reason === 'refusal') {
-        ev.onText(`\n(모델이 요청을 거절했어${resp.stop_details?.category ? `: ${resp.stop_details.category}` : ''})`);
+        ev.onText(`\n(모델이 요청을 거절했어요${resp.stop_details?.category ? `: ${resp.stop_details.category}` : ''})`);
         return { stopReason: 'refusal' };
       }
       if (resp.stop_reason === 'max_tokens') {
-        ev.onText('\n(출력 한도에 닿아 잘렸어)');
+        ev.onText('\n(출력 한도에 닿아 잘렸어요)');
         return { stopReason: 'max_tokens' };
       }
       if (resp.stop_reason !== 'tool_use' || !toolUses.length) return { stopReason: resp.stop_reason ?? 'end_turn' };
@@ -202,7 +202,7 @@ export class ApiDriver implements AgentDriver {
       this.anthropicHistory.push({ role: 'user', content: results });
       if (signal.aborted) return { stopReason: 'cancelled' };
     }
-    ev.onText('\n(도구 호출 횟수 한도에 닿아 멈췄어)');
+    ev.onText('\n(도구 호출 횟수 한도에 닿아 멈췄어요)');
     return { stopReason: 'max_steps' };
   }
 

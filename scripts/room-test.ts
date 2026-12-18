@@ -418,7 +418,7 @@ const readdirSafe = (d: string) => {
   await t.post('내 이름이 뭐였지?');
   const second = t.drivers.a;
   const p0 = second.prompts[0] ?? '';
-  check(first !== second && p0.includes('[AgentIDE 안내]') && p0.includes('[이전 대화 기록]') && p0.includes('민수') && p0.includes('Android'), 'the new session gets the introduction and the conversation so far');
+  check(first !== second && p0.includes('[Agent 아이-데 안내]') && p0.includes('[이전 대화 기록]') && p0.includes('민수') && p0.includes('Android'), 'the new session gets the introduction and the conversation so far');
   check(p0.indexOf('내 이름이 뭐였지?') > p0.indexOf('[대화방 새 메시지]'), 'the new question comes as a new message, not as history');
   holding = true;
   t.room.postUser('긴 작업');
@@ -449,11 +449,11 @@ const readdirSafe = (d: string) => {
   g.open();
   await t.post('다시');
   const p1 = t.drivers.a.prompts[0] ?? '';
-  check(p1.includes('[AgentIDE 안내]') && p1.includes('첫 질문') && p1.includes('다시'), 'the next turn still has the introduction and the unanswered message');
+  check(p1.includes('[Agent 아이-데 안내]') && p1.includes('첫 질문') && p1.includes('다시'), 'the next turn still has the introduction and the unanswered message');
   t.drivers.a.key++;
   await t.post('세 번째');
   const p2 = t.drivers.a.prompts.at(-1)!;
-  check(p2.includes('[AgentIDE 안내]') && p2.includes('[이전 대화 기록]') && p2.includes('다시'), 'a restarted agent session gets the introduction and recent history again');
+  check(p2.includes('[Agent 아이-데 안내]') && p2.includes('[이전 대화 기록]') && p2.includes('다시'), 'a restarted agent session gets the introduction and recent history again');
   await t.room.dispose();
 }
 
@@ -646,7 +646,7 @@ if (process.platform === 'win32') {
   check(t.agentMsgs()[0]?.kind === 'error', 'the refused turn shows as an error');
   await t.post('다음 질문');
   const p = t.drivers.a.prompts[0] ?? '';
-  check(p.includes('[AgentIDE 안내]') && p.includes('놓치면 안 되는 질문') && p.includes('다음 질문'), 'the next prompt carries the introduction and the message the refused turn never delivered');
+  check(p.includes('[Agent 아이-데 안내]') && p.includes('놓치면 안 되는 질문') && p.includes('다음 질문'), 'the next prompt carries the introduction and the message the refused turn never delivered');
   await t.room.dispose();
 }
 

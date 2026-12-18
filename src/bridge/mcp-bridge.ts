@@ -12,7 +12,7 @@ const TOOLS = [
   {
     name: 'ask_agent',
     description:
-      'Ask another AI agent in this AgentIDE room a question and wait for its answer (it can take a few minutes). ' +
+      'Ask another AI agent in this Agent 아이-데 room a question and wait for its answer (it can take a few minutes). ' +
       'The other agent sees the recent room messages, can read the project files, and answers read-only. ' +
       'Use it for a quick second opinion or a fact the other agent knows, then continue your own turn with the answer.',
     inputSchema: {
@@ -26,7 +26,7 @@ const TOOLS = [
   },
   {
     name: 'list_agents',
-    description: 'List the AI agents in this AgentIDE room, with their ids and roles.',
+    description: 'List the AI agents in this Agent 아이-데 room, with their ids and roles.',
     inputSchema: { type: 'object', properties: {} },
   },
 ];
@@ -53,7 +53,7 @@ function post(tool: string, args: unknown, id: unknown): Promise<{ ok: boolean; 
           try {
             resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')));
           } catch {
-            resolve({ ok: false, error: `AgentIDE 서버 응답을 읽지 못했어 (HTTP ${res.statusCode})` });
+            resolve({ ok: false, error: `Agent 아이-데 서버 응답을 읽지 못했어 (HTTP ${res.statusCode})` });
           }
         });
         res.on('error', (e) => resolve({ ok: false, error: e.message }));
@@ -65,7 +65,7 @@ function post(tool: string, args: unknown, id: unknown): Promise<{ ok: boolean; 
       if (inflight.get(key) === req) inflight.delete(key);
     };
     req.on('close', done);
-    req.on('error', (e) => resolve({ ok: false, error: `AgentIDE 서버에 연결하지 못했어: ${e.message}` }));
+    req.on('error', (e) => resolve({ ok: false, error: `Agent 아이-데 서버에 연결하지 못했어: ${e.message}` }));
     req.end(body);
   });
 }

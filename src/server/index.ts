@@ -148,7 +148,7 @@ async function existingInstance(): Promise<string | undefined> {
 const running = await existingInstance();
 if (running) {
   if (!flag('--no-open')) openWindow(running);
-  console.log(`이미 실행 중인 AgentIDE를 열었어: ${running.split('#')[0]}`);
+  console.log(`이미 실행 중인 Agent 아이-데를 열었어요: ${running.split('#')[0]}`);
   process.exit(0);
 }
 
@@ -200,7 +200,7 @@ function runInstaller(file: string): void {
     stdio: 'ignore',
     env: { ...process.env, AGENTIDE_TOKEN: token, AGENTIDE_RESTART_FROM: String(process.pid) },
   }).unref();
-  void shutdown('업데이트를 설치하려고 종료해');
+  void shutdown('업데이트를 설치하려고 종료해요');
 }
 
 function restartServer(): void {
@@ -212,7 +212,7 @@ function restartServer(): void {
     windowsHide: true,
     env: { ...process.env, AGENTIDE_TOKEN: token, AGENTIDE_RESTART_FROM: String(process.pid) },
   }).unref();
-  void shutdown('업데이트를 적용하려고 다시 시작해');
+  void shutdown('업데이트를 적용하려고 다시 시작해요');
 }
 
 function tokenOk(given: string | undefined | null): boolean {
@@ -239,7 +239,7 @@ function readJson(req: http.IncomingMessage): Promise<any> {
     req.on('data', (d: Buffer) => {
       size += d.length;
       if (size > 5_000_000) {
-        reject(new Error('요청이 너무 커'));
+        reject(new Error('요청이 너무 커요'));
         req.destroy();
       } else chunks.push(d);
     });
@@ -248,7 +248,7 @@ function readJson(req: http.IncomingMessage): Promise<any> {
         const s = Buffer.concat(chunks).toString('utf8');
         resolve(s ? JSON.parse(s) : {});
       } catch {
-        reject(new Error('JSON 형식이 아니야'));
+        reject(new Error('JSON 형식이 아니에요'));
       }
     });
     req.on('error', reject);
@@ -321,7 +321,7 @@ let port = 0;
 // A bad request (a malformed URL, say) must only fail that request: an error thrown here would otherwise end the process.
 const server = http.createServer((req, res) => {
   handle(req, res).catch((e: any) => {
-    console.error(`요청을 처리하지 못했어 (${req.method} ${String(req.url).slice(0, 200)}):`, e?.message ?? e);
+    console.error(`요청을 처리하지 못했어요 (${req.method} ${String(req.url).slice(0, 200)}):`, e?.message ?? e);
     if (!res.headersSent) res.writeHead(e instanceof URIError || e?.code === 'ERR_INVALID_URL' ? 400 : 500).end();
     else res.destroy();
   });
@@ -417,7 +417,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
 
   // Static UI.
   if (req.method !== 'GET' || !uiDir) {
-    res.writeHead(uiDir ? 405 : 500).end(uiDir ? '' : 'UI 빌드가 없어. npm run build 를 먼저 실행해 줘.');
+    res.writeHead(uiDir ? 405 : 500).end(uiDir ? '' : 'UI 빌드가 없어요. npm run build 를 먼저 실행해 주세요.');
     return;
   }
   const rel = url.pathname === '/' ? 'index.html' : decodeURIComponent(url.pathname.slice(1));
@@ -438,7 +438,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
 function scheduleIdleExit(): void {
   if (flag('--keep-alive') || !everConnected || clients.size > 0 || idleTimer) return;
   idleTimer = setTimeout(() => {
-    if (clients.size === 0) void shutdown('창이 닫혀서 종료해');
+    if (clients.size === 0) void shutdown('창이 닫혀서 종료해요');
   }, 20000);
 }
 
@@ -458,14 +458,14 @@ async function shutdown(reason: string, exitCode = 0): Promise<void> {
     process.exit(exitCode);
   }
 }
-process.on('SIGINT', () => void shutdown('Ctrl+C로 종료해'));
-process.on('SIGTERM', () => void shutdown('종료 신호를 받았어'));
+process.on('SIGINT', () => void shutdown('Ctrl+C로 종료해요'));
+process.on('SIGTERM', () => void shutdown('종료 신호를 받았어요'));
 // A stray rejected promise is logged instead of ending the app mid-turn. A thrown exception leaves the process in an
 // unknown state, so it still ends, but through shutdown() so conversations are saved first.
 process.on('unhandledRejection', (e: any) => console.error('처리되지 않은 오류:', e?.stack ?? e));
 process.on('uncaughtException', (e: any) => {
   console.error('처리되지 않은 예외:', e?.stack ?? e);
-  void shutdown('예상하지 못한 오류로 종료해', 1);
+  void shutdown('예상하지 못한 오류로 종료해요', 1);
 });
 
 // A fixed address by default, so the window's saved settings (notifications on/off) and Edge's notification permission
@@ -486,7 +486,7 @@ server.on('error', (e: any) => {
     server.listen(0, '127.0.0.1');
     return;
   }
-  console.error(`서버를 시작하지 못했어: ${e?.message ?? e}`);
+  console.error(`서버를 시작하지 못했어요: ${e?.message ?? e}`);
   process.exit(1);
 });
 server.listen(wantPort, '127.0.0.1');
@@ -494,8 +494,8 @@ server.on('listening', () => {
   // Startup that fails (can't write server.json, say) must still end the process: the rejection logger above would
   // otherwise leave a server nobody can find.
   onListening().catch((e: any) => {
-    console.error('시작하지 못했어:', e?.stack ?? e);
-    void shutdown('시작 중 오류로 종료해', 1);
+    console.error('시작하지 못했어요:', e?.stack ?? e);
+    void shutdown('시작 중 오류로 종료해요', 1);
   });
 });
 
@@ -504,21 +504,21 @@ async function onListening(): Promise<void> {
   writeFileAtomic(lockFile, JSON.stringify({ pid: process.pid, port, token }));
   app.bridge = { url: `http://127.0.0.1:${port}`, token: bridgeToken, script: path.join(here, 'mcp-bridge.js') };
   const url = `http://127.0.0.1:${port}/#t=${token}`;
-  console.log(`AgentIDE 서버: http://127.0.0.1:${port}  (UI: ${uiDir ?? '빌드 없음'})`);
+  console.log(`Agent 아이-데 서버: http://127.0.0.1:${port}  (UI: ${uiDir ?? '빌드 없음'})`);
   if (flag('--print-url')) console.log(`URL: ${url}`);
   const project = opt('--project') ?? app.config.lastProject;
   if (project && existsSync(project)) {
     try {
       await app.openProject(project);
     } catch (e: any) {
-      console.log(`프로젝트를 열지 못했어: ${e.message}`);
+      console.log(`프로젝트를 열지 못했어요: ${e.message}`);
     }
   }
   if (!flag('--no-open')) openWindow(url);
   // If the window never connects (Edge failed to open, etc.), don't leave the server running in the background.
   if (!flag('--keep-alive')) {
     setTimeout(() => {
-      if (!everConnected) void shutdown('창이 연결되지 않아서 종료해');
+      if (!everConnected) void shutdown('창이 연결되지 않아서 종료해요');
     }, 90000).unref();
   }
   // Look for updates shortly after start, then every 6 hours.

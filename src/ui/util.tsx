@@ -74,7 +74,7 @@ export function Avatar({ name, color, size = 28 }: { name: string; color: string
 }
 
 export function DiffView({ diff }: { diff: string }) {
-  if (!diff.trim()) return <div className="hint">변경 사항이 없어.</div>;
+  if (!diff.trim()) return <div className="hint">변경 사항이 없어요.</div>;
   const lines = diff.split('\n').slice(0, 6000);
   return (
     <div className="diff">

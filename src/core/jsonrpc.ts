@@ -72,7 +72,7 @@ export class JsonRpcPeer {
       if (timeoutMs > 0) {
         entry.timer = setTimeout(() => {
           this.pending.delete(id);
-          reject(new RpcError(`${method}: ${Math.round(timeoutMs / 1000)}초 안에 응답이 없어`));
+          reject(new RpcError(`${method}: ${Math.round(timeoutMs / 1000)}초 안에 응답이 없어요`));
         }, timeoutMs);
       }
       this.pending.set(id, entry);

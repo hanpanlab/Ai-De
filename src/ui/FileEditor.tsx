@@ -75,12 +75,12 @@ export function FileEditor({ rel }: { rel: string | null }) {
       setData({ ...d, mtimeMs: r.mtimeMs, size: r.size, text });
       setDirty(false);
       setChangedOnDisk(false);
-      toast('저장했어', 'info');
+      toast('저장했어요', 'info');
     } catch (e: any) {
       if (e?.code === 'CONFLICT') {
         const ow = await confirm({
-          title: '디스크의 파일이 바뀌었어',
-          body: `${e.message}\n내 편집으로 덮어쓸까? 취소하면 편집 내용은 그대로 남아.`,
+          title: '디스크의 파일이 바뀌었어요',
+          body: `${e.message}\n내 편집으로 덮어쓸까요? 취소하면 편집 내용은 그대로 남아요.`,
           ok: '덮어쓰기',
           danger: true,
         });
@@ -134,14 +134,14 @@ export function FileEditor({ rel }: { rel: string | null }) {
       .catch(() => undefined);
   }, [state.room?.activeAgentId, taskSig, fsVersion]);
 
-  if (!rel) return <div className="hint">왼쪽 파일 트리에서 파일을 골라.</div>;
+  if (!rel) return <div className="hint">왼쪽 파일 트리에서 파일을 고르세요.</div>;
 
   const rename = async () => {
     if (dirty) {
-      toast('먼저 저장하거나 되돌려 줘');
+      toast('먼저 저장하거나 되돌려 주세요');
       return;
     }
-    const to = await promptText({ title: '이름 바꾸기 / 옮기기', body: '프로젝트 폴더 기준 경로야.', value: rel, ok: '바꾸기' });
+    const to = await promptText({ title: '이름 바꾸기 / 옮기기', body: '프로젝트 폴더 기준 경로예요.', value: rel, ok: '바꾸기' });
     if (!to || to === rel) return;
     const r = await act<{ rel: string }>('fs.rename', { from: rel, to });
     if (r) {
@@ -151,19 +151,19 @@ export function FileEditor({ rel }: { rel: string | null }) {
   };
 
   const remove = async () => {
-    const ok = await confirm({ title: '파일 삭제', body: `${rel}\n휴지통으로 옮길까? 휴지통에서 되살릴 수 있어.`, ok: '휴지통으로', danger: true });
+    const ok = await confirm({ title: '파일 삭제', body: `${rel}\n휴지통으로 옮길까요? 휴지통에서 되살릴 수 있어요.`, ok: '휴지통으로', danger: true });
     if (!ok) return;
     const r = await act('fs.delete', { rel });
     if (r !== undefined) {
       editorGuard.dirty = false;
       bumpFs();
       openFile(null);
-      toast('휴지통으로 옮겼어', 'info');
+      toast('휴지통으로 옮겼어요', 'info');
     }
   };
 
   const revert = async () => {
-    if (dirty && !(await confirm({ title: '되돌리기', body: '저장하지 않은 편집을 버리고 디스크의 내용으로 다시 열까?', ok: '되돌리기', danger: true }))) return;
+    if (dirty && !(await confirm({ title: '되돌리기', body: '저장하지 않은 편집을 버리고 디스크의 내용으로 다시 열까요?', ok: '되돌리기', danger: true }))) return;
     await load(rel);
   };
 
@@ -194,7 +194,7 @@ export function FileEditor({ rel }: { rel: string | null }) {
           className="btn small ghost"
           onClick={async () => {
             const opened = await act<boolean>('fs.openInCode', { rel });
-            if (opened === false) toast('VS Code(code 명령)를 못 찾아서 탐색기로 열었어', 'info');
+            if (opened === false) toast('VS Code(code 명령)를 못 찾아서 탐색기로 열었어요', 'info');
           }}
         >
           VS Code
@@ -205,24 +205,24 @@ export function FileEditor({ rel }: { rel: string | null }) {
       </div>
       {changedOnDisk && (
         <div className="note warn-note">
-          이 파일이 디스크에서 바뀌었어 (에이전트가 고쳤을 수 있어). 저장하면 덮어쓸지 물어볼게. 디스크 내용을 보려면 ↻.
+          이 파일이 디스크에서 바뀌었어요 (에이전트가 고쳤을 수 있어요). 저장하면 덮어쓸지 물어볼게요. 디스크 내용을 보려면 ↻.
         </div>
       )}
       {loadErr ? (
-        <div className="hint">열지 못했어: {loadErr}</div>
+        <div className="hint">열지 못했어요: {loadErr}</div>
       ) : !data ? (
         <div className="hint">불러오는 중…</div>
       ) : data.binary ? (
-        <div className="hint">바이너리 파일이야 ({data.size.toLocaleString()} 바이트). 앱에서는 편집할 수 없어.</div>
+        <div className="hint">바이너리 파일이에요 ({data.size.toLocaleString()} 바이트). 앱에서는 편집할 수 없어요.</div>
       ) : data.truncated ? (
         <>
-          <div className="hint" style={{ marginBottom: 6 }}>200KB가 넘는 파일이라 앞부분만 읽기 전용으로 보여 줘. 편집은 VS Code로 해 줘.</div>
+          <div className="hint" style={{ marginBottom: 6 }}>200KB가 넘는 파일이라 앞부분만 읽기 전용으로 보여 드려요. 편집은 VS Code로 해 주세요.</div>
           <div className="file-view">{data.text}</div>
         </>
       ) : data.legacy ? (
         <>
           <div className="hint" style={{ marginBottom: 6 }}>
-            UTF-8이 아닌 파일이야 (CP949 같은 옛 인코딩으로 보여 줘). 앱에서 저장하면 글자가 깨져서 읽기 전용이야. 편집은 VS Code로 해 줘.
+            UTF-8이 아닌 파일이에요 (CP949 같은 옛 인코딩으로 보여 드려요). 앱에서 저장하면 글자가 깨져서 읽기 전용이에요. 편집은 VS Code로 해 주세요.
           </div>
           <div className="file-view">{data.text}</div>
         </>

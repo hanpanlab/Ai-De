@@ -55,28 +55,28 @@ function EmptyHint() {
     <div className="empty-chat">
       {room.settings.mode === 'chat' && (
         <>
-          <b>그룹 채팅</b>: 멘션 없이 쓰면 {names.join(', ')} 모두가 차례로 답해.
+          <b>그룹 채팅</b>: 멘션 없이 쓰면 {names.join(', ')} 모두가 차례로 답해요.
           <br />
         </>
       )}
       {room.settings.mode === 'lead' && (
         <>
-          <b>리더 + 자문</b>: 메시지는 리더(@{leader})에게 가. 리더가 다른 에이전트를 @로 부르면 의견을 받아 와.
+          <b>리더 + 자문</b>: 메시지는 리더(@{leader})에게 가요. 리더가 다른 에이전트를 @로 부르면 의견을 받아 와요.
           <br />
         </>
       )}
       {room.settings.mode === 'parallel' && (
         <>
-          <b>병렬 개발</b>: <code>/task @이름 할 일</code> 로 작업을 나누면 각자 별도 브랜치에서 작업해.
+          <b>병렬 개발</b>: <code>/task @이름 할 일</code> 로 작업을 나누면 각자 별도 브랜치에서 작업해요.
           {!room.isGitRepo && (
             <>
-              <br />이 폴더는 아직 git 저장소가 아니라서 병렬 작업은 못 해.
+              <br />이 폴더는 아직 git 저장소가 아니라서 병렬 작업은 못 해요.
             </>
           )}
           <br />
         </>
       )}
-      @이름으로 특정 에이전트를 부를 수 있고, @all 은 전원이야.
+      @이름으로 특정 에이전트를 부를 수 있고, @all 은 전원이에요.
     </div>
   );
 }
@@ -102,7 +102,7 @@ const Message = memo(function Message({ m, profile }: { m: ChatMessage; profile?
             {name}
           </span>
           {m.taskId && <span className="task-tag">작업 #{m.taskId}</span>}
-          {m.review && <span className="task-tag review" title={`@${m.review.authorId}의 변경을 자동으로 리뷰했어`}>리뷰 · @{m.review.authorId}{m.review.taskId ? ` #${m.review.taskId}` : ''}</span>}
+          {m.review && <span className="task-tag review" title={`@${m.review.authorId}의 변경을 자동으로 리뷰했어요`}>리뷰 · @{m.review.authorId}{m.review.taskId ? ` #${m.review.taskId}` : ''}</span>}
           {m.askedBy && <span className="task-tag ask" title={m.question}>@{m.askedBy}의 질문에 답</span>}
           <span className="time">{timeText(m.ts)}</span>
           {isUser && <UserRestore m={m} />}
@@ -147,7 +147,7 @@ function Permission({ p, profile }: { p: PermissionRequestInfo; profile?: AgentP
     <div className="perm">
       <div className="title">
         🔐 {profile?.name ?? p.agentId}
-        {p.taskId ? ` (작업 #${p.taskId})` : ''}이(가) 허락을 구해: {KIND_LABEL[p.kind ?? ''] ?? p.kind ?? '도구'}
+        {p.taskId ? ` (작업 #${p.taskId})` : ''}이(가) 허락을 구해요: {KIND_LABEL[p.kind ?? ''] ?? p.kind ?? '도구'}
       </div>
       <div>{p.title}</div>
       {p.detail && <pre>{p.detail}</pre>}
@@ -239,7 +239,7 @@ function Composer({ profiles }: { profiles: AgentProfile[] }) {
           ref={ref}
           value={text}
           rows={2}
-          placeholder="메시지를 입력해. @이름으로 특정 에이전트를 부르고, /로 명령을 고를 수 있어."
+          placeholder="메시지를 입력하세요. @이름으로 특정 에이전트를 부르고, /로 명령을 고를 수 있어요."
           onChange={(e) => {
             setText(e.target.value);
             updatePop(e.target.value, e.target.selectionStart);

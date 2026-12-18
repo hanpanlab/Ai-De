@@ -26,7 +26,7 @@ export function RightPanel({ tab, setTab, fileRel }: { tab: RightTab; setTab: (t
       </div>
       <div className="tab-body">
         {!state.room && tab !== 'logs' ? (
-          <div className="hint">프로젝트를 열면 보여.</div>
+          <div className="hint">프로젝트를 열면 보여요.</div>
         ) : tab === 'diff' ? (
           <WorkingDiff />
         ) : tab === 'tasks' ? (
@@ -57,7 +57,7 @@ function WorkingDiff() {
     lastActive.current = state.room?.activeAgentId;
   }, [state.room?.activeAgentId]);
   if (!data) return <div className="hint">불러오는 중…</div>;
-  if (!data.isRepo) return <div className="hint">git 저장소가 아니라서 변경 내역을 보여 줄 수 없어. 프로젝트 폴더에서 git init을 해 줘.</div>;
+  if (!data.isRepo) return <div className="hint">git 저장소가 아니라서 변경 내역을 보여 줄 수 없어요. 프로젝트 폴더에서 git init을 해 주세요.</div>;
   return (
     <>
       <div className="tab-tools">
@@ -87,14 +87,14 @@ function Tasks() {
     if (r) setDiffOf({ id: t.id, diff: r.diff });
   };
   const merge = async (t: TaskInfo) => {
-    if (!(await confirm({ title: '작업 병합', body: `작업 #${t.id}의 브랜치를 현재 브랜치에 병합할까?`, ok: '병합' }))) return;
+    if (!(await confirm({ title: '작업 병합', body: `작업 #${t.id}의 브랜치를 현재 브랜치에 병합할까요?`, ok: '병합' }))) return;
     const ok = await act('task.merge', { id: t.id });
-    if (ok !== undefined) toast(`작업 #${t.id}을 병합했어`, 'info');
+    if (ok !== undefined) toast(`작업 #${t.id}을 병합했어요`, 'info');
   };
 
   return (
     <>
-      {!room.isGitRepo && <div className="note" style={{ marginBottom: 10 }}>병렬 작업은 git 저장소에서만 돼. 프로젝트 폴더에서 git init 후 첫 커밋을 만들어 줘.</div>}
+      {!room.isGitRepo && <div className="note" style={{ marginBottom: 10 }}>병렬 작업은 git 저장소에서만 돼요. 프로젝트 폴더에서 git init 후 첫 커밋을 만들어 주세요.</div>}
       <div className="task">
         <div className="row" style={{ marginBottom: 6 }}>
           <span className="hint">새 작업</span>
@@ -106,7 +106,7 @@ function Tasks() {
             ))}
           </select>
         </div>
-        <textarea className="inp" style={{ width: '100%', minHeight: 60 }} placeholder="할 일을 적어. 에이전트가 별도 worktree에서 작업해." value={desc} onChange={(e) => setDesc(e.target.value)} />
+        <textarea className="inp" style={{ width: '100%', minHeight: 60 }} placeholder="할 일을 적으세요. 에이전트가 별도 worktree에서 작업해요." value={desc} onChange={(e) => setDesc(e.target.value)} />
         <div className="t-actions">
           <button
             className="btn primary small"
@@ -152,7 +152,7 @@ function Tasks() {
               <button
                 className="btn small ghost"
                 onClick={async () => {
-                  if (await confirm({ title: '작업 폐기', body: `작업 #${t.id}의 worktree와 브랜치를 지울까? 되돌릴 수 없어.`, ok: '폐기', danger: true })) act('task.discard', { id: t.id });
+                  if (await confirm({ title: '작업 폐기', body: `작업 #${t.id}의 worktree와 브랜치를 지울까요? 되돌릴 수 없어요.`, ok: '폐기', danger: true })) act('task.discard', { id: t.id });
                 }}
               >
                 폐기
@@ -213,7 +213,7 @@ function Terminal() {
         </button>
       </div>
       <div className="hint" style={{ marginBottom: 8 }}>
-        대화형 입력은 안 돼. 결과만 보여 주는 실행창이야.
+        대화형 입력은 안 돼요. 결과만 보여 주는 실행창이에요.
       </div>
       {[...state.terms].reverse().map((t) => (
         <div key={t.id}>

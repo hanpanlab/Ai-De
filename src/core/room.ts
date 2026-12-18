@@ -181,7 +181,7 @@ export class Room {
     this.profiles = opts.profiles;
     this.settings = { ...DEFAULT_SETTINGS, ...(opts.settings ?? {}) };
     this.messages = (opts.messages ?? []).map((m) => ({ ...m, streaming: false }));
-    this.tasks = (opts.tasks ?? []).map((t) => (t.status === 'running' || t.status === 'queued' ? { ...t, status: 'cancelled', error: '앱이 다시 시작돼서 중단됐어' } : t));
+    this.tasks = (opts.tasks ?? []).map((t) => (t.status === 'running' || t.status === 'queued' ? { ...t, status: 'cancelled', error: '앱이 다시 시작돼서 중단됐어요' } : t));
     // Fresh agent sessions after a restart get the recent context once, marked as already answered.
     for (const p of this.profiles) this.resetSession(p.id, this.messages.length);
   }
@@ -203,7 +203,7 @@ export class Room {
       queue: this.queue.map((q) => q.agentId),
       isGitRepo: this.gitRepo,
       asking: this.asking,
-      checkpointsOff: this.opts.checkpoints ? this.opts.checkpoints.disabled : '이 방에는 되돌리기 저장소가 없어',
+      checkpointsOff: this.opts.checkpoints ? this.opts.checkpoints.disabled : '이 방에는 되돌리기 저장소가 없어요',
     };
   }
 
@@ -333,7 +333,7 @@ export class Room {
   /** Throws when saving these profiles would end the session of an agent that is answering right now. */
   checkProfiles(profiles: AgentProfile[]): void {
     const busy = this.changedAgents(profiles).find((id) => this.active === id || this.asking?.to === id || this.asking?.from === id);
-    if (busy) throw new Error(`${this.profile(busy)?.name ?? busy}이(가) 답하는 중이라 실행 설정을 바꿀 수 없어. 끝나거나 중단한 뒤에 저장해 줘.`);
+    if (busy) throw new Error(`${this.profile(busy)?.name ?? busy}이(가) 답하는 중이라 실행 설정을 바꿀 수 없어요. 끝나거나 중단한 뒤에 저장해 주세요.`);
   }
 
   async updateProfiles(profiles: AgentProfile[]): Promise<void> {
@@ -416,7 +416,7 @@ export class Room {
 
     const enabled = this.enabledProfiles();
     if (!enabled.length) {
-      this.system('켜진 에이전트가 없어. 왼쪽 에이전트 목록에서 하나 이상 켜 줘.');
+      this.system('켜진 에이전트가 없어요. 왼쪽 에이전트 목록에서 하나 이상 켜 주세요.');
       return;
     }
     let recipients = this.parseMentions(withoutTasks, true);
@@ -452,7 +452,7 @@ export class Room {
     this.permissions.clear();
     this.emitPermissions();
     this.emitStatus();
-    if (this.active || dropped) this.system('중단했어.');
+    if (this.active || dropped) this.system('중단했어요.');
   }
 
   /** Ends every agent session so the next turn starts a fresh one (e.g. after MCP servers change). Idle only. */
@@ -556,7 +556,7 @@ export class Room {
 
   private label(author: string): string {
     if (author === 'user') return '@user (사용자)';
-    if (author === 'system') return '[AgentIDE]';
+    if (author === 'system') return '[Agent 아이-데]';
     const p = this.profile(author);
     return p ? `@${p.id} (${p.name})` : `@${author}`;
   }
@@ -600,8 +600,8 @@ export class Room {
   private preamble(profile: AgentProfile, role: Role, cwd: string, instructions = ''): string {
     const people = ['@user (사용자)', ...this.enabledProfiles().map((p) => `@${p.id} (${p.name}${p.id === profile.id ? ', 너' : ''})`)].join(', ');
     return [
-      '[AgentIDE 안내]',
-      `너는 AgentIDE 대화방의 참가자 "${profile.name}"(호출 이름 @${profile.id})야. 이 방에는 사용자와 여러 AI 에이전트가 함께 있어.`,
+      '[Agent 아이-데 안내]',
+      `너는 Agent 아이-데 대화방의 참가자 "${profile.name}"(호출 이름 @${profile.id})야. 이 방에는 사용자와 여러 AI 에이전트가 함께 있어.`,
       `참가자: ${people}`,
       `작업 폴더: ${cwd}`,
       '규칙:',
@@ -775,13 +775,13 @@ export class Room {
     if (cp.disabled) {
       if (!this.cpNoted) {
         this.cpNoted = true;
-        this.system(`이 프로젝트에서는 턴 되돌리기를 껐어: ${cp.disabled}`);
+        this.system(`이 프로젝트에서는 턴 되돌리기를 껐어요: ${cp.disabled}`);
       }
       return r.id;
     }
     if (!r.id) {
       // Once per run of failures, so a broken store doesn't flood the room.
-      if (!this.snapFailed) this.system(`되돌리기 지점을 만들지 못해서 이번 차례는 되돌릴 수 없어: ${r.error ?? '알 수 없는 오류'}`);
+      if (!this.snapFailed) this.system(`되돌리기 지점을 만들지 못해서 이번 차례는 되돌릴 수 없어요: ${r.error ?? '알 수 없는 오류'}`);
       this.snapFailed = true;
       return null;
     }
@@ -789,7 +789,7 @@ export class Room {
     const locked = r.skipped.join('\n');
     if (locked && locked !== this.lockedNoted) {
       const names = r.skipped.slice(0, 5).join(', ') + (r.skipped.length > 5 ? ` 외 ${r.skipped.length - 5}개` : '');
-      this.system(`다른 프로그램이 쓰고 있는 파일은 되돌리기 지점에 저장하지 못했어: ${names}. 되돌릴 때 이 파일들은 건드리지 않아.`);
+      this.system(`다른 프로그램이 쓰고 있는 파일은 되돌리기 지점에 저장하지 못했어요: ${names}. 되돌릴 때 이 파일들은 건드리지 않아요.`);
     }
     this.lockedNoted = locked;
     return r.id;
@@ -797,8 +797,8 @@ export class Room {
 
   private requireCheckpoints(): Checkpoints {
     const cp = this.opts.checkpoints;
-    if (!cp) throw new Error('되돌리기 저장소가 없어');
-    if (cp.disabled) throw new Error(`이 프로젝트에서는 되돌리기가 꺼져 있어: ${cp.disabled}`);
+    if (!cp) throw new Error('되돌리기 저장소가 없어요');
+    if (cp.disabled) throw new Error(`이 프로젝트에서는 되돌리기가 꺼져 있어요: ${cp.disabled}`);
     return cp;
   }
 
@@ -813,19 +813,19 @@ export class Room {
 
   /** Puts the project's files back to a checkpoint and tells the agents which files changed. */
   async checkpointRestore(id: string): Promise<{ total: number }> {
-    if (this.turnRunning()) throw new Error('에이전트가 답하는 중에는 되돌릴 수 없어. 끝나거나 중단한 뒤에 해 줘.');
+    if (this.turnRunning()) throw new Error('에이전트가 답하는 중에는 되돌릴 수 없어요. 끝나거나 중단한 뒤에 해 주세요.');
     const r = await this.requireCheckpoints().restore(id);
     const n = r.changes.length;
     const names = r.changes.slice(0, 8).map((c) => c.path).join(', ') + (n > 8 ? ` 외 ${n - 8}개` : '');
-    const failed = r.errors.length ? `\n되돌리지 못한 파일이 있어: ${r.errors.join('; ').slice(0, 600)}` : '';
+    const failed = r.errors.length ? `\n되돌리지 못한 파일이 있어요: ${r.errors.join('; ').slice(0, 600)}` : '';
     const left = keptNote(r.kept);
     this.addMessage({
       author: 'system',
       kind: 'system',
       share: n > 0,
       text: n
-        ? `사용자가 프로젝트 파일 ${n}개를 이전 상태로 되돌렸어: ${names}. 에이전트들은 이 파일들을 다시 읽고 작업해.${failed}${left}`
-        : `바꿀 파일이 없었어. 이미 그 상태야.${left}`,
+        ? `사용자가 프로젝트 파일 ${n}개를 이전 상태로 되돌렸어요: ${names}. 에이전트들은 이 파일들을 다시 읽고 작업하세요.${failed}${left}`
+        : `바꿀 파일이 없었어요. 이미 그 상태예요.${left}`,
       files: n ? { before: r.backup, after: id, changes: r.changes.slice(0, MAX_LISTED), total: n } : undefined,
       undo: n ? r.backup : undefined,
     });
@@ -1023,7 +1023,7 @@ export class Room {
         continue;
       }
       if (this.hopsLeft <= 0) {
-        this.system(`에이전트끼리 주고받는 횟수 한도(${this.settings.maxHops}회)에 닿아서 멈췄어. 이어가려면 메시지를 보내 줘.`);
+        this.system(`에이전트끼리 주고받는 횟수 한도(${this.settings.maxHops}회)에 닿아서 멈췄어요. 이어가려면 메시지를 보내 주세요.`);
         return;
       }
       this.hopsLeft--;
@@ -1040,7 +1040,7 @@ export class Room {
     const key = `${profile.id}:${t.id}`;
     if (this.warned.has(key)) return;
     this.warned.add(key);
-    this.system(`⚠ ${profile.name}은(는) 자문 역할인데 ${kind === 'execute' ? '명령 실행' : '파일 수정'} 도구를 썼어: ${title}`);
+    this.system(`⚠ ${profile.name}은(는) 자문 역할인데 ${kind === 'execute' ? '명령 실행' : '파일 수정'} 도구를 썼어요: ${title}`);
   }
 
   private async decidePermission(profile: AgentProfile, role: Role, ask: PermissionAsk, taskId?: string): Promise<string | null> {
@@ -1049,7 +1049,7 @@ export class Room {
     // AgentIDE's own tools (ask_agent, list_agents) only talk to the room; any role may use them.
     if (ask.mcpServer === BRIDGE_SERVER && allow) return allow.optionId;
     if (role === 'advisor') {
-      this.system(`${profile.name}의 요청을 자동 거부했어(자문 역할): ${ask.title}`);
+      this.system(`${profile.name}의 요청을 자동 거부했어요(자문 역할): ${ask.title}`);
       return reject?.optionId ?? null;
     }
     const kind = ask.kind ?? 'other';
@@ -1069,17 +1069,17 @@ export class Room {
   async createTask(agentId: string, description: string, createdBy: string): Promise<TaskInfo | undefined> {
     const profile = this.profile(agentId);
     if (!profile || !profile.enabled) {
-      this.system(`작업을 만들 수 없어: @${agentId} 에이전트가 없거나 꺼져 있어.`);
+      this.system(`작업을 만들 수 없어요: @${agentId} 에이전트가 없거나 꺼져 있어요.`);
       return undefined;
     }
     if (!this.gitRepo) this.gitRepo = await G.isGitRepo(this.projectDir).catch(() => false);
     if (!this.gitRepo) {
-      this.system('병렬 작업은 git 저장소에서만 쓸 수 있어. 프로젝트 폴더에서 git init 후 커밋을 하나 만들어 줘.');
+      this.system('병렬 작업은 git 저장소에서만 쓸 수 있어요. 프로젝트 폴더에서 git init 후 커밋을 하나 만들어 주세요.');
       return undefined;
     }
     const base = await G.headCommit(this.projectDir);
     if (!base) {
-      this.system('병렬 작업을 하려면 커밋이 최소 하나 있어야 해.');
+      this.system('병렬 작업을 하려면 커밋이 최소 하나 있어야 해요.');
       return undefined;
     }
     // The worktree starts from the last commit: edits not committed yet are not in it.
@@ -1100,8 +1100,8 @@ export class Room {
     this.tasks.push(task);
     this.emitTasks();
     this.system(
-      `작업 #${id}을 @${agentId}에게 맡겼어: ${task.title}` +
-        (dirty ? '\n⚠ 프로젝트에 아직 커밋하지 않은 변경이 있어. 작업은 마지막 커밋에서 시작해서 그 변경은 작업 폴더에 없어. 필요하면 먼저 커밋해 줘.' : ''),
+      `작업 #${id}을 @${agentId}에게 맡겼어요: ${task.title}` +
+        (dirty ? '\n⚠ 프로젝트에 아직 커밋하지 않은 변경이 있어요. 작업은 마지막 커밋에서 시작해서 그 변경은 작업 폴더에 없어요. 필요하면 먼저 커밋해 주세요.' : ''),
       true,
       id,
     );
@@ -1142,7 +1142,7 @@ export class Room {
       const prompt =
         this.preamble(profile, 'worker', task.worktree, this.instructionsFor(profile)) +
         `[작업 #${task.id}] (요청: ${this.label(task.createdBy)})\n${task.description}\n\n` +
-        `이 작업 폴더(${task.worktree})에서만 작업해. 끝나면 바꾼 내용을 3줄 이내로 요약해. git 커밋은 AgentIDE가 대신 하니 하지 않아도 돼.`;
+        `이 작업 폴더(${task.worktree})에서만 작업해. 끝나면 바꾼 내용을 3줄 이내로 요약해. git 커밋은 Agent 아이-데가 대신 하니 하지 않아도 돼.`;
       await driver.prompt(prompt, {
         onText: (c) => {
           msg.text += c;
@@ -1158,7 +1158,7 @@ export class Room {
         onPermission: (ask) => this.decidePermission(profile, 'worker', ask, task.id),
       });
       if (taskEnded(task)) return;
-      await G.commitAll(task.worktree, `AgentIDE #${task.id} (${profile.name}): ${task.title}`, profile.name);
+      await G.commitAll(task.worktree, `Agent 아이-데 #${task.id} (${profile.name}): ${task.title}`, profile.name);
       // Judge by the branch, not by this commit: the agent may have committed its work itself.
       task.diffStat = await G.diffStat(this.projectDir, task.baseCommit, task.branch);
       const committed = !!task.diffStat;
@@ -1166,7 +1166,7 @@ export class Room {
       task.status = 'done';
       this.system(
         `작업 #${task.id} 완료 (@${profile.id}): ${task.title}\n` +
-          (committed ? `변경:\n${task.diffStat}\n\n작업 탭에서 diff를 보고 병합하거나 폐기해 줘.` : '바뀐 파일이 없어.') +
+          (committed ? `변경:\n${task.diffStat}\n\n작업 탭에서 diff를 보고 병합하거나 폐기해 주세요.` : '바뀐 파일이 없어요.') +
           `\n\n요약: ${task.summary}`,
         true,
         task.id,
@@ -1201,7 +1201,7 @@ export class Room {
 
   private findTask(id: string): TaskInfo {
     const t = this.tasks.find((x) => x.id === id);
-    if (!t) throw new Error(`작업 #${id}이 없어`);
+    if (!t) throw new Error(`작업 #${id}이 없어요`);
     return t;
   }
 
@@ -1219,28 +1219,28 @@ export class Room {
     }
     this.emitPermissions();
     this.emitTasks();
-    this.system(`작업 #${id}을 중단했어. 작업 탭에서 폐기하면 worktree가 지워져.`);
+    this.system(`작업 #${id}을 중단했어요. 작업 탭에서 폐기하면 worktree가 지워져요.`);
   }
 
   async mergeTask(id: string): Promise<void> {
     const t = this.findTask(id);
-    if (t.status !== 'done') throw new Error('완료된 작업만 병합할 수 있어');
-    const r = await G.mergeBranch(this.projectDir, t.branch, `AgentIDE: 작업 #${t.id} 병합 (${t.agentId}): ${t.title}`);
+    if (t.status !== 'done') throw new Error('완료된 작업만 병합할 수 있어요');
+    const r = await G.mergeBranch(this.projectDir, t.branch, `Agent 아이-데: 작업 #${t.id} 병합 (${t.agentId}): ${t.title}`);
     if (!r.ok) {
-      const what = r.aborted ? '충돌이 나서 병합을 취소했고, 프로젝트는 병합 전 그대로야.' : '프로젝트는 건드리지 않았어.';
+      const what = r.aborted ? '충돌이 나서 병합을 취소했고, 프로젝트는 병합 전 그대로예요.' : '프로젝트는 건드리지 않았어요.';
       this.system(`작업 #${t.id} 병합 실패. ${what}\n${r.output.slice(0, 1500)}`);
       throw new Error('병합 실패: ' + r.output.slice(0, 300));
     }
     const left = await G.removeWorktree(this.projectDir, t.worktree, t.branch);
     t.status = 'merged';
     this.emitTasks();
-    this.system(`작업 #${t.id}을 병합했어 (@${t.agentId}): ${t.title}`, true, t.id);
+    this.system(`작업 #${t.id}을 병합했어요 (@${t.agentId}): ${t.title}`, true, t.id);
     this.noteLeftover(t, left);
   }
 
   /** A task folder that couldn't be deleted: say where it is, so it doesn't pile up unseen in the app's data. */
   private noteLeftover(t: TaskInfo, left: string | undefined): void {
-    if (left) this.system(`작업 #${t.id}의 작업 폴더를 지우지 못했어. 다른 프로그램(편집기, 터미널)이 그 안의 파일을 쓰고 있을 수 있어. 그 프로그램을 닫고 직접 지워 줘: ${left}`);
+    if (left) this.system(`작업 #${t.id}의 작업 폴더를 지우지 못했어요. 다른 프로그램(편집기, 터미널)이 그 안의 파일을 쓰고 있을 수 있어요. 그 프로그램을 닫고 직접 지워 주세요: ${left}`);
   }
 
   async discardTask(id: string): Promise<void> {
@@ -1249,7 +1249,7 @@ export class Room {
     const left = await G.removeWorktree(this.projectDir, t.worktree, t.branch);
     t.status = 'discarded';
     this.emitTasks();
-    this.system(`작업 #${t.id}을 폐기했어.`);
+    this.system(`작업 #${t.id}을 폐기했어요.`);
     this.noteLeftover(t, left);
   }
 

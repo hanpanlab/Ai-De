@@ -90,7 +90,7 @@ export function resolveCommand(command: string, args: string[] = [], extraEnv?: 
   }
   if (command === '$claude-acp') {
     const entry = findPackageFile('@agentclientprotocol/claude-agent-acp', 'dist/index.js');
-    if (!entry) throw new Error('Claude ACP 어댑터(@agentclientprotocol/claude-agent-acp)를 찾지 못했어. npm install을 확인해 줘.');
+    if (!entry) throw new Error('Claude ACP 어댑터(@agentclientprotocol/claude-agent-acp)를 찾지 못했어요. npm install을 확인해 주세요.');
     const rt = nodeRuntime();
     return { file: rt.file, args: [entry, ...expandedArgs], env: cleanEnv({ ...rt.env, ...extraEnv }), shell: false };
   }

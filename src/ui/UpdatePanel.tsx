@@ -17,7 +17,7 @@ export function UpdatePanel({ onClose }: { onClose: () => void }) {
   return (
     <div className="modal-back" onMouseDown={(e) => e.target === e.currentTarget && !busy && onClose()}>
       <div className="modal">
-        <h2>AgentIDE</h2>
+        <h2>Agent 아이-데</h2>
         <div className="form" style={{ gridTemplateColumns: '120px 1fr' }}>
           <label>현재 버전</label>
           <div>
@@ -30,31 +30,31 @@ export function UpdatePanel({ onClose }: { onClose: () => void }) {
 
         <div style={{ marginTop: 14 }}>
           {!u || (!u.supported && u.reason) ? (
-            <div className="note">{u?.reason ?? '업데이트 정보를 불러오는 중이야.'}</div>
+            <div className="note">{u?.reason ?? '업데이트 정보를 불러오는 중이에요.'}</div>
           ) : restarting || (!state.connected && u.applying) ? (
-            <div className="note">새 버전으로 다시 시작하는 중이야. 잠시 뒤 창이 저절로 새로고침돼.</div>
+            <div className="note">새 버전으로 다시 시작하는 중이에요. 잠시 뒤 창이 저절로 새로고침돼요.</div>
           ) : u.applying ? (
-            <div className="note">업데이트하는 중이야. 끝나면 앱이 다시 시작돼.</div>
+            <div className="note">업데이트하는 중이에요. 끝나면 앱이 다시 시작돼요.</div>
           ) : u.checking ? (
             <div className="note">업데이트를 확인하는 중…</div>
           ) : u.behind > 0 ? (
             <>
-              <div className="note">{u.mode === 'release' ? `새 버전 ${u.latest}이 나왔어.` : `새 커밋 ${u.behind}개가 있어.`}</div>
+              <div className="note">{u.mode === 'release' ? `새 버전 ${u.latest}이 나왔어요.` : `새 커밋 ${u.behind}개가 있어요.`}</div>
               <div className="update-log">{u.commits.join('\n')}</div>
-              {u.dirty && <div className="note" style={{ marginTop: 8, color: 'var(--warn)' }}>앱 폴더에 커밋하지 않은 수정이 있어서 자동 업데이트를 못 해. 수정을 커밋하거나 되돌려 줘.</div>}
-              {u.ahead > 0 && <div className="note" style={{ marginTop: 8, color: 'var(--warn)' }}>앱 폴더에 GitHub에 없는 커밋이 {u.ahead}개 있어서 자동 업데이트를 못 해. 직접 git pull 해 줘.</div>}
+              {u.dirty && <div className="note" style={{ marginTop: 8, color: 'var(--warn)' }}>앱 폴더에 커밋하지 않은 수정이 있어서 자동 업데이트를 못 해요. 수정을 커밋하거나 되돌려 주세요.</div>}
+              {u.ahead > 0 && <div className="note" style={{ marginTop: 8, color: 'var(--warn)' }}>앱 폴더에 GitHub에 없는 커밋이 {u.ahead}개 있어서 자동 업데이트를 못 해요. 직접 git pull 해 주세요.</div>}
             </>
           ) : u.unfinished ? (
-            <div className="note">지난 업데이트에서 새 버전은 받았지만 설치나 빌드를 끝내지 못했어. 업데이트를 누르면 이어서 해.</div>
+            <div className="note">지난 업데이트에서 새 버전은 받았지만 설치나 빌드를 끝내지 못했어요. 업데이트를 누르면 이어서 해요.</div>
           ) : u.checkedAt && !u.error ? (
-            <div className="note">최신 버전이야.</div>
+            <div className="note">최신 버전이에요.</div>
           ) : null}
           {u?.error && <div className="note" style={{ marginTop: 8, color: 'var(--err)', whiteSpace: 'pre-wrap' }}>{u.error}</div>}
           {!!u?.log.length && <div className="update-log">{u.log.join('\n')}</div>}
         </div>
 
         <div className="modal-foot">
-          <button className="btn primary" disabled={!canApply} onClick={apply} title="새 버전을 받아 설치하고 앱을 다시 시작해. 진행 중인 대화 턴은 멈춰.">
+          <button className="btn primary" disabled={!canApply} onClick={apply} title="새 버전을 받아 설치하고 앱을 다시 시작해요. 진행 중인 대화 턴은 멈춰요.">
             업데이트하고 다시 시작
           </button>
           <button className="btn" disabled={busy || (!!u && !u.supported && !!u.reason)} onClick={() => act('update.check')}>

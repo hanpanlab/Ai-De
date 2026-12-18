@@ -120,6 +120,6 @@ if (publish) {
   }
   const notesFile = path.join(outDir, 'notes.md');
   writeFileSync(notesFile, `${notes}\n\nSHA256: \`${hash}\`\n`);
-  run('gh', ['release', 'create', tag, exe, '--repo', repo, '--target', sha, '--title', `AgentIDE ${version}`, '--notes-file', notesFile], { env: ghEnv() });
+  run('gh', ['release', 'create', tag, exe, '--repo', repo, '--target', sha, '--title', `Agent 아이-데 ${version}`, '--notes-file', notesFile], { env: ghEnv() });
   console.log(`배포했어: https://github.com/${repo}/releases/tag/${tag}`);
 }

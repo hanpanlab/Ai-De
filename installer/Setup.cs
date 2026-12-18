@@ -37,24 +37,24 @@ static class Setup
         Update = Common.Has(args, "/update");
         Relaunch = Common.Has(args, "/relaunch");
         NoReg = Common.Has(args, "/noreg");
-        Dir = Common.Opt(args, "/dir=") ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", Common.AppName);
+        Dir = Common.Opt(args, "/dir=") ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", Common.AppId);
         Dir = Path.GetFullPath(Dir).TrimEnd('\\');
         ShortcutsOpt = Common.Opt(args, "/shortcuts=");
-        RegName = Common.Opt(args, "/regname=") ?? Common.AppName;
+        RegName = Common.Opt(args, "/regname=") ?? Common.AppId;
         int.TryParse(Common.Opt(args, "/wait=") ?? "0", out WaitPid);
 
         try { Version = ReadTrailer().Version; }
-        catch (Exception e) { return Fail("설치 파일이 손상됐어: " + e.Message); }
+        catch (Exception e) { return Fail("설치 파일이 손상됐어요: " + e.Message); }
 
         if (!Silent && !Update)
         {
-            string msg = "AgentIDE " + Version + "을(를) 설치할까?\n\n설치 위치: " + Dir + "\n시작 메뉴와 바탕 화면에 바로 가기를 만들어.";
-            if (MessageBox.Show(msg, "AgentIDE 설치", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return 1;
+            string msg = Common.AppName + " " + Version + " 버전을 설치할까요?\n\n설치 위치: " + Dir + "\n시작 메뉴와 바탕 화면에 바로 가기를 만들어요.";
+            if (MessageBox.Show(msg, Common.AppName + " 설치", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return 1;
         }
 
         if (!Update && WaitPid == 0 && Common.AnyNodeIn(Dir))
         {
-            if (!Silent && MessageBox.Show("AgentIDE가 실행 중이야. 닫고 계속할까?\n진행 중인 대화 턴은 멈춰.", "AgentIDE 설치", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes)
+            if (!Silent && MessageBox.Show(Common.AppName + "가 실행 중이에요. 닫고 계속할까요?\n진행 중인 대화 턴은 멈춰요.", Common.AppName + " 설치", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes)
                 return 1;
         }
 
@@ -62,7 +62,7 @@ static class Setup
         if (Silent) { try { Install(null); } catch (Exception e) { error = e.Message; } }
         else
         {
-            Form f = ProgressForm(Update ? "AgentIDE를 업데이트하는 중…" : "AgentIDE를 설치하는 중…");
+            Form f = ProgressForm(Update ? Common.AppName + "를 업데이트하는 중…" : Common.AppName + "를 설치하는 중…");
             Label status = (Label)f.Controls[0];
             f.Shown += delegate
             {
@@ -78,12 +78,12 @@ static class Setup
             Application.EnableVisualStyles();
             Application.Run(f);
         }
-        if (error != null) return Fail((Update ? "업데이트" : "설치") + "하지 못했어: " + error);
+        if (error != null) return Fail((Update ? "업데이트" : "설치") + "하지 못했어요: " + error);
 
         if (Relaunch) Start(Common.Rest(Args));
         else if (!Silent && !Update)
         {
-            if (MessageBox.Show("설치했어. 지금 AgentIDE를 실행할까?", "AgentIDE 설치", MessageBoxButtons.YesNo, MessageBoxIcon.Information) == DialogResult.Yes)
+            if (MessageBox.Show("설치했어요. 지금 " + Common.AppName + "를 실행할까요?", Common.AppName + " 설치", MessageBoxButtons.YesNo, MessageBoxIcon.Information) == DialogResult.Yes)
                 Start(new string[0]);
         }
         return 0;
@@ -91,7 +91,7 @@ static class Setup
 
     static int Fail(string msg)
     {
-        if (!Silent) MessageBox.Show(msg, "AgentIDE", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        if (!Silent) MessageBox.Show(msg, Common.AppName, MessageBoxButtons.OK, MessageBoxIcon.Error);
         else Console.Error.WriteLine(msg);
         // An update that failed must not leave the user without a running app.
         if (Relaunch && File.Exists(Path.Combine(Dir, "AgentIDE.exe"))) Start(Common.Rest(Args));
@@ -109,7 +109,7 @@ static class Setup
     static Form ProgressForm(string text)
     {
         Form f = new Form();
-        f.Text = "AgentIDE";
+        f.Text = Common.AppName;
         f.FormBorderStyle = FormBorderStyle.FixedDialog;
         f.MaximizeBox = false;
         f.MinimizeBox = false;
@@ -135,17 +135,17 @@ static class Setup
         string self = Assembly.GetExecutingAssembly().Location;
         using (FileStream fs = new FileStream(self, FileMode.Open, FileAccess.Read, FileShare.Read))
         {
-            if (fs.Length < 48) throw new InvalidDataException("데이터가 없어");
+            if (fs.Length < 48) throw new InvalidDataException("데이터가 없어요");
             byte[] tail = new byte[48];
             fs.Seek(-48, SeekOrigin.End);
             ReadFully(fs, tail, 48);
-            if (Encoding.ASCII.GetString(tail, 40, 8) != Magic) throw new InvalidDataException("데이터 표시가 없어");
+            if (Encoding.ASCII.GetString(tail, 40, 8) != Magic) throw new InvalidDataException("데이터 표시가 없어요");
             long len = BitConverter.ToInt64(tail, 32);
             Trailer t;
             t.Length = len;
             t.Offset = fs.Length - 48 - len;
             t.Version = Encoding.UTF8.GetString(tail, 0, 32).TrimEnd('\0', ' ');
-            if (t.Offset <= 0) throw new InvalidDataException("데이터 길이가 잘못됐어");
+            if (t.Offset <= 0) throw new InvalidDataException("데이터 길이가 잘못됐어요");
             return t;
         }
     }
@@ -166,12 +166,12 @@ static class Setup
         if (say == null) say = delegate { };
         if (WaitPid > 0)
         {
-            say("이전 AgentIDE가 끝나기를 기다리는 중…");
+            say("이전 " + Common.AppName + "가 끝나기를 기다리는 중…");
             try { Process.GetProcessById(WaitPid).WaitForExit(60000); } catch { }
         }
         if (Common.AnyNodeIn(Dir))
         {
-            say("실행 중인 AgentIDE를 닫는 중…");
+            say("실행 중인 " + Common.AppName + "를 닫는 중…");
             Common.StopNodeIn(Dir);
         }
 
@@ -197,7 +197,7 @@ static class Setup
                     left -= r;
                 }
             }
-            say("압축을 푸는 중… (1분쯤 걸려)");
+            say("압축을 푸는 중… (1분쯤 걸려요)");
             ZipFile.ExtractToDirectory(zip, staging);
 
             say("파일을 바꾸는 중…");
@@ -246,10 +246,10 @@ static class Setup
             List<string> links = new List<string>();
             if (ShortcutsOpt == null)
             {
-                links.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "AgentIDE.lnk"));
-                links.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "AgentIDE.lnk"));
+                links.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), Common.AppName + ".lnk"));
+                links.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), Common.AppName + ".lnk"));
             }
-            else if (!string.Equals(ShortcutsOpt, "none", StringComparison.OrdinalIgnoreCase)) links.Add(Path.Combine(ShortcutsOpt, "AgentIDE.lnk"));
+            else if (!string.Equals(ShortcutsOpt, "none", StringComparison.OrdinalIgnoreCase)) links.Add(Path.Combine(ShortcutsOpt, Common.AppName + ".lnk"));
             List<string> made = new List<string>();
             foreach (string l in links) { try { MakeShortcut(l); made.Add(l); } catch { } }
             File.WriteAllText(ini, "version=" + Version + "\r\nshortcuts=" + string.Join("|", made.ToArray()) + "\r\nregname=" + (NoReg ? "" : RegName) + "\r\n", new UTF8Encoding(false));
@@ -264,16 +264,44 @@ static class Setup
                 try
                 {
                     using (RegistryKey k = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\" + reg, true))
-                        if (k != null) k.SetValue("DisplayVersion", Version);
+                        if (k != null)
+                        {
+                            k.SetValue("DisplayVersion", Version);
+                            k.SetValue("DisplayName", Common.AppName);
+                            k.SetValue("Publisher", Common.AppName);
+                        }
                 }
                 catch { }
             }
+            string links;
+            string renamedLinks = null;
+            if (info.TryGetValue("shortcuts", out links) && links.Length > 0) renamedLinks = RenameOldShortcuts(links);
             List<string> lines = new List<string>();
-            foreach (string line in File.ReadAllLines(ini)) if (!line.StartsWith("version=")) lines.Add(line);
+            foreach (string line in File.ReadAllLines(ini))
+            {
+                if (line.StartsWith("version=")) continue;
+                lines.Add(renamedLinks != null && line.StartsWith("shortcuts=") ? "shortcuts=" + renamedLinks : line);
+            }
             lines.Insert(0, "version=" + Version);
             File.WriteAllLines(ini, lines.ToArray(), new UTF8Encoding(false));
         }
-        say("끝났어.");
+        say("끝났어요.");
+    }
+
+    /// <summary>Shortcuts an earlier version made as AgentIDE.lnk get the app's current name. Returns the new list for install.ini.</summary>
+    static string RenameOldShortcuts(string links)
+    {
+        List<string> now = new List<string>();
+        foreach (string l in links.Split('|'))
+        {
+            if (l.Length == 0) continue;
+            if (!string.Equals(Path.GetFileName(l), Common.AppId + ".lnk", StringComparison.OrdinalIgnoreCase) || !File.Exists(l)) { now.Add(l); continue; }
+            string renamed = Path.Combine(Path.GetDirectoryName(l), Common.AppName + ".lnk");
+            try { MakeShortcut(renamed); } catch { now.Add(l); continue; }
+            now.Add(renamed);
+            try { File.Delete(l); } catch { now.Add(l); }
+        }
+        return string.Join("|", now.ToArray());
     }
 
     static void DeleteLater(string dir)
@@ -310,9 +338,9 @@ static class Setup
         using (RegistryKey k = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\" + RegName))
         {
             string exe = Path.Combine(Dir, "AgentIDE.exe");
-            k.SetValue("DisplayName", "AgentIDE");
+            k.SetValue("DisplayName", Common.AppName);
             k.SetValue("DisplayVersion", Version);
-            k.SetValue("Publisher", "AgentIDE");
+            k.SetValue("Publisher", Common.AppName);
             k.SetValue("InstallLocation", Dir);
             k.SetValue("DisplayIcon", exe);
             k.SetValue("UninstallString", "\"" + exe + "\" /uninstall");

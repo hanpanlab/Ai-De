@@ -12,7 +12,7 @@ export const DEFAULT_PROFILES: AgentProfile[] = [
     args: [],
     modes: { advisor: 'plan', leader: 'default', worker: 'acceptEdits' },
     model: '',
-    note: 'Claude 구독 로그인(claude CLI)을 써. ACP 어댑터 내장.',
+    note: 'Claude 구독 로그인(claude CLI)을 써요. ACP 어댑터 내장.',
   },
   {
     id: 'gemini',
@@ -24,7 +24,7 @@ export const DEFAULT_PROFILES: AgentProfile[] = [
     args: ['acp'],
     modes: { advisor: 'plan', leader: 'default', worker: 'accept-edits' },
     model: 'gemini-4-neon-high',
-    note: 'Antigravity CLI(agy) 구글 로그인을 써.',
+    note: 'Antigravity CLI(agy) 구글 로그인을 써요.',
   },
   {
     id: 'codex',
@@ -36,7 +36,7 @@ export const DEFAULT_PROFILES: AgentProfile[] = [
     args: ['-y', '@zed-industries/codex-acp'],
     modes: { advisor: 'read-only', leader: 'auto', worker: 'auto' },
     model: '',
-    note: '미검증. codex CLI 로그인이 필요해.',
+    note: '미검증. codex CLI 로그인이 필요해요.',
   },
   {
     id: 'gpt',
@@ -48,7 +48,7 @@ export const DEFAULT_PROFILES: AgentProfile[] = [
     baseUrl: 'https://api.openai.com/v1',
     model: '',
     apiKeyRef: 'openai',
-    note: '미검증. OpenAI API 키와 모델 이름이 필요해.',
+    note: '미검증. OpenAI API 키와 모델 이름이 필요해요.',
   },
   {
     id: 'gemini-api',
@@ -60,7 +60,7 @@ export const DEFAULT_PROFILES: AgentProfile[] = [
     baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
     model: '',
     apiKeyRef: 'gemini',
-    note: '미검증. Google AI Studio API 키와 모델 이름이 필요해.',
+    note: '미검증. Google AI Studio API 키와 모델 이름이 필요해요.',
   },
   {
     id: 'claude-api',
@@ -74,7 +74,7 @@ export const DEFAULT_PROFILES: AgentProfile[] = [
     apiKeyRef: 'anthropic',
     maxTokens: 16000,
     effort: 'high',
-    note: '미검증. Anthropic API 키가 필요해(토큰당 과금).',
+    note: '미검증. Anthropic API 키가 필요해요(토큰당 과금).',
   },
   {
     id: 'local',
@@ -86,6 +86,23 @@ export const DEFAULT_PROFILES: AgentProfile[] = [
     baseUrl: 'http://localhost:11434/v1',
     model: '',
     apiKeyRef: '',
-    note: '미검증. Ollama나 LM Studio를 켜고 모델 이름을 넣어.',
+    note: '미검증. Ollama나 LM Studio를 켜고 모델 이름을 넣으세요.',
   },
 ];
+
+/** The default notes as versions before 0.3.4 saved them into config.json, by profile id. */
+const OLD_NOTES: Record<string, string> = {
+  claude: 'Claude 구독 로그인(claude CLI)을 써. ACP 어댑터 내장.',
+  gemini: 'Antigravity CLI(agy) 구글 로그인을 써.',
+  codex: '미검증. codex CLI 로그인이 필요해.',
+  gpt: '미검증. OpenAI API 키와 모델 이름이 필요해.',
+  'gemini-api': '미검증. Google AI Studio API 키와 모델 이름이 필요해.',
+  'claude-api': '미검증. Anthropic API 키가 필요해(토큰당 과금).',
+  local: '미검증. Ollama나 LM Studio를 켜고 모델 이름을 넣어.',
+};
+
+/** A saved profile that still has an earlier version's default note gets today's wording; a note the user wrote stays. */
+export function refreshDefaultNote(p: AgentProfile): AgentProfile {
+  const d = DEFAULT_PROFILES.find((x) => x.id === p.id);
+  return d && p.note !== undefined && p.note === OLD_NOTES[p.id] ? { ...p, note: d.note } : p;
+}

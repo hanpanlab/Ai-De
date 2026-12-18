@@ -5,7 +5,7 @@ import { killTree, resolveCommand, spawnResolved } from './proc';
 import { NotSentError, type AgentDriver, type AgentProfile, type DriverEvents, type PromptResult, type Role, type ToolEvent } from './types';
 
 declare const __APP_VERSION__: string | undefined;
-const CLIENT_INFO = { name: 'AgentIDE', title: 'AgentIDE', version: typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '0.0.0' };
+const CLIENT_INFO = { name: 'AgentIDE', title: 'Agent 아이-데', version: typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '0.0.0' };
 /** How long an agent gets to end its turn after session/cancel before its process is killed. */
 export const CANCEL_GRACE_MS = 10000;
 let instances = 0;
@@ -60,8 +60,8 @@ export class AcpDriver implements AgentDriver {
   }
 
   private async doStart(): Promise<void> {
-    if (this.disposed) throw new Error('이미 종료된 에이전트야');
-    if (!this.profile.command) throw new Error(`${this.profile.name}: 실행 명령이 비어 있어`);
+    if (this.disposed) throw new Error('이미 종료된 에이전트예요');
+    if (!this.profile.command) throw new Error(`${this.profile.name}: 실행 명령이 비어 있어요`);
     // In-turn questions to another agent (ask_agent) can take minutes; Claude Code's MCP client honours this.
     const rc = resolveCommand(this.profile.command, this.profile.args ?? [], { MCP_TOOL_TIMEOUT: '1800000', ...(this.profile.env ?? {}) });
     const child = spawnResolved(rc, this.cwd);
@@ -82,12 +82,12 @@ export class AcpDriver implements AgentDriver {
     });
     const exited = new Promise<never>((_, reject) => {
       child.on('error', (err) => reject(new Error(`${this.profile.name} 실행 실패: ${err.message}`)));
-      child.on('exit', (code) => reject(new Error(`${this.profile.name} 프로세스가 종료됐어 (코드 ${code})`)));
+      child.on('exit', (code) => reject(new Error(`${this.profile.name} 프로세스가 종료됐어요 (코드 ${code})`)));
     });
     exited.catch(() => undefined);
     child.on('exit', (code) => {
       this.log(`프로세스 종료 (코드 ${code})`);
-      rpc.failAll(new Error(`${this.profile.name} 프로세스가 종료됐어 (코드 ${code})`));
+      rpc.failAll(new Error(`${this.profile.name} 프로세스가 종료됐어요 (코드 ${code})`));
       if (this.rpc !== rpc) return; // an old process; a new one may already run
       this.sessionId = undefined;
       this.starting = undefined;
@@ -109,7 +109,7 @@ export class AcpDriver implements AgentDriver {
     try {
       mcp = this.mcpServers?.(!!init?.agentCapabilities?.mcpCapabilities?.http) ?? [];
     } catch (e: any) {
-      this.log(`MCP 서버 설정을 만들지 못했어: ${e?.message ?? e}`);
+      this.log(`MCP 서버 설정을 만들지 못했어요: ${e?.message ?? e}`);
     }
     if (mcp.length) this.log(`MCP 서버: ${mcp.map((s) => s.name).join(', ')}`);
     const newSession = (servers: any[]) => Promise.race([rpc.request('session/new', { cwd: this.cwd, mcpServers: servers }, 180000), exited]);
@@ -120,12 +120,12 @@ export class AcpDriver implements AgentDriver {
       } catch (e: any) {
         // A broken plugin server must not take the agent down with it.
         if (!mcp.length || /auth/i.test(String(e?.message)) || !this.child) throw e;
-        this.log(`MCP 서버와 함께 세션을 만들지 못해서 MCP 없이 시작해: ${e?.message ?? e}`);
+        this.log(`MCP 서버와 함께 세션을 만들지 못해서 MCP 없이 시작해요: ${e?.message ?? e}`);
         sess = await newSession([]);
       }
     } catch (e: any) {
       if (/auth/i.test(String(e?.message))) {
-        throw new Error(`${this.profile.name}: 로그인이 필요해. 터미널에서 해당 CLI로 먼저 로그인해 줘. (${e.message})`);
+        throw new Error(`${this.profile.name}: 로그인이 필요해요. 터미널에서 해당 CLI로 먼저 로그인해 주세요. (${e.message})`);
       }
       throw e;
     }
@@ -154,7 +154,7 @@ export class AcpDriver implements AgentDriver {
         this.log(`모델: ${want}`);
         return;
       }
-      this.log(`모델 "${want}"을 이 에이전트가 지원하지 않아서 기본 모델을 써`);
+      this.log(`모델 "${want}"을 이 에이전트가 지원하지 않아서 기본 모델을 써요`);
     } catch (e: any) {
       this.log(`모델 설정 실패: ${e.message}`);
     }
@@ -166,7 +166,7 @@ export class AcpDriver implements AgentDriver {
     if (!want || want === this.appliedMode) return;
     const available: any[] = this.session?.modes?.availableModes ?? [];
     if (available.length && !available.some((m) => m.id === want)) {
-      this.log(`모드 "${want}"가 없어서 건너뛰어 (가능: ${available.map((m) => m.id).join(', ')})`);
+      this.log(`모드 "${want}"가 없어서 건너뛰어요 (가능: ${available.map((m) => m.id).join(', ')})`);
       return;
     }
     try {
@@ -193,14 +193,14 @@ export class AcpDriver implements AgentDriver {
     if (!want || this.appliedMode === want) return undefined;
     const ids = ((this.session?.modes?.availableModes ?? []) as any[]).map((m) => m?.id).filter(Boolean);
     return (
-      `${this.profile.name}을(를) 자문용 모드 "${want}"로 바꾸지 못해서 이번 자문 차례는 보내지 않았어. 다른 모드로는 파일을 고칠 수 있어서야. ` +
+      `${this.profile.name}을(를) 자문용 모드 "${want}"로 바꾸지 못해서 이번 자문 차례는 보내지 않았어요. 다른 모드로는 파일을 고칠 수 있어서예요. ` +
       (ids.length ? `이 에이전트가 지원하는 모드: ${ids.join(', ')}. ` : '') +
-      '에이전트 설정에서 자문 모드를 고쳐 줘.'
+      '에이전트 설정에서 자문 모드를 고쳐 주세요.'
     );
   }
 
   async prompt(text: string, ev: DriverEvents): Promise<PromptResult> {
-    if (this.prompting) throw new NotSentError(`${this.profile.name}은(는) 이미 다른 요청을 처리하는 중이야`);
+    if (this.prompting) throw new NotSentError(`${this.profile.name}은(는) 이미 다른 요청을 처리하는 중이에요`);
     this.prompting = true;
     this.cancelled = false;
     try {
@@ -215,7 +215,7 @@ export class AcpDriver implements AgentDriver {
       if (this.cancelled) return { stopReason: 'cancelled', notSent: true };
       const bad = this.modeProblem();
       if (bad) throw new NotSentError(bad);
-      if (!this.rpc || !this.sessionId) throw new NotSentError('세션이 없어');
+      if (!this.rpc || !this.sessionId) throw new NotSentError('세션이 없어요');
       this.busy = true;
       this.events = ev;
       this.tools.clear();
@@ -252,7 +252,7 @@ export class AcpDriver implements AgentDriver {
       this.killTimer = setTimeout(() => {
         this.killTimer = undefined;
         if (!this.prompting || !this.child) return;
-        this.log(`중단 요청에 ${CANCEL_GRACE_MS / 1000}초 동안 응답하지 않아서 프로세스를 끝냈어`);
+        this.log(`중단 요청에 ${CANCEL_GRACE_MS / 1000}초 동안 응답하지 않아서 프로세스를 끝냈어요`);
         void this.kill();
       }, CANCEL_GRACE_MS);
       this.killTimer.unref?.();

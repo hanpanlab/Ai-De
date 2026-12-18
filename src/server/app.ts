@@ -8,7 +8,7 @@ import { ApiDriver } from '../core/api-driver';
 import { Checkpoints } from '../core/checkpoints';
 import * as G from '../core/git';
 import { leaves, within } from '../core/paths';
-import { DEFAULT_PROFILES } from '../core/presets';
+import { DEFAULT_PROFILES, refreshDefaultNote } from '../core/presets';
 import { killTree, nodeRuntime, which } from '../core/proc';
 import { BRIDGE_SERVER, Room } from '../core/room';
 import type { AgentProfile, ChatMessage, RoomEvent, RoomSettings, TaskInfo } from '../core/types';
@@ -101,7 +101,7 @@ export class App {
     mkdirSync(path.join(dataDir, 'rooms'), { recursive: true });
     this.configFile = path.join(dataDir, 'config.json');
     this.secrets = new SecretStore(path.join(dataDir, 'secrets.json'), (moved) =>
-      this.warn(`저장된 API 키 파일을 읽지 못해서 ${path.basename(moved)}(으)로 옮겨 뒀어. API 키를 다시 입력해 줘.`),
+      this.warn(`저장된 API 키 파일을 읽지 못해서 ${path.basename(moved)}(으)로 옮겨 뒀어요. API 키를 다시 입력해 주세요.`),
     );
     this.config = this.loadConfig();
     this.pluginDir = path.join(dataDir, 'plugins');
@@ -113,11 +113,11 @@ export class App {
     const r = readJsonFile<AppConfig>(this.configFile, (c) => !!c && typeof c === 'object' && Array.isArray(c.profiles));
     if (r.moved) {
       this.warn(
-        `설정 파일을 읽지 못해서 ${path.basename(r.moved)}(으)로 옮겨 두고 기본 설정으로 시작했어. 에이전트 설정과 전체 지침을 확인해 줘. 옛 파일은 ${path.dirname(r.moved)}에 있어.`,
+        `설정 파일을 읽지 못해서 ${path.basename(r.moved)}(으)로 옮겨 두고 기본 설정으로 시작했어요. 에이전트 설정과 전체 지침을 확인해 주세요. 옛 파일은 ${path.dirname(r.moved)}에 있어요.`,
       );
     }
     const c = r.value;
-    if (c?.profiles.length) return { ...c, recentProjects: c.recentProjects ?? [] };
+    if (c?.profiles.length) return { ...c, profiles: c.profiles.map(refreshDefaultNote), recentProjects: c.recentProjects ?? [] };
     return { profiles: structuredClone(DEFAULT_PROFILES), recentProjects: [] };
   }
 
@@ -164,9 +164,9 @@ export class App {
 
   async openProject(dir: string): Promise<void> {
     const abs = path.resolve(dir);
-    if (!existsSync(abs) || !statSync(abs).isDirectory()) throw new Error(`폴더가 없어: ${abs}`);
+    if (!existsSync(abs) || !statSync(abs).isDirectory()) throw new Error(`폴더가 없어요: ${abs}`);
     // A turn still running would finish into the new project's conversation and files.
-    if (this.room?.isBusy()) throw new Error('에이전트가 응답 중이거나 병렬 작업이 돌고 있어. 끝나거나 중단한 뒤에 프로젝트를 바꿀 수 있어.');
+    if (this.room?.isBusy()) throw new Error('에이전트가 응답 중이거나 병렬 작업이 돌고 있어요. 끝나거나 중단한 뒤에 프로젝트를 바꿀 수 있어요.');
     if (this.room) {
       await this.room.dispose();
       this.room = undefined;
@@ -203,7 +203,7 @@ export class App {
       data.sessions = this.sessionsOnDisk(path.join(dir, 'sessions'));
       data.activeSession = data.sessions.at(-1)?.id;
       this.warn(
-        `이 프로젝트의 대화 목록 파일을 읽지 못해서 ${path.basename(r.moved)}(으)로 옮겨 뒀어. 대화 ${data.sessions.length}개는 대화 파일에서 다시 찾았고, 대화방 설정(모드, 리더 등)과 작업 목록은 기본값으로 돌아갔어.`,
+        `이 프로젝트의 대화 목록 파일을 읽지 못해서 ${path.basename(r.moved)}(으)로 옮겨 뒀어요. 대화 ${data.sessions.length}개는 대화 파일에서 다시 찾았고, 대화방 설정(모드, 리더 등)과 작업 목록은 기본값으로 돌아갔어요.`,
       );
       writeFileAtomic(file, JSON.stringify(data, null, 2));
       return data;
@@ -281,7 +281,7 @@ export class App {
     const file = this.sessionFile(sessionId);
     const r = readJsonFile<{ messages: ChatMessage[] }>(file, (d) => !!d && typeof d === 'object' && Array.isArray(d.messages));
     const messages = r.value?.messages ?? [];
-    if (r.moved) this.warn(`대화 기록 파일을 읽지 못해서 ${path.basename(r.moved)}(으)로 옮겨 두고 빈 대화로 열었어. 옛 파일은 ${path.dirname(r.moved)}에 있어.`);
+    if (r.moved) this.warn(`대화 기록 파일을 읽지 못해서 ${path.basename(r.moved)}(으)로 옮겨 두고 빈 대화로 열었어요. 옛 파일은 ${path.dirname(r.moved)}에 있어요.`);
     const room = new Room({
       projectDir: proj.dir,
       profiles: this.config.profiles,
@@ -362,7 +362,7 @@ export class App {
   // ---------------------------------------------------------------- sessions
 
   private assertIdle(): void {
-    if (this.room?.isBusy()) throw new Error('에이전트가 응답 중이거나 병렬 작업이 돌고 있어. 끝나거나 중단한 뒤에 대화를 바꿀 수 있어.');
+    if (this.room?.isBusy()) throw new Error('에이전트가 응답 중이거나 병렬 작업이 돌고 있어요. 끝나거나 중단한 뒤에 대화를 바꿀 수 있어요.');
   }
 
   private async switchTo(sessionId: string): Promise<void> {
@@ -375,15 +375,15 @@ export class App {
   }
 
   async newSession(): Promise<void> {
-    if (!this.project) throw new Error('먼저 프로젝트 폴더를 열어 줘');
+    if (!this.project) throw new Error('먼저 프로젝트 폴더를 열어 주세요');
     this.assertIdle();
     await this.switchTo(this.addSession().id);
   }
 
   async switchSession(id: string): Promise<void> {
     const proj = this.project;
-    if (!proj) throw new Error('먼저 프로젝트 폴더를 열어 줘');
-    if (!proj.data.sessions.some((x) => x.id === id)) throw new Error('없는 대화야');
+    if (!proj) throw new Error('먼저 프로젝트 폴더를 열어 주세요');
+    if (!proj.data.sessions.some((x) => x.id === id)) throw new Error('없는 대화예요');
     if (proj.data.activeSession === id) return;
     this.assertIdle();
     await this.switchTo(id);
@@ -391,9 +391,9 @@ export class App {
 
   renameSession(id: string, title: string): void {
     const meta = this.project?.data.sessions.find((x) => x.id === id);
-    if (!meta) throw new Error('없는 대화야');
+    if (!meta) throw new Error('없는 대화예요');
     const t = title.replace(/\s+/g, ' ').trim().slice(0, 80);
-    if (!t) throw new Error('이름이 비어 있어');
+    if (!t) throw new Error('이름이 비어 있어요');
     meta.title = t;
     meta.titled = true;
     this.saveProjectData();
@@ -402,9 +402,9 @@ export class App {
 
   async deleteSession(id: string): Promise<void> {
     const proj = this.project;
-    if (!proj) throw new Error('먼저 프로젝트 폴더를 열어 줘');
+    if (!proj) throw new Error('먼저 프로젝트 폴더를 열어 주세요');
     const idx = proj.data.sessions.findIndex((x) => x.id === id);
-    if (idx < 0) throw new Error('없는 대화야');
+    if (idx < 0) throw new Error('없는 대화예요');
     const active = proj.data.activeSession === id;
     if (active) this.assertIdle();
     if (active && this.room) {
@@ -491,14 +491,14 @@ export class App {
 
   private findPlugin(key: string): LoadedPlugin {
     const p = this.plugins.find((x) => x.key === key);
-    if (!p) throw new Error('없는 플러그인이야');
+    if (!p) throw new Error('없는 플러그인이에요');
     return p;
   }
 
   /** Returns whether agent sessions were restarted to pick up MCP server changes (null: nothing to restart). */
   async togglePlugin(key: string, enabled: boolean): Promise<{ restarted: boolean | null }> {
     const p = this.findPlugin(key);
-    if (enabled && !p.manifest) throw new Error(`이 플러그인은 켤 수 없어: ${p.error}`);
+    if (enabled && !p.manifest) throw new Error(`이 플러그인은 켤 수 없어요: ${p.error}`);
     this.config.plugins = { ...(this.config.plugins ?? {}), [key]: enabled };
     this.saveConfig();
     this.reloadPlugins();
@@ -514,16 +514,16 @@ export class App {
     try {
       m = JSON.parse(readFileSync(path.join(from, MANIFEST), 'utf8').replace(/^\uFEFF/, ''));
     } catch {
-      throw new Error(`이 폴더에 ${MANIFEST}이 없거나 읽을 수 없어`);
+      throw new Error(`이 폴더에 ${MANIFEST}이 없거나 읽을 수 없어요`);
     }
     const id = String(m?.id ?? '');
-    if (!/^[a-z0-9][a-z0-9_-]{0,47}$/.test(id)) throw new Error('매니페스트의 id가 잘못됐어 (영어 소문자, 숫자, -, _)');
+    if (!/^[a-z0-9][a-z0-9_-]{0,47}$/.test(id)) throw new Error('매니페스트의 id가 잘못됐어요 (영어 소문자, 숫자, -, _)');
     const to = path.join(this.pluginDir, id);
     // Copying a folder that holds the plugin folder would copy into itself (another drive is never such a folder).
-    if (path.relative(from, to) === '' || within(from, this.pluginDir)) throw new Error('앱의 플러그인 폴더가 들어 있는 폴더는 설치할 수 없어');
+    if (path.relative(from, to) === '' || within(from, this.pluginDir)) throw new Error('앱의 플러그인 폴더가 들어 있는 폴더는 설치할 수 없어요');
     if (existsSync(to)) {
       if (!overwrite) {
-        const e: any = new Error(`"${id}" 플러그인이 이미 있어`);
+        const e: any = new Error(`"${id}" 플러그인이 이미 있어요`);
         e.code = 'EXISTS';
         throw e;
       }
@@ -539,7 +539,7 @@ export class App {
 
   async removePlugin(key: string): Promise<void> {
     const p = this.findPlugin(key);
-    if (p.scope !== 'global') throw new Error('프로젝트 플러그인은 프로젝트 폴더의 .agentide/plugins 에서 지워 줘. 여기서는 끌 수만 있어.');
+    if (p.scope !== 'global') throw new Error('프로젝트 플러그인은 프로젝트 폴더의 .agentide/plugins 에서 지워 주세요. 여기서는 끌 수만 있어요.');
     await this.recycle(p.dir);
     if (this.config.plugins) delete this.config.plugins[key];
     this.saveConfig();
@@ -550,7 +550,7 @@ export class App {
 
   createExamplePlugin(): { dir: string } {
     const dir = path.join(this.pluginDir, EXAMPLE_MANIFEST.id);
-    if (existsSync(dir)) throw new Error('example 플러그인이 이미 있어');
+    if (existsSync(dir)) throw new Error('example 플러그인이 이미 있어요');
     mkdirSync(dir, { recursive: true });
     writeFileSync(path.join(dir, MANIFEST), JSON.stringify(EXAMPLE_MANIFEST, null, 2), 'utf8');
     this.refreshPlugins();
@@ -560,7 +560,7 @@ export class App {
   openPluginDir(scope: 'global' | 'project'): void {
     let dir = this.pluginDir;
     if (scope === 'project') {
-      if (!this.project) throw new Error('먼저 프로젝트 폴더를 열어 줘');
+      if (!this.project) throw new Error('먼저 프로젝트 폴더를 열어 주세요');
       dir = path.join(this.project.dir, '.agentide', 'plugins');
       mkdirSync(dir, { recursive: true });
     }
@@ -581,7 +581,7 @@ export class App {
     }
     if (typeof patch.project === 'string') {
       const file = this.projectInstructionsFile();
-      if (!file) throw new Error('먼저 프로젝트 폴더를 열어 줘');
+      if (!file) throw new Error('먼저 프로젝트 폴더를 열어 주세요');
       // Don't create an empty file in the user's project.
       if (patch.project.trim() || existsSync(file)) writeFileSync(file, patch.project, 'utf8');
     }
@@ -589,14 +589,14 @@ export class App {
   }
 
   requireRoom(): Room {
-    if (!this.room) throw new Error('먼저 프로젝트 폴더를 열어 줘');
+    if (!this.room) throw new Error('먼저 프로젝트 폴더를 열어 주세요');
     return this.room;
   }
 
   pickFolder(): Promise<string | null> {
     const script =
       'Add-Type -AssemblyName System.Windows.Forms; $f = New-Object System.Windows.Forms.FolderBrowserDialog; ' +
-      "$f.Description = 'AgentIDE: 프로젝트 폴더를 골라 줘'; $f.ShowNewFolderButton = $true; " +
+      "$f.Description = 'Agent 아이-데: 프로젝트 폴더를 골라 주세요'; $f.ShowNewFolderButton = $true; " +
       '$o = New-Object System.Windows.Forms.Form; $o.TopMost = $true; $o.ShowInTaskbar = $false; ' +
       "if ($f.ShowDialog($o) -eq 'OK') { [Console]::Out.Write([Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($f.SelectedPath))) }";
     return new Promise((resolve) => {
@@ -613,11 +613,11 @@ export class App {
   async saveProfiles(profiles: AgentProfile[]): Promise<void> {
     const ids = new Set<string>();
     for (const p of profiles) {
-      if (!ID_RE.test(p.id)) throw new Error(`호출 이름 "${p.id}"은 영어 소문자, 숫자, -, _ 로만 32자 이내여야 해`);
-      if (p.id === 'user' || p.id === 'system' || p.id === 'all') throw new Error(`"${p.id}"는 예약된 이름이야`);
-      if (ids.has(p.id)) throw new Error(`호출 이름 "${p.id}"이 중복이야`);
+      if (!ID_RE.test(p.id)) throw new Error(`호출 이름 "${p.id}"은 영어 소문자, 숫자, -, _ 로만 32자 이내여야 해요`);
+      if (p.id === 'user' || p.id === 'system' || p.id === 'all') throw new Error(`"${p.id}"는 예약된 이름이에요`);
+      if (ids.has(p.id)) throw new Error(`호출 이름 "${p.id}"이 중복이에요`);
       ids.add(p.id);
-      if (p.driver === 'acp' && !p.command?.trim()) throw new Error(`${p.name}: 실행 명령이 비어 있어`);
+      if (p.driver === 'acp' && !p.command?.trim()) throw new Error(`${p.name}: 실행 명령이 비어 있어요`);
     }
     this.room?.checkProfiles(profiles);
     this.config.profiles = profiles;
@@ -651,7 +651,7 @@ export class App {
     const room = this.requireRoom();
     const abs = path.resolve(room.projectDir, rel || '.');
     const r = path.relative(room.projectDir, abs);
-    if (leaves(r)) throw new Error('프로젝트 밖 경로야');
+    if (leaves(r)) throw new Error('프로젝트 밖 경로예요');
     return abs;
   }
 
@@ -703,8 +703,8 @@ export class App {
   private editablePath(rel: string): string {
     const abs = this.projectPath(rel);
     const r = path.relative(this.requireRoom().projectDir, abs);
-    if (!r) throw new Error('프로젝트 폴더 자체는 바꿀 수 없어');
-    if (r.split(/[\\/]/).some((seg) => seg.toLowerCase() === '.git')) throw new Error('.git 폴더 안은 바꿀 수 없어');
+    if (!r) throw new Error('프로젝트 폴더 자체는 바꿀 수 없어요');
+    if (r.split(/[\\/]/).some((seg) => seg.toLowerCase() === '.git')) throw new Error('.git 폴더 안은 바꿀 수 없어요');
     return abs;
   }
 
@@ -715,19 +715,19 @@ export class App {
   ): Promise<{ mtimeMs: number; size: number }> {
     const abs = this.editablePath(rel);
     const st = await fsp.stat(abs).catch(() => null);
-    if (!st) throw new Error('파일이 없어. 다른 곳에서 지웠거나 이름이 바뀌었을 수 있어.');
-    if (!st.isFile()) throw new Error('파일이 아니야');
-    if (st.size > READ_LIMIT) throw new Error('200KB가 넘는 파일은 앱에서 저장할 수 없어. VS Code로 열어 줘.');
+    if (!st) throw new Error('파일이 없어요. 다른 곳에서 지웠거나 이름이 바뀌었을 수 있어요.');
+    if (!st.isFile()) throw new Error('파일이 아니에요');
+    if (st.size > READ_LIMIT) throw new Error('200KB가 넘는 파일은 앱에서 저장할 수 없어요. VS Code로 열어 주세요.');
     if (typeof opts.baseMtime === 'number' && Math.abs(st.mtimeMs - opts.baseMtime) > 1) {
-      const e: any = new Error('열어 둔 뒤에 디스크의 파일이 바뀌었어 (에이전트가 고쳤을 수 있어).');
+      const e: any = new Error('열어 둔 뒤에 디스크의 파일이 바뀌었어요 (에이전트가 고쳤을 수 있어요).');
       e.code = 'CONFLICT';
       throw e;
     }
     const old = await fsp.readFile(abs);
-    if (old.subarray(0, 8000).includes(0)) throw new Error('바이너리 파일은 저장할 수 없어');
+    if (old.subarray(0, 8000).includes(0)) throw new Error('바이너리 파일은 저장할 수 없어요');
     const oldBom = old.length >= 3 && old[0] === 0xef && old[1] === 0xbb && old[2] === 0xbf;
     // Saving writes UTF-8: a CP949 file would have every Korean character replaced.
-    if (!isUtf8(old.subarray(oldBom ? 3 : 0))) throw new Error('UTF-8이 아닌 파일(CP949 등)이라 앱에서 저장하면 글자가 깨져. VS Code로 열어 줘.');
+    if (!isUtf8(old.subarray(oldBom ? 3 : 0))) throw new Error('UTF-8이 아닌 파일(CP949 등)이라 앱에서 저장하면 글자가 깨져요. VS Code로 열어 주세요.');
     let out = text.replace(/\r\n/g, '\n');
     if (opts.eol === 'crlf') out = out.replace(/\n/g, '\r\n');
     await fsp.writeFile(abs, (opts.bom ? '\uFEFF' : '') + out, 'utf8');
@@ -737,7 +737,7 @@ export class App {
 
   async createEntry(rel: string, dir: boolean): Promise<{ rel: string }> {
     const abs = this.editablePath(rel);
-    if (existsSync(abs)) throw new Error('같은 이름이 이미 있어');
+    if (existsSync(abs)) throw new Error('같은 이름이 이미 있어요');
     await fsp.mkdir(path.dirname(abs), { recursive: true });
     if (dir) await fsp.mkdir(abs);
     else await fsp.writeFile(abs, '', { flag: 'wx' });
@@ -747,9 +747,9 @@ export class App {
   async renameEntry(from: string, to: string): Promise<{ rel: string }> {
     const src = this.editablePath(from);
     const dst = this.editablePath(to);
-    if (!existsSync(src)) throw new Error('원래 파일이 없어');
+    if (!existsSync(src)) throw new Error('원래 파일이 없어요');
     // Windows paths are case-insensitive: allow a case-only rename of the same entry.
-    if (existsSync(dst) && src.toLowerCase() !== dst.toLowerCase()) throw new Error('같은 이름이 이미 있어');
+    if (existsSync(dst) && src.toLowerCase() !== dst.toLowerCase()) throw new Error('같은 이름이 이미 있어요');
     await fsp.mkdir(path.dirname(dst), { recursive: true });
     await fsp.rename(src, dst);
     return { rel: path.relative(this.requireRoom().projectDir, dst).replace(/\\/g, '/') };
@@ -758,13 +758,13 @@ export class App {
   /** Moves a file or folder to the Recycle Bin, so a mistaken delete can be undone from Windows. */
   async deleteEntry(rel: string): Promise<void> {
     const abs = this.editablePath(rel);
-    if (!existsSync(abs)) throw new Error('이미 없어');
+    if (!existsSync(abs)) throw new Error('이미 없어요');
     await this.recycle(abs);
   }
 
   private async recycle(abs: string): Promise<void> {
     const st = await fsp.stat(abs).catch(() => null);
-    if (!st) throw new Error('이미 없어');
+    if (!st) throw new Error('이미 없어요');
     const fn = st.isDirectory() ? 'DeleteDirectory' : 'DeleteFile';
     const script =
       'Add-Type -AssemblyName Microsoft.VisualBasic; ' +
@@ -778,7 +778,7 @@ export class App {
       let err = '';
       child.stderr.on('data', (d) => (err += d.toString()));
       child.on('error', reject);
-      child.on('close', (code) => (code === 0 && !existsSync(abs) ? resolve() : reject(new Error(`휴지통으로 옮기지 못했어. ${err.trim().slice(0, 300)}`))));
+      child.on('close', (code) => (code === 0 && !existsSync(abs) ? resolve() : reject(new Error(`휴지통으로 옮기지 못했어요. ${err.trim().slice(0, 300)}`))));
     });
   }
 

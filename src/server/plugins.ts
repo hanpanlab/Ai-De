@@ -70,11 +70,11 @@ function readManifest(dir: string): { manifest?: PluginManifest; instructions: s
   try {
     m = JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
   } catch (e: any) {
-    return { instructions: '', error: `${MANIFEST}을 읽지 못했어: ${e?.message ?? e}` };
+    return { instructions: '', error: `${MANIFEST}을 읽지 못했어요: ${e?.message ?? e}` };
   }
   const problems: string[] = [];
-  if (!m || typeof m !== 'object') return { instructions: '', error: '매니페스트가 객체가 아니야' };
-  if (typeof m.id !== 'string' || !ID_RE.test(m.id)) problems.push('id는 영어 소문자, 숫자, -, _ 로 48자 이내여야 해');
+  if (!m || typeof m !== 'object') return { instructions: '', error: '매니페스트가 객체가 아니에요' };
+  if (typeof m.id !== 'string' || !ID_RE.test(m.id)) problems.push('id는 영어 소문자, 숫자, -, _ 로 48자 이내여야 해요');
   const commands: PluginCommand[] = [];
   for (const c of Array.isArray(m.commands) ? m.commands : []) {
     if (!c || typeof c.name !== 'string' || !CMD_RE.test(c.name) || typeof c.prompt !== 'string') {
@@ -82,7 +82,7 @@ function readManifest(dir: string): { manifest?: PluginManifest; instructions: s
       continue;
     }
     if (RESERVED_COMMANDS.has(c.name)) {
-      problems.push(`/${c.name}은 AgentIDE가 쓰는 명령이라 쓸 수 없어`);
+      problems.push(`/${c.name}은 Agent 아이-데가 쓰는 명령이라 쓸 수 없어요`);
       continue;
     }
     commands.push({ name: c.name, description: typeof c.description === 'string' ? c.description : undefined, prompt: c.prompt });
@@ -94,7 +94,7 @@ function readManifest(dir: string): { manifest?: PluginManifest; instructions: s
       continue;
     }
     if (RESERVED_SERVERS.has(s.name.trim().toLowerCase())) {
-      problems.push(`MCP 서버 이름 "${s.name}"은(는) AgentIDE가 써서 쓸 수 없어`);
+      problems.push(`MCP 서버 이름 "${s.name}"은(는) Agent 아이-데가 써서 쓸 수 없어요`);
       continue;
     }
     servers.push(s);
@@ -103,12 +103,12 @@ function readManifest(dir: string): { manifest?: PluginManifest; instructions: s
   if (typeof m.instructionsFile === 'string' && m.instructionsFile) {
     const f = path.resolve(dir, m.instructionsFile);
     const rel = path.relative(dir, f);
-    if (leaves(rel)) problems.push('instructionsFile은 플러그인 폴더 안에 있어야 해');
+    if (leaves(rel)) problems.push('instructionsFile은 플러그인 폴더 안에 있어야 해요');
     else {
       try {
         instructions = [instructions, readFileSync(f, 'utf8').replace(/^\uFEFF/, '').slice(0, 50_000)].filter((x) => x.trim()).join('\n\n');
       } catch {
-        problems.push(`instructionsFile(${m.instructionsFile})을 읽지 못했어`);
+        problems.push(`instructionsFile(${m.instructionsFile})을 읽지 못했어요`);
       }
     }
   }
@@ -248,7 +248,7 @@ export const EXAMPLE_MANIFEST: PluginManifest = {
   id: 'example',
   name: '예제 플러그인',
   version: '1.0.0',
-  description: '플러그인 형식을 보여 주는 예제야. 고쳐 쓰거나 지워도 돼.',
+  description: '플러그인 형식을 보여 주는 예제예요. 고쳐 쓰거나 지워도 돼요.',
   instructions: '코드를 고친 뒤에는 무엇을 왜 바꿨는지 한두 줄로 설명해.',
   commands: [
     { name: 'review', description: '변경 사항 리뷰', prompt: '@all 지금 작업 폴더의 변경 사항(git diff)을 리뷰해 줘. 버그와 위험한 부분을 먼저 말해. {{args}}' },

@@ -18,7 +18,7 @@ function permission(): NotificationPermission | 'unsupported' {
   return typeof Notification === 'undefined' ? 'unsupported' : Notification.permission;
 }
 
-const BASE_TITLE = document.title || 'AgentIDE';
+const BASE_TITLE = document.title || 'Agent 아이-데';
 
 /** Notifications for the room's events; returns the bell's state and its click handler. */
 export function useNotifications(state: UiState) {
@@ -69,28 +69,28 @@ export function useNotifications(state: UiState) {
     const name = (id: string) => state.config?.profiles.find((p) => p.id === id)?.name ?? id;
 
     for (const p of room.permissions) {
-      if (!was.perms.has(p.id)) show(`승인이 필요해 · ${name(p.agentId)}`, p.title, 'agentide-perm');
+      if (!was.perms.has(p.id)) show(`승인이 필요해요 · ${name(p.agentId)}`, p.title, 'agentide-perm');
     }
     for (const t of room.tasks) {
       const before = was.tasks.get(t.id);
       if (before === t.status) continue;
-      if (t.status === 'done') show(`작업 #${t.id} 끝났어 · ${name(t.agentId)}`, t.description, 'agentide-task');
-      if (t.status === 'failed') show(`작업 #${t.id} 실패했어 · ${name(t.agentId)}`, t.error ?? t.description, 'agentide-task');
+      if (t.status === 'done') show(`작업 #${t.id} 끝났어요 · ${name(t.agentId)}`, t.description, 'agentide-task');
+      if (t.status === 'failed') show(`작업 #${t.id} 실패했어요 · ${name(t.agentId)}`, t.error ?? t.description, 'agentide-task');
     }
     if (was.busy && !busy) {
       const last = [...room.messages].reverse().find((m) => m.author !== 'user' && m.author !== 'system');
-      show(last ? `${name(last.author)} 답이 끝났어` : '에이전트 답이 끝났어', last?.text.replace(/\s+/g, ' ').trim() ?? '', 'agentide-done');
+      show(last ? `${name(last.author)} 답이 끝났어요` : '에이전트 답이 끝났어요', last?.text.replace(/\s+/g, ' ').trim() ?? '', 'agentide-done');
     }
   }, [room?.activeAgentId, room?.queue.length, room?.asking, room?.permissions, room?.tasks, room?.projectDir]);
 
   const click = async (): Promise<string | undefined> => {
     const p = permission();
-    if (p === 'unsupported') return '이 창에서는 알림을 쓸 수 없어';
-    if (p === 'denied') return 'Edge에서 이 앱의 알림이 차단돼 있어. 창 오른쪽 위 메뉴(…)의 사이트 권한에서 알림을 허용해 줘.';
+    if (p === 'unsupported') return '이 창에서는 알림을 쓸 수 없어요';
+    if (p === 'denied') return 'Edge에서 이 앱의 알림이 차단돼 있어요. 창 오른쪽 위 메뉴(…)의 사이트 권한에서 알림을 허용해 주세요.';
     if (p === 'default') {
       const r = await Notification.requestPermission();
       setPerm(r);
-      if (r !== 'granted') return '알림 권한을 받지 못했어';
+      if (r !== 'granted') return '알림 권한을 받지 못했어요';
       setPref('on');
       localStorage.setItem(PREF_KEY, 'on');
       return;
@@ -108,10 +108,10 @@ export function useNotifications(state: UiState) {
   const title =
     perm === 'granted'
       ? active
-        ? '알림 켜짐: 창이 뒤에 있을 때 답이 끝나거나 승인이 필요하면 알려 줘. 누르면 꺼져.'
-        : '알림 꺼짐. 누르면 켜져.'
+        ? '알림 켜짐: 창이 뒤에 있을 때 답이 끝나거나 승인이 필요하면 알려 드려요. 누르면 꺼져요.'
+        : '알림 꺼짐. 누르면 켜져요.'
       : perm === 'denied'
-        ? '알림이 차단돼 있어'
-        : '알림 권한이 필요해. 누르면 물어봐.';
+        ? '알림이 차단돼 있어요'
+        : '알림 권한이 필요해요. 누르면 물어봐요.';
   return { active, title, click };
 }

@@ -19,7 +19,7 @@ static class Launcher
         string server = Path.Combine(dir, "app", "dist", "server.js");
         if (!File.Exists(node) || !File.Exists(server))
         {
-            MessageBox.Show("AgentIDE 파일이 없어. 다시 설치해 줘.\n" + dir, Common.AppName, MessageBoxButtons.OK, MessageBoxIcon.Error);
+            MessageBox.Show(Common.AppName + " 파일이 없어요. 다시 설치해 주세요.\n" + dir, Common.AppName, MessageBoxButtons.OK, MessageBoxIcon.Error);
             return 1;
         }
         List<string> all = new List<string>();
@@ -33,7 +33,7 @@ static class Launcher
         try { Process.Start(psi); }
         catch (Exception e)
         {
-            MessageBox.Show("AgentIDE를 시작하지 못했어: " + e.Message, Common.AppName, MessageBoxButtons.OK, MessageBoxIcon.Error);
+            MessageBox.Show(Common.AppName + "를 시작하지 못했어요: " + e.Message, Common.AppName, MessageBoxButtons.OK, MessageBoxIcon.Error);
             return 1;
         }
         return 0;
@@ -46,10 +46,10 @@ static class Launcher
         // Only remove a folder the installer made: never wipe wherever a copied AgentIDE.exe happens to sit.
         if (!File.Exists(ini) || !File.Exists(Path.Combine(dir, "app", "RELEASE.json")))
         {
-            if (!silent) MessageBox.Show("설치 폴더가 아니라서 제거할 수 없어:\n" + dir, Common.AppName, MessageBoxButtons.OK, MessageBoxIcon.Error);
+            if (!silent) MessageBox.Show("설치 폴더가 아니라서 제거할 수 없어요:\n" + dir, Common.AppName, MessageBoxButtons.OK, MessageBoxIcon.Error);
             return 1;
         }
-        if (!silent && MessageBox.Show("AgentIDE를 제거할까?\n" + dir + "\n\n설정과 대화 기록(%APPDATA%\\agent-ide)은 남겨 둬.", "AgentIDE 제거", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+        if (!silent && MessageBox.Show(Common.AppName + "를 제거할까요?\n" + dir + "\n\n설정과 대화 기록(%APPDATA%\\agent-ide)은 남겨 둬요.", Common.AppName + " 제거", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
             return 1;
 
         Dictionary<string, string> info = Common.ReadIni(ini);
@@ -70,7 +70,7 @@ static class Launcher
         psi.UseShellExecute = false;
         psi.WorkingDirectory = Path.GetTempPath();
         Process.Start(psi);
-        if (!silent) MessageBox.Show("AgentIDE를 제거했어.", Common.AppName, MessageBoxButtons.OK, MessageBoxIcon.Information);
+        if (!silent) MessageBox.Show(Common.AppName + "를 제거했어요.", Common.AppName, MessageBoxButtons.OK, MessageBoxIcon.Information);
         return 0;
     }
 }

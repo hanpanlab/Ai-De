@@ -7,7 +7,10 @@ using System.Text;
 
 static class Common
 {
-    public const string AppName = "AgentIDE";
+    /// <summary>The name people see: window titles, shortcuts, the installed-apps entry.</summary>
+    public const string AppName = "Agent 아이-데";
+    /// <summary>The name in paths and keys (install folder, uninstall key). Kept as is so updates find earlier installs.</summary>
+    public const string AppId = "AgentIDE";
 
     public static bool Has(string[] args, string flag)
     {

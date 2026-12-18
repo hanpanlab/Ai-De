@@ -51,7 +51,7 @@ export async function verifyDownload(file: string, expected: string): Promise<vo
   } catch {
     /* already gone */
   }
-  throw new Error(`내려받은 설치 파일이 릴리스에 적힌 것과 달라서(SHA256 불일치) 지웠어. 다시 시도해 줘. 계속 그러면 내려받는 중에 파일이 깨지는 거야.`);
+  throw new Error(`내려받은 설치 파일이 릴리스에 적힌 것과 달라서(SHA256 불일치) 지웠어요. 다시 시도해 주세요. 계속 그러면 내려받는 중에 파일이 깨지는 거예요.`);
 }
 
 /** Compares dotted versions ("v0.2.10" > "0.2.9"). */
@@ -129,7 +129,7 @@ export class Updater {
     }
     if (this.release) this.info = { ...this.info, mode: 'release', current: this.release.version };
     else if (existsSync(path.join(appRoot, '.git'))) this.info.mode = 'git';
-    else this.info.reason = '앱 폴더가 git 저장소도, 설치본도 아니라서 자동 업데이트를 못 해.';
+    else this.info.reason = '앱 폴더가 git 저장소도, 설치본도 아니라서 자동 업데이트를 못 해요.';
   }
 
   /** Git mode: kept in .git (not the work tree) from a successful pull until the build after it succeeds. */
@@ -167,7 +167,7 @@ export class Updater {
     try {
       const upstream = await this.git(['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}']);
       if (upstream.code !== 0) {
-        this.set({ supported: false, reason: '현재 브랜치에 연결된 원격 브랜치(upstream)가 없어서 업데이트를 확인할 수 없어.' });
+        this.set({ supported: false, reason: '현재 브랜치에 연결된 원격 브랜치(upstream)가 없어서 업데이트를 확인할 수 없어요.' });
         return this.info;
       }
       const fetched = await this.git(['fetch', '--quiet', '--prune'], 90000);
@@ -252,7 +252,7 @@ export class Updater {
           const noGh = /ENOENT|not recognized/i.test(gh.out);
           throw new Error(
             noGh
-              ? `GitHub 저장소(${rel.repo})가 비공개라 업데이트를 확인하려면 GitHub CLI(gh)를 설치하고 gh auth login으로 로그인해 줘.`
+              ? `GitHub 저장소(${rel.repo})가 비공개라 업데이트를 확인하려면 GitHub CLI(gh)를 설치하고 gh auth login으로 로그인해 주세요.`
               : `업데이트 확인 실패 (gh release view):\n${firstLines(gh.out)}`,
           );
         }
@@ -274,7 +274,7 @@ export class Updater {
         ahead: 0,
         dirty: false,
         commits: newer ? [title || tag, ...notes.split(/\r?\n/).filter((l) => l.trim())].slice(0, 30) : [],
-        error: newer && !asset ? `새 버전 ${tag}에 설치 파일(AgentIDE-Setup-*.exe)이 없어.` : undefined,
+        error: newer && !asset ? `새 버전 ${tag}에 설치 파일(AgentIDE-Setup-*.exe)이 없어요.` : undefined,
         checkedAt: Date.now(),
       });
     } catch (e: any) {
@@ -290,7 +290,7 @@ export class Updater {
     const tag = this.info.latest!;
     const dir = path.join(downloadRoot(), tag.replace(/[^\w.-]/g, '_'));
     mkdirSync(dir, { recursive: true });
-    this.say(`${tag} 설치 파일을 내려받는 중… (200MB 안팎이라 몇 분 걸릴 수 있어)`);
+    this.say(`${tag} 설치 파일을 내려받는 중… (200MB 안팎이라 몇 분 걸릴 수 있어요)`);
     const gh = await exec('gh', ['release', 'download', tag, '--repo', rel.repo, '--pattern', 'AgentIDE-Setup-*.exe', '--dir', dir, '--clobber'], this.appRoot, 30 * 60000, gitEnv());
     if (gh.code !== 0) {
       const url = this.latestAsset?.url;
@@ -300,21 +300,21 @@ export class Updater {
       await pipeline(Readable.fromWeb(r.body as any), createWriteStream(path.join(dir, this.latestAsset!.name)));
     }
     const file = readdirSync(dir).find((f) => SETUP_RE.test(f));
-    if (!file) throw new Error('내려받은 설치 파일을 찾지 못했어');
+    if (!file) throw new Error('내려받은 설치 파일을 찾지 못했어요');
     const full = path.join(dir, file);
     const expected = this.latestAsset?.sha256;
     if (expected) {
       await verifyDownload(full, expected);
-      this.say('내려받은 파일이 릴리스의 SHA256과 맞아.');
+      this.say('내려받은 파일이 릴리스의 SHA256과 맞아요.');
     } else {
-      this.say('릴리스에 SHA256이 없어서 내려받은 파일을 확인하지 못했어.');
+      this.say('릴리스에 SHA256이 없어서 내려받은 파일을 확인하지 못했어요.');
     }
     return full;
   }
 
   /** Brings the app up to date. `beforeInstall` lets the caller stop agent processes that hold files in node_modules. */
   async apply(beforeInstall: () => Promise<void>): Promise<ApplyResult> {
-    if (this.info.applying) throw new Error('이미 업데이트 중이야');
+    if (this.info.applying) throw new Error('이미 업데이트 중이에요');
     await this.check();
     if (this.info.mode === 'release') {
       if (this.info.error) throw new Error(this.info.error);
@@ -338,10 +338,10 @@ export class Updater {
 
   private async applyGit(beforeInstall: () => Promise<void>): Promise<boolean> {
     const i = this.info;
-    if (!i.supported) throw new Error(i.reason ?? '자동 업데이트를 쓸 수 없어');
+    if (!i.supported) throw new Error(i.reason ?? '자동 업데이트를 쓸 수 없어요');
     if (i.error) throw new Error(i.error);
-    if (i.dirty) throw new Error('앱 폴더에 커밋하지 않은 수정이 있어서 자동 업데이트를 멈췄어. 수정을 커밋하거나 되돌린 뒤 다시 해 줘.');
-    if (i.ahead > 0) throw new Error(`앱 폴더에 GitHub에 없는 커밋이 ${i.ahead}개 있어서 자동 업데이트를 멈췄어. 직접 git pull 해 줘.`);
+    if (i.dirty) throw new Error('앱 폴더에 커밋하지 않은 수정이 있어서 자동 업데이트를 멈췄어요. 수정을 커밋하거나 되돌린 뒤 다시 해 주세요.');
+    if (i.ahead > 0) throw new Error(`앱 폴더에 GitHub에 없는 커밋이 ${i.ahead}개 있어서 자동 업데이트를 멈췄어요. 직접 git pull 해 주세요.`);
     const pending = this.readPending();
     if (i.behind === 0 && !pending) return false;
 

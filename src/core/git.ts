@@ -22,7 +22,7 @@ async function identityArgs(dir: string, agentName: string): Promise<string[]> {
   const name = await git(dir, ['config', 'user.name']);
   const args: string[] = [];
   if (!email.stdout.trim()) args.push('-c', 'user.email=agentide@localhost');
-  if (!name.stdout.trim()) args.push('-c', `user.name=AgentIDE (${agentName})`);
+  if (!name.stdout.trim()) args.push('-c', `user.name=Agent 아이-데 (${agentName})`);
   return args;
 }
 
@@ -88,7 +88,7 @@ export async function operationInProgress(repo: string): Promise<string | undefi
  */
 export async function mergeBranch(repo: string, branch: string, message: string): Promise<{ ok: boolean; output: string; aborted: boolean }> {
   const busy = await operationInProgress(repo);
-  if (busy) return { ok: false, aborted: false, output: `프로젝트에서 진행 중인 git 작업(${busy})이 있어. 그걸 끝내거나 취소한 뒤에 병합해 줘.` };
+  if (busy) return { ok: false, aborted: false, output: `프로젝트에서 진행 중인 git 작업(${busy})이 있어요. 그걸 끝내거나 취소한 뒤에 병합해 주세요.` };
   const r = await git(repo, [...(await identityArgs(repo, 'merge')), 'merge', '--no-ff', '--no-edit', '-m', message, branch]);
   if (r.code === 0) return { ok: true, aborted: false, output: r.stdout.trim() };
   const out = (r.stdout + '\n' + r.stderr).trim();
