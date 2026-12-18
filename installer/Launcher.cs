@@ -28,7 +28,8 @@ static class Launcher
         ProcessStartInfo psi = new ProcessStartInfo(node, Common.JoinArgs(all));
         psi.UseShellExecute = false;
         psi.CreateNoWindow = true;
-        psi.WorkingDirectory = Path.Combine(dir, "app");
+        // Not app\: anything that inherits it would stop the installer from swapping that folder on update.
+        psi.WorkingDirectory = dir;
         try { Process.Start(psi); }
         catch (Exception e)
         {

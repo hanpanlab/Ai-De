@@ -48,13 +48,17 @@ function edgePath(): string | undefined {
 
 function openWindow(url: string): void {
   const edge = edgePath();
+  // The window outlives this server, so it must not keep the app folder as its working directory:
+  // Windows can't rename a folder some process sits in, and the installer swaps the app folder on update.
+  const cwd = os.tmpdir();
   if (edge) {
     spawn(edge, [`--app=${url}`, `--user-data-dir=${path.join(dataDir, 'edge-profile')}`, '--no-first-run', '--no-default-browser-check', '--window-size=1440,920'], {
+      cwd,
       detached: true,
       stdio: 'ignore',
     }).unref();
   } else {
-    spawn('cmd.exe', ['/c', 'start', '""', url], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
+    spawn('cmd.exe', ['/c', 'start', '""', url], { cwd, detached: true, stdio: 'ignore', windowsHide: true }).unref();
   }
 }
 
