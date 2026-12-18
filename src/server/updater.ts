@@ -9,6 +9,7 @@ import { createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync } f
 import os from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
+import { rm, rmdir } from 'node:fs/promises';
 import { pipeline } from 'node:stream/promises';
 
 export interface ReleaseInfo {
@@ -21,6 +22,8 @@ export interface ReleaseInfo {
 export type ApplyResult = { kind: 'none' } | { kind: 'restart' } | { kind: 'installer'; file: string };
 
 const SETUP_RE = /^AgentIDE-Setup-.*\.exe$/i;
+/** Where release mode downloads setup files. Only the updater writes here. */
+const downloadRoot = () => path.join(os.tmpdir(), 'agentide-update');
 
 /** Compares dotted versions ("v0.2.10" > "0.2.9"). */
 export function compareVersions(a: string, b: string): number {
@@ -151,10 +154,37 @@ export class Updater {
 
   // ---------------------------------------------------------------- release mode
 
+  /**
+   * Deletes setup files that earlier updates downloaded. It runs in the version the update installed, so the setup
+   * that just ran may still be exiting: whatever is still in use is left for the next check.
+   */
+  private async cleanDownloads(): Promise<void> {
+    const root = downloadRoot();
+    let entries: string[];
+    try {
+      entries = readdirSync(root);
+    } catch {
+      return;
+    }
+    for (const name of entries) {
+      try {
+        await rm(path.join(root, name), { recursive: true, force: true, maxRetries: 2, retryDelay: 300 });
+      } catch {
+        /* still in use */
+      }
+    }
+    try {
+      await rmdir(root);
+    } catch {
+      /* not empty yet */
+    }
+  }
+
   private async checkRelease(): Promise<UpdateInfo> {
     const rel = this.release!;
     this.set({ checking: true, error: undefined });
     try {
+      await this.cleanDownloads();
       let tag = '';
       let title = '';
       let notes = '';
@@ -212,7 +242,7 @@ export class Updater {
   private async downloadRelease(): Promise<string> {
     const rel = this.release!;
     const tag = this.info.latest!;
-    const dir = path.join(os.tmpdir(), 'agentide-update', tag.replace(/[^\w.-]/g, '_'));
+    const dir = path.join(downloadRoot(), tag.replace(/[^\w.-]/g, '_'));
     mkdirSync(dir, { recursive: true });
     this.say(`${tag} 설치 파일을 내려받는 중… (200MB 안팎이라 몇 분 걸릴 수 있어)`);
     const gh = await exec('gh', ['release', 'download', tag, '--repo', rel.repo, '--pattern', 'AgentIDE-Setup-*.exe', '--dir', dir, '--clobber'], this.appRoot, 30 * 60000, gitEnv());
