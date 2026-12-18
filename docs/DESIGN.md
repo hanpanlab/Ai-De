@@ -96,6 +96,14 @@ Node 로컬 서버 (src/server, 127.0.0.1 전용)
 - `AgentIDE.cmd` → `node dist/server.js`(숨김) → Edge 앱 창. 서버가 이미 떠 있으면 새 서버를 만들지 않고 창만 열어.
 - 마지막 창이 닫히고(SSE 끊김) 20초가 지나면 서버가 에이전트 프로세스를 정리하고 종료해. 창이 90초 안에 연결되지 않아도 종료해. 개발용 `--keep-alive`는 예외.
 
+### 업데이트
+- 배포는 GitHub 비공개 저장소(`heekwankim0401-collab/agent-ide`)이고, 앱 폴더는 그 저장소의 git clone이야.
+- 서버가 시작 15초 뒤와 6시간마다 `git fetch`로 확인해. 적용은 `git pull --ff-only` → (package.json·package-lock.json이 바뀌었으면 에이전트를 멈추고 `npm ci`) → `scripts/build.mjs` → 재시작.
+- 재시작: 기존 서버가 새 서버를 띄우면서 포트와 토큰, 자기 pid를 넘기고 종료해. 새 서버는 이전 pid가 끝나기를 기다렸다가 같은 포트에 붙어. 창은 SSE로 다시 연결되고, `dist/BUILD_ID`(빌드한 커밋)가 바뀐 걸 보고 새로고침해.
+- 커밋 안 한 수정(추적 파일)이나 원격에 없는 커밋이 있으면 거부해. 사용자가 앱 폴더에서 직접 개발해도 덮어쓰지 않게 하려는 거야.
+- 사용자의 `GITHUB_TOKEN`(세분화 토큰)은 이 저장소를 못 읽어서, 업데이트용 git 명령만 `GITHUB_TOKEN`·`GH_TOKEN`을 빼고 실행해 gh keyring 로그인을 쓰게 했어(사용자 결정, 2026-12-18).
+- 검증: 로컬 가짜 원격으로 자동 확인 → 배지 → 적용(npm ci 포함, 약 2분) → 재시작 → 창 새로고침 → 새 버전 표시까지, 그리고 수정이 있는 폴더의 거부를 확인했어. 실제 GitHub에는 확인(fetch)만 해 봤어.
+
 ## 4. 알려진 위험
 - **스마트 앱 컨트롤(SAC)**: 켜져 있을 때 서명 없는 `electron.exe`와 vite의 rolldown 네이티브 모듈이 막혀서, Electron 대신 Node 서버 + Edge 앱 창으로 바꿨어. esbuild, tsx, node.exe는 통과했어. 사용자가 SAC를 끈 뒤(2026-12-18)에는 `electron.exe`가 더 이상 막히지 않는 것까지 확인했어(Node 모드로 실행). Electron 창 자체는 시험하지 않았어. 서버와 UI가 분리돼 있어서, 나중에 Electron 껍데기를 씌우는 건 창 띄우는 부분만 바꾸면 돼.
 - Claude 어댑터는 사용자의 Claude 설정(스킬, MCP 커넥터)을 그대로 불러와. 방 전용으로 제한하는 옵션은 후속 작업이야.

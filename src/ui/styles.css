@@ -148,8 +148,10 @@ details.thought div { white-space: pre-wrap; border-left: 2px solid var(--line-2
 .mention-pop div { padding: 4px 8px; border-radius: 5px; display: flex; gap: 8px; align-items: center; cursor: pointer; }
 .mention-pop div.on, .mention-pop div:hover { background: #2a3550; }
 
-.welcome { flex: 1; display: grid; place-items: center; padding: 30px; }
-.welcome-card { max-width: 560px; width: 100%; }
+.welcome { flex: 1; display: grid; grid-template-columns: minmax(0, 1fr); place-items: center; padding: 30px; min-width: 0; }
+.welcome-card { max-width: 560px; width: 100%; min-width: 0; }
+.welcome .row { flex-wrap: wrap; }
+.welcome .row .inp { min-width: 160px; }
 .welcome h1 { font-size: 22px; margin: 0 0 6px; }
 .welcome p { color: var(--text-2); margin: 0 0 18px; }
 .recent { margin-top: 18px; display: flex; flex-direction: column; gap: 4px; }
