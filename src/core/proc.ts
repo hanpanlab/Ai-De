@@ -1,0 +1,140 @@
+// Process helpers: command resolution on Windows, clean env, tree kill.
+import { spawn, execFile, type SpawnOptions } from 'node:child_process';
+import { existsSync, statSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import path from 'node:path';
+
+let appRoot: string | undefined;
+export function setAppRoot(dir: string): void {
+  appRoot = dir;
+}
+
+/** Env for child agents: drop variables that make a nested Claude Code refuse to start or misbehave. */
+export function cleanEnv(extra?: Record<string, string>): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  for (const k of Object.keys(env)) {
+    if (k === 'CLAUDECODE' || k === 'CLAUDE_CODE_ENTRYPOINT' || k === 'CLAUDE_CODE_SSE_PORT' || k === 'ELECTRON_RUN_AS_NODE') delete env[k];
+  }
+  if (extra) for (const [k, v] of Object.entries(extra)) env[k] = expandVars(v);
+  return env;
+}
+
+export function expandVars(s: string): string {
+  return s.replace(/%([A-Za-z0-9_]+)%/g, (m, name) => process.env[name] ?? m);
+}
+
+function nodeRuntime(): { file: string; env: Record<string, string> } {
+  // Inside Electron, run the Electron binary as plain Node so no separate Node install is needed.
+  if (process.versions.electron) return { file: process.execPath, env: { ELECTRON_RUN_AS_NODE: '1' } };
+  return { file: process.execPath, env: {} };
+}
+
+export function findPackageFile(pkg: string, rel: string): string | undefined {
+  const bases = [appRoot, process.cwd(), path.dirname(process.argv[1] ?? '')].filter(Boolean) as string[];
+  for (const base of bases) {
+    let dir = path.resolve(base);
+    for (let i = 0; i < 6; i++) {
+      const cand = path.join(dir, 'node_modules', pkg, rel);
+      if (existsSync(cand)) return cand;
+      const up = path.dirname(dir);
+      if (up === dir) break;
+      dir = up;
+    }
+  }
+  try {
+    const req = createRequire(path.join(appRoot ?? process.cwd(), 'noop.js'));
+    const main = req.resolve(pkg);
+    let dir = path.dirname(main);
+    for (let i = 0; i < 4; i++) {
+      const cand = path.join(dir, rel);
+      if (existsSync(cand)) return cand;
+      dir = path.dirname(dir);
+    }
+  } catch {
+    /* not resolvable */
+  }
+  return undefined;
+}
+
+/** Search PATH (with PATHEXT on Windows) for an executable. */
+export function which(cmd: string): string | undefined {
+  if (path.isAbsolute(cmd) || cmd.includes('/') || cmd.includes('\\')) return existsSync(cmd) ? cmd : undefined;
+  // On Windows try PATHEXT first: npm bin folders hold an extensionless sh script next to foo.cmd.
+  const exts = process.platform === 'win32' ? [...(process.env.PATHEXT ?? '.EXE;.CMD;.BAT;.COM').split(';').filter(Boolean).map((e) => e.toLowerCase()), ''] : [''];
+  for (const dir of (process.env.PATH ?? '').split(path.delimiter)) {
+    if (!dir) continue;
+    for (const ext of exts) {
+      const cand = path.join(dir, cmd + ext);
+      try {
+        if (existsSync(cand) && statSync(cand).isFile()) return cand;
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+  return undefined;
+}
+
+export interface ResolvedCommand {
+  file: string;
+  args: string[];
+  env: NodeJS.ProcessEnv;
+  shell: boolean;
+}
+
+export function resolveCommand(command: string, args: string[] = [], extraEnv?: Record<string, string>): ResolvedCommand {
+  const expandedArgs = args.map(expandVars);
+  if (command === '$node') {
+    const rt = nodeRuntime();
+    return { file: rt.file, args: expandedArgs, env: cleanEnv({ ...rt.env, ...extraEnv }), shell: false };
+  }
+  if (command === '$claude-acp') {
+    const entry = findPackageFile('@agentclientprotocol/claude-agent-acp', 'dist/index.js');
+    if (!entry) throw new Error('Claude ACP 어댑터(@agentclientprotocol/claude-agent-acp)를 찾지 못했어. npm install을 확인해 줘.');
+    const rt = nodeRuntime();
+    return { file: rt.file, args: [entry, ...expandedArgs], env: cleanEnv({ ...rt.env, ...extraEnv }), shell: false };
+  }
+  const expanded = expandVars(command);
+  const found = which(expanded) ?? expanded;
+  const lower = found.toLowerCase();
+  const needsShell = process.platform === 'win32' && (lower.endsWith('.cmd') || lower.endsWith('.bat'));
+  if (needsShell) {
+    // Node refuses to spawn .cmd without a shell; quote everything for cmd.exe.
+    const q = (s: string) => (/[\s"&|<>^]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s);
+    return { file: q(found), args: expandedArgs.map(q), env: cleanEnv(extraEnv), shell: true };
+  }
+  return { file: found, args: expandedArgs, env: cleanEnv(extraEnv), shell: false };
+}
+
+export function spawnResolved(rc: ResolvedCommand, cwd: string) {
+  const opts: SpawnOptions = { cwd, env: rc.env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, shell: rc.shell };
+  return spawn(rc.file, rc.args, opts);
+}
+
+export function killTree(pid: number | undefined): Promise<void> {
+  if (!pid) return Promise.resolve();
+  return new Promise((resolve) => {
+    if (process.platform === 'win32') {
+      execFile('taskkill', ['/pid', String(pid), '/T', '/F'], { windowsHide: true }, () => resolve());
+    } else {
+      try {
+        process.kill(-pid, 'SIGTERM');
+      } catch {
+        try {
+          process.kill(pid, 'SIGTERM');
+        } catch {
+          /* already gone */
+        }
+      }
+      resolve();
+    }
+  });
+}
+
+export function run(file: string, args: string[], cwd: string, timeoutMs = 60000): Promise<{ code: number; stdout: string; stderr: string }> {
+  return new Promise((resolve) => {
+    execFile(file, args, { cwd, windowsHide: true, timeout: timeoutMs, maxBuffer: 32 * 1024 * 1024, encoding: 'utf8' }, (err: any, stdout, stderr) => {
+      resolve({ code: err ? (typeof err.code === 'number' ? err.code : 1) : 0, stdout: String(stdout ?? ''), stderr: String(stderr ?? (err?.message ?? '')) });
+    });
+  });
+}
