@@ -61,6 +61,7 @@ Node 로컬 서버 (src/server, 127.0.0.1 전용)
   - 자문이 보낸 요청은 자동 거부해.
   - 리더·작업자가 보낸 요청은 방 설정에 따라 자동 승인하거나 사용자에게 물어.
 - 자문이 `kind: edit/delete/move/execute` 도구를 쓰면 대화방에 경고를 띄워. agy default 모드처럼 묻지 않고 쓰는 에이전트를 잡기 위한 장치야.
+- `편집 자동 승인`·`명령 자동 승인` 설정은 권한 요청을 보내는 에이전트에만 먹혀. agy의 default·accept-edits 모드와 Claude의 acceptEdits(작업자) 모드는 파일 수정을 묻지 않고 해서, 이 설정을 꺼도 승인 카드가 안 떠.
 - **한계**: CLI 에이전트는 OS 수준 샌드박스가 아니라서, 절대 경로로 다른 곳에 쓰는 것까지 완전히 막지는 못해.
 
 ### API 연결
@@ -96,17 +97,19 @@ Node 로컬 서버 (src/server, 127.0.0.1 전용)
 - 마지막 창이 닫히고(SSE 끊김) 20초가 지나면 서버가 에이전트 프로세스를 정리하고 종료해. 창이 90초 안에 연결되지 않아도 종료해. 개발용 `--keep-alive`는 예외.
 
 ## 4. 알려진 위험
-- **스마트 앱 컨트롤(SAC)**: 켜져 있을 때 서명 없는 `electron.exe`와 vite의 rolldown 네이티브 모듈이 막혀서, Electron 대신 Node 서버 + Edge 앱 창으로 바꿨어. esbuild, tsx, node.exe는 통과했어. 사용자가 SAC를 끈 뒤(2026-12-18)에는 `electron.exe` 실행을 확인했어. 서버와 UI가 분리돼 있어서, 나중에 Electron 껍데기를 씌우는 건 창 띄우는 부분만 바꾸면 돼.
+- **스마트 앱 컨트롤(SAC)**: 켜져 있을 때 서명 없는 `electron.exe`와 vite의 rolldown 네이티브 모듈이 막혀서, Electron 대신 Node 서버 + Edge 앱 창으로 바꿨어. esbuild, tsx, node.exe는 통과했어. 사용자가 SAC를 끈 뒤(2026-12-18)에는 `electron.exe`가 더 이상 막히지 않는 것까지 확인했어(Node 모드로 실행). Electron 창 자체는 시험하지 않았어. 서버와 UI가 분리돼 있어서, 나중에 Electron 껍데기를 씌우는 건 창 띄우는 부분만 바꾸면 돼.
 - Claude 어댑터는 사용자의 Claude 설정(스킬, MCP 커넥터)을 그대로 불러와. 방 전용으로 제한하는 옵션은 후속 작업이야.
 - Codex, Gemini CLI, 로컬 모델 프리셋은 설치·로그인 환경이 없어서 검증하지 못했어.
 
 ## 5. 실행과 검증
 - 설치·빌드: `npm install`, `npm run build` (esbuild로 `dist/server.js`, `dist/ui/` 생성). 타입 검사: `npm run typecheck`.
 - 실행: `AgentIDE.cmd` 더블클릭. 개발 중에는 `node dist/server.js --keep-alive`.
-- 검증한 것 (2026-12-18):
-  - 실제 Claude(haiku)·Gemini(neon-low)로 그룹 채팅, 리더+자문(편집 승인 카드로 파일 수정, 명령 거부), 병렬 작업(worktree → 자동 커밋 → diff → 병합)을 UI에서 확인했어.
-  - 서버 보안 검사(토큰 없음·틀림 401, 다른 Origin 403, 다른 Host 421), 창 닫힘 후 자동 종료, 서버 재시작 후 대화 복원.
+- 검증한 것 (2026-12-18, 실제 Claude haiku·Gemini neon-low):
+  - UI에서 확인: 그룹 채팅, 리더+자문(승인 카드로 파일 수정 허용, 명령 거부), 변경 탭 diff, `/task`와 작업 탭 버튼으로 작업 만들기, 작업 중단, ■ 중단(턴 취소 후 다음 턴 정상), 명령 탭(UTF-8 출력), 파일 미리보기, 에이전트 설정 창에서 모델 변경, 좁은 창 레이아웃.
+  - API로만 확인: 작업 diff, 병합(`--no-ff` 커밋 후 worktree·브랜치 정리), 폐기(worktree·브랜치 삭제, 본 작업 트리는 그대로). UI 버튼은 확인 창(confirm)을 띄워서 직접 누르진 않았어.
+  - 서버: 토큰 없음·틀림 401, 다른 Origin 403, 다른 Host 421. `AgentIDE.cmd` 실행 → Edge 앱 창 연결, 두 번째 실행은 같은 서버에 창만 추가, 창을 다 닫으면 약 20초 뒤 서버 종료, 서버 재시작 후 대화 복원.
   - API 연결은 가짜 서버 테스트(`npm run test:mock-api`)만 통과했어. 실제 키로는 안 돌려 봤어.
+- 확인 안 한 것: 새 대화(대화 초기화), 에이전트 추가·삭제, 설정 창의 API 키 저장, 토큰이 바뀐 URL로 같은 창을 다시 열 때의 새로고침 처리, Codex·로컬 모델 프리셋.
 
 ## 6. 이후 단계 (MVP 이후)
 - 에이전트끼리 같은 턴 안에서 묻고 답하는 MCP 브리지(`ask_agent`, `delegate_task` 도구)
