@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { releaseSha256, verifyDownload } from '../src/server/updater';
 
 let failures = 0;
 function check(ok: boolean, what: string, detail = ''): void {
@@ -80,6 +81,20 @@ try {
   check(u.ok && u.result.legacy === false && u.result.text === '한글\n', 'a UTF-8 file reads normally', JSON.stringify(u.result));
   const uw = await api('fs.write', { rel: 'utf8.txt', text: '한글 수정\n', eol: 'lf', baseMtime: u.result.mtimeMs });
   check(uw.ok && readFileSync(path.join(proj, 'utf8.txt'), 'utf8') === '한글 수정\n', 'a UTF-8 file saves', uw.error ?? '');
+  // 6. Release updates check the download against the release's SHA256.
+  const hex = 'ab'.repeat(32);
+  check(releaseSha256({ digest: `sha256:${hex.toUpperCase()}` }, '') === hex, "GitHub's asset digest is used");
+  check(releaseSha256({}, `notes\n\nSHA256: \`${hex}\`\n`) === hex, 'the SHA256 line in the notes is the fallback');
+  check(releaseSha256(undefined, 'no hash here') === undefined, 'no hash: nothing to compare');
+  const dl = path.join(base, 'AgentIDE-Setup-9.9.9.exe');
+  writeFileSync(dl, 'setup bytes');
+  const good = (await import('node:crypto')).createHash('sha256').update('setup bytes').digest('hex');
+  let okErr = '';
+  await verifyDownload(dl, good).catch((e) => (okErr = String(e)));
+  check(!okErr && existsSync(dl), 'a matching download is kept', okErr);
+  let badErr = '';
+  await verifyDownload(dl, hex).catch((e) => (badErr = String(e?.message ?? e)));
+  check(/SHA256 불일치/.test(badErr) && !existsSync(dl), 'a mismatching download is refused and deleted', badErr);
 } finally {
   child.kill();
   for (let i = 0; i < 50 && exited === undefined; i++) await sleep(100);

@@ -219,7 +219,15 @@ static class Setup
             {
                 foreach (string[] m in moved)
                 {
-                    try { if (Directory.Exists(m[0])) Directory.Delete(m[0], true); Directory.Move(m[1], m[0]); } catch { }
+                    // What the failed swap left at the real name must make way, or the old folder can't come back. If it
+                    // can't be deleted (a scanner holds a new file), it is moved aside instead.
+                    try { if (Directory.Exists(m[0])) Directory.Delete(m[0], true); }
+                    catch
+                    {
+                        string aside = m[0] + ".failed-" + stamp;
+                        try { Directory.Move(m[0], aside); DeleteLater(aside); } catch { }
+                    }
+                    try { Directory.Move(m[1], m[0]); } catch { }
                 }
                 throw;
             }

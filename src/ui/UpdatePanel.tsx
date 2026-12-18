@@ -12,7 +12,7 @@ export function UpdatePanel({ onClose }: { onClose: () => void }) {
   };
 
   const busy = !!u?.checking || !!u?.applying || restarting;
-  const canApply = !!u?.supported && (u?.behind ?? 0) > 0 && !u?.dirty && !u?.ahead && !busy;
+  const canApply = !!u?.supported && ((u?.behind ?? 0) > 0 || !!u?.unfinished) && !u?.dirty && !u?.ahead && !busy;
 
   return (
     <div className="modal-back" onMouseDown={(e) => e.target === e.currentTarget && !busy && onClose()}>
@@ -44,6 +44,8 @@ export function UpdatePanel({ onClose }: { onClose: () => void }) {
               {u.dirty && <div className="note" style={{ marginTop: 8, color: 'var(--warn)' }}>앱 폴더에 커밋하지 않은 수정이 있어서 자동 업데이트를 못 해. 수정을 커밋하거나 되돌려 줘.</div>}
               {u.ahead > 0 && <div className="note" style={{ marginTop: 8, color: 'var(--warn)' }}>앱 폴더에 GitHub에 없는 커밋이 {u.ahead}개 있어서 자동 업데이트를 못 해. 직접 git pull 해 줘.</div>}
             </>
+          ) : u.unfinished ? (
+            <div className="note">지난 업데이트에서 새 버전은 받았지만 설치나 빌드를 끝내지 못했어. 업데이트를 누르면 이어서 해.</div>
           ) : u.checkedAt && !u.error ? (
             <div className="note">최신 버전이야.</div>
           ) : null}

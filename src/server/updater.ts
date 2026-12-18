@@ -5,7 +5,8 @@
 //   GitHub release's setup exe → the server entry runs it with /update and exits; the installer swaps the files
 //   and starts the new version.
 import { execFile } from 'node:child_process';
-import { createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { createReadStream, createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
@@ -24,6 +25,34 @@ export type ApplyResult = { kind: 'none' } | { kind: 'restart' } | { kind: 'inst
 const SETUP_RE = /^AgentIDE-Setup-.*\.exe$/i;
 /** Where release mode downloads setup files. Only the updater writes here. */
 const downloadRoot = () => path.join(os.tmpdir(), 'agentide-update');
+
+/**
+ * The SHA256 a release gives for its setup file: GitHub's own digest of the asset, or the "SHA256: `…`" line the release
+ * script writes in the notes. It catches a broken or swapped download; it can't vouch for the release itself.
+ */
+export function releaseSha256(asset: { digest?: string } | undefined, notes: string): string | undefined {
+  const d = /^sha256:([0-9a-f]{64})$/i.exec(asset?.digest ?? '');
+  if (d) return d[1].toLowerCase();
+  return /SHA256:\s*`?([0-9a-f]{64})/i.exec(notes)?.[1].toLowerCase();
+}
+
+/** Throws (and deletes the file) when a download doesn't match the release's hash. */
+export async function verifyDownload(file: string, expected: string): Promise<void> {
+  const got = await new Promise<string>((resolve, reject) => {
+    const h = createHash('sha256');
+    createReadStream(file)
+      .on('data', (d) => h.update(d))
+      .on('end', () => resolve(h.digest('hex')))
+      .on('error', reject);
+  });
+  if (got === expected.toLowerCase()) return;
+  try {
+    unlinkSync(file);
+  } catch {
+    /* already gone */
+  }
+  throw new Error(`내려받은 설치 파일이 릴리스에 적힌 것과 달라서(SHA256 불일치) 지웠어. 다시 시도해 줘. 계속 그러면 내려받는 중에 파일이 깨지는 거야.`);
+}
 
 /** Compares dotted versions ("v0.2.10" > "0.2.9"). */
 export function compareVersions(a: string, b: string): number {
@@ -52,6 +81,8 @@ export interface UpdateInfo {
   checkedAt?: number;
   error?: string;
   log: string[];
+  /** Git mode: an earlier update pulled the new code but its install or build failed; applying again finishes it. */
+  unfinished?: boolean;
 }
 
 interface RunResult {
@@ -84,7 +115,7 @@ const firstLines = (s: string, n = 6) => s.split(/\r?\n/).filter(Boolean).slice(
 export class Updater {
   info: UpdateInfo = { mode: 'none', supported: false, checking: false, applying: false, behind: 0, ahead: 0, dirty: false, commits: [], log: [] };
   readonly release?: ReleaseInfo;
-  private latestAsset?: { name: string; url?: string };
+  private latestAsset?: { name: string; url?: string; sha256?: string };
 
   constructor(
     private appRoot: string,
@@ -99,6 +130,20 @@ export class Updater {
     if (this.release) this.info = { ...this.info, mode: 'release', current: this.release.version };
     else if (existsSync(path.join(appRoot, '.git'))) this.info.mode = 'git';
     else this.info.reason = '앱 폴더가 git 저장소도, 설치본도 아니라서 자동 업데이트를 못 해.';
+  }
+
+  /** Git mode: kept in .git (not the work tree) from a successful pull until the build after it succeeds. */
+  private get pendingFile(): string {
+    return path.join(this.appRoot, '.git', 'agentide-update-pending.json');
+  }
+
+  private readPending(): { install: boolean } | undefined {
+    try {
+      const p = JSON.parse(readFileSync(this.pendingFile, 'utf8'));
+      return { install: !!p?.install };
+    } catch {
+      return undefined;
+    }
   }
 
   private git(args: string[], timeoutMs = 30000) {
@@ -142,6 +187,7 @@ export class Updater {
         ahead: Number(ahead.out) || 0,
         commits: log.out ? log.out.split(/\r?\n/) : [],
         dirty: status.out.length > 0,
+        unfinished: !!this.readPending(),
         checkedAt: Date.now(),
       });
     } catch (e: any) {
@@ -188,7 +234,7 @@ export class Updater {
       let tag = '';
       let title = '';
       let notes = '';
-      let asset: { name: string; url?: string } | undefined;
+      let asset: { name: string; url?: string; sha256?: string } | undefined;
       // The repo may be private: gh's keyring login can read it. Without gh, the public API works only for a public repo.
       const gh = await exec('gh', ['release', 'view', '--repo', rel.repo, '--json', 'tagName,name,body,assets'], this.appRoot, 60000, gitEnv());
       if (gh.code === 0) {
@@ -197,7 +243,7 @@ export class Updater {
         title = j.name ?? '';
         notes = j.body ?? '';
         const a = (j.assets ?? []).find((x: any) => SETUP_RE.test(x.name));
-        if (a) asset = { name: a.name };
+        if (a) asset = { name: a.name, sha256: releaseSha256(a, notes) };
       } else if (/release not found/i.test(gh.out)) {
         tag = '';
       } else {
@@ -215,7 +261,7 @@ export class Updater {
         title = j.name ?? '';
         notes = j.body ?? '';
         const a = (j.assets ?? []).find((x: any) => SETUP_RE.test(x.name));
-        if (a) asset = { name: a.name, url: a.browser_download_url };
+        if (a) asset = { name: a.name, url: a.browser_download_url, sha256: releaseSha256(a, notes) };
       }
       const newer = !!tag && compareVersions(tag, rel.version) > 0;
       this.latestAsset = asset;
@@ -255,7 +301,15 @@ export class Updater {
     }
     const file = readdirSync(dir).find((f) => SETUP_RE.test(f));
     if (!file) throw new Error('내려받은 설치 파일을 찾지 못했어');
-    return path.join(dir, file);
+    const full = path.join(dir, file);
+    const expected = this.latestAsset?.sha256;
+    if (expected) {
+      await verifyDownload(full, expected);
+      this.say('내려받은 파일이 릴리스의 SHA256과 맞아.');
+    } else {
+      this.say('릴리스에 SHA256이 없어서 내려받은 파일을 확인하지 못했어.');
+    }
+    return full;
   }
 
   /** Brings the app up to date. `beforeInstall` lets the caller stop agent processes that hold files in node_modules. */
@@ -288,17 +342,25 @@ export class Updater {
     if (i.error) throw new Error(i.error);
     if (i.dirty) throw new Error('앱 폴더에 커밋하지 않은 수정이 있어서 자동 업데이트를 멈췄어. 수정을 커밋하거나 되돌린 뒤 다시 해 줘.');
     if (i.ahead > 0) throw new Error(`앱 폴더에 GitHub에 없는 커밋이 ${i.ahead}개 있어서 자동 업데이트를 멈췄어. 직접 git pull 해 줘.`);
-    if (i.behind === 0) return false;
+    const pending = this.readPending();
+    if (i.behind === 0 && !pending) return false;
 
     this.set({ applying: true, error: undefined, log: [] });
     try {
-      const before = (await this.git(['rev-parse', 'HEAD'])).out;
-      this.say('새 버전을 받는 중… (git pull --ff-only)');
-      const pull = await this.git(['pull', '--ff-only', '--quiet'], 120000);
-      if (pull.code !== 0) throw new Error(`git pull 실패:\n${firstLines(pull.out)}`);
-      const changed = (await this.git(['diff', '--name-only', before, 'HEAD'])).out.split(/\r?\n/);
+      // A pull whose install or build failed last time is finished first; a new pull adds to what it must do.
+      let install = pending?.install ?? false;
+      if (pending) this.say('지난번에 끝나지 않은 업데이트를 이어서 하는 중…');
+      if (i.behind > 0) {
+        const before = (await this.git(['rev-parse', 'HEAD'])).out;
+        this.say('새 버전을 받는 중… (git pull --ff-only)');
+        const pull = await this.git(['pull', '--ff-only', '--quiet'], 120000);
+        if (pull.code !== 0) throw new Error(`git pull 실패:\n${firstLines(pull.out)}`);
+        const changed = (await this.git(['diff', '--name-only', before, 'HEAD'])).out.split(/\r?\n/);
+        install ||= changed.some((f) => f === 'package.json' || f === 'package-lock.json');
+        writeFileSync(this.pendingFile, JSON.stringify({ install }), 'utf8');
+      }
 
-      if (changed.some((f) => f === 'package.json' || f === 'package-lock.json')) {
+      if (install) {
         this.say('의존성이 바뀌어서 다시 설치하는 중… (npm ci, 1~2분)');
         await beforeInstall();
         const npmCli = path.join(path.dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js');
@@ -311,6 +373,11 @@ export class Updater {
       this.say('빌드하는 중…');
       const b = await exec(process.execPath, ['scripts/build.mjs'], this.appRoot, 300000);
       if (b.code !== 0) throw new Error(`빌드 실패:\n${firstLines(b.out, 12)}`);
+      try {
+        unlinkSync(this.pendingFile);
+      } catch {
+        /* none */
+      }
       this.say('다시 시작하는 중…');
       return true;
     } catch (e: any) {
