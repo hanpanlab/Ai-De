@@ -41,6 +41,7 @@ Node 로컬 서버 (src/server, 127.0.0.1 전용)
          │         └─ 자체 도구 루프: list_files, read_file, search_text, write_file, run_command
          ├─ Tasks: 병렬 작업 = git worktree + 브랜치, 병합·폐기
          └─ proc: 프로세스 생성, 트리 종료(taskkill /T /F), 중첩 Claude 환경변수 제거
+    서버 쪽: gitops(커밋·브랜치·push·PR), Terminals(AgentIDE.Pty.exe로 ConPTY 셸)
 ```
 
 ### 에이전트끼리 대화하는 방법
@@ -176,6 +177,36 @@ Node 로컬 서버 (src/server, 127.0.0.1 전용)
 - Edge 앱 창에는 주소 표시줄이 없어서 권한을 묻는 조용한 아이콘이 보일 곳이 없어. 그래서 서버가 앱 전용 Edge 프로필(`edge-profile/Default/Preferences`)에 자기 주소의 알림 허용을 미리 적어(Edge가 켜져 있지 않을 때만, 사용자가 이미 정한 값은 안 바꿔).
 - 이 허용과 localStorage가 다음 실행에도 맞으려면 주소가 같아야 해서, 기본 포트를 47615로 고정했어. 쓰이고 있거나(EADDRINUSE) 막혀 있으면(EACCES, Windows 예약 포트) 빈 포트로 띄워. `--port`를 주면 예전처럼 그 포트를 기다려(업데이트 재시작용).
 
+### 답 보기 (도구, 할 일, 사용량, 모델)
+- ACP의 `plan`(항목 또는 마크다운)·`plan_removed`, `usage_update{used,size,cost}`를 메시지의 `plan`·`usage`에 담아. 끝난 시각은 `doneTs`. API 에이전트는 요청마다 받은 토큰 수를 더해.
+- 모델만 바꾸면 세션을 끝내지 않고 `session/set_model`(또는 `model` 설정 옵션)로 바꿔. 에이전트가 거부하거나 기본 모델로 돌아가면 다시 띄워(지난 대화는 기록으로). 에이전트가 알려 준 모델 목록은 `config.modelLists`에 남겨서, 다음부터는 에이전트를 띄우지 않아도 고를 수 있어.
+- `연결 확인`(`agents.check`)은 임시 폴더에서 에이전트를 띄워 `initialize`·`session/new`까지만 하고 끝내. 90초 제한, 취소할 수 있어. 프롬프트는 안 보내.
+
+### 이미지 첨부
+- 업로드는 바이트로 형식을 확인해(PNG/JPEG/GIF/WebP, 3.6MB). 앱 데이터의 `rooms/<프로젝트 해시>/attachments/`에 저장하고 메시지에는 id와 이름만 둬.
+- 프롬프트에는 새로 보는 메시지의 이미지 중 최근 8장, 20MB까지. 대화 기록 줄에는 파일 경로를 적어서, 이미지를 못 받는 에이전트도 파일로 읽을 수 있어.
+
+### git 흐름 (변경 탭)
+- 상태는 `git status --porcelain=v1 -z -b`로 읽어(브랜치, upstream, 앞/뒤, 진행 중인 병합·리베이스).
+- 커밋: 고른 경로를 NUL로 구분한 파일로 넘겨(`--pathspec-from-file`, 이름에 공백·괄호가 있어도 돼) 추적 안 된 파일만 `add`하고, `commit --only`로 고른 파일만 커밋해. 사용자가 미리 스테이징한 다른 파일은 스테이징된 채로 남아. 메시지는 파일로 넘겨. 첫 커밋(브랜치에 커밋이 없을 때)은 `--only`가 안 돼서 일반 커밋이야. 훅은 건너뛰지 않아.
+- push는 `GIT_TERMINAL_PROMPT=0`으로(창에서 비밀번호를 물으면 멈추니까), upstream이 없으면 `push -u origin HEAD`. 강제 push 경로는 없어. PR은 `gh pr create`.
+- 커밋 메시지 초안은 `Room.oneOff`: 고른 에이전트에게 자문(읽기 전용) 역할로 한 번 묻고, 대화방에는 올리지 않아. 방이 쉬고 있을 때만.
+- 모든 git 동작은 에이전트가 답하는 중이면 거부해(작업 트리가 바뀌는 중이라서).
+
+### 미리보기
+- 주소는 http(s)의 `localhost`·`127.0.0.1`·`*.localhost`만, 앱 자신의 origin은 제외. CSP에 `frame-src`로 그 주소들만 열고 `frame-ancestors 'none'`.
+- iframe은 `sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-modals allow-downloads"`: 위쪽 창 이동(`allow-top-navigation`)이 없어서 페이지가 앱 창을 다른 곳으로 옮기지 못해. 개발 서버가 떠 있는지는 서버가 루프백에만 확인해(`preview.probe`).
+
+### 터미널
+- node-pty는 네이티브 모듈이라 빌드 도구가 필요하고 스마트 앱 컨트롤에서 막힐 수 있어서, Windows ConPTY를 직접 쓰는 작은 C# 호스트(`installer/Pty.cs`)를 만들었어. 설치본은 `app\bin\AgentIDE.Pty.exe`(업데이트마다 바뀌는 폴더라 앱 창을 닫지 않아), git 폴더는 처음 열 때 Windows의 csc.exe로 `<데이터>\bin\AgentIDE.Pty-<해시>.exe`에 빌드해.
+- 호스트의 stdin은 프레임(`[종류 1바이트][길이 int32][내용]`, 0 = 입력, 1 = 크기 변경), stdout은 VT 출력 그대로. stdin이 닫히면 셸을 끝내.
+- 셸은 일시 정지로 만들어 `KILL_ON_JOB_CLOSE` job object에 넣은 뒤 시작해. 호스트가 어떻게 끝나든(닫기, 앱 종료, 강제 종료) 셸과 그 자식이 같이 끝나. 닫을 때는 stdin을 닫고 1.5초 뒤에도 남아 있으면 트리째 끝내.
+- 출력은 16ms마다 묶어 SSE로 보내고, 서버가 터미널마다 최근 256KB를 들고 있어서 새로고침한 창이 다시 그려. 입력은 순서대로 하나씩 보내. 화면은 xterm.js(MIT).
+
+### 내보내기와 긴 대화 요약
+- 내보내기(`session.export`)는 서버가 Markdown을 만들고 창이 내려받기로 저장해. 생각 과정은 빼.
+- 요약(`session.summarize`)은 대화 기록(에이전트가 읽는 형식, 최근 12만 자)을 `oneOff`로 한 에이전트에게 보내 요약을 받고, 새 대화를 만들어 공유 알림(모든 에이전트가 다음 차례에 읽는 시스템 메시지)으로 붙여. 사용자가 누를 때만 하고, 누르기 전에 사용량이 든다고 물어.
+
 ### 로컬 서버 보안
 - 127.0.0.1에만 바인딩해. 실행할 때마다 무작위 토큰을 만들고, 창 URL의 `#t=`로만 넘겨(서버 로그·Referer에 안 남게).
 - 모든 API는 `x-agentide-token` 헤더(SSE는 `?t=`)를 확인하고, Host가 127.0.0.1/localhost가 아니면 421, 다른 Origin이면 403, JSON이 아니면 거부해. CORS 헤더는 안 붙여.
@@ -187,9 +218,10 @@ Node 로컬 서버 (src/server, 127.0.0.1 전용)
 - 마지막 창이 닫히고(SSE 끊김) 20초가 지나면 서버가 에이전트 프로세스를 정리하고 종료해. 창이 90초 안에 연결되지 않아도 종료해. 개발용 `--keep-alive`는 예외.
 
 ### 설치 파일
-- `npm run release`가 `out/release/AgentIDE-Setup-<버전>.exe`를 만들어. Windows에 들어 있는 것만 써: .NET Framework 4의 `csc.exe`(C# 5)로 실행 파일 두 개를 컴파일하고, `tar.exe`로 압축해.
+- `npm run release`가 `out/release/AgentIDE-Setup-<버전>.exe`를 만들어. Windows에 들어 있는 것만 써: .NET Framework 4의 `csc.exe`(C# 5)로 실행 파일 세 개를 컴파일하고, `tar.exe`로 압축해.
   - `AgentIDE.exe`(런처): 창 없이 `runtime\node.exe app\dist\server.js`를 띄워. `/uninstall`이면 바로 가기·제거 항목·앱 폴더를 지워(`install.ini`와 `app\RELEASE.json`이 있는 폴더만).
   - `window\AgentIDE.Window.exe`(앱 창): `installer/Window.cs`와 `vendor/webview2`의 WebView2 SDK 파일(1.0.4402.50, 해시 고정, Microsoft 서명)로 x64로 컴파일해. SDK DLL 세 개와 SDK 라이선스·고지 파일을 같이 넣어. WebView2 런타임은 넣지 않아(Windows 11에 들어 있어). `window\BUILD`는 이 창을 만든 파일들의 해시야(csc 결과물은 빌드마다 바이트가 달라서).
+  - `app\bin\AgentIDE.Pty.exe`(터미널 호스트): `installer/Pty.cs`. 위 "터미널" 참고.
   - 설치 프로그램: exe 뒤에 zip을 붙인 자체 압축 해제 파일. 끝 48바이트에 버전, zip 길이, 표시(`AGIDEPK1`)가 있어.
 - 설치 폴더(`%LOCALAPPDATA%\Programs\AgentIDE`): `AgentIDE.exe`, `runtime\node.exe`(빌드한 PC의 Node, 지금 v24), `app\`(dist, package.json, 운영용 node_modules, `RELEASE.json`), `window\`(앱 창), `install.ini`.
 - 관리자 권한 없이 현재 사용자 범위에만 설치해: HKCU 제거 항목, 시작 메뉴·바탕 화면 바로 가기.
@@ -284,9 +316,20 @@ Node 로컬 서버 (src/server, 127.0.0.1 전용)
   - 실제로 돌린 것: 이 코드로 만든 설치 파일(버전만 0.3.0)을 임시 폴더에 깔고, `runtime`을 다른 프로세스가 잡은 채 다시 설치해서 롤백(종료 코드 2, `app`·`runtime` 그대로, 남은 폴더 없음). 그 설치본에서 실제 v0.3.2 릴리스로 업데이트해서 0.3.2로 다시 뜨는 걸 확인했어. "SHA256과 맞아(요)" 로그는 설치본의 서버 출력에서는 찾지 못해서, 같은 다운로드를 소스의 업데이터로 직접 돌려 확인했어(GitHub 자산의 digest와 일치).
   - 확인 안 한 것: 실제 다른 드라이브의 폴더에서 플러그인 설치(경로 판정만 시험), 롤백 중 새 폴더 지우기가 실패하는 경우(다른 프로세스가 막 풀린 새 파일을 잡아야 해서 재현 못 함), git 모드에서 빌드가 실패한 뒤 이어서 하기(코드만), 업데이트 창의 새 문구를 실제 창에서 본 것(경고 배너는 깨진 `config.json`으로 띄워서 보이고 `확인`으로 닫히는 걸 봤어), 실제 에이전트로 스트리밍.
 
+- 검증한 것 (2026-12-19, 기능 10가지, 분리된 데이터 폴더에서 가짜 ACP 에이전트 `scripts/fake-acp.mjs`의 `rich`·`slow` 모드):
+  - 연결 확인: UI에서 "연결됐어요"와 모델 목록.
+  - git: 임시 저장소와 로컬 bare 원격으로 커밋 전 상태(브랜치 없음), 고른 파일만 커밋하고 스테이징된 다른 파일 유지, 삭제·공백·괄호 이름, 빈 메시지·원격 없는 push 거부, 첫 push의 upstream, 새 브랜치, 잘못된 브랜치 이름 거부. UI에서 초안 → 커밋 → push. GitHub이 아닌 원격에서 `PR 만들기`가 gh 오류를 그대로 보여 줌.
+  - 검색: 다른 대화의 메시지로 이동해 깜빡임, `Ctrl+F` 강조.
+  - 할 일·사용량·시간: 저장과 표시, 모델을 세션 유지한 채 바꾸기(`prompt 2 … model=smart`)와 기본으로 되돌릴 때 다시 띄우기.
+  - 단축키: `Ctrl+P`, `Ctrl+/`, 느린 에이전트를 `Esc`로 중단, 흐르는 시간.
+  - 미리보기: 떠 있는/없는/바깥 주소 확인, example.com 거부, localhost 페이지, 탭을 바꿔도 페이지 상태 유지, 페이지의 `target=_top` 링크 막힘, 답이 끝난 뒤 새로고침, 대화 속 주소 칩.
+  - 터미널: PowerShell 색·한글 출력, `Read-Host` 입력, `Ctrl+L`, 탭 전환·새로고침 뒤 복원, `ping -t`가 돌던 cmd를 닫으면 PING.EXE가 남지 않음, 크기 변경(`mode con`).
+  - 내보내기·요약: API로 받은 Markdown, UI에서 ⤓ 내려받기 시작, `/summary` → 확인 창 → `(이어서)` 대화와 요약 알림.
+  - 실제 앱 창(이 코드로 만든 설치 파일, 버전만 0.3.99, 임시 폴더에 `/S /dir= /shortcuts=none /noreg`로 설치): `app\bin\AgentIDE.Pty.exe`가 들어가고 터미널이 그걸로 뜸. WebView2에서 `Ctrl+P`(인쇄 창 대신 빠른 열기), `Ctrl+F`(WebView2 찾기 대신 앱 찾기), `Ctrl+/`, `Ctrl+N`(새 창 대신 새 대화), `Ctrl+B`가 앱 단축키로 동작. 터미널 안의 `Ctrl+C`는 ping을 멈추고 `Ctrl+F`는 셸로 감. 미리보기는 WebView2의 CSP에서도 localhost 페이지가 뜨고 `target=_top` 링크가 막힘. `/export`는 WebView2가 묻지 않고 사용자의 `다운로드` 폴더에 저장하고 다운로드 창을 띄움. 창을 닫으면 약 20초 뒤 서버와 터미널 호스트가 같이 끝남.
+- 확인 안 한 것: 실제 Claude·Gemini로 도구 상세·이미지·할 일·사용량·모델 바꾸기(ACP 형식대로 만들었지만 가짜 에이전트로만 확인), 실제 GitHub PR 만들기, 이미지 끌어 놓기·붙여 넣기(파일 고르기만), 실제 에이전트의 요약 품질, 아주 긴 대화의 요약 시간.
+
 ## 6. 이후 단계 (MVP 이후)
 - `delegate_task`(턴 안에서 병렬 작업 맡기기) MCP 도구
-- 이미지 첨부, 편집기 탭·빠른 열기·검색, 대화형 터미널, 긴 대화 요약
+- 편집기 탭(여러 파일 열어 두기), 프로젝트 전체 텍스트 검색
 - 체크포인트 저장소 정리(오래된 스냅숏 지우기)
-- node-pty 기반 대화형 터미널(스마트 앱 컨트롤 통과 여부 확인 필요)
 - 코드 서명 (SmartScreen 경고 없애기)
