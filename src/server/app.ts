@@ -20,7 +20,7 @@ import { listFolders, warmFolders, type FolderListing } from './folders';
 import { parseRegistry, REGISTRY_URL, type RegistryEntry } from '../core/acp-registry';
 import { commitContext, commitFiles, createBranch, createPr, gitStatus, prForBranch, prStatus, push } from './gitops';
 import { SecretStore } from './secrets';
-import { Terminals } from './terminals';
+import { psCall, Terminals } from './terminals';
 
 /** How long a connection check may take (Claude's first start can be slow). */
 const CHECK_LIMIT_MS = 90_000;
@@ -200,7 +200,7 @@ export class App {
     return setGitIdentity(name, email);
   }
 
-  /** git's user.name and user.email as a commit here would use them; null without git. */
+  /** git's global user.name and user.email, the ones the guide sets (a project may set its own); null without git. */
   envGitUser(): Promise<{ name: string; email: string } | null> {
     return gitIdentity(this.room?.projectDir ?? os.homedir());
   }
@@ -1158,10 +1158,6 @@ export class App {
   /** A summary is being written for a new conversation (see summarizeToNew). */
   private summarizing = false;
 
-  /**
-   * Checks that an agent can start, from the editor's (maybe unsaved) settings: an ACP agent is started in a scratch
-   * folder up to its session (no prompt, so no usage) and stopped; an API agent's model list is read.
-   */
   /** How an ACP agent can log in, as it lists it at initialize; no session, no prompt. */
   async agentLoginInfo(raw: any) {
     const profile = this.acpProfile(raw);
@@ -1176,23 +1172,23 @@ export class App {
   /**
    * Logs an ACP agent in with one of the methods it listed. A terminal method runs its command in a terminal of this
    * project (the agent's own login asks and answers there); any other is the agent's authenticate, which may open the
-   * browser and waits until the login ends. The app never sees a password or token.
+   * browser and waits until the login ends. The app never sees a password or token. Only a terminal login needs an
+   * open project (its terminal opens there).
    */
   async agentLogin(raw: any, methodId: string): Promise<{ terminal?: string; notYet?: string }> {
     const profile = this.acpProfile(raw);
-    const room = this.requireRoom();
     const driver = new AcpDriver(profile, this.checkDir(), () => undefined);
     try {
       const info = await withTimeout(driver.loginInfo(), CHECK_LIMIT_MS, `${CHECK_LIMIT_MS / 1000}초 안에 시작하지 못했어요`);
       const m = info.methods.find((x) => x.id === methodId);
       if (!m) throw new Error(`${profile.name}이(가) 알려 준 로그인 방법에 ${methodId}이(가) 없어요`);
       if (m.kind === 'terminal') {
+        const room = this.requireRoom();
         const c = driver.terminalLogin(methodId);
-        const lit = (x: string) => `'${x.replace(/'/g, "''")}'`;
-        const t = await this.ptys.open(room.projectDir, 'powershell', 100, 28, { label: `${profile.name} 로그인`, command: `& ${[c.file, ...c.args].map(lit).join(' ')}`, env: c.env });
+        const t = await this.ptys.open(room.projectDir, 'powershell', 100, 28, { label: `${profile.name} 로그인`, command: psCall(c.file, c.args), env: c.env });
         return { terminal: t.id };
       }
-      // Under the HTTP server's 5-minute request limit; a Google login in the browser takes a minute or two.
+      // A Google login in the browser takes a minute or two; past 4 minutes it is given up (the window says so).
       await driver.authenticate(methodId, 4 * 60000);
       // An agent may only record the choice (Gemini CLI's API key method does, with no key yet): a session says
       // whether the login really works. No prompt goes out.
@@ -1218,6 +1214,10 @@ export class App {
     return dir;
   }
 
+  /**
+   * Checks that an agent can start, from the editor's (maybe unsaved) settings: an ACP agent is started in a scratch
+   * folder up to its session (no prompt, so no usage) and stopped; an API agent's model list is read.
+   */
   async checkAgent(raw: any, apiKey: string, checkId: string): Promise<{ agent: string; models: { id: string; name: string }[]; currentModel?: string; modes: string[]; images: boolean; modelFound?: boolean; ms: number }> {
     if (!raw || typeof raw !== 'object' || (raw.driver !== 'acp' && raw.driver !== 'api')) throw new Error('에이전트 설정이 이상해요');
     const profile = raw as AgentProfile;

@@ -15,6 +15,9 @@
 //             authenticate. Started with --print-login it prints LOGIN OK and exits.
 //   mcpauth   session/new with MCP servers fails with -32000 and an MCP server's auth error; without them it works
 //   quota     each prompt fails with -32000 "Quota exceeded" (not a login), and there is no auth/status
+//   promptauth opens a session logged out (as Claude Code's adapter does) and fails each prompt with -32000
+//             "Authentication required", unless the file FAKE_ACP_AUTH_FILE existed when the process started: it reads
+//             its login only once, at the start
 import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
@@ -25,6 +28,7 @@ if (process.argv.includes('--print-login')) {
   process.exit(0);
 }
 let authed = false;
+const authedAtStart = mode === 'promptauth' && !!process.env.FAKE_ACP_AUTH_FILE && existsSync(process.env.FAKE_ACP_AUTH_FILE);
 const send = (o) => process.stdout.write(JSON.stringify(o) + '\n');
 const update = (text) => send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 's1', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } } } });
 let pending = null;
@@ -88,6 +92,10 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     if (mode === 'quota') {
       pending = null;
       return send({ jsonrpc: '2.0', id: m.id, error: { code: -32000, message: 'Quota exceeded for today' } });
+    }
+    if (mode === 'promptauth' && !authedAtStart) {
+      pending = null;
+      return send({ jsonrpc: '2.0', id: m.id, error: { code: -32000, message: 'Authentication required' } });
     }
     // Says what a file holds (FAKE_ACP_REPLY), e.g. a leader's /task lines for a look at the plan card.
     if (mode === 'say' && process.env.FAKE_ACP_REPLY) update('\n' + readFileSync(process.env.FAKE_ACP_REPLY, 'utf8'));

@@ -34,8 +34,9 @@ function saysAuth(e: any): boolean {
   return /auth|log ?in|sign ?in|api key|credential|unauthori[sz]ed/i.test(String(e?.message ?? ''));
 }
 
+/** Not sent: the agent did nothing with the prompt, so the room keeps its messages for the next turn. */
 function loginNeeded(name: string, e: any): Error {
-  const err: Error & { code?: string } = new Error(`${name}: 로그인이 필요해요. 에이전트 설정 창(왼쪽 에이전트 칸의 이름)의 '로그인'에서 로그인한 뒤 다시 보내 주세요. (${String(e?.message ?? e)})`);
+  const err: NotSentError & { code?: string } = new NotSentError(`${name}: 로그인이 필요해요. 에이전트 설정 창(왼쪽 에이전트 칸의 이름)의 '로그인'에서 로그인한 뒤 다시 보내 주세요. (${String(e?.message ?? e)})`);
   err.code = 'auth_required';
   return err;
 }
@@ -157,13 +158,16 @@ export class AcpDriver implements AgentDriver {
     const meta = m._meta?.['terminal-auth'];
     const extraEnv: Record<string, string> = {};
     for (const [k, v] of Object.entries({ ...(this.profile.env ?? {}), ...(m.env ?? {}), ...(meta?.env ?? {}) })) if (typeof v === 'string') extraEnv[k] = v;
+    // The terminal quotes for PowerShell, so a .cmd agent's file and args go as they are, not quoted for cmd.exe.
     if (m.type === 'terminal') {
       const rc = resolveCommand(this.profile.command ?? '', this.profile.args ?? []);
-      return { file: rc.file, args: [...rc.args, ...((m.args ?? []) as unknown[]).map(String)], env: extraEnv };
+      const c = rc.plain ?? rc;
+      return { file: c.file, args: [...c.args, ...((m.args ?? []) as unknown[]).map(String)], env: extraEnv };
     }
     if (meta?.command) {
       const rc = resolveCommand(String(meta.command), ((meta.args ?? []) as unknown[]).map(String));
-      return { file: rc.file, args: rc.args, env: extraEnv };
+      const c = rc.plain ?? rc;
+      return { file: c.file, args: c.args, env: extraEnv };
     }
     throw new Error(`${this.profile.name}: 이 로그인 방법은 터미널에서 하지 않아요`);
   }
@@ -404,8 +408,12 @@ export class AcpDriver implements AgentDriver {
         // Killed after ignoring the cancel: that is a stop, not an error.
         if (this.cancelled) return { stopReason: 'cancelled' };
         // -32000 is ACP's "authentication required", but agents use it for other failures too (a quota, a tool):
-        // call it a login problem only when the error says so or the agent reports no login.
-        if (e?.code === -32000 && (saysAuth(e) || (await this.loggedOut()))) throw loginNeeded(this.profile.name, e);
+        // call it a login problem only when the error says so or the agent reports no login. The process goes, so the
+        // next turn starts one that reads the login made in between (an agent may read its credentials only once).
+        if (e?.code === -32000 && (saysAuth(e) || (await this.loggedOut()))) {
+          this.restart();
+          throw loginNeeded(this.profile.name, e);
+        }
         throw e;
       }
     } finally {
@@ -438,6 +446,14 @@ export class AcpDriver implements AgentDriver {
       }, CANCEL_GRACE_MS);
       this.killTimer.unref?.();
     }
+  }
+
+  /** Forgets the session now and ends the process: the next start spawns a new one, even before this one has exited. */
+  private restart(): void {
+    this.sessionId = undefined;
+    this.starting = undefined;
+    this.appliedMode = undefined;
+    void this.kill();
   }
 
   private async kill(): Promise<void> {

@@ -186,11 +186,11 @@ export async function envCheck(ctx: EnvContext): Promise<EnvItem[]> {
   return parts.flat();
 }
 
-/** git's user.name and user.email in a folder (its own settings, else the global ones); null without git. */
+/** git's global user.name and user.email, the ones setGitIdentity sets; null without git. */
 export async function gitIdentity(cwd: string): Promise<{ name: string; email: string } | null> {
   if (!which('git')) return null;
   const get = async (key: string) => {
-    const r = await tool('git', ['config', '--get', key], cwd);
+    const r = await tool('git', ['config', '--global', '--get', key], cwd);
     return r?.code === 0 ? firstLine(r.out) : '';
   };
   return { name: await get('user.name'), email: await get('user.email') };

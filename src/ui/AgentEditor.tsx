@@ -21,6 +21,7 @@ const textToEnv = (s: string) => {
 
 export function AgentEditor({ id, onClose }: { id: string; onClose: () => void }) {
   const { state, act, toast, confirm, showTab } = useApp();
+  const room = state.room;
   const profiles = state.config?.profiles ?? [];
   const existing = id === 'new' ? undefined : profiles.find((p) => p.id === id);
   const [p, setP] = useState<AgentProfile>(() => structuredClone(existing ?? BLANK_ACP));
@@ -116,9 +117,9 @@ export function AgentEditor({ id, onClose }: { id: string; onClose: () => void }
     try {
       const r = await call<{ terminal?: string; notYet?: string }>('agents.login', { profile: draft(), methodId: m.id });
       if (r.terminal) {
-        onClose();
+        // The window stays (it may hold changes not saved yet); the terminal tab is ready behind it.
         showTab('term');
-        toast(`터미널에서 ${p.name || '에이전트'}의 로그인 안내를 따라 주세요. 끝나면 메시지를 다시 보내면 돼요.`, 'info');
+        setLogin((l) => ({ ...l, busy: undefined, done: `오른쪽 터미널 탭에서 로그인 명령을 실행했어요. 이 창을 닫고 터미널의 안내를 따라 주세요. 끝나면 「로그인」을 다시 눌러 확인할 수 있어요.` }));
         return;
       }
       if (r.notYet) {
@@ -309,7 +310,13 @@ export function AgentEditor({ id, onClose }: { id: string; onClose: () => void }
                     <div className="hint">아래는 {login.info.agent}이(가) 알려 준 방법이에요. 로그인은 에이전트가 직접 하고, 앱은 비밀번호나 토큰을 보지 않아요.</div>
                     <div className="login-methods">
                       {login.info.methods.map((m) => (
-                        <button key={m.id} className="btn small" disabled={!!login.busy} onClick={() => void runLogin(m)} title={m.kind === 'terminal' ? '터미널 탭에서 로그인 명령을 실행해요' : '에이전트에게 로그인을 맡겨요. 브라우저가 열릴 수 있어요.'}>
+                        <button
+                          key={m.id}
+                          className="btn small"
+                          disabled={!!login.busy || (m.kind === 'terminal' && !room)}
+                          onClick={() => void runLogin(m)}
+                          title={m.kind === 'terminal' ? (room ? '터미널 탭에서 로그인 명령을 실행해요' : '터미널 로그인은 프로젝트 폴더를 연 뒤에 할 수 있어요') : '에이전트에게 로그인을 맡겨요. 브라우저가 열릴 수 있어요.'}
+                        >
                           {login.busy === m.id ? '로그인하는 중…' : m.name}
                           {m.description && <span className="hint"> · {m.description}</span>}
                         </button>

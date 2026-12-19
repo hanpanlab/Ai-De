@@ -2,10 +2,14 @@
 // No AI calls. Covers stop while starting, an agent that ignores stop, advisor mode failures, one prompt at a time and
 // a cancelled bridge call. Usage: node scripts/build.mjs && npx tsx scripts/driver-test.ts
 import { execFileSync, spawn } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
+import os from 'node:os';
 import path from 'node:path';
 import { AcpDriver, CANCEL_GRACE_MS } from '../src/core/acp-driver';
 import { DEFAULT_PROFILES } from '../src/core/presets';
+import { resolveCommand } from '../src/core/proc';
+import { psCall } from '../src/server/terminals';
 import type { AgentProfile, DriverEvents, Role, ToolDetail } from '../src/core/types';
 
 const root = path.resolve(import.meta.dirname, '..');
@@ -18,9 +22,9 @@ function check(ok: boolean, what: string, detail = ''): void {
   if (!ok) failures++;
 }
 
-function make(mode: string, role: Role = 'leader', mcp?: any[]) {
+function make(mode: string, role: Role = 'leader', mcp?: any[], env?: Record<string, string>) {
   const logs: string[] = [];
-  const profile: AgentProfile = { ...DEFAULT_PROFILES.find((p) => p.id === 'claude')!, id: 'f', name: 'Fake', command: '$node', args: [FAKE, mode], model: '' };
+  const profile: AgentProfile = { ...DEFAULT_PROFILES.find((p) => p.id === 'claude')!, id: 'f', name: 'Fake', command: '$node', args: [FAKE, mode], model: '', env };
   const d = new AcpDriver(profile, root, (l) => logs.push(l), mcp && (() => mcp));
   let text = '';
   const ev: DriverEvents = { onText: (c) => (text += c), onTool: () => undefined, onPermission: async () => null };
@@ -101,6 +105,47 @@ function make(mode: string, role: Role = 'leader', mcp?: any[]) {
   }
   check(/Quota exceeded/.test(String(qe?.message)) && !/로그인/.test(String(qe?.message)), 'a -32000 quota error is not a login error', String(qe?.message));
   await q.d.dispose();
+
+  // Logged out, the session opens and the prompt fails (Claude Code's adapter): the prompt counts as not sent, so the
+  // room keeps its messages, and the next turn starts a new process, which sees the login made in between.
+  const scratch = mkdtempSync(path.join(os.tmpdir(), 'agentide-drv-'));
+  const authFile = path.join(scratch, 'authed');
+  const pa = make('promptauth', 'leader', undefined, { FAKE_ACP_AUTH_FILE: authFile });
+  await pa.ready;
+  let pe: any;
+  try {
+    await pa.d.prompt('hi', pa.ev);
+  } catch (e) {
+    pe = e;
+  }
+  const key1 = pa.d.sessionKey();
+  check(!!pe?.notSent && /로그인이 필요해요/.test(String(pe?.message)), 'a login error at the prompt counts as not sent', String(pe?.message));
+  writeFileSync(authFile, 'yes');
+  await pa.d.prompt('hi again', pa.ev);
+  check(pa.text().includes('prompt 1 received') && pa.d.sessionKey() !== key1, 'after the login the next turn runs in a new process', `${pa.text()} / ${key1} → ${pa.d.sessionKey()}`);
+  await pa.d.dispose();
+
+  // A terminal login is typed into PowerShell: a .cmd agent goes unquoted for cmd.exe, and every quote PowerShell
+  // knows (’ too) is doubled, in a folder with a space and a ’ in its name. A line break is refused.
+  if (process.platform === 'win32') {
+    const dir = path.join(scratch, 'my agent’s dir');
+    mkdirSync(dir);
+    const cmd = path.join(dir, 'agent.cmd');
+    writeFileSync(cmd, '@echo off\r\nchcp 65001 >nul\r\necho ARGS[%~1][%~2]\r\n');
+    const rc = resolveCommand(cmd, ['it’s', 'a b']);
+    check(rc.shell && rc.file.startsWith('"') && rc.plain?.file === cmd, 'a .cmd keeps its plain path beside the cmd.exe quoting', JSON.stringify(rc.plain));
+    const line = psCall(rc.plain!.file, rc.plain!.args);
+    const out = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', line], { encoding: 'utf8' }).trim();
+    check(out === 'ARGS[it’s][a b]', 'the PowerShell line runs the .cmd with its arguments as they are', `${line} → ${out}`);
+    let refused = '';
+    try {
+      psCall('x', ['a\nb']);
+    } catch (e: any) {
+      refused = String(e?.message);
+    }
+    check(/줄바꿈/.test(refused), 'a line break in a terminal login is refused', refused);
+  }
+  rmSync(scratch, { recursive: true, force: true });
 }
 
 // A tool's picture (a browser's screenshot) is kept once, even when updates send it again, in content or raw output;

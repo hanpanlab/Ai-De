@@ -158,6 +158,18 @@ try {
     check(dev.ok && dev.result.shell === 'powershell' && /dev-t1-t1/.test(devOut), "the dev server runs in PowerShell with the task's variables, whatever shell was last used", `${dev.result?.shell} ${JSON.stringify(devOut.slice(-200))}`);
     if (dev.ok) await api('pty.close', { id: dev.result.id });
     await api('room.settings', { patch: { hooks: { copy: [], setup: '', check: '', postMerge: '', dev: '' } } });
+    // An agent's logins (the fake agent's): one it does itself, and one typed into a terminal as a PowerShell line.
+    const fake = { id: 'fakelogin', name: 'Fake', driver: 'acp', command: '$node', args: [path.resolve(import.meta.dirname, 'fake-acp.mjs'), 'login'] };
+    const viaAgent = await api('agents.login', { profile: fake, methodId: 'fake-agent' });
+    check(viaAgent.ok && !viaAgent.result.terminal && !viaAgent.result.notYet, 'an agent login logs in and then opens a session', JSON.stringify(viaAgent));
+    const viaTerm = await api('agents.login', { profile: fake, methodId: 'fake-terminal' });
+    let loginOut = '';
+    for (let i = 0; i < 100 && viaTerm.ok && !/LOGIN OK/.test(loginOut); i++) {
+      await sleep(200);
+      loginOut = ((await api('pty.info', {})).result.terms.find((t: any) => t.info.id === viaTerm.result.terminal)?.data ?? '').replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '');
+    }
+    check(viaTerm.ok && /LOGIN OK/.test(loginOut), 'a terminal login runs in a terminal of the project', `${viaTerm.error ?? ''} ${JSON.stringify(loginOut.slice(-200))}`);
+    if (viaTerm.ok) await api('pty.close', { id: viaTerm.result.terminal });
   } else check(/터미널을 열 수 없어요/.test(term.error), "a task's terminal opens in its folder (or the computer has no terminal host)", term.error);
 
   // 8. Start setups: checked when saved; applying switches agents and room settings and opens terminals that type their

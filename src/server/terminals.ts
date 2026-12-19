@@ -266,6 +266,19 @@ function gitBash(): string | undefined {
 
 const q = (p: string) => (/\s/.test(p) ? `"${p}"` : p);
 
+/**
+ * A PowerShell line that runs a program with its arguments as they are: each one single-quoted, with every character
+ * PowerShell reads as a single quote (', and ‘ ’ ‚ ‛) doubled. The line is typed into the shell, so a control character
+ * (a line break would end the command there, a tab would complete) is refused.
+ */
+export function psCall(file: string, args: string[]): string {
+  const lit = (x: string) => {
+    if (/[\x00-\x1f\x7f]/.test(x)) throw new Error(`명령에 줄바꿈이나 제어 문자가 있어서 터미널에서 실행하지 않아요: ${JSON.stringify(x).slice(0, 200)}`);
+    return `'${x.replace(/['\u2018\u2019\u201a\u201b]/g, '$&$&')}'`;
+  };
+  return `& ${[file, ...args].map(lit).join(' ')}`;
+}
+
 function commandLine(shell: string): string {
   if (shell === 'pwsh') return `${q(which('pwsh')!)} -NoLogo`;
   if (shell === 'cmd') return 'cmd.exe';

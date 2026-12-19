@@ -17,8 +17,8 @@ window.addEventListener('hashchange', () => {
   if (new URLSearchParams(location.hash.slice(1)).get('t')) location.reload();
 });
 
-/** Actions after which the server opens another program's window (Explorer, the editor, the updater). */
-const OUTSIDE = new Set(['fs.reveal', 'fs.openInCode', 'plugins.openDir', 'update.apply', 'task.reveal']);
+/** Actions after which the server opens another program's window (Explorer, the editor, the updater, a login's browser). */
+const OUTSIDE = new Set(['fs.reveal', 'fs.openInCode', 'plugins.openDir', 'update.apply', 'task.reveal', 'agents.login']);
 
 export async function call<T = any>(action: string, body: Record<string, unknown> = {}): Promise<T> {
   // The server is a hidden program, so Windows would put that window behind this one. The app window has the

@@ -113,6 +113,8 @@ export interface ResolvedCommand {
   args: string[];
   env: NodeJS.ProcessEnv;
   shell: boolean;
+  /** For shell: true, file and args before they were quoted for cmd.exe (for a caller that quotes for another shell). */
+  plain?: { file: string; args: string[] };
 }
 
 export function resolveCommand(command: string, args: string[] = [], extraEnv?: Record<string, string>): ResolvedCommand {
@@ -140,7 +142,7 @@ export function resolveCommand(command: string, args: string[] = [], extraEnv?: 
   if (needsShell) {
     // Node refuses to spawn .cmd without a shell; quote everything for cmd.exe.
     const q = (s: string) => (/[\s"&|<>^]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s);
-    return { file: q(found), args: expandedArgs.map(q), env: cleanEnv(extraEnv), shell: true };
+    return { file: q(found), args: expandedArgs.map(q), env: cleanEnv(extraEnv), shell: true, plain: { file: found, args: expandedArgs } };
   }
   return { file: found, args: expandedArgs, env: cleanEnv(extraEnv), shell: false };
 }

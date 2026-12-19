@@ -23,7 +23,7 @@ const MODES: { id: RoomMode; label: string; text: string }[] = [
   { id: 'parallel', label: '병렬 개발', text: '/task @이름 할 일 로 일을 나누면 각자 자기 브랜치에서 작업해요. 결과를 보고 골라서 합쳐요.' },
 ];
 
-/** Agents the login step lists even when they are off: the two that come switched on. */
+/** Agents the login step lists even when they are off: the two that come switched on (and any it has checked). */
 const DEFAULT_ON = ['claude', 'gemini'];
 
 type LoginInfo = { agent: string; methods: LoginMethod[]; status?: 'authenticated' | 'unauthenticated'; account?: string };
@@ -47,7 +47,8 @@ export function Guide({ hidden, onClose, onAway }: { hidden: boolean; onClose: (
   const pending = useRef(new Set<string>());
   const room = state.room;
   const profiles = state.config?.profiles ?? [];
-  const shown = profiles.filter((p) => p.enabled || DEFAULT_ON.includes(p.id));
+  // An agent switched off here stays in the list, so it can be switched on again.
+  const shown = profiles.filter((p) => p.enabled || DEFAULT_ON.includes(p.id) || agents[p.id]);
   const on = profiles.filter((p) => p.enabled);
   useEscClose(back, hidden ? () => undefined : onClose);
   // Agents still starting when the guide closes are stopped.
@@ -102,12 +103,14 @@ export function Guide({ hidden, onClose, onAway }: { hidden: boolean; onClose: (
   };
 
   const toggle = async (p: AgentProfile) => {
-    const next = profiles.map((x) => (x.id === p.id ? { ...x, enabled: !x.enabled } : x));
-    if ((await act('agents.save', { profiles: next })) === undefined) return;
-    if (!p.enabled) void checkAgent({ ...p, enabled: true });
+    // Switched on: marked as checking first, so the step's own check below leaves it to this one (one check, not two).
+    if (!p.enabled) setRow(p.id, { phase: 'checking' });
+    const saved = (await act('agents.save', { profiles: profiles.map((x) => (x.id === p.id ? { ...x, enabled: !x.enabled } : x)) })) !== undefined;
+    if (saved && !p.enabled) void checkAgent({ ...p, enabled: true });
   };
 
-  // The login step checks each switched-on agent once; coming back from a terminal login checks that agent again.
+  // The login step checks each switched-on agent it has not checked; coming back from a terminal login checks that
+  // agent again.
   useEffect(() => {
     if (step !== 'login') return;
     for (const p of on) if (!agents[p.id]) void checkAgent(p);
@@ -177,19 +180,17 @@ export function Guide({ hidden, onClose, onAway }: { hidden: boolean; onClose: (
               <button
                 key={m.id}
                 className="btn small"
-                disabled={!!r.busy || !room}
+                disabled={!!r.busy || (m.kind === 'terminal' && !room)}
                 onClick={() => void runLogin(p, m)}
-                title={`${m.description ? m.description + '\n' : ''}${m.kind === 'terminal' ? '오른쪽 터미널 탭에서 로그인 명령을 실행해요' : '에이전트에게 로그인을 맡겨요. 브라우저가 열릴 수 있어요.'}`}
+                title={`${m.description ? m.description + '\n' : ''}${m.kind === 'terminal' ? (room ? '오른쪽 터미널 탭에서 로그인 명령을 실행해요' : '터미널 로그인은 폴더를 연 뒤에 할 수 있어요') : '에이전트에게 로그인을 맡겨요. 브라우저가 열릴 수 있어요.'}`}
               >
                 {r.busy === m.id ? '로그인하는 중…' : m.name}
                 {m.kind === 'terminal' && <span className="hint"> · 터미널</span>}
               </button>
             ))}
-            {r.phase === 'terminal' && (
-              <button className="btn small ghost" onClick={() => void checkAgent(p)}>
-                다시 확인
-              </button>
-            )}
+            <button className="btn small ghost" disabled={!!r.busy} title="로그인을 마쳤으면 눌러서 다시 확인해요" onClick={() => void checkAgent(p)}>
+              다시 확인
+            </button>
           </div>
         )}
         {p.enabled && r?.busy && <div className="hint">로그인하는 중이에요. 브라우저가 열리면 거기서 마쳐 주세요. 4분 안에 끝나지 않으면 멈춰요.</div>}
@@ -274,7 +275,7 @@ export function Guide({ hidden, onClose, onAway }: { hidden: boolean; onClose: (
             {pic('login')}
             <h2>에이전트 로그인</h2>
             <p>쓸 에이전트를 켜고 각자 계정으로 로그인해 주세요. 로그인은 에이전트가 직접 하고, 앱은 비밀번호나 토큰을 보지 않아요.</p>
-            {!room && <div className="guide-note">로그인 버튼은 폴더를 연 뒤에 눌러져요. 터미널이 프로젝트 폴더에서 열리기 때문이에요.</div>}
+            {!room && <div className="guide-note">터미널 로그인은 폴더를 연 뒤에 할 수 있어요. 터미널이 프로젝트 폴더에서 열리기 때문이에요.</div>}
             <div className="guide-agents">{shown.map(agentRow)}</div>
             {on.length === 0 && <div className="guide-note bad">켜진 에이전트가 없어요. 하나 이상 켜 주세요.</div>}
             <div className="hint">로그인하지 않은 에이전트를 켜 두면 대화 중에 오류가 나요. 안 쓸 에이전트는 꺼 두세요.</div>

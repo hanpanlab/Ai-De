@@ -27,7 +27,8 @@ export const DEFAULT_PROFILES: AgentProfile[] = [
     driver: 'acp',
     command: '$gemini-cli',
     args: ['--acp'],
-    // Gemini CLI offers plan only when its plan mode is turned on; without it the advisor runs in default (asks first).
+    // Gemini CLI has plan unless its settings turn plan mode off (general.plan.enabled: false); then an advisor turn is
+    // not sent, and the message says to pick another advisor mode.
     modes: { advisor: 'plan', leader: 'default', worker: 'autoEdit' },
     model: '',
     note: GEMINI_NOTE,
