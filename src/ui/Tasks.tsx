@@ -164,6 +164,27 @@ function TaskCard({ t, diff, onDiff }: { t: TaskInfo; diff: string | null; onDif
           {t.note}
         </div>
       )}
+      {t.overlap?.tasks.map((o) => {
+        const other = state.room!.tasks.find((x) => x.id === o.id);
+        return (
+          <div key={o.id} className="hint overlap">
+            ⚠ #{o.id}{other ? ` @${other.agentId}` : ''}와 같은 파일을 고쳤어요: {o.files.join(', ')}
+          </div>
+        );
+      })}
+      {!!t.overlap?.project.length && (
+        <div className="hint overlap">⚠ 작업을 시작한 뒤 프로젝트에서도 바뀐 파일이에요: {t.overlap.project.join(', ')}. 병합할 때 충돌할 수 있어요.</div>
+      )}
+      {!!t.behind && t.status === 'done' && (
+        <div className="row hint" style={{ gap: 8 }}>
+          <span>프로젝트에 이 작업에 없는 커밋이 {t.behind}개 있어요.</span>
+          {!t.prUrl && (
+            <button className="btn small ghost" disabled={busy} onClick={() => act('task.sync', { id: t.id })} title="프로젝트의 최신 커밋을 이 작업 브랜치에 합쳐요. 충돌하면 에이전트가 풀어요">
+              최신 반영
+            </button>
+          )}
+        </div>
+      )}
       {t.prUrl && (
         <div className="hint">
           PR:{' '}
@@ -229,7 +250,7 @@ function TaskCard({ t, diff, onDiff }: { t: TaskInfo; diff: string | null; onDif
         {t.status !== 'merged' && t.status !== 'discarded' && (
           <button
             className="btn small ghost"
-            disabled={!!t.discarding || (t.stage === 'merge' && !t.waiting) || t.stage === 'postMerge' || t.stage === 'pr'}
+            disabled={!!t.discarding || (t.stage === 'merge' && !t.waiting) || t.stage === 'postMerge' || t.stage === 'pr' || t.stage === 'sync'}
             onClick={async () => {
               const body = `작업 #${t.id}의 worktree와 브랜치를 지울까요? 되돌릴 수 없어요.` + (t.prUrl ? '\nGitHub의 PR과 원격 브랜치는 그대로 남아요.' : '');
               if (await confirm({ title: '작업 폐기', body, ok: '폐기', danger: true })) act('task.discard', { id: t.id });

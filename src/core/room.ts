@@ -251,6 +251,10 @@ export class Room {
   private disposed = false;
   /** Tasks whose follow-up was taking in the project's latest commit when the app stopped: init() takes that merge back. */
   private unfinishedSyncs: string[] = [];
+  /** The look at which files open tasks share: waiting to run, running, and whether to run again after it. */
+  private overlapTimer?: NodeJS.Timeout;
+  private overlapRun?: Promise<void>;
+  private overlapAgain = false;
 
   constructor(private opts: RoomOptions) {
     this.projectDir = opts.projectDir;
@@ -1470,6 +1474,8 @@ export class Room {
         onTool: (t, d) => {
           this.trackTool(msg, t, d);
           this.emitMessage(msg);
+          // An edit may make this task share a file with another one.
+          if (t.status === 'completed' && (t.kind === 'edit' || t.kind === 'delete' || t.kind === 'move')) this.scheduleOverlaps(3000);
         },
         ...this.progressEvents(msg),
         onPermission: (ask) => this.decidePermission(profile, 'worker', ask, task.id),
@@ -1530,6 +1536,7 @@ export class Room {
       if (task.followUp === f) task.followUp = undefined;
       this.emitTasks();
       this.startQueuedTasks();
+      this.scheduleOverlaps();
     }
   }
 
@@ -1895,38 +1902,181 @@ export class Room {
     const hooks = this.settings.hooks;
     let after = '';
     try {
-      if (hooks?.check && !opts.skipCheck) {
-        const c = await this.runCheck(t, hooks.check);
-        if (c.stopped || (t.status as string) !== 'done' || this.discarding.has(t.id)) throw new Error('병합 전 확인을 멈춰서 병합하지 않았어요');
-        if (!c.ok) {
-          this.system(
-            `작업 #${t.id} 병합 전 확인이 실패해서 병합하지 않았어요 (${failText(c)}). 작업 탭에서 결과를 본 뒤, 고쳐서 다시 병합하거나 「확인 없이 병합」을 눌러 주세요.\n${c.output.slice(-1500)}`,
-            true,
-            t.id,
-          );
-          throw new Error(`병합 전 확인 실패 (${failText(c)})`);
+      for (let tries = 1; ; tries++) {
+        // The check runs on what the merge will make: the project's latest commit taken into the branch first.
+        let checked: string | undefined;
+        if (hooks?.check && !opts.skipCheck) {
+          checked = await this.latestBeforeCheck(t);
+          const c = await this.runCheck(t, hooks.check);
+          if (c.stopped || (t.status as string) !== 'done' || this.discarding.has(t.id)) throw new Error('병합 전 확인을 멈춰서 병합하지 않았어요');
+          if (!c.ok) {
+            this.system(
+              `작업 #${t.id} 병합 전 확인이 실패해서 병합하지 않았어요 (${failText(c)}). 작업 탭에서 결과를 본 뒤, 「에이전트에게 고치게 하기」나 「확인 없이 병합」을 눌러 주세요.\n${c.output.slice(-1500)}`,
+              true,
+              t.id,
+            );
+            throw new Error(`병합 전 확인 실패 (${failText(c)})`);
+          }
         }
+        const moved = await this.inMergeOrder(`작업 #${t.id} 병합`, async () => {
+          this.notDiscarding(t);
+          // Another task merged while this one's check ran: what was checked is not what would be merged.
+          if (checked && (await G.headCommit(this.projectDir)) !== checked) return true;
+          const r = await G.mergeBranch(this.projectDir, t.branch, `Agent 아이-데: 작업 #${t.id} 병합 (${t.agentId}): ${t.title}`);
+          if (!r.ok) {
+            const what = r.aborted
+              ? '충돌이 나서 병합을 취소했고, 프로젝트는 병합 전 그대로예요. 작업 탭의 「최신 반영」을 누르면 에이전트가 충돌을 풀어요.'
+              : '프로젝트는 건드리지 않았어요.';
+            this.system(`작업 #${t.id} 병합 실패. ${what}\n${r.output.slice(0, 1500)}`, false, t.id);
+            throw new Error('병합 실패: ' + r.output.slice(0, 300));
+          }
+          const left = await this.removeTaskFolder(t);
+          t.status = 'merged';
+          this.system(`작업 #${t.id}을 병합했어요 (@${t.agentId}): ${t.title}`, true, t.id);
+          this.noteLeftover(t, left);
+          return false;
+        }, t);
+        if (!moved) break;
+        if (tries >= 3) throw new Error('확인하는 사이에 프로젝트가 계속 바뀌어서 병합하지 않았어요. 잠시 뒤에 다시 병합해 주세요.');
+        this.system(`작업 #${t.id}: 확인하는 사이에 다른 병합이 들어와서, 최신 상태로 다시 확인해요.`, false, t.id);
       }
-      await this.inMergeOrder(`작업 #${t.id} 병합`, async () => {
-        this.notDiscarding(t);
-        const r = await G.mergeBranch(this.projectDir, t.branch, `Agent 아이-데: 작업 #${t.id} 병합 (${t.agentId}): ${t.title}`);
-        if (!r.ok) {
-          const what = r.aborted ? '충돌이 나서 병합을 취소했고, 프로젝트는 병합 전 그대로예요.' : '프로젝트는 건드리지 않았어요.';
-          this.system(`작업 #${t.id} 병합 실패. ${what}\n${r.output.slice(0, 1500)}`);
-          throw new Error('병합 실패: ' + r.output.slice(0, 300));
-        }
-        const left = await this.removeTaskFolder(t);
-        t.status = 'merged';
-        this.system(`작업 #${t.id}을 병합했어요 (@${t.agentId}): ${t.title}`, true, t.id);
-        this.noteLeftover(t, left);
-      }, t);
       after = hooks?.postMerge ?? '';
     } finally {
       t.stage = undefined;
       this.emitTasks();
+      this.scheduleOverlaps();
     }
     // Next merges wait for it: one would change the project under the command (an npm install) as it runs.
     if (after) void this.inMergeOrder(`작업 #${t.id}의 병합 후 명령`, () => this.runPostMerge(t, after)).catch(() => undefined);
+  }
+
+  /**
+   * Before a merge's check: takes the project's latest commit into the task's branch, so the check sees both. A conflict
+   * is taken back (the folder as it was) and stops the merge; 「최신 반영」 has the agent resolve it. Returns the commit.
+   */
+  private async latestBeforeCheck(t: TaskInfo): Promise<string> {
+    const r = await this.takeLatest(t, `Agent 아이-데: 작업 #${t.id}에 프로젝트 최신 커밋 반영 (병합 전 확인)`);
+    if (!r.conflicts) return r.head;
+    await G.git(t.worktree, ['merge', '--abort']).catch(() => undefined);
+    this.system(
+      `작업 #${t.id}: 병합 전 확인을 하려고 프로젝트의 최신 커밋을 합쳐 보니 충돌이 났어요 (${r.conflicts.join(', ')}). 병합하지 않았어요. 작업 탭의 「최신 반영」을 누르면 에이전트가 충돌을 풀어요.`,
+      false,
+      t.id,
+    );
+    throw new Error(`프로젝트의 최신 커밋과 충돌해요: ${r.conflicts.join(', ')}`);
+  }
+
+  /**
+   * Merges the project's latest commit into the task's branch, in its folder. Clean: the task's own changes are now those
+   * since that commit, and an earlier check no longer applies. Conflicts: the merge is left for someone to resolve.
+   */
+  private async takeLatest(t: TaskInfo, message: string): Promise<{ head: string; conflicts?: string[] }> {
+    const head = await G.headCommit(this.projectDir);
+    if (!head) throw new Error('프로젝트에 커밋이 없어요');
+    if (!existsSync(t.worktree)) throw new Error(`작업 폴더가 없어요: ${t.worktree}`);
+    if (await G.merging(t.worktree)) throw new Error('작업 폴더에 끝나지 않은 병합이 있어요');
+    if (await G.isAncestor(t.worktree, head, 'HEAD')) return { head };
+    const r = await G.mergeInto(t.worktree, head, message, t.agentId);
+    if (r.ok) {
+      t.baseCommit = head;
+      t.diffStat = await G.diffStat(this.projectDir, head, t.branch);
+      t.check = undefined;
+      return { head };
+    }
+    if (r.conflicts.length) return { head, conflicts: r.conflicts };
+    throw new Error(`프로젝트의 최신 커밋을 합치지 못했어요: ${r.output.slice(0, 800)}`);
+  }
+
+  /** 「최신 반영」: the project's latest commit into a done task's branch; the task's agent resolves conflicts. */
+  async syncTask(id: string): Promise<void> {
+    const t = this.findTask(id);
+    this.notDiscarding(t);
+    if (t.stage) throw new Error(`작업 #${t.id}에서 ${STAGE_LABEL[t.stage]}이 진행 중이에요`);
+    if (t.status !== 'done') throw new Error('완료된 작업만 최신 상태를 반영할 수 있어요');
+    if (t.prUrl) throw new Error('PR을 만든 작업이라 여기서 브랜치를 바꾸지 않아요. PR에서 이어 가 주세요.');
+    const profile = this.profile(t.agentId);
+    t.stage = 'sync';
+    this.emitTasks();
+    let conflict: { head: string; files: string[] } | undefined;
+    try {
+      const r = await this.takeLatest(t, `Agent 아이-데: 작업 #${t.id}에 프로젝트 최신 커밋 반영`);
+      if (r.conflicts) {
+        if (!profile || !profile.enabled) {
+          await G.git(t.worktree, ['merge', '--abort']).catch(() => undefined);
+          throw new Error(`충돌이 났는데 @${t.agentId} 에이전트가 꺼져 있어서 취소했어요 (${r.conflicts.join(', ')})`);
+        }
+        conflict = { head: r.head, files: r.conflicts };
+      } else this.system(`작업 #${t.id}에 프로젝트의 최신 커밋을 반영했어요.` + (t.diffStat ? '' : ' 이제 이 작업만의 변경은 없어요.'), true, t.id);
+    } finally {
+      t.stage = undefined;
+      this.emitTasks();
+    }
+    if (conflict) {
+      this.system(`작업 #${t.id}: 프로젝트의 최신 커밋을 합치다가 충돌이 났어요 (${conflict.files.join(', ')}). @${t.agentId}에게 충돌을 풀게 했어요.`, true, t.id);
+      this.queueFollowUp(t, { text: '', from: 'done', sync: conflict });
+    }
+    this.scheduleOverlaps();
+  }
+
+  /** Looks again, soon, at which files the open tasks share (with each other and with the project since they began). */
+  private scheduleOverlaps(ms = 300): void {
+    if (this.disposed || this.overlapTimer) return;
+    this.overlapTimer = setTimeout(() => {
+      this.overlapTimer = undefined;
+      if (this.overlapRun) {
+        this.overlapAgain = true;
+        return;
+      }
+      this.overlapRun = this.computeOverlaps()
+        .catch(() => undefined)
+        .finally(() => {
+          this.overlapRun = undefined;
+          if (this.overlapAgain) {
+            this.overlapAgain = false;
+            this.scheduleOverlaps();
+          }
+        });
+    }, ms);
+  }
+
+  /** The files a task has changed so far (setup's own left out). */
+  private async taskFiles(t: TaskInfo): Promise<string[]> {
+    if (t.status === 'done') return G.namesBetween(this.projectDir, t.baseCommit, t.branch);
+    const keep = this.keepOf(t);
+    return (await G.namesInFolder(t.worktree, t.baseCommit)).filter((p) => !keep?.has(p));
+  }
+
+  private async computeOverlaps(): Promise<void> {
+    if (!this.gitRepo || this.disposed) return;
+    const head = await G.headCommit(this.projectDir);
+    const open = this.tasks.filter((t) => (t.status === 'running' || t.status === 'done' || t.status === 'failed' || t.status === 'cancelled') && !this.discarding.has(t.id) && existsSync(t.worktree));
+    const files = new Map<string, Set<string>>();
+    for (const t of open) files.set(t.id, new Set(await this.taskFiles(t)));
+    let changed = false;
+    for (const t of this.tasks) {
+      const mine = files.get(t.id);
+      let overlap: TaskInfo['overlap'];
+      let behind: number | undefined;
+      if (mine?.size) {
+        const tasks = open
+          .filter((o) => o !== t)
+          .map((o) => ({ id: o.id, files: [...mine].filter((f) => files.get(o.id)!.has(f)).slice(0, 20) }))
+          .filter((o) => o.files.length);
+        let project: string[] = [];
+        if (head && head !== t.baseCommit) {
+          const moved = new Set(await G.namesBetween(this.projectDir, t.baseCommit, head));
+          project = [...mine].filter((f) => moved.has(f)).slice(0, 20);
+        }
+        if (tasks.length || project.length) overlap = { tasks, project };
+      }
+      if (mine && head && head !== t.baseCommit) behind = (await G.countBetween(this.projectDir, t.branch, head)) || undefined;
+      if (JSON.stringify([overlap, behind]) !== JSON.stringify([t.overlap, t.behind])) {
+        t.overlap = overlap;
+        t.behind = behind;
+        changed = true;
+      }
+    }
+    if (changed && !this.disposed) this.emitTasks();
   }
 
   /** Merges one task of a group and discards the others; one that can't be discarded is kept and named. */
@@ -2004,6 +2154,7 @@ export class Room {
       t.status = 'discarded';
       this.emitTasks();
       this.system(`작업 #${t.id}을 폐기했어요.`);
+      this.scheduleOverlaps();
       this.noteLeftover(t, left);
     } finally {
       this.discarding.delete(id);
@@ -2029,6 +2180,9 @@ export class Room {
     this.stop();
     this.flush();
     this.disposed = true;
+    clearTimeout(this.overlapTimer);
+    this.overlapTimer = undefined;
+    await this.overlapRun;
     for (const t of this.emitTimers.values()) clearTimeout(t);
     this.emitTimers.clear();
     const hooks = [...this.taskHooks.values()];

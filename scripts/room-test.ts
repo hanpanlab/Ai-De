@@ -1392,6 +1392,76 @@ if (process.platform === 'win32') {
   await r2.dispose();
 }
 
+// 28. Overlaps and the latest commit: tasks that change the same file say so, and so does a file the project changed
+// since a task began; 「최신 반영」 takes the project's latest commit into a task's branch, its agent resolving a conflict
+// (markers left behind mean no commit, the task as before); after it the task's own changes are measured from that
+// commit. A merge with a check checks the latest state, and checks again when another merge got in meanwhile.
+{
+  let resolve: 'fix' | 'leave' = 'fix';
+  const t = await makeRoom('overlap', { mode: 'parallel', leaderId: 'a', maxConcurrentTasks: 3 }, {
+    b: async (p, _r, _n, { cwd }) => {
+      if (p.includes('[충돌 해결 요청]')) {
+        if (resolve === 'fix') writeFileSync(path.join(cwd, 'shared.ts'), 'export const s = "a+b";\n');
+        return '충돌을 풀었어요';
+      }
+      if (p.includes('A 일')) {
+        writeFileSync(path.join(cwd, 'shared.ts'), 'export const s = "a";\n');
+        writeFileSync(path.join(cwd, 'onlyA.ts'), 'a\n');
+      } else if (p.includes('B 일')) writeFileSync(path.join(cwd, 'shared.ts'), 'export const s = "b";\n');
+      else if (p.includes('C 일')) writeFileSync(path.join(cwd, 'onlyC.ts'), 'c\n');
+      else if (p.includes('D 일')) writeFileSync(path.join(cwd, 'onlyD.ts'), 'd\n');
+      return '했어요';
+    },
+  }, { git: true });
+  const A = (await t.room.createTask('b', 'A 일', 'user'))!;
+  const B = (await t.room.createTask('b', 'B 일', 'user'))!;
+  const C = (await t.room.createTask('b', 'C 일', 'user'))!;
+  await until(() => [A, B, C].every((x) => x.status === 'done'), 'three tasks done', 60000);
+  await until(() => !!A.overlap && !!B.overlap, 'overlaps computed', 10000);
+  check(A.overlap!.tasks.some((o) => o.id === B.id && o.files.includes('shared.ts')) && !C.overlap, 'two tasks that changed the same file each say so; one that changed another file says nothing', JSON.stringify([A.overlap, C.overlap]));
+  await t.room.mergeTask(A.id);
+  await until(() => !!B.overlap?.project.length && !!B.behind && !!C.behind, "B and C see the project's change", 10000);
+  check(B.overlap!.project.includes('shared.ts') && !B.overlap!.tasks.length && !!C.behind && !C.overlap, 'after a merge the others see the commits they lack, and a shared file as a project change', JSON.stringify([B.overlap, B.behind, C.behind]));
+  await t.room.mergeTask(B.id).then(
+    () => check(false, 'a conflicting merge fails'),
+    (e) => check(/병합 실패/.test(e.message) && B.status === 'done' && t.systemMsgs().some((m) => m.includes('최신 반영')), 'a conflicting merge is taken back and points to 「최신 반영」', e.message.slice(0, 80)),
+  );
+
+  // Markers left: nothing is committed, the half merge is taken back, the task is as it was.
+  resolve = 'leave';
+  const before = git(t.dir, 'rev-parse', B.branch).trim();
+  const oldBase = B.baseCommit;
+  await t.room.syncTask(B.id);
+  await until(() => B.status === 'done' && !B.followUp && !!B.note, 'unresolved sync back to done', 30000);
+  check(git(t.dir, 'rev-parse', B.branch).trim() === before && B.baseCommit === oldBase && /충돌 표시/.test(B.note!) && !(await G.merging(B.worktree)), 'a conflict left unresolved commits nothing and takes the merge back', B.note);
+
+  resolve = 'fix';
+  await t.room.syncTask(B.id);
+  await until(() => B.status === 'done' && !B.followUp && B.baseCommit !== oldBase, 'resolved sync done', 30000);
+  const head = git(t.dir, 'rev-parse', 'HEAD').trim();
+  check(B.baseCommit === head && !!B.diffStat?.includes('shared.ts') && !B.diffStat.includes('onlyA.ts') && readFileSync(path.join(B.worktree, 'shared.ts'), 'utf8').includes('a+b'), "after a resolved sync the task's changes are counted from the commit it took in", B.diffStat);
+  await until(() => !B.behind, 'B no longer behind', 10000);
+  await t.room.mergeTask(B.id);
+  check(B.status === 'merged' && readFileSync(path.join(t.dir, 'shared.ts'), 'utf8').includes('a+b'), 'the resolved task merges');
+
+  // A clean sync: no agent, the base moves, nothing behind.
+  await until(() => (C.behind ?? 0) > 0, 'C behind', 10000);
+  const agentRuns = t.all.filter((d) => d.cwd === C.worktree).length;
+  await t.room.syncTask(C.id);
+  check(C.baseCommit === git(t.dir, 'rev-parse', 'HEAD').trim() && C.status === 'done' && C.diffStat?.trim().split('\n').length === 2 && t.all.filter((d) => d.cwd === C.worktree).length === agentRuns, 'a sync without conflicts needs no agent and leaves only the task\'s own change', C.diffStat);
+
+  // Two merges with a check at once: the one that comes second is checked again on the state the first one made.
+  const D = (await t.room.createTask('b', 'D 일', 'user'))!;
+  await until(() => D.status === 'done', 'D done', 30000);
+  const log = path.join(base, 'overlap', 'checks.log');
+  t.room.updateSettings({ hooks: { copy: [], setup: '', check: `node -e "require('fs').appendFileSync('${log.replace(/\\/g, '/')}', process.env.AGENTIDE_TASK_ID + ' ' + require('fs').existsSync('onlyC.ts') + ' ' + require('fs').existsSync('onlyD.ts') + '\\n'); setTimeout(() => {}, 1500)"`, postMerge: '', dev: '' } });
+  await Promise.all([t.room.mergeTask(C.id), t.room.mergeTask(D.id)]);
+  const lines = readFileSync(log, 'utf8').trim().split('\n');
+  check(C.status === 'merged' && D.status === 'merged' && lines.length === 3 && lines[2].endsWith('true true') && t.systemMsgs().some((m) => m.includes('다른 병합이 들어와서')), 'when another merge gets in during a check, the second task is checked again with both changes', lines.join(' | '));
+  check(existsSync(path.join(t.dir, 'onlyC.ts')) && existsSync(path.join(t.dir, 'onlyD.ts')), 'both are in the project');
+  await t.room.dispose();
+}
+
 rmSync(base, { recursive: true, force: true });
 console.log(failures ? `\n${failures}개 실패` : '\n모두 통과');
 process.exit(failures ? 1 : 0);

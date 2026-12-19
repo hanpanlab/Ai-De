@@ -241,6 +241,48 @@ async function newFileDiff(dir: string, rel: string, budget: number): Promise<st
   return head + `--- /dev/null\n+++ b/${rel}\n@@ -0,0 +1,${lines.length} @@\n` + lines.map((l) => '+' + l).join('\n') + '\n';
 }
 
+/** Names in a NUL-separated list (git's -z output), as they are, never quoted. */
+function zList(out: string): string[] {
+  return out.split('\0').filter(Boolean);
+}
+
+/** Files that differ between two commits. */
+export async function namesBetween(repo: string, a: string, b: string): Promise<string[]> {
+  const r = await git(repo, ['--no-optional-locks', 'diff', '--name-only', '-z', '--no-renames', a, b], LONG_MS);
+  return r.code === 0 ? zList(r.stdout) : [];
+}
+
+/** Files a working tree has changed against a commit: committed or not, and new ones git doesn't know yet. */
+export async function namesInFolder(dir: string, base: string): Promise<string[]> {
+  const d = await git(dir, ['--no-optional-locks', 'diff', '--name-only', '-z', '--no-renames', base], LONG_MS);
+  const o = await git(dir, ['--no-optional-locks', 'ls-files', '--others', '--exclude-standard', '-z'], LONG_MS);
+  return [...new Set([...(d.code === 0 ? zList(d.stdout) : []), ...(o.code === 0 ? zList(o.stdout) : [])])];
+}
+
+/** Commits reachable from `to` but not from `from`. */
+export async function countBetween(repo: string, from: string, to: string): Promise<number> {
+  const r = await git(repo, ['rev-list', '--count', `${from}..${to}`]);
+  return r.code === 0 ? Number(r.stdout.trim()) || 0 : 0;
+}
+
+/** Whether commit a is already part of b's history. */
+export async function isAncestor(dir: string, a: string, b: string): Promise<boolean> {
+  return (await git(dir, ['merge-base', '--is-ancestor', a, b])).code === 0;
+}
+
+/**
+ * Merges a commit into what a folder has checked out (a task's branch taking in the project's latest commit). A merge
+ * that stops on conflicts is left as it is, for someone to resolve; `conflicts` names the files.
+ */
+export async function mergeInto(dir: string, commit: string, message: string, agentName: string): Promise<{ ok: boolean; conflicts: string[]; output: string }> {
+  const r = await git(dir, [...(await identityArgs(dir, agentName)), 'merge', '--no-edit', '-m', message, commit], LONG_MS);
+  if (r.code === 0) return { ok: true, conflicts: [], output: r.stdout.trim() };
+  const output = gitError(r, LONG_MS);
+  if (!(await merging(dir))) return { ok: false, conflicts: [], output };
+  const u = await git(dir, ['diff', '--name-only', '-z', '--diff-filter=U']);
+  return { ok: false, conflicts: u.code === 0 ? zList(u.stdout) : [], output };
+}
+
 /** True when the working tree has edits or untracked files that are not committed. */
 export async function hasChanges(dir: string): Promise<boolean> {
   const r = await git(dir, ['status', '--porcelain']);

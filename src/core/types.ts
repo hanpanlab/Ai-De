@@ -211,6 +211,10 @@ export interface TaskInfo {
   runs?: number;
   /** A notice about the task that is not a failure (a follow-up that was stopped, say). */
   note?: string;
+  /** Files this task changed that other open tasks, or the project since the task began, changed too. */
+  overlap?: { tasks: { id: string; files: string[] }[]; project: string[] };
+  /** Commits on the project's branch that the task's branch doesn't have yet. */
+  behind?: number;
 }
 
 /** A line of a task's diff the user commented on, for a follow-up. */
