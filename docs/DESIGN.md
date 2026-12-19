@@ -137,7 +137,9 @@ Node 로컬 서버 (src/server, 127.0.0.1 전용)
   }
   ```
 - `/명령`은 보내기 전에 `[/명령] 펼친 문장`으로 바뀌어. `task`는 예약어야.
-- MCP 서버는 ACP `session/new`의 `mcpServers`로 넘겨(stdio, 에이전트가 http를 지원하면 http도). `$node`는 앱의 Node, `.cmd`/`.bat`은 `cmd.exe /c`로 감싸. MCP 목록 때문에 `session/new`가 실패하면 MCP 없이 다시 시도해.
+- MCP 서버는 ACP `session/new`의 `mcpServers`로 넘겨(stdio, 에이전트가 http를 지원하면 http도). `$node`는 앱의 Node, `.cmd`/`.bat`은 `cmd.exe /d /s /c`로 감싸. MCP 목록 때문에 `session/new`가 실패하면 MCP 없이 다시 시도해.
+- `.cmd` 감싸기(2026-12-19 고침): 에이전트는 셸 없이 띄우면서 공백 있는 인자를 따옴표로 싸(`"C:\Program Files\nodejs\npx.cmd"`). 그러면 줄이 따옴표로 시작해서 `/s`가 첫 따옴표와 마지막 따옴표를 벗기고 공백에서 끊겨, npx를 쓰는 플러그인 MCP 서버가 이 PC에서 아예 안 떴어(Node `spawn`으로 재현). 이제 이름만 준 명령(`npx`)은 이름 그대로 넘겨 cmd가 PATH에서 찾게 하고, 공백 있는 경로는 앞에 `call`을 붙여. 인자 안의 `&` 같은 문자는 `.cmd` 안에서 `%*`로 다시 해석돼서 여기서 막을 수 없어(플러그인 설명서를 쓰는 사람 몫).
+- 브라우저 검증(`BROWSER_MANIFEST`): 플러그인 창 버튼이 전역 플러그인 `browser-check`를 만들어. MCP 서버는 `npx -y @playwright/mcp@latest --browser msedge --headless --isolated --output-dir ${pluginDir}/output`(플래그는 microsoft/playwright-mcp README 기준). Edge는 Windows에 있으니 브라우저를 따로 받지 않아도 된다고 봤어(실행은 안 해 봄). 만든 뒤 놀고 있는 에이전트를 다시 띄워.
 - 전역(`%APPDATA%/agent-ide/plugins`)은 기본으로 켜지고, 프로젝트(`.agentide/plugins`)는 기본으로 꺼져. 남이 만든 저장소를 열자마자 MCP 서버가 실행되지 않게 하려는 거야.
 - MCP 서버가 있는 플러그인을 켜고 끄거나 설치·삭제하면 놀고 있는 에이전트를 다시 띄워서 바로 적용해.
 
@@ -214,6 +216,43 @@ Node 로컬 서버 (src/server, 127.0.0.1 전용)
 - 폐기: 시작하면 `discarding`에 넣어서 그동안 병합·PR·확인을 거부하고, 확인 단계에 있던 병합은 확인이 끝나도 병합하지 않아. 돌던 작업이면 멈춘 뒤 그 실행(`taskRuns`)이 끝나기를 20초까지 기다렸다가 폴더를 지워. 에이전트 프로세스가 아직 폴더를 쓰고 있으면 지우기가 실패하거나 지운 폴더가 다시 생겨서. 이미 병합·폐기된 작업은 거부. 폐기 중에는 `TaskInfo.discarding`으로 카드에 `폐기 중`을 보이고 버튼을 끄고, 서버도 그 폴더의 터미널·개발 서버·파일 보기를 거부해(지우는 중인 폴더를 셸이 잡지 않게). 커밋하는 도중에 폐기·중단하면 커밋이 끝나도 "완료"로 바꾸지 않고 자동 리뷰도 하지 않아.
 - 커밋 전에 실패하거나 멈춘 작업(폴더가 남은 `failed`·`cancelled`)의 diff는 브랜치가 아니라 폴더에서 만들어(`folderDiff`): 시작 커밋과 비교한 변경, 그리고 git이 모르는 새 파일(준비가 만든 건 빼고, 100개·2MB까지). 그래서 그 작업의 준비 파일 목록(`setupKeep`)은 폴더를 지울 때까지 들고 있어.
 - 명령 줄은 에이전트 로그에 `[#작업 단계]`로 남아.
+
+### 후속 지시 (`followUpTask`)
+- `TaskInfo.followUp = { text, comments?, from, sync? }`를 두고 `queued`로 되돌려 같은 큐에서 돌려. `runTask`는 `followUp`이 있으면 worktree를 새로 만들지 않고, 새 세션에 `followUpPrompt`(할 일, 지난 요약·diffStat·오류, 마지막 확인 실패 출력, 요청, diff 코멘트 `경로:줄 (지운 줄) \`코드\`: 글`)를 보내.
+- `from`(`done`·`failed`·`cancelled`)은 대기 중 취소하면 돌아갈 상태이자, 실패·중단 때의 처리 기준이야. `from: 'done'`이 실패·중단하면 `backToDone`이 작업을 `완료`로 돌리고 `note`에 이유를 적어(마지막 커밋은 그대로, 이번에 바꾸다 만 내용은 폴더에만). 앱이 후속 도중에 꺼지면 다시 열 때 `done` 작업은 `done`+`note`, 나머지는 `cancelled`.
+- 준비 파일 목록(`setupKeep`)은 이제 메모리뿐 아니라 worktree의 git 폴더(`agentide-keep.json`)에도 적어서, 앱을 다시 켜고 후속을 해도 `.env` 같은 준비 파일이 커밋에 안 들어가. 목록이 없는 옛 `done` 작업은 커밋에 없는 것을 준비 파일로 봐.
+- PR을 만든 작업은 거부(브랜치를 바꾸면 PR이 따라 바뀌어서).
+
+### 겹침과 최신 반영
+- `computeOverlaps`: 열린 작업마다 바꾼 파일 집합(완료면 `base..branch`, 나머지는 폴더의 `diff base` + 추적 안 하는 새 파일 − 준비 파일)을 구해, 다른 작업과 겹치는 파일과 `base..HEAD`에서 프로젝트가 바꾼 파일과 겹치는 파일을 `t.overlap`에, `branch..HEAD` 커밋 수를 `t.behind`에. 실행 끝·병합·폐기·최신 반영 뒤 300ms, 돌던 작업의 편집 도구가 끝나고 3초 뒤, 방을 열 때, 그리고 열린 작업이 있으면 30초마다 프로젝트 HEAD를 봐서 지난 계산 때와 다르면(변경 탭이나 터미널에서 한 커밋) 다시 계산하고, 동시에 두 번 돌지 않아.
+- `syncTask`(`stage = 'sync'`): `takeLatest`가 작업 폴더에서 `git merge --no-edit -m … <HEAD>`. 그 전에 준비 파일 목록이 없는 작업(옛 버전에서 끝난 작업)이면 지금 폴더에서 커밋 밖에 있는 것으로 목록을 만들어 둬. 병합이 시작된 뒤에 만들면 깨끗하게 합쳐져 스테이징된 프로젝트 변경까지 준비 파일로 잡혀서, 충돌을 푼 뒤의 커밋이 그 변경을 빼고(되돌리고) 만들어졌어(검토에서 찾음, 28b절). 깨끗하면 `baseCommit = HEAD`, `diffStat` 다시, `check` 지움. 충돌이면 병합을 남겨 둔 채 `followUp.sync = {head, files}`로 에이전트에게 풀게 해. 에이전트가 끝난 뒤 충돌 표시가 남으면 커밋하지 않고 `merge --abort`(작업은 그 전 그대로). 앱이 그 도중에 꺼지면 `init()`이 남은 병합을 `--abort`. 빈자리를 기다리는 동안 `중단`해도 `--abort`(예전엔 상태만 `done`으로 돌려서 폴더에 병합이 남고, 그 뒤 최신 반영이 계속 거부됐어). 병합이 시작 못 하면(추적 안 하는 파일을 덮어야 하는 등) 그 오류를 보여 줘.
+- 병합 흐름(확인 명령이 있을 때): `latestBeforeCheck`가 먼저 최신 커밋을 작업 브랜치에 합쳐(충돌이면 `--abort`하고 병합 중단) 확인이 병합 결과를 보게 해. 확인한 HEAD를 기억했다가 `inMergeOrder` 안에서 프로젝트 HEAD가 그대로인지 보고, 바뀌었으면(다른 병합이 들어옴) 다시 합치고 확인해(3번까지). 그래서 확인 명령이 있으면 작업 브랜치에 병합 커밋이 생겨.
+
+### 다른 작업 알려 주기
+- 작업·후속 프롬프트에 `[같은 프로젝트의 다른 작업]`: 대기·진행 중·완료(병합 전) 작업 최대 8개, 완료된 것은 `diffStat`의 파일(10개까지). 같은 묶음(같은 일을 비교하는 작업)은 빼.
+
+### 작업 계획 승인 (`RoomSettings.taskApproval`)
+- 리더의 `/task` 줄을 `route()`에서 바로 만들지 않고 그 메시지에 `proposal = { items, state: 'pending' }`으로 붙여. `task.approve {msgId, items}`는 상태를 먼저 `approved`로 바꾼 뒤(두 번 눌러도 한 번만) 켜진 에이전트만 남겨 `createTasks`, 만든 작업 id를 `proposal.tasks`에. `task.dropPlan`은 `dropped`. 사용자의 `/task`는 그대로.
+
+### 병합 전 할 일과 PR 상태
+- `t.todos [{id, text, done}]`(`task.todo` add·toggle·remove, 30개, 300자). 열린 할 일이 있으면 `mergeTask`·`pickTask`가 거부해.
+- `task.prStatus`: 서버가 `gh pr view <url> --json state,reviewDecision,statusCheckRollup`을 돌려 `summarizePr`로 `t.pr = {state, pass, fail, pending, failed[], review, at}`. rollup에는 CheckRun(`status`가 COMPLETED면 `conclusion`: SUCCESS·NEUTRAL·SKIPPED는 통과, FAILURE·TIMED_OUT·CANCELLED·ACTION_REQUIRED·STARTUP_FAILURE·STALE은 실패)과 StatusContext(`state`: SUCCESS 통과, FAILURE·ERROR 실패, 나머지 진행 중)가 섞여. 실제 공개 PR(cli/cli) 출력으로 모양을 맞췄어(거기엔 CheckRun만 있었고, StatusContext는 gh 문서 모양으로 시험). 2분 안에 읽은 건 다시 안 읽고(버튼은 5초), 같은 PR을 동시에 물으면 한 번만 돌려. 주소가 `https://…/pull/N`이 아니면 gh에 넘기지 않아.
+
+### 작업 비용·시간
+- `runTask`가 끝날 때 그 실행의 메시지로 `t.spent`(ms = 메시지 시작부터 끝, 에이전트가 마지막에 알린 비용, 입력·출력 토큰)에 더해. 작업 실행은 매번 새 세션이라, ACP `usage_update`의 비용(세션 누계)이 곧 그 실행의 비용이야. 다른 통화는 `otherCost`로 세기만 해.
+
+### 예약 실행 (`RoomSettings.schedules`)
+- `{id, name, time 'HH:MM', days 0~6, agentIds, description, enabled, lastRun}`. `updateSettings`가 `cleanSchedules`로 검사하고, 새로 만들거나 시각·요일이 바뀐 예약은 `lastRun = 지금`이라 다음 시각부터 돌아.
+- 방이 `init()`에서 30초 타이머를 켜고 `dispose()`에서 꺼. `runDueSchedules`: 오늘이 그 요일이고, 지금이 오늘 시각 뒤이고 10분 안이고, `lastRun`이 그 시각 전이면 시작. 시계는 `RoomOptions.now`로 바꿀 수 있어(시험).
+- 작업의 `createdBy`는 `$schedule:<id>`(에이전트 이름이 될 수 없는 값). 같은 예약의 지난 작업이 대기·진행 중이면 건너뛰어.
+
+### ACP 레지스트리 (`src/core/acp-registry.ts`)
+- 서버가 `https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json`을 받아(10분 기억, `AGENTIDE_ACP_REGISTRY`로 로컬 파일) `parseRegistry`로 걸러. npx를 먼저, 없으면 uvx. npm·PyPI 패키지 이름은 엄격한 패턴(그래서 `-`로 시작 못 함), 인자는 `[A-Za-z0-9@._:=+,/-]`만, 환경 변수 값에 `% " ^ & | < >`·줄바꿈 금지. npx·uvx는 Windows에서 cmd.exe를 거쳐서야. Windows 실행 파일만 있으면 받기 링크만 보여 줘.
+- `profileFromEntry`: 꺼진 ACP 프로필, `npx -y 패키지@버전 인자`(-y가 없으면 npx가 설치를 물어보고 아무도 답하지 못해), 겹치지 않는 호출 이름, "미검증" 메모. 화면에서는 설정 창에 채워서 사람이 보고 저장해.
+- 실제 레지스트리(2026-12-19): 46개 중 npx 22, uvx 2는 바로 고를 수 있고, 21개는 Windows 실행 파일, 1개는 방법 없음. 걸러진 항목은 없었어.
+
+### 도구가 돌려준 이미지
+- `imagesOf`: ACP 도구 갱신의 `content`(`{type:'content', content:{type:'image', data}}`)와 `rawOutput` 안(MCP의 `{type:'image', data}`, Anthropic API의 `{type:'image', source:{data}}`, 깊이 4까지)에서 base64 이미지를 찾아. 드라이버가 도구마다 sha1로 한 번만 `onImage`로 넘기고(갱신이 같은 이미지를 다시 보내도), 방이 `saveImage`로 첨부 폴더에 파일로 써서 `ToolDetail.images = [{id, mime}]`만 남겨. 글에는 `[이미지]`만. 종류는 파일 앞 바이트로 보고(PNG·JPEG·GIF·WebP), 3.6MB까지, 도구마다 8장까지. 대화를 지우면 도구 기록(`*.tools.jsonl`)에서 id를 찾아 같이 지워.
 
 ### 같은 일을 여러 에이전트에게
 - `/task @a @b 할 일`: 앞쪽의 `@이름`(켜진 에이전트)이나 `@all`/`@모두`만 대상으로 읽고 나머지는 할 일이야. `createTasks`가 같은 `group` id로 작업을 여럿 만들어.
@@ -420,6 +459,13 @@ Node 로컬 서버 (src/server, 127.0.0.1 전용)
   - 창에서 본 것(브라우저, 임시 데이터 폴더, 가짜 ACP 에이전트): 40초짜리 병합 후 명령 뒤의 병합 카드에 `병합 대기`·기다리는 대상·`대기 취소`, 대기 취소 뒤 다시 `완료`와 버튼, 대기 중 폐기가 바로 `폐기됨`. 페이지를 새로 고치고 다른 터미널을 연 뒤 터미널 탭을 열어도 앞 터미널의 이전 출력이 남아 있음.
   - 확인 안 한 것: `폐기 중` 표시를 창에서는 못 봤어(가짜 에이전트가 너무 빨리 멈춰서. 방 시험으로만), 폐기 중 작업 터미널 거부와 바쁠 때 업데이트 거부(코드만), `git` 시간 초과 뒤 `index.lock` 지우기(5분이라 코드만), 실제 셸에서 프로필이 늦게 뜨는 경우(가짜 출력으로만), 진짜 WebView2 앱 창.
   - 검토 밖에서 본 것(추측): 병합 후 명령이 막 시작될 때 방을 닫으면, 프로세스 트리 종료가 막 생긴 자식(node)을 놓쳐서 그 명령이 끝까지 돌고 `dispose`가 그만큼 기다리는 경우가 한 번 있었어(다시 돌렸을 땐 안 생김). `hooks.ts`의 종료 방식 문제로 보이고, 이번엔 안 고쳤어.
+
+- 넣은 것 (2026-12-19, 다른 IDE·개발자 커뮤니티를 둘러보고 고른 9가지: 후속 지시, 겹침 경고와 최신 반영, 다른 작업 알려 주기, 작업 계획 승인, 병합 전 할 일과 PR CI, 작업 비용·시간, ACP 레지스트리, 브라우저 검증, 예약 실행) → 위 해당 절.
+  - 시험: `npm run test:room` 27~35절(후속과 재시작, 실패·취소·PR 작업, 겹침·최신 반영·충돌 해결·충돌 표시가 남은 경우·확인 중 다른 병합이 들어온 두 작업, 준비 파일 목록이 없는 옛 작업의 최신 반영과 빈자리를 기다리는 최신 반영의 중단(28b), 다른 작업 안내, 계획 승인·버리기·두 번 승인, 할 일과 병합, PR 요약과 가짜 gh, 비용 합계, 레지스트리 거르기와 프로필, Playwright 서버 인자와 공백 있는 경로의 `.cmd`를 에이전트처럼 띄우기, 시계를 바꿔 가며 예약). `npm run test:driver`에 스크린샷을 돌려주는 가짜 에이전트(`image` 모드). `npm run test:server`에 레지스트리(로컬 파일)와 브라우저 플러그인. 네 시험 모두 한 번에 통과(room 209, server 49, mock-api 10, driver 17). 28b는 고치기 전 코드로 돌려서 두 검사가 실패하는 것도 확인했어.
+  - 다른 작업 안내가 프롬프트에 다른 작업 제목을 넣으면서, 프롬프트 전체에서 글자를 찾던 옛 시험(25·26·27·28절)의 가짜 에이전트가 남의 작업 제목에 걸렸어. 시험은 이제 프롬프트에서 그 작업의 줄만 봐(`own()`).
+  - 창에서 본 것(브라우저 창, 임시 데이터 폴더, 가짜 ACP 에이전트. 리더용으로 파일 내용을 그대로 말하는 `say` 모드를 더함): 도구 결과의 스크린샷 썸네일(PNG·GIF, `/att/`로 열림), 계획 카드에서 할 일 글과 에이전트를 고친 뒤 승인하면 고친 대로 작업이 생김, 합계 줄과 작업별 시간·비용, 다른 작업과 같은 파일 경고, 할 일이 남으면 `병합`이 꺼지고 체크하면 켜짐, diff 줄 코멘트를 달면 후속 지시 상자가 열리고 코멘트만으로 보낼 수 있음, 한 작업을 병합하면 다른 작업에 프로젝트 변경 경고와 `커밋 2개`·`최신 반영`, 충돌하는 최신 반영이 에이전트를 거쳐 취소되고 작업은 그대로, 레지스트리에서 고르면 설정 창이 채워짐(Windows 실행 파일만 있는 항목은 받기 링크와 안내만), 예약 만들기와 `지금 실행`, `브라우저 검증 추가`.
+  - 창에서 보다가 고친 것: 열어 둔 diff가 후속 지시·최신 반영 뒤에도 옛 내용 그대로였던 것(작업의 상태·시작 커밋·diffStat이 바뀌면 다시 불러), 예약 줄이 좁아서 이름이 한 글자로 잘리고, 만들자마자 한 번도 안 돈 예약에 `마지막 …`이 나오던 것(만들 때 적는 `lastRun` 때문. 이제 그 예약이 만든 작업으로 `마지막 실행`을 보여), `지금 실행`의 안내가 정한 시각을 적던 것, 계획 카드가 같은 메시지를 새 객체로 다시 받으면(다시 연결 등) 고친 내용이 지워질 수 있던 것(내용이 바뀔 때만 되돌림).
+  - 확인 안 한 것: 진짜 WebView2 앱 창(브라우저 창으로만), 카드의 PR 줄(가짜 gh로 방 시험만), 계획 카드가 다시 받을 때 고친 내용을 지키는 것(그런 갱신을 창에서 만들지 못해 코드만), 실제 GitHub PR의 상태 읽기(공개 PR로 요약만 맞춤), 실제 Claude·Gemini로 후속·충돌 풀기, Playwright MCP 플러그인 실행(패키지를 받아야 해서 안 돌림), 레지스트리 에이전트 실행(하나도 안 돌림), 실제 에이전트가 스크린샷을 어떤 모양으로 돌려주는지(가짜 에이전트로만), 실제 시각에 맞춰 도는 예약(시계를 바꾼 시험만), 30초마다 프로젝트 HEAD를 보는 겹침 갱신(코드만).
 
 ## 6. 이후 단계 (MVP 이후)
 - 덜 급한 것(vmux 비교에서 뺀 것): ACP 에이전트 프리셋 더(OpenCode, Qwen Code), 여러 프로젝트를 동시에 열기
