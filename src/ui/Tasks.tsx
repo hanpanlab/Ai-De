@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react';
 import type { DiffComment, TaskHooks, TaskInfo, TaskSchedule, TaskSpent, TaskStage } from '../core/types';
 import { durationText } from './Chat';
 import { call } from './api';
+import { EmptyState } from './Mascot';
 import { TaskFiles } from './TaskFiles';
 import { DiffView, money, timeText, tokens, useApp } from './util';
 
@@ -678,6 +679,13 @@ export function TasksPanel() {
       {room.isGitRepo && <HookSettings />}
       {room.isGitRepo && <Schedules />}
       <Totals tasks={room.tasks} />
+      {!rows.length && room.isGitRepo && (
+        <EmptyState pose="tasks" size={104}>
+          아직 맡긴 작업이 없어요.
+          <br />
+          위에 할 일을 적거나 대화에 <code>/task @이름 할 일</code> 을 쓰면 에이전트가 각자 별도 브랜치에서 작업해요.
+        </EmptyState>
+      )}
       {rows.map((r) =>
         r.kind === 'one' ? (
           <TaskCard key={r.t.id} t={r.t} diff={diffOf?.id === r.t.id ? diffOf.diff : null} onDiff={showDiff} />

@@ -3,6 +3,7 @@ import type { RoomMode } from '../core/types';
 import { AgentEditor } from './AgentEditor';
 import { ptyEvent } from './Terminal';
 import { InstructionsPanel } from './InstructionsPanel';
+import { Mascot, MascotFace } from './Mascot';
 import { PluginsPanel } from './PluginsPanel';
 import { UpdatePanel } from './UpdatePanel';
 import { call, connectEvents } from './api';
@@ -292,7 +293,7 @@ export function App() {
           {!state.connected && everConnected && <span className="conn-off">● 서버 연결 끊김</span>}
           {busy && (
             <span className="status-pill">
-              <span className="pulse" />
+              <MascotFace size={16} busy />
               {room?.asking ? `${nameOf(room.asking.from)} → ${nameOf(room.asking.to)}에게 묻는 중` : activeName ? `${activeName} 응답 중` : '대기 중'}
               {room && room.queue.length > 0 && ` · 대기 ${room.queue.length}`}
             </span>
@@ -561,12 +562,25 @@ function ProjectMenu({ onPick, onClose }: { onPick: () => void; onClose: () => v
           열기
         </button>
       </div>
+      {!!state.config?.recentProjects.length && <div className="hint pm-head">최근 프로젝트</div>}
       {(state.config?.recentProjects ?? []).map((p) => (
         <div key={p} onClick={() => open(p)} title={p}>
-          🕘 <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{p}</span>
+          🕘 <RecentPath dir={p} />
         </div>
       ))}
     </div>
+  );
+}
+
+/** A recent project as its folder name, then the folder it is in (the end of that path when it is cut). */
+function RecentPath({ dir }: { dir: string }) {
+  const parts = dir.replace(/[\\/]+$/, '').split(/[\\/]/);
+  const name = parts.pop() || dir;
+  return (
+    <span className="recent-path">
+      <b>{name}</b>
+      {parts.length > 0 && <span>{parts.join('\\')}</span>}
+    </span>
   );
 }
 
@@ -576,8 +590,13 @@ function Welcome({ onPick }: { onPick: () => void }) {
   return (
     <div className="welcome">
       <div className="welcome-card">
-        <h1>여러 AI 에이전트와 함께 개발하기</h1>
-        <p>프로젝트 폴더를 열면 Claude, Gemini 같은 에이전트들이 한 대화방에서 서로 의견을 나누고 코드를 고쳐요.</p>
+        <div className="welcome-hero">
+          <Mascot pose="star" size={128} />
+          <div>
+            <h1>여러 AI 에이전트와 함께 개발하기</h1>
+            <p>프로젝트 폴더를 열면 Claude, Gemini 같은 에이전트들이 한 대화방에서 서로 의견을 나누고 코드를 고쳐요.</p>
+          </div>
+        </div>
         <div className="row">
           <button className="btn primary" onClick={onPick}>
             📁 프로젝트 폴더 열기
@@ -591,8 +610,8 @@ function Welcome({ onPick }: { onPick: () => void }) {
           <div className="recent">
             <div className="hint">최근 프로젝트</div>
             {state.config.recentProjects.map((p) => (
-              <button key={p} onClick={() => act('project.open', { dir: p })}>
-                {p}
+              <button key={p} onClick={() => act('project.open', { dir: p })} title={p}>
+                <RecentPath dir={p} />
               </button>
             ))}
           </div>

@@ -1,5 +1,6 @@
 // A web page the agents are building, served by a dev server on this computer, shown beside the chat.
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { EmptyState } from './Mascot';
 import { useApp } from './util';
 
 /**
@@ -164,9 +165,9 @@ export function Preview({ hidden }: { hidden: boolean }) {
           referrerPolicy="no-referrer"
         />
       ) : (
-        <div className="hint" style={{ padding: 8 }}>
+        <EmptyState pose="look" size={104}>
           에이전트가 띄운 개발 서버 주소(예: http://localhost:5173)를 넣으면 여기서 바로 볼 수 있어요.
-        </div>
+        </EmptyState>
       )}
     </div>
   );

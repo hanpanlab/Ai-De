@@ -5,6 +5,7 @@ import { Terminal as XTerm } from '@xterm/xterm';
 import '@xterm/xterm/css/xterm.css';
 import { useEffect, useRef, useState } from 'react';
 import { call } from './api';
+import { EmptyState } from './Mascot';
 import { useApp } from './util';
 
 interface TermInfo {
@@ -256,7 +257,7 @@ export function TerminalPanel({ fallback }: { fallback: React.ReactNode }) {
           {opening ? '여는 중…' : '＋ 새 터미널'}
         </button>
       </div>
-      {list.length === 0 && <div className="hint" style={{ padding: 8 }}>＋ 새 터미널을 누르면 프로젝트 폴더에서 셸이 열려요. 에이전트가 띄운 개발 서버를 직접 돌려 보거나 git, npm 명령을 칠 수 있어요.</div>}
+      {list.length === 0 && <EmptyState face>＋ 새 터미널을 누르면 프로젝트 폴더에서 셸이 열려요. 에이전트가 띄운 개발 서버를 직접 돌려 보거나 git, npm 명령을 칠 수 있어요.</EmptyState>}
       {list.map((t) => lives.has(t.id) && <TermView key={t.id} id={t.id} active={t.id === current} />)}
     </div>
   );

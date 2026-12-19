@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { Mascot } from './Mascot';
 import { useApp } from './util';
 
 export function UpdatePanel({ onClose }: { onClose: () => void }) {
@@ -17,7 +18,13 @@ export function UpdatePanel({ onClose }: { onClose: () => void }) {
   return (
     <div className="modal-back" onMouseDown={(e) => e.target === e.currentTarget && !busy && onClose()}>
       <div className="modal">
-        <h2>Agent 아이-데</h2>
+        <div className="about-head">
+          <Mascot pose="star" size={64} />
+          <div>
+            <h2>Agent 아이-데</h2>
+            <div className="hint">여러 AI 에이전트가 한 대화방에서 같이 일하는 IDE예요.</div>
+          </div>
+        </div>
         <div className="form" style={{ gridTemplateColumns: '120px 1fr' }}>
           <label>현재 버전</label>
           <div>
@@ -54,9 +61,12 @@ export function UpdatePanel({ onClose }: { onClose: () => void }) {
         </div>
 
         <div className="modal-foot">
-          <button className="btn primary" disabled={!canApply} onClick={apply} title="새 버전을 받아 설치하고 앱을 다시 시작해요. 진행 중인 대화 턴은 멈춰요.">
-            업데이트하고 다시 시작
-          </button>
+          {/* Shown only when there is something to install; up to date, it would be a dead primary button. */}
+          {(canApply || (u?.behind ?? 0) > 0 || !!u?.unfinished) && (
+            <button className="btn primary" disabled={!canApply} onClick={apply} title="새 버전을 받아 설치하고 앱을 다시 시작해요. 진행 중인 대화 턴은 멈춰요.">
+              업데이트하고 다시 시작
+            </button>
+          )}
           <button className="btn" disabled={busy || (!!u && !u.supported && !!u.reason)} onClick={() => act('update.check')}>
             업데이트 확인
           </button>

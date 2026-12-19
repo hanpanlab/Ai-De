@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { FileEditor } from './FileEditor';
+import { EmptyState } from './Mascot';
 import { Preview } from './Preview';
 import { TasksPanel } from './Tasks';
 import { TerminalPanel } from './Terminal';
@@ -225,7 +226,18 @@ function WorkingDiff() {
         </button>
         <span className="hint">커밋 안 된 변경 (git diff HEAD)</span>
       </div>
-      <DiffView diff={data.diff} />
+      {data.diff.trim() ? (
+        <DiffView diff={data.diff} />
+      ) : data.status.trim() ? (
+        // Only new files: git diff HEAD leaves them out, but they are listed above.
+        <div className="hint">새 파일은 git diff HEAD에 나오지 않아요. 위 목록에서 확인하고 커밋할 수 있어요.</div>
+      ) : (
+        <EmptyState pose="clean" size={104}>
+          커밋 안 된 변경 사항이 없어요.
+          <br />
+          에이전트가 파일을 고치면 여기에서 바로 볼 수 있어요.
+        </EmptyState>
+      )}
     </>
   );
 }
@@ -316,7 +328,11 @@ function Logs() {
         </select>
         <span className="hint">에이전트 프로세스 로그 (문제 진단용)</span>
       </div>
-      <div className="log-view">{lines.length ? lines.join('\n') : '로그 없음'}</div>
+      {lines.length ? (
+        <div className="log-view">{lines.join('\n')}</div>
+      ) : (
+        <EmptyState face>아직 기록된 로그가 없어요. 에이전트가 실행되면 여기에 쌓여요.</EmptyState>
+      )}
     </>
   );
 }

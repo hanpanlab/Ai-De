@@ -8,6 +8,8 @@ const version = process.env.AGENTIDE_VERSION || JSON.parse(readFileSync('package
 mkdirSync('dist/ui', { recursive: true });
 cpSync('src/ui/index.html', 'dist/ui/index.html');
 cpSync('installer/agentide.ico', 'dist/ui/favicon.ico');
+// Pictures (the mascot), served from /assets/.
+cpSync('src/ui/assets', 'dist/ui/assets', { recursive: true });
 
 // The commit this build came from: AgentIDE.cmd rebuilds when it differs from HEAD, and open windows reload when it changes.
 let buildId;

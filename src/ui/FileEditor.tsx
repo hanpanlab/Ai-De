@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { call } from './api';
 import { createEditor, type EditorHandle } from './codemirror';
+import { EmptyState } from './Mascot';
 import { bumpFs, useApp, useFsVersion } from './util';
 
 interface FileData {
@@ -134,7 +135,14 @@ export function FileEditor({ rel }: { rel: string | null }) {
       .catch(() => undefined);
   }, [state.room?.activeAgentId, taskSig, fsVersion]);
 
-  if (!rel) return <div className="hint">왼쪽 파일 트리에서 파일을 고르세요.</div>;
+  if (!rel)
+    return (
+      <EmptyState pose="look" size={104}>
+        왼쪽 파일 트리에서 파일을 고르세요.
+        <br />
+        여기에서 바로 읽고 고칠 수 있어요.
+      </EmptyState>
+    );
 
   const rename = async () => {
     if (dirty) {

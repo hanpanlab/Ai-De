@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import type { PluginInfo } from '../server/plugins';
 import { call } from './api';
+import { EmptyState } from './Mascot';
 import { useApp } from './util';
 
 export function PluginsPanel({ onClose }: { onClose: () => void }) {
@@ -122,7 +123,13 @@ export function PluginsPanel({ onClose }: { onClose: () => void }) {
         {help && <PluginHelp />}
         <div className="plain-list">
           <div className="hint">설치한 플러그인 (모든 프로젝트)</div>
-          {global.length ? global.map(card) : <div className="c-sub">없어요. 폴더에서 설치하거나 예제를 만들어 보세요.</div>}
+          {global.length ? (
+            global.map(card)
+          ) : (
+            <EmptyState pose="plugin" size={88}>
+              설치한 플러그인이 없어요. 폴더에서 설치하거나 예제를 만들어 보세요.
+            </EmptyState>
+          )}
           {state.room && (
             <>
               <div className="hint" style={{ marginTop: 8, display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -131,7 +138,7 @@ export function PluginsPanel({ onClose }: { onClose: () => void }) {
                   폴더 열기
                 </button>
               </div>
-              {project.length ? project.map(card) : <div className="c-sub">없어요.</div>}
+              {project.length ? project.map(card) : <div className="hint">없어요.</div>}
             </>
           )}
         </div>

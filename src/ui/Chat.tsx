@@ -4,6 +4,7 @@ import remarkGfm from 'remark-gfm';
 import type { AgentProfile, Attachment, ChatMessage, PermissionRequestInfo, PlanEntry, ToolDetail, ToolEvent } from '../core/types';
 import { token } from './api';
 import { FilesChip, UserRestore } from './Checkpoints';
+import { Mascot } from './Mascot';
 import { Avatar, clearWantedMessage, DiffView, exportConversation, leaderOf, onFocusMessage, onUiCommand, takeWantedMessage, timeText, usageText, useApp } from './util';
 
 const KIND_LABEL: Record<string, string> = { edit: '파일 수정', execute: '명령 실행', delete: '삭제', move: '이동', read: '읽기', search: '검색', fetch: '웹', switch_mode: '모드 전환' };
@@ -240,6 +241,7 @@ function EmptyHint() {
   const names = profiles.filter((p) => p.enabled).map((p) => '@' + p.id);
   return (
     <div className="empty-chat">
+      <Mascot pose="hello" size={132} />
       {room.settings.mode === 'chat' && (
         <>
           <b>그룹 채팅</b>: 멘션 없이 쓰면 {names.join(', ')} 모두가 차례로 답해요.
@@ -759,7 +761,7 @@ function Composer({ profiles }: { profiles: AgentProfile[] }) {
           className="composer-input"
           value={text}
           rows={2}
-          placeholder="메시지를 입력하세요. @이름으로 특정 에이전트를 부르고, /로 명령을 고를 수 있어요."
+          placeholder="메시지를 입력하세요. @이름으로 부르고, /로 명령을 골라요."
           onPaste={(e) => {
             const files = [...e.clipboardData.files].filter((f) => f.type.startsWith('image/'));
             if (!files.length) return;
@@ -813,7 +815,7 @@ function Composer({ profiles }: { profiles: AgentProfile[] }) {
               e.target.value = '';
             }}
           />
-          <span>Enter 보내기 · Shift+Enter 줄바꿈 · /task @이름 할 일 → 병렬 작업 · Ctrl+/ 단축키</span>
+          <span className="composer-keys">Enter 보내기 · Shift+Enter 줄바꿈 · /task 병렬 작업 · Ctrl+/ 단축키</span>
           <div className="spacer" />
           <button className="btn primary small" disabled={(!text.trim() && !ready.length) || uploading || summarizing} onClick={send}>
             보내기
