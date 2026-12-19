@@ -4,7 +4,8 @@
 //   node scripts/release.mjs --version 0.1.9 build with another version number (for testing updates)
 //   node scripts/release.mjs --notes "..."   release notes (default: the commits since the last tag)
 // The installer holds a production copy of the app, the Node runtime that runs this script, AgentIDE.exe and the app
-// window (window/, built with the WebView2 SDK files in vendor/webview2). It needs only what ships with Windows
+// window (window/, built with the WebView2 SDK files in vendor/webview2) and the terminal tab's pseudo console host
+// (app/bin/AgentIDE.Pty.exe, from installer/Pty.cs). It needs only what ships with Windows
 // (csc.exe of .NET Framework 4.x, tar.exe) plus npm and gh.
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';

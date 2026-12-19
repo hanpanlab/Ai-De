@@ -534,9 +534,20 @@ export class App {
   async summarizeToNew(agentId: string): Promise<void> {
     const room = this.requireRoom();
     const proj = this.project!;
+    if (this.summarizing) throw new Error('이미 요약하는 중이에요');
     const oldTitle = proj.data.sessions.find((x) => x.id === proj.data.activeSession)?.title ?? '이전 대화';
     const transcript = room.transcript(120_000);
     if (!transcript.trim()) throw new Error('요약할 대화가 없어요');
+    // A message sent meanwhile would start a turn the moment the summary is in, and the new conversation could not open.
+    this.summarizing = true;
+    try {
+      await this.summarizeWith(room, proj, agentId, oldTitle, transcript);
+    } finally {
+      this.summarizing = false;
+    }
+  }
+
+  private async summarizeWith(room: Room, proj: OpenProject, agentId: string, oldTitle: string, transcript: string): Promise<void> {
     const summary = await room.oneOff(
       agentId,
       '아래는 지금까지의 대화야. 이 대화를 새 대화에서 이어갈 수 있게 요약해 줘. 다음을 빠짐없이 담아:\n' +
@@ -547,7 +558,7 @@ export class App {
     if (!summary.trim()) throw new Error('요약이 비어 있어요');
     await this.newSession();
     const meta = proj.data.sessions.find((x) => x.id === proj.data.activeSession);
-    if (meta) this.renameSession(meta.id, `${oldTitle} (이어서)`.slice(0, 80));
+    if (meta) this.renameSession(meta.id, `${oldTitle.replace(/( \(이어서\))+$/, '')} (이어서)`.slice(0, 80));
     this.room!.postSharedNote(`[이전 대화 요약: ${oldTitle}]\n\n${summary.trim()}`);
   }
 
@@ -776,6 +787,7 @@ export class App {
   /** Posts a user message, expanding a plugin command like "/review src" first. */
   post(text: string, ids: string[] = []): void {
     const room = this.requireRoom();
+    if (this.summarizing) throw new Error('대화를 요약하는 중이에요. 끝나거나 ■ 중단한 뒤에 보내 주세요.');
     const atts: Attachment[] = [];
     for (const raw of ids.slice(0, 20)) {
       const a = raw && typeof raw === 'object' ? (raw as any) : { id: raw };
@@ -850,6 +862,8 @@ export class App {
   }
 
   private checks = new Map<string, (e: Error) => void>();
+  /** A summary is being written for a new conversation (see summarizeToNew). */
+  private summarizing = false;
 
   /**
    * Checks that an agent can start, from the editor's (maybe unsaved) settings: an ACP agent is started in a scratch

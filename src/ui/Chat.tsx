@@ -628,7 +628,7 @@ function Composer({ profiles }: { profiles: AgentProfile[] }) {
   const uploading = atts.length > ready.length;
   const send = async () => {
     const t = text.trim();
-    if ((!t && !ready.length) || uploading) return;
+    if ((!t && !ready.length) || uploading || summarizing) return;
     // App commands: handled here, never sent to the agents.
     if (!ready.length && /^\/export\s*$/.test(t)) {
       setText('');
@@ -650,7 +650,13 @@ function Composer({ profiles }: { profiles: AgentProfile[] }) {
 
   return (
     <div className="composer">
-      <LongHint onSummarize={() => void summarize()} />
+      {summarizing ? (
+        <div className="long-hint">
+          <span>대화를 요약하는 중이에요. 끝나면 새 대화가 열려요. 취소하려면 ■ 중단이나 Esc를 눌러 주세요.</span>
+        </div>
+      ) : (
+        <LongHint onSummarize={() => void summarize()} />
+      )}
       {pop && candidates.length > 0 && (
         <div className="mention-pop">
           {candidates.map((c, i) => (
@@ -739,7 +745,7 @@ function Composer({ profiles }: { profiles: AgentProfile[] }) {
           />
           <span>Enter 보내기 · Shift+Enter 줄바꿈 · /task @이름 할 일 → 병렬 작업 · Ctrl+/ 단축키</span>
           <div className="spacer" />
-          <button className="btn primary small" disabled={(!text.trim() && !ready.length) || uploading} onClick={send}>
+          <button className="btn primary small" disabled={(!text.trim() && !ready.length) || uploading || summarizing} onClick={send}>
             보내기
           </button>
         </div>
