@@ -12,6 +12,8 @@ import { runTool } from '../src/core/api-tools';
 import { leaves, within } from '../src/core/paths';
 import { DEFAULT_PROFILES } from '../src/core/presets';
 import { prForBranch } from '../src/server/gitops';
+import { initRepo } from '../src/server/envcheck';
+import { copyIntoTask } from '../src/core/hooks';
 import { Room } from '../src/core/room';
 import { initialState, reducer, type UiState } from '../src/ui/store';
 import { NotSentError, type AgentDriver, type AgentProfile, type ChatMessage, type DriverEvents, type Role, type RoomEvent, type RoomSettings } from '../src/core/types';
@@ -908,7 +910,9 @@ if (process.platform === 'win32') {
   const src = path.join(root, 'gh.cs');
   writeFileSync(
     src,
-    'using System; using System.IO; class G { static int Main(string[] a) { File.AppendAllText(Environment.GetEnvironmentVariable("FAKE_GH_LOG"), string.Join("\\u0001", a) + "\\u0002");' +
+    'using System; using System.IO; using System.Collections.Generic; class G { static int Main(string[] a) { var b = new List<string>(a); int k = b.IndexOf("--body-file");' +
+      ' if (k >= 0) b.Add("BODY=" + File.ReadAllText(b[k + 1]));' +
+      ' File.AppendAllText(Environment.GetEnvironmentVariable("FAKE_GH_LOG"), string.Join("\\u0001", b) + "\\u0002");' +
       ' if (a.Length > 1 && a[0] == "pr" && a[1] == "create") { Console.WriteLine("https://github.com/example/repo/pull/7"); return 0; } return 1; } }',
   );
   const csc = path.join(process.env.WINDIR ?? 'C:\\Windows', 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe');
@@ -925,7 +929,21 @@ if (process.platform === 'win32') {
     check(url === 'https://github.com/example/repo/pull/7', 'the pull request address comes back', url);
     check(/refs\/heads\/agentide\/b-1/.test(execFileSync('git', ['ls-remote', remote], { encoding: 'utf8' })), 'the task branch is on origin under its own name');
     check(git(dir, 'symbolic-ref', '--short', 'HEAD').trim() === 'main', 'the project stays on its own branch');
-    check(at('--head') === 'agentide/b-1' && at('--base') === 'main' && at('--title') === '작업 제목' && at('--body') === '본문\n둘째 줄', 'gh gets the branch, the base, the title and the whole body', JSON.stringify(args));
+    check(
+      at('--head') === 'agentide/b-1' && at('--base') === 'main' && at('--title') === '작업 제목' && args.includes('BODY=본문\n둘째 줄') && !args.includes('--body'),
+      'gh gets the branch, the base, the title and the whole body (from a file)',
+      JSON.stringify(args),
+    );
+    check(!existsSync(at('--body-file')), 'the body file is removed afterwards', at('--body-file'));
+    await prForBranch(dir, { branch: 'agentide/b-1', base: 'main', title: '긴 본문', body: '가'.repeat(40000) });
+    const long = readFileSync(log, 'utf8').split('\u0002').filter(Boolean).at(-1)!.split('\u0001');
+    check(long.some((x) => x === 'BODY=' + '가'.repeat(40000)), 'a body longer than the Windows command line goes through whole');
+    git(dir, 'branch', 'agentide/b-2', 'main');
+    const mainSha = git(dir, 'rev-parse', 'main').trim();
+    await prForBranch(dir, { branch: 'agentide/b-2', base: 'main', baseCommit: mainSha, title: 't', body: 'b' }).then(
+      () => check(false, 'a branch with no new commits is not pushed'),
+      (e) => check(/새 커밋이 없어서/.test(e.message) && !/agentide\/b-2/.test(execFileSync('git', ['ls-remote', remote], { encoding: 'utf8' })), 'a branch with no new commits is not pushed', e.message),
+    );
     await prForBranch(dir, { branch: 'agentide/b-1', base: 'gone', title: 't', body: 'b' });
     const again = readFileSync(log, 'utf8').split('\u0002').filter(Boolean).at(-1)!.split('\u0001');
     check(!again.includes('--base'), "a base origin doesn't have is left to gh's default", JSON.stringify(again));
@@ -937,6 +955,96 @@ if (process.platform === 'win32') {
   } finally {
     process.env.PATH = oldPath;
     delete process.env.FAKE_GH_LOG;
+  }
+}
+
+// 25. From the Gemini review: merges one at a time, a discard waits for the agent to let go of the folder, a nested
+// repository made by setup doesn't let setup's other files into the commit, .git in other spellings and folders that are
+// links are never copied (nor listed), and a first commit is never made for a parent repository.
+{
+  const t = await makeRoom('order', { mode: 'parallel', leaderId: 'a', maxConcurrentTasks: 3 }, {
+    b: (p, _r, _n, { cwd }) => {
+      const name = /하나/.test(p) ? 'one.ts' : /둘/.test(p) ? 'two.ts' : 'three.ts';
+      writeFileSync(path.join(cwd, name), `export const n = '${name}';\n`);
+      // A repository with no commit can't be added: git add fails for the whole folder.
+      if (name === 'three.ts') execFileSync('git', ['init', '-q', path.join(cwd, 'empty-repo')]);
+      return name;
+    },
+  }, { git: true });
+  writeFileSync(path.join(t.dir, 'local.json'), '{}\n');
+  t.room.updateSettings({ hooks: { copy: ['local.json'], setup: 'git init -q sub\ngit -C sub -c user.name=t -c user.email=t@t commit -q --allow-empty -m x', check: '', postMerge: '', dev: '' } });
+  const one = (await t.room.createTask('b', '하나', 'user'))!;
+  const two = (await t.room.createTask('b', '둘', 'user'))!;
+  await until(() => one.status === 'done' && two.status === 'done', 'both tasks done', 60000);
+  const stat = one.diffStat ?? '';
+  check(stat.includes('one.ts') && !stat.includes('local.json') && !stat.includes('sub'), "a nested repository from setup doesn't let setup's copied files into the commit", stat || `${one.status} ${one.error ?? ''}`);
+  const both = await Promise.allSettled([t.room.mergeTask(one.id), t.room.mergeTask(two.id)]);
+  check(
+    both.every((r) => r.status === 'fulfilled') && one.status === 'merged' && two.status === 'merged' && existsSync(path.join(t.dir, 'one.ts')) && existsSync(path.join(t.dir, 'two.ts')),
+    'two merges at once both go through, one after the other',
+    JSON.stringify(both.map((r) => (r.status === 'rejected' ? String(r.reason?.message ?? r.reason) : 'ok'))),
+  );
+  const three = (await t.room.createTask('b', '셋', 'user'))!;
+  await until(() => three.status !== 'running' && three.status !== 'queued', 'third task ends', 60000);
+  check(three.status === 'failed' && /git add/.test(three.error ?? '') && existsSync(three.worktree), 'a failed git add fails the task (folder kept) instead of losing the work as "no changes"', `${three.status} ${three.error?.slice(0, 160) ?? ''}`);
+  await t.room.discardTask(three.id);
+  await t.room.dispose();
+
+  // The agent keeps writing into its folder for a moment after it is stopped (a process ending).
+  const late = await makeRoom('late', { mode: 'parallel', leaderId: 'a' }, {
+    b: async (_p, _r, _n, { stop, cwd }) => {
+      await stop;
+      await sleep(800);
+      mkdirSync(cwd, { recursive: true });
+      writeFileSync(path.join(cwd, 'late.txt'), 'x');
+      return '늦게 끝남';
+    },
+  }, { git: true });
+  const run = (await late.room.createTask('b', '오래 걸림', 'user'))!;
+  await until(() => run.status === 'running' && late.all.some((d) => d.cwd === run.worktree && d.isBusy()), 'task runs', 30000);
+  await late.room.discardTask(run.id);
+  await sleep(1200);
+  check(run.status === 'discarded' && !existsSync(run.worktree), "a discard waits for the stopped agent, so its folder doesn't come back", existsSync(run.worktree) ? 'folder left' : run.status);
+  await late.room.discardTask(run.id).then(
+    () => check(false, 'a discarded task is not discarded twice'),
+    (e) => check(/이미 폐기/.test(e.message), 'a discarded task is not discarded twice', e.message),
+  );
+  await late.room.dispose();
+
+  if (process.platform === 'win32') {
+    const root = path.join(base, 'copy2');
+    const proj = path.join(root, 'proj');
+    const taskDir = path.join(root, 'task');
+    const out = path.join(root, 'out');
+    mkdirSync(path.join(proj, '.git'), { recursive: true });
+    writeFileSync(path.join(proj, '.git', 'config'), '[core]\n');
+    mkdirSync(taskDir, { recursive: true });
+    mkdirSync(out, { recursive: true });
+    writeFileSync(path.join(out, 'hidden-name.txt'), 'x');
+    execFileSync('cmd.exe', ['/d', '/c', 'mklink', '/J', path.join(proj, 'linked'), out], { stdio: 'ignore' });
+    // The 8.3 short name of .git, when the drive makes them (GIT~1).
+    const short = execFileSync('powershell.exe', ['-NoProfile', '-Command', "(New-Object -ComObject Scripting.FileSystemObject).GetFolder('.git').ShortName"], { cwd: proj, encoding: 'utf8' }).trim();
+    const pats = ['.git.', '.GIT/config', 'linked/*.txt', 'linked/hidden-name.txt'];
+    if (short.toLowerCase() !== '.git') pats.push(`${short}/config`);
+    const r = await copyIntoTask(proj, taskDir, pats);
+    const said = r.skipped.join(' | ');
+    check(
+      !r.copied.length && readdirSync(taskDir).length === 0 && r.skipped.length === pats.length,
+      `.git in other spellings${short.toLowerCase() !== '.git' ? ` (and ${short})` : ''} and a linked folder are never copied`,
+      said,
+    );
+    // Only the name the user wrote shows; the pattern doesn't list what is behind the link.
+    check(r.skipped.some((x) => x.startsWith('linked/*.txt (링크')) && r.skipped.filter((x) => x.includes('hidden-name')).length === 1, "a linked folder's files are not listed by a pattern", said);
+
+    const outer = path.join(base, 'outer');
+    mkdirSync(path.join(outer, 'inner'), { recursive: true });
+    writeFileSync(path.join(outer, 'top.txt'), 'x');
+    writeFileSync(path.join(outer, 'inner', 'a.txt'), 'x');
+    git(outer, 'init', '-q');
+    await initRepo(path.join(outer, 'inner')).then(
+      () => check(false, 'no first commit for a parent repository'),
+      (e) => check(/상위 폴더의 git 저장소/.test(e.message) && !git(outer, 'status', '--porcelain').includes('A '), 'no first commit for a parent repository', e.message),
+    );
   }
 }
 

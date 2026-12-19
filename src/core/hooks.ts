@@ -3,7 +3,7 @@
 // fails: a program that exits with a code other than 0, or a PowerShell command that reports an error.
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { promises as fsp, lstatSync, rmSync, writeFileSync } from 'node:fs';
+import { promises as fsp, lstatSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
@@ -96,7 +96,12 @@ export function runHook(
       if (done) return;
       done = true;
       clearTimeout(timer);
-      rmSync(file, { force: true });
+      // force only forgives a missing file: one held for a moment (an antivirus scan) must not end the server.
+      try {
+        rmSync(file, { force: true });
+      } catch {
+        /* left in the temp folder */
+      }
       opts.signal?.removeEventListener('abort', onAbort);
       if (line) opts.onLine?.(line);
       output = (output + extra).slice(-TAIL);
@@ -146,6 +151,19 @@ function isLink(p: string): boolean {
   }
 }
 
+/** A link or junction at `rel` or one of its parent folders inside `root`. */
+function linkOnPath(root: string, rel: string): boolean {
+  let p = path.join(root, rel);
+  while (within(root, p) && p !== root) {
+    if (isLink(p)) return true;
+    p = path.dirname(p);
+  }
+  return false;
+}
+
+/** `.git` in any of its Windows spellings: `.GIT`, `.git.` and `.git ` (Windows drops trailing dots and spaces). */
+const isGitName = (s: string) => s.toLowerCase().replace(/[. ]+$/, '') === '.git';
+
 /**
  * Copies the listed files and folders from the project into a new task folder. Nothing outside the project, no links
  * (a junction would let the task write into the project), nothing inside .git, and nothing the task folder already has.
@@ -156,7 +174,7 @@ export async function copyIntoTask(project: string, taskDir: string, patterns: s
     if (stop()) break;
     const pat = raw.replace(/\\/g, '/').replace(/^\.\/+/, '').replace(/\/+$/, '');
     const segs = pat.split('/');
-    if (!pat || path.isAbsolute(raw) || /^[A-Za-z]:/.test(pat) || segs.some((s) => s === '..' || s === '') || segs.some((s) => s.toLowerCase() === '.git')) {
+    if (!pat || path.isAbsolute(raw) || /^[A-Za-z]:/.test(pat) || segs.some((s) => s === '..' || s === '') || segs.some(isGitName)) {
       res.skipped.push(`${raw} (프로젝트 안의 상대 경로만 돼요)`);
       continue;
     }
@@ -167,10 +185,15 @@ export async function copyIntoTask(project: string, taskDir: string, patterns: s
     const dirRel = segs.slice(0, -1).join('/');
     const last = segs[segs.length - 1];
     let names: string[];
+    // A folder on the way that is a link: not even listed, so names from outside the project never show.
+    if (dirRel && linkOnPath(project, dirRel)) {
+      res.skipped.push(`${raw} (링크나 정션은 복사하지 않아요)`);
+      continue;
+    }
     if (/[*?]/.test(last)) {
       const re = globRe(last);
       try {
-        names = (await fsp.readdir(path.join(project, dirRel))).filter((n) => re.test(n) && n.toLowerCase() !== '.git');
+        names = (await fsp.readdir(path.join(project, dirRel))).filter((n) => re.test(n) && !isGitName(n));
       } catch {
         names = [];
       }
@@ -180,6 +203,7 @@ export async function copyIntoTask(project: string, taskDir: string, patterns: s
       }
     } else names = [last];
     for (const n of names) {
+      if (stop()) break;
       const rel = dirRel ? `${dirRel}/${n}` : n;
       const src = path.join(project, rel);
       const dst = path.join(taskDir, rel);
@@ -188,19 +212,24 @@ export async function copyIntoTask(project: string, taskDir: string, patterns: s
         continue;
       }
       // A link anywhere on the way (the file or a parent folder) could point outside the project.
-      let p = src;
-      let linked = false;
-      while (within(project, p) && p !== project) {
-        if (isLink(p)) linked = true;
-        p = path.dirname(p);
-      }
-      if (linked) {
+      if (linkOnPath(project, rel)) {
         res.skipped.push(`${rel} (링크나 정션은 복사하지 않아요)`);
         continue;
       }
       let st;
       try {
         st = lstatSync(src);
+      } catch {
+        res.skipped.push(`${rel} (프로젝트에 없어요)`);
+        continue;
+      }
+      // The name as the disk has it: a short 8.3 name (GIT~1) for .git, or a path that ends up elsewhere.
+      try {
+        const real = path.relative(realpathSync.native(project), realpathSync.native(src));
+        if (leaves(real) || real.split(/[\\/]/).some(isGitName)) {
+          res.skipped.push(`${rel} (.git 안이나 프로젝트 밖이에요)`);
+          continue;
+        }
       } catch {
         res.skipped.push(`${rel} (프로젝트에 없어요)`);
         continue;
@@ -219,7 +248,7 @@ export async function copyIntoTask(project: string, taskDir: string, patterns: s
             recursive: true,
             force: false,
             errorOnExist: false,
-            filter: (s) => !isLink(s) && path.basename(s).toLowerCase() !== '.git',
+            filter: (s) => !isLink(s) && !isGitName(path.basename(s)),
           });
         } else await fsp.copyFile(src, dst);
         res.copied.push(rel);

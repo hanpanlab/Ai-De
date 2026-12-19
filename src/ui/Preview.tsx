@@ -46,6 +46,8 @@ export function Preview({ hidden }: { hidden: boolean }) {
       setInput(v);
       setUrl(v);
       setError(undefined);
+      setNonce((n) => n + 1);
+      probe(v, Date.now() + 30000);
     };
     window.addEventListener('agentide-preview', on);
     return () => window.removeEventListener('agentide-preview', on);
@@ -66,9 +68,26 @@ export function Preview({ hidden }: { hidden: boolean }) {
     return out.slice(0, 5);
   }, [room.messages]);
 
-  const probe = (u: string) => {
+  // Only the latest probe answers; one that waits for a dev server asks again every 2 s until `until`.
+  const probeSeq = useRef(0);
+  useEffect(() => () => void probeSeq.current++, []);
+  const probe = (u: string, until = 0) => {
+    const seq = ++probeSeq.current;
     setReach(undefined);
-    void act<boolean>('preview.probe', { url: u }).then((ok) => setReach(ok ? 'ok' : 'down'));
+    let waited = false;
+    const once = () =>
+      void act<boolean>('preview.probe', { url: u }).then((ok) => {
+        if (seq !== probeSeq.current) return;
+        if (!ok && Date.now() < until) {
+          waited = true;
+          setTimeout(() => seq === probeSeq.current && once(), 2000);
+          return;
+        }
+        setReach(ok ? 'ok' : 'down');
+        // The frame loaded while the server was still starting: load it again.
+        if (ok && waited) setNonce((n) => n + 1);
+      });
+    once();
   };
   const go = (value: string) => {
     const r = previewUrl(value);
@@ -81,7 +100,8 @@ export function Preview({ hidden }: { hidden: boolean }) {
     probe(r.url);
   };
   useEffect(() => {
-    if (url) probe(url);
+    const until = Number(sessionStorage.getItem(`agentide.preview.wait:${room.projectDir}`)) || 0;
+    if (url) probe(url, until);
   }, []);
 
   // A finished turn may have changed the page: load it again.

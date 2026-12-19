@@ -35,9 +35,16 @@ interface Term {
   size: number;
   pending: string;
   timer?: NodeJS.Timeout;
-  /** Typed in once the shell has printed something (its prompt is on the way). */
+  /** Typed in once the shell shows its prompt: visible text, then a moment of quiet. */
   typeLater?: string;
+  typeTimer?: NodeJS.Timeout;
+  /** Visible text seen: a pseudo console's first output is only control codes, sent before the shell is up. */
+  shown?: boolean;
 }
+
+/** Waits for the prompt this long after the last output, and types anyway after TYPE_MAX. */
+const TYPE_QUIET = 250;
+const TYPE_MAX = 15000;
 
 const SCROLLBACK = 256 * 1024;
 const MAX_TERMS = 8;
@@ -90,7 +97,13 @@ export class Terminals {
     return [...this.terms.values()].map((t) => ({ info: t.info, data: t.chunks.join('') + t.pending }));
   }
 
-  async open(cwd: string, shellId: string, cols: number, rows: number, opts: { label?: string; command?: string; taskId?: string } = {}): Promise<TermInfo> {
+  async open(
+    cwd: string,
+    shellId: string,
+    cols: number,
+    rows: number,
+    opts: { label?: string; command?: string; taskId?: string; env?: Record<string, string> } = {},
+  ): Promise<TermInfo> {
     if ([...this.terms.values()].filter((t) => t.info.alive).length >= MAX_TERMS) throw new Error(`터미널은 ${MAX_TERMS}개까지 열 수 있어요`);
     const exe = await this.hostExe();
     if (!exe) throw new Error('이 컴퓨터에서는 터미널을 열 수 없어요 (Windows 10 1809 이상과 .NET Framework 4가 필요해요)');
@@ -99,18 +112,22 @@ export class Terminals {
     const proc = spawn(exe, [String(clamp(cols, 2, 1000, 80)), String(clamp(rows, 1, 500, 24)), cwd, commandLine(shell.id)], {
       cwd,
       windowsHide: true,
-      env: cleanEnv(),
+      // The shell inherits the host's environment.
+      env: { ...cleanEnv(), ...opts.env },
     }) as ChildProcessWithoutNullStreams;
     const info: TermInfo = { id, shell: shell.id, title: `${shell.name} ${++this.count}${opts.label ? ` · ${opts.label}` : ''}`, cwd, alive: true, taskId: opts.taskId, command: opts.command?.trim() || undefined };
     const lines = (opts.command ?? '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
     const t: Term = { info, proc, decoder: new StringDecoder('utf8'), chunks: [], size: 0, pending: '', typeLater: lines.length ? lines.map((l) => l + '\r').join('') : undefined };
     this.terms.set(id, t);
+    if (t.typeLater) t.typeTimer = setTimeout(() => this.typeNow(t), TYPE_MAX);
     proc.stdout.on('data', (d: Buffer) => this.out(t, t.decoder.write(d)));
     let err = '';
     proc.stderr.on('data', (d: Buffer) => (err += d.toString('utf8')));
     proc.stdin.on('error', () => undefined);
     proc.on('error', (e) => this.out(t, `\r\n[터미널을 시작하지 못했어요: ${e.message}]\r\n`));
     proc.on('close', (code) => {
+      clearTimeout(t.typeTimer);
+      t.typeLater = undefined;
       this.out(t, t.decoder.end() + (err.trim() ? `\r\n${err.trim().replace(/\n/g, '\r\n')}` : ''));
       this.flush(t);
       t.info.alive = false;
@@ -125,12 +142,22 @@ export class Terminals {
   private out(t: Term, s: string): void {
     if (!s) return;
     if (t.typeLater) {
-      const c = t.typeLater;
-      t.typeLater = undefined;
-      setTimeout(() => this.input(t.info.id, c), 400);
+      // Control codes (ESC [ ... letter, ESC ] ... BEL) don't count: the prompt is text.
+      t.shown ||= /[^\s]/.test(s.replace(/\x1b\][^\x07\x1b]*(\x07|\x1b\\)|\x1b\[[0-9;?]*[ -\/]*[@-~]|\x1b[@-_]/g, ''));
+      if (t.shown) {
+        clearTimeout(t.typeTimer);
+        t.typeTimer = setTimeout(() => this.typeNow(t), TYPE_QUIET);
+      }
     }
     t.pending += s;
     t.timer ??= setTimeout(() => this.flush(t), 16);
+  }
+
+  private typeNow(t: Term): void {
+    clearTimeout(t.typeTimer);
+    const c = t.typeLater;
+    t.typeLater = undefined;
+    if (c && t.info.alive) this.input(t.info.id, c);
   }
 
   /** Output goes out in small batches, and is kept for windows that connect later. */

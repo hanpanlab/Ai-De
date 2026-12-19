@@ -2,7 +2,7 @@
 // a writable data folder, the app window) and the open project's git state. Run on a button press, never on its own.
 // Agents are checked separately by the window (agents.check), one row each, since they can take a while.
 import { execFile } from 'node:child_process';
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import * as G from '../core/git';
@@ -59,8 +59,17 @@ async function checkGit(cwd: string): Promise<EnvItem[]> {
   const v = await tool('git', ['--version'], cwd);
   if (!v || v.code !== 0)
     return [{ id: 'git', group: 'tools', label: 'git', status: 'err', detail: 'git이 없어요. 변경 보기, 커밋, 병렬 작업이 git을 써요. https://git-scm.com 에서 설치한 뒤 앱을 다시 열어 주세요.' }];
-  const name = (await tool('git', ['config', '--get', 'user.name'], cwd))?.out.trim();
-  const email = (await tool('git', ['config', '--get', 'user.email'], cwd))?.out.trim();
+  const nameR = await tool('git', ['config', '--get', 'user.name'], cwd);
+  const emailR = await tool('git', ['config', '--get', 'user.email'], cwd);
+  // 1 is "not set"; anything else is git failing to read its settings (a broken config file), not a name.
+  const bad = [nameR, emailR].find((r) => r && r.code !== 0 && r.code !== 1);
+  if (bad)
+    return [
+      { id: 'git', group: 'tools', label: 'git', status: 'ok', detail: firstLine(v.out) },
+      { id: 'git-user', group: 'tools', label: 'git 사용자', status: 'err', detail: `git 설정을 읽지 못했어요: ${firstLine(bad.out).slice(0, 300)}` },
+    ];
+  const name = nameR?.code === 0 ? firstLine(nameR.out) : '';
+  const email = emailR?.code === 0 ? firstLine(emailR.out) : '';
   const id: EnvItem =
     name && email
       ? { id: 'git-user', group: 'tools', label: 'git 사용자', status: 'ok', detail: `${name} <${email}>` }
@@ -184,14 +193,49 @@ export async function setGitIdentity(name: string, email: string): Promise<void>
     ['user.name', name],
     ['user.email', email],
   ]) {
-    const r = await tool('git', ['config', '--global', k, v], os.homedir());
-    if (!r) throw new Error('git이 없어요');
-    if (r.code !== 0) throw new Error(`git 설정을 바꾸지 못했어요: ${r.out}`);
+    // Straight to git (no shell, so %...% stays as typed), and "--" so a value starting with "-" is a value.
+    if (!which('git')) throw new Error('git이 없어요');
+    const r = await G.git(os.homedir(), ['config', '--global', '--', k, v]);
+    if (r.code !== 0) throw new Error(`git 설정을 바꾸지 못했어요: ${(r.stderr || r.stdout).trim()}`);
   }
 }
 
 /** Paths that should not go into a first commit made for the user (dependencies, secrets). */
-const RISKY = [/(^|\/)node_modules\//, /(^|\/)\.?venv\//, /(^|\/)\.env($|\.)/i, /\.(pem|key|pfx|p12)$/i, /(^|\/)secrets?\.json$/i, /(^|\/)credentials?\.json$/i];
+const RISKY = [
+  /(^|\/)node_modules\//i,
+  /(^|\/)\.?venv\//i,
+  /(^|\/)\.env($|\.)/i,
+  /\.(pem|key|pfx|p12|ppk|jks|keystore)$/i,
+  /(^|\/)id_(rsa|dsa|ecdsa|ed25519)$/i,
+  /(^|\/)(\.npmrc|\.netrc|_netrc|\.pypirc|\.git-credentials|\.htpasswd)$/i,
+  /(^|\/)\.(aws|ssh)\//i,
+  /(^|\/)secrets?\.json$/i,
+  /(^|\/)credentials?\.json$/i,
+];
+
+/** Folders the listed files sit under that are links or junctions: git on Windows goes into them, out of the project. */
+function linkedFolders(dir: string, paths: string[]): string[] {
+  const seen = new Map<string, boolean>();
+  const out: string[] = [];
+  for (const p of paths) {
+    const segs = p.replace(/\\/g, '/').split('/').slice(0, -1);
+    for (let i = 1; i <= segs.length; i++) {
+      const rel = segs.slice(0, i).join('/');
+      let linked = seen.get(rel);
+      if (linked === undefined) {
+        try {
+          linked = lstatSync(path.join(dir, rel)).isSymbolicLink();
+        } catch {
+          linked = false;
+        }
+        seen.set(rel, linked);
+        if (linked) out.push(`${rel}/ (링크·정션)`);
+      }
+      if (linked) break;
+    }
+  }
+  return out;
+}
 
 /**
  * Makes the project a git repository with a first commit of what is in it. When something that should be ignored would
@@ -199,7 +243,12 @@ const RISKY = [/(^|\/)node_modules\//, /(^|\/)\.?venv\//, /(^|\/)\.env($|\.)/i, 
  */
 export async function initRepo(dir: string): Promise<{ initialized: boolean; committed: boolean; files: number; risky: string[] }> {
   let initialized = false;
-  if (!(await G.isGitRepo(dir))) {
+  if (await G.isGitRepo(dir)) {
+    // A folder inside another repository: "add -A" would take in the whole of that one.
+    const top = (await G.git(dir, ['rev-parse', '--show-toplevel'])).stdout.trim();
+    if (top && path.resolve(top).toLowerCase() !== path.resolve(dir).toLowerCase())
+      throw new Error(`이 폴더는 상위 폴더의 git 저장소(${path.resolve(top)}) 안에 있어서, 여기서 첫 커밋을 만들지 않아요.`);
+  } else {
     const r = await G.git(dir, ['init']);
     if (r.code !== 0) throw new Error(`git init을 하지 못했어요: ${(r.stderr || r.stdout).trim()}`);
     initialized = true;
@@ -209,7 +258,12 @@ export async function initRepo(dir: string): Promise<{ initialized: boolean; com
     throw new Error('이미 커밋이 있는 저장소예요');
   }
   const paths = await G.changedPaths(dir);
-  const risky = [...new Set(paths.filter((p) => RISKY.some((re) => re.test(p.replace(/\\/g, '/')))).map((p) => (/node_modules|venv/.test(p) ? p.replace(/(node_modules|\.?venv)\/.*$/, '$1/') : p)))].slice(0, 10);
+  const risky = [
+    ...new Set([
+      ...linkedFolders(dir, paths),
+      ...paths.filter((p) => RISKY.some((re) => re.test(p.replace(/\\/g, '/')))).map((p) => p.replace(/\\/g, '/').replace(/(^|\/)(node_modules|\.?venv|\.aws|\.ssh)\/.*$/i, '$1$2/')),
+    ]),
+  ].slice(0, 10);
   if (risky.length || !paths.length) return { initialized, committed: false, files: paths.length, risky };
   const add = await G.git(dir, ['add', '-A'], 300000);
   if (add.code !== 0) throw new Error(`파일을 담지 못했어요: ${(add.stderr || add.stdout).trim()}`);

@@ -31,6 +31,20 @@ function Editor({ draft, shells, onSave, onCancel }: { draft: StartSetup; shells
   const st = s.settings ?? {};
   const setSt = (patch: Partial<NonNullable<StartSetup['settings']>>) => setS({ ...s, settings: { ...st, ...patch } });
   const agents = s.agents ?? [];
+  const name = (id: string) => profiles.find((p) => p.id === id)?.name ?? id;
+  // Saved with the setup (from the room as it was) but not edited here: shown, so applying holds no surprise.
+  const more = [
+    st.leaderId ? `리더 ${name(st.leaderId)}` : '',
+    st.executorIds ? `실행 에이전트 ${st.executorIds.map(name).join(', ') || '없음'}` : '',
+    st.reviewerId ? `리뷰어 ${name(st.reviewerId)}` : '',
+    st.maxConcurrentTasks !== undefined ? `동시 작업 ${st.maxConcurrentTasks}개` : '',
+    st.maxHops !== undefined ? `에이전트끼리 최대 ${st.maxHops}턴` : '',
+  ].filter(Boolean);
+  const dropMore = () => {
+    const rest = { ...st };
+    for (const k of ['leaderId', 'executorIds', 'reviewerId', 'maxConcurrentTasks', 'maxHops'] as const) delete rest[k];
+    setS({ ...s, settings: rest });
+  };
   return (
     <div className="setup-edit">
       <label className="field">
@@ -38,7 +52,10 @@ function Editor({ draft, shells, onSave, onCancel }: { draft: StartSetup; shells
         <input className="inp" value={s.name} maxLength={40} placeholder="예: 평소 개발" onChange={(e) => setS({ ...s, name: e.target.value })} autoFocus />
       </label>
       <div className="field">
-        켤 에이전트 <span className="hint">고르지 않은 에이전트는 꺼져요. 에이전트 목록은 모든 프로젝트가 같이 써서, 다른 프로젝트에도 그대로 적용돼요.</span>
+        켤 에이전트{' '}
+        <span className="hint">
+          고르지 않은 에이전트는 꺼져요. 하나도 고르지 않으면 에이전트는 그대로 둬요. 에이전트 목록은 모든 프로젝트가 같이 써서, 다른 프로젝트에도 그대로 적용돼요.
+        </span>
         <div className="row" style={{ flexWrap: 'wrap', gap: 6 }}>
           {profiles.map((p) => (
             <label key={p.id} className={`agent-pick ${agents.includes(p.id) ? 'on' : ''}`}>
@@ -69,6 +86,14 @@ function Editor({ draft, shells, onSave, onCancel }: { draft: StartSetup; shells
             <input type="checkbox" checked={!!st.autoReview} onChange={(e) => setSt({ autoReview: e.target.checked })} /> 자동 리뷰
           </label>
         </div>
+        {more.length > 0 && (
+          <div className="row hint" style={{ gap: 8, marginTop: 4 }}>
+            <span>함께 적용하는 설정: {more.join(' · ')}</span>
+            <button className="btn small ghost" type="button" onClick={dropMore} title="이 설정들은 적용할 때 바꾸지 않아요">
+              빼기
+            </button>
+          </div>
+        )}
       </div>
       <div className="field">
         터미널 <span className="hint">프로젝트 폴더에서 열고 명령을 입력해요. 같은 명령이 이미 돌고 있는 터미널이 있으면 새로 열지 않아요.</span>
@@ -184,9 +209,11 @@ export function SetupsPanel({ onClose }: { onClose: () => void }) {
     }
   };
   const apply = async (s: StartSetup) => {
-    const r = await act<{ opened: number; kept: number }>('setups.apply', { id: s.id });
+    const r = await act<{ opened: number; kept: number; failed: string[] }>('setups.apply', { id: s.id });
     if (r) {
-      toast(`「${s.name}」을 적용했어요` + (r.opened ? ` · 터미널 ${r.opened}개 열었어요` : '') + (r.kept ? ` · 이미 돌던 터미널 ${r.kept}개는 그대로 뒀어요` : ''), 'info');
+      const done = `「${s.name}」을 적용했어요` + (r.opened ? ` · 터미널 ${r.opened}개 열었어요` : '') + (r.kept ? ` · 이미 돌던 터미널 ${r.kept}개는 그대로 뒀어요` : '');
+      if (r.failed?.length) toast(`${done} · 적용하지 못한 것: ${r.failed.join(' / ')}`, 'error');
+      else toast(done, 'info');
       onClose();
     }
   };

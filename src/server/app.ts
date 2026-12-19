@@ -73,6 +73,21 @@ interface ProjectData {
 const SETUP_TABS = ['diff', 'tasks', 'file', 'preview', 'term', 'logs'];
 const SETUP_KEYS = ['mode', 'leaderId', 'executorIds', 'autoApproveEdits', 'autoApproveCommands', 'autoReview', 'reviewerId', 'maxConcurrentTasks', 'maxHops'] as const;
 
+/** A preview address the window will open (the same rule as its address bar): http(s) on this computer. */
+function previewAddress(raw: string): string {
+  let u: URL;
+  try {
+    u = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(raw) ? raw : `http://${raw}`);
+  } catch {
+    throw new Error('미리보기 주소 형식이 이상해요');
+  }
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') throw new Error('미리보기 주소는 http:// 나 https:// 여야 해요');
+  const h = u.hostname.toLowerCase();
+  if (h !== 'localhost' && h !== '127.0.0.1' && !h.endsWith('.localhost')) throw new Error('미리보기는 이 컴퓨터에서 도는 개발 서버(localhost, 127.0.0.1) 주소만 돼요');
+  if (u.href.length > 500) throw new Error('미리보기 주소가 너무 길어요');
+  return u.href;
+}
+
 const PROJECT_INSTRUCTIONS_FILE = 'AGENTIDE.md';
 /** The file viewer reads this much; bigger files are read-only in the app. */
 const READ_LIMIT = 200_000;
@@ -149,7 +164,8 @@ export class App {
     const t = this.taskFolder(taskId);
     const command = dev ? room.snapshot().settings.hooks?.dev : undefined;
     if (dev && !command) throw new Error('개발 서버 명령이 없어요. 작업 탭의 「작업 준비·병합 설정」에 적어 주세요.');
-    return this.ptys.open(t.worktree, shell, cols, rows, { label: `작업 #${t.id}${dev ? ' 개발 서버' : ''}`, command, taskId: t.id });
+    // Every task terminal knows its task, as the task's commands do. The dev command is written for PowerShell, like them.
+    return this.ptys.open(t.worktree, dev ? 'powershell' : shell, cols, rows, { label: `작업 #${t.id}${dev ? ' 개발 서버' : ''}`, command, taskId: t.id, env: room.taskEnv(t.id) });
   }
 
   /** How this run's window was opened; set by the server's start-up. */
@@ -287,7 +303,11 @@ export class App {
     const ids = new Set(this.config.profiles.map((p) => p.id));
     const shells = new Set(this.ptys.shells().map((x) => x.id));
     const out: StartSetup = { id: typeof raw?.id === 'string' && /^[a-z0-9]{1,16}$/.test(raw.id) ? raw.id : randomUUID().slice(0, 8), name, terminals: [] };
-    if (Array.isArray(raw?.agents)) out.agents = raw.agents.map(String).filter((id: string) => ids.has(id));
+    // None picked means the agents stay as they are, not all of them off.
+    if (Array.isArray(raw?.agents)) {
+      const on = raw.agents.map(String).filter((id: string) => ids.has(id));
+      if (on.length) out.agents = on;
+    }
     if (raw?.settings && typeof raw.settings === 'object') {
       const st: Record<string, unknown> = {};
       for (const k of SETUP_KEYS) if (raw.settings[k] !== undefined) st[k] = raw.settings[k];
@@ -303,10 +323,7 @@ export class App {
         .slice(0, 6)
         .map((t: any) => ({ shell: shells.has(String(t?.shell)) ? String(t.shell) : 'powershell', command: String(t?.command ?? '').replace(/\r\n/g, '\n').trim().slice(0, 1000) }));
     const url = String(raw?.previewUrl ?? '').trim();
-    if (url) {
-      if (!/^https?:\/\/\S+$/i.test(url)) throw new Error('미리보기 주소는 http:// 나 https:// 로 시작해야 해요');
-      out.previewUrl = url.slice(0, 500);
-    }
+    if (url) out.previewUrl = previewAddress(url);
     if (SETUP_TABS.includes(raw?.tab)) out.tab = raw.tab;
     return out;
   }
@@ -337,20 +354,35 @@ export class App {
   }
 
   /** Switches agents, room settings, opens the terminals (one already running the same command is left alone). */
-  async applySetup(id: string): Promise<{ opened: number; kept: number }> {
+  async applySetup(id: string): Promise<{ opened: number; kept: number; failed: string[] }> {
+    if (this.applying) throw new Error('시작 구성을 적용하는 중이에요');
+    this.applying = true;
+    try {
+      return await this.applySetupNow(id);
+    } finally {
+      this.applying = false;
+    }
+  }
+
+  private applying = false;
+
+  private async applySetupNow(id: string): Promise<{ opened: number; kept: number; failed: string[] }> {
     const proj = this.requireProject();
     const room = this.requireRoom();
     const s = proj.data.setups?.find((x) => x.id === id);
     if (!s) throw new Error('없는 시작 구성이에요');
     if (room.isBusy()) throw new Error('에이전트가 응답 중이거나 병렬 작업이 돌고 있어요. 끝나거나 중단한 뒤에 적용해 주세요.');
-    if (s.agents) {
+    if (s.agents?.length) {
       const on = new Set(s.agents);
       if (this.config.profiles.some((p) => p.enabled !== on.has(p.id))) await this.saveProfiles(this.config.profiles.map((p) => ({ ...p, enabled: on.has(p.id) })));
     }
     if (s.settings && Object.keys(s.settings).length) room.updateSettings(s.settings);
     let opened = 0;
     let kept = 0;
-    const running = this.ptys.list().map((t) => t.info).filter((t) => t.alive && !t.taskId && path.resolve(t.cwd) === path.resolve(room.projectDir));
+    const failed: string[] = [];
+    // Windows paths: the same folder may come back in another case.
+    const here = path.resolve(room.projectDir).toLowerCase();
+    const running = this.ptys.list().map((t) => t.info).filter((t) => t.alive && !t.taskId && path.resolve(t.cwd).toLowerCase() === here);
     for (const t of s.terminals) {
       const same = running.findIndex((r) => r.shell === t.shell && (r.command ?? '') === t.command);
       if (same >= 0) {
@@ -358,11 +390,24 @@ export class App {
         kept++;
         continue;
       }
-      await this.ptys.open(room.projectDir, t.shell, 80, 24, { command: t.command || undefined });
-      opened++;
+      // One that can't open (eight already) doesn't stop the rest, nor the preview and tab.
+      try {
+        await this.ptys.open(room.projectDir, t.shell, 80, 24, { command: t.command || undefined });
+        opened++;
+      } catch (e: any) {
+        failed.push(`${t.command.split('\n')[0] || t.shell}: ${e?.message ?? e}`);
+      }
     }
-    this.broadcast({ type: 'setup-applied', projectDir: room.projectDir, name: s.name, previewUrl: s.previewUrl, tab: s.tab });
-    return { opened, kept };
+    // An address saved before the check below existed is dropped here rather than ignored by the window.
+    let previewUrl: string | undefined;
+    try {
+      previewUrl = s.previewUrl ? previewAddress(s.previewUrl) : undefined;
+    } catch (e: any) {
+      failed.push(`미리보기: ${e?.message ?? e}`);
+    }
+    this.broadcast({ type: 'setup-applied', projectDir: room.projectDir, name: s.name, previewUrl, tab: s.tab });
+    if (failed.length) this.warn(`시작 구성 「${s.name}」 중 일부를 적용하지 못했어요: ${failed.join(' / ')}`);
+    return { opened, kept, failed };
   }
 
   private projectDataDir(h: string): string {
@@ -1364,7 +1409,7 @@ export class App {
         `${t.description}\n\n---\n` +
         (t.summary ? `에이전트 요약:\n${t.summary}\n\n` : '') +
         `Agent 아이-데 병렬 작업 #${t.id} (@${t.agentId})에서 만들었어요.`;
-      url = await prForBranch(room.projectDir, { branch: t.branch, base: t.baseBranch, title: t.title, body, draft });
+      url = await prForBranch(room.projectDir, { branch: t.branch, base: t.baseBranch, baseCommit: t.baseCommit, title: t.title, body, draft });
       return url;
     } finally {
       room.endPr(id, url);

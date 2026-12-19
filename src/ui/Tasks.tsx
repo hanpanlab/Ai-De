@@ -64,7 +64,7 @@ function HookSettings() {
             <textarea className="inp mono" rows={2} placeholder="npm install" value={d.postMerge} onChange={set('postMerge')} />
           </label>
           <label>
-            개발 서버 명령 <span className="hint">작업 카드의 「개발 서버」가 작업 폴더의 터미널에서 실행해요</span>
+            개발 서버 명령 <span className="hint">작업 카드의 「개발 서버」가 작업 폴더의 PowerShell 터미널에서 실행해요</span>
             <textarea className="inp mono" rows={1} placeholder="npm run dev" value={d.dev} onChange={set('dev')} />
           </label>
           <div className="hint">
@@ -172,7 +172,7 @@ function TaskCard({ t, diff, onDiff }: { t: TaskInfo; diff: string | null; onDif
             {t.group ? '확인 없이 이걸로 병합' : '확인 없이 병합'}
           </button>
         )}
-        {t.status === 'done' && !t.prUrl && (
+        {t.status === 'done' && !t.prUrl && !!t.diffStat && (
           <button className="btn small" disabled={busy} onClick={pr} title="작업 브랜치를 올리고 GitHub PR을 만들어요 (gh 필요)">
             PR 만들기
           </button>
@@ -187,7 +187,7 @@ function TaskCard({ t, diff, onDiff }: { t: TaskInfo; diff: string | null; onDif
             중단
           </button>
         )}
-        {t.stage && t.stage !== 'merge' && t.stage !== 'setup' && (
+        {(t.stage === 'check' || t.stage === 'postMerge') && (
           <button className="btn small danger" onClick={() => act('task.cancel', { id: t.id })}>
             명령 중지
           </button>

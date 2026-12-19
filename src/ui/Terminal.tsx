@@ -30,6 +30,8 @@ const listeners = new Set<(list: TermInfo[]) => void>();
 /** Output that came before this window made the terminal's view (its first prompt). */
 const early = new Map<string, string>();
 let lastList: TermInfo[] = [];
+/** Terminals this window has listed: one that appears later (a task's dev server) is brought to the front. */
+const known = new Set<string>();
 
 /** Server events for terminals; they skip the app's state, which re-renders on every change. */
 export function ptyEvent(ev: any): boolean {
@@ -176,17 +178,23 @@ export function TerminalPanel({ fallback }: { fallback: React.ReactNode }) {
 
   // Forget terminals the server closed; show ones opened elsewhere (a task card's terminal).
   useEffect(() => {
-    for (const t of list)
-      if (!lives.has(t.id)) {
-        makeLive(t.id, early.get(t.id) ?? '');
-        early.delete(t.id);
+    let added: string | undefined;
+    for (const t of list) {
+      // makeLive takes in what came early itself.
+      if (!lives.has(t.id)) makeLive(t.id, '');
+      if (!known.has(t.id)) {
+        known.add(t.id);
+        added = t.id;
       }
+    }
+    for (const id of [...known]) if (!list.some((t) => t.id === id)) known.delete(id);
     for (const id of [...lives.keys()])
       if (!list.some((t) => t.id === id)) {
         lives.get(id)!.xterm.dispose();
         lives.delete(id);
       }
-    if (!current || !list.some((t) => t.id === current)) setCurrent(list.at(-1)?.id ?? null);
+    if (added) setCurrent(added);
+    else if (!current || !list.some((t) => t.id === current)) setCurrent(list.at(-1)?.id ?? null);
   }, [list]);
 
   const open = async () => {

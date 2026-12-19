@@ -140,6 +140,17 @@ try {
   if (term.ok) {
     check(term.result.cwd === wt && term.result.taskId === 't1' && /작업 #t1/.test(term.result.title), "a task's terminal opens in its folder", JSON.stringify(term.result));
     await api('pty.close', { id: term.result.id });
+    // The dev command is written like the task's other commands: PowerShell, with the task's variables.
+    await api('room.settings', { patch: { hooks: { copy: [], setup: '', check: '', postMerge: '', dev: 'Write-Output "dev-$($env:AGENTIDE_TASK_ID)-$(Split-Path -Leaf $env:AGENTIDE_TASK_DIR)"' } } });
+    const dev = await api('pty.open', { shell: 'cmd', cols: 80, rows: 24, taskId: 't1', dev: true });
+    let devOut = '';
+    for (let i = 0; i < 100 && dev.ok && !/dev-t1-t1/.test(devOut); i++) {
+      await sleep(200);
+      devOut = ((await api('pty.info', {})).result.terms.find((t: any) => t.info.id === dev.result.id)?.data ?? '').replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '');
+    }
+    check(dev.ok && dev.result.shell === 'powershell' && /dev-t1-t1/.test(devOut), "the dev server runs in PowerShell with the task's variables, whatever shell was last used", `${dev.result?.shell} ${JSON.stringify(devOut.slice(-200))}`);
+    if (dev.ok) await api('pty.close', { id: dev.result.id });
+    await api('room.settings', { patch: { hooks: { copy: [], setup: '', check: '', postMerge: '', dev: '' } } });
   } else check(/터미널을 열 수 없어요/.test(term.error), "a task's terminal opens in its folder (or the computer has no terminal host)", term.error);
 
   // 8. Start setups: checked when saved; applying switches agents and room settings and opens terminals that type their
@@ -147,7 +158,11 @@ try {
   const ids: string[] = (await api('state', {})).result.config.profiles.map((p: any) => p.id);
   const noName = await api('setups.save', { setup: { name: ' ', terminals: [] } });
   const badUrl = await api('setups.save', { setup: { name: 'x', terminals: [], previewUrl: 'javascript:alert(1)' } });
-  check(!noName.ok && !badUrl.ok, 'a setup without a name or with a non-web preview address is refused', `${noName.error} / ${badUrl.error}`);
+  const farUrl = await api('setups.save', { setup: { name: 'x', terminals: [], previewUrl: 'http://example.com:5173' } });
+  check(!noName.ok && !badUrl.ok && !farUrl.ok, 'a setup without a name, or with a preview address the preview would not open, is refused', `${noName.error} / ${badUrl.error} / ${farUrl.error}`);
+  const noAgents = await api('setups.save', { setup: { name: '에이전트 없음', agents: [], terminals: [] } });
+  check(noAgents.ok && !('agents' in noAgents.result), 'no agents picked means the agents stay as they are, not all off', JSON.stringify(noAgents.result ?? noAgents.error));
+  if (noAgents.ok) await api('setups.delete', { id: noAgents.result.id });
   const saved = await api('setups.save', {
     setup: {
       name: '평소 개발',
@@ -183,8 +198,10 @@ try {
     // failure shows what the terminals printed.
     const tails = typed ? '' : (await ptyInfo()).terms.map((t) => JSON.stringify(t.data.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').slice(-300))).join(' | ');
     check(typed, 'a terminal types its command, which runs', tails);
-    const again = await api('setups.apply', { id: sv.id });
+    // Two clicks at once: one applies (leaving the running terminals alone), the other waits its turn or is refused.
+    const [again, twice] = await Promise.all([api('setups.apply', { id: sv.id }), api('setups.apply', { id: sv.id })]);
     check(again.ok && again.result.opened === 0 && again.result.kept === 2, 'applying again leaves the running terminals alone', JSON.stringify(again.result ?? again.error));
+    check((await ptyInfo()).terms.length === 2 && (twice.ok ? twice.result.opened === 0 : /적용하는 중/.test(twice.error)), 'applying twice at once opens nothing twice', JSON.stringify(twice.result ?? twice.error));
     await api('setups.auto', { id: sv.id });
     await api('room.settings', { patch: { mode: 'chat' } });
     const reopen = await api('project.open', { dir: proj });
@@ -204,6 +221,9 @@ try {
     'the check finds git, no git user, a writable data folder, PowerShell, and a project that is not a repository',
     ids9,
   );
+  // What is typed is what git keeps: no %...% expansion, and a leading "-" is not an option.
+  const odd = await api('env.gitIdentity', { name: '-x %PATH%', email: 'odd@example.test' });
+  check(odd.ok && /name = -x %PATH%/.test(readFileSync(gitGlobal, 'utf8')), 'the git name is stored as typed', JSON.stringify(odd.error ?? readFileSync(gitGlobal, 'utf8')));
   const badMail = await api('env.gitIdentity', { name: '테스트', email: 'not-an-email' });
   const okMail = await api('env.gitIdentity', { name: '테스트 사용자', email: 'test@example.test' });
   const env2 = await api('env.check', { inAppWindow: true });
@@ -213,9 +233,15 @@ try {
     `${badMail.error} / ${item(env2, 'git-user')?.detail}`,
   );
   writeFileSync(path.join(proj, '.env'), 'TOKEN=made-up\n');
+  // git on Windows goes into a junction: what is behind it would go into the commit.
+  if (process.platform === 'win32') execFileSync('cmd.exe', ['/d', '/c', 'mklink', '/J', path.join(proj, 'outlink'), path.join(base, 'outside')], { stdio: 'ignore' });
   const init1 = await api('env.gitInit', {});
-  check(init1.ok && init1.result.initialized && !init1.result.committed && init1.result.risky.includes('.env'), 'git init: no first commit while .env would go in', JSON.stringify(init1.result ?? init1.error));
-  writeFileSync(path.join(proj, '.gitignore'), '.env\n');
+  check(
+    init1.ok && init1.result.initialized && !init1.result.committed && init1.result.risky.includes('.env') && (process.platform !== 'win32' || init1.result.risky.some((x: string) => x.startsWith('outlink/'))),
+    'git init: no first commit while .env or a junction would go in',
+    JSON.stringify(init1.result ?? init1.error),
+  );
+  writeFileSync(path.join(proj, '.gitignore'), '.env\noutlink\n');
   const init2 = await api('env.gitInit', {});
   const head = execFileSync('git', ['log', '--format=%an|%s', '--name-only'], { cwd: proj, encoding: 'utf8', env: { ...process.env, GIT_CONFIG_GLOBAL: gitGlobal } });
   const roomGit = (await api('state', {})).result.room.isGitRepo;

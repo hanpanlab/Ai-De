@@ -160,13 +160,34 @@ export async function createPr(dir: string, opts: { title?: string; body?: strin
   if (!st.upstream) throw new Error('먼저 브랜치를 올려(push) 주세요');
   if (st.ahead > 0) throw new Error(`올리지 않은 커밋이 ${st.ahead}개 있어요. 먼저 올려(push) 주세요.`);
   const args = ['pr', 'create'];
-  if (opts.title?.trim()) args.push('--title', opts.title.trim(), '--body', opts.body?.trim() ?? '');
-  else args.push('--fill');
+  if (!opts.title?.trim()) args.push('--fill');
+  else args.push('--title', opts.title.trim());
   if (opts.draft) args.push('--draft');
-  return ghPrCreate(dir, args);
+  return ghPrCreate(dir, args, opts.title?.trim() ? (opts.body?.trim() ?? '') : undefined);
 }
 
-async function ghPrCreate(dir: string, args: string[]): Promise<string> {
+/** The body goes in a file: a long one would pass Windows' command line limit (about 32,000 characters). */
+async function ghPrCreate(dir: string, args: string[], body?: string): Promise<string> {
+  let tmp: string | undefined;
+  try {
+    if (body !== undefined) {
+      tmp = mkdtempSync(path.join(os.tmpdir(), 'agentide-pr-'));
+      const file = path.join(tmp, 'body.md');
+      writeFileSync(file, body, 'utf8');
+      args = [...args, '--body-file', file];
+    }
+    return await ghRun(dir, args);
+  } finally {
+    if (tmp)
+      try {
+        rmSync(tmp, { recursive: true, force: true });
+      } catch {
+        /* left in the temp folder */
+      }
+  }
+}
+
+async function ghRun(dir: string, args: string[]): Promise<string> {
   const r = await exec('gh', args, dir, 120000);
   if (r.code !== 0) {
     if (/ENOENT|not recognized/i.test(r.out)) throw new Error('GitHub CLI(gh)가 없어요. 설치한 뒤 gh auth login으로 로그인해 주세요.');
@@ -182,16 +203,21 @@ async function ghPrCreate(dir: string, args: string[]): Promise<string> {
  * Pushes one branch (a task's) to origin under its own name, without checking it out, and opens a pull request for it.
  * Never forced. The base is the branch the task started from when origin has it, else the repository's default.
  */
-export async function prForBranch(dir: string, opts: { branch: string; base?: string; title: string; body: string; draft?: boolean }): Promise<string> {
+export async function prForBranch(dir: string, opts: { branch: string; base?: string; baseCommit?: string; title: string; body: string; draft?: boolean }): Promise<string> {
   if ((await git(dir, ['remote', 'get-url', 'origin'])).code !== 0) throw new Error('원격 저장소 origin이 없어요. 먼저 git remote add origin <주소> 로 연결해 주세요.');
   const ref = `refs/heads/${opts.branch}`;
   if ((await git(dir, ['rev-parse', '-q', '--verify', ref])).code !== 0) throw new Error(`브랜치 ${opts.branch}가 없어요`);
+  // Nothing new on the branch: pushing it would only leave an empty branch on origin.
+  if (opts.baseCommit) {
+    const n = await git(dir, ['rev-list', '--count', `${opts.baseCommit}..${ref}`]);
+    if (n.code === 0 && Number(n.stdout.trim()) === 0) throw new Error(`브랜치 ${opts.branch}에 새 커밋이 없어서 PR을 만들지 않았어요`);
+  }
   const p = await exec('git', ['push', '-u', 'origin', `${ref}:${ref}`], dir, 180000);
   if (p.code !== 0) throw new Error(`브랜치를 올리지 못했어요 (git push origin ${opts.branch}):\n${p.out.slice(-1500)}`);
-  const args = ['pr', 'create', '--head', opts.branch, '--title', opts.title, '--body', opts.body];
+  const args = ['pr', 'create', '--head', opts.branch, '--title', opts.title];
   if (opts.base && (await exec('git', ['ls-remote', '--exit-code', 'origin', `refs/heads/${opts.base}`], dir, 60000)).code === 0) args.push('--base', opts.base);
   if (opts.draft) args.push('--draft');
-  return ghPrCreate(dir, args);
+  return ghPrCreate(dir, args, opts.body);
 }
 
 /** What an agent needs to write a commit message: recent subjects (for the style), the chosen files and their diff. */

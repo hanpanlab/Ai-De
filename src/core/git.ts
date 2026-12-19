@@ -1,5 +1,6 @@
 // Thin git wrapper for worktree-based parallel tasks and diff views.
-import { existsSync, promises as fsp } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { createReadStream, existsSync, promises as fsp } from 'node:fs';
 import path from 'node:path';
 import { run } from './proc';
 
@@ -42,12 +43,20 @@ export async function createWorktree(repo: string, wtPath: string, branch: strin
  * `keep`: files the task's setup made or copied (see fingerprints); those still as setup left them stay out of the commit.
  */
 export async function commitAll(wt: string, message: string, agentName: string, keep?: Map<string, string>): Promise<{ committed: boolean; held: number }> {
-  await git(wt, ['add', '-A']);
+  // A failed add (a nested repository without a commit, a file held open) would commit nothing, as if the agent changed
+  // nothing: the task fails instead, its folder kept.
+  const add = await git(wt, ['add', '-A']);
+  if (add.code !== 0) throw new Error(`커밋 실패 (git add): ${(add.stderr || add.stdout).trim().slice(0, 800)}`);
   let held = 0;
   if (keep?.size) {
     const now = await fingerprints(wt, [...keep.keys()]);
     const same = [...keep].filter(([p, h]) => now.get(p) === h).map(([p]) => p);
-    for (const batch of batches(same)) await git(wt, ['--literal-pathspecs', 'reset', '-q', '--', ...batch]);
+    // "sub/" (a folder, or a nested repository git keeps as one entry) is reset as "sub".
+    for (const batch of batches(same.map((p) => p.replace(/\/$/, '')))) {
+      const r = await git(wt, ['--literal-pathspecs', 'reset', '-q', '--', ...batch]);
+      // Committing now would take in the files setup made (a copied .env): stop instead.
+      if (r.code !== 0) throw new Error(`준비로 생긴 파일을 커밋에서 빼지 못해서 커밋하지 않았어요: ${(r.stderr || r.stdout).trim().slice(0, 500)}`);
+    }
     held = same.length;
   }
   const staged = await git(wt, ['diff', '--cached', '--quiet']);
@@ -85,20 +94,34 @@ export async function changedPaths(dir: string): Promise<string[]> {
     .map((e) => e.slice(3));
 }
 
-/** What each file holds now (its blob id), or "-" for a file that isn't there: to tell later whether it changed. */
+/**
+ * What each path holds now, to tell later whether it changed: a hash of a file's bytes, "-" for one that isn't there,
+ * "link:<target>" and "dir" for a link and a folder (a nested repository shows up as one). Only compared with itself, so
+ * it need not match git's ids; every path gets its own answer, so one odd path can't spoil the others.
+ */
 export async function fingerprints(dir: string, paths: string[]): Promise<Map<string, string>> {
   const out = new Map<string, string>();
-  const present: string[] = [];
-  for (const p of paths) {
-    if (existsSync(path.join(dir, p))) present.push(p);
-    else out.set(p, '-');
-  }
-  for (const batch of batches(present)) {
-    const r = await git(dir, ['hash-object', '--', ...batch]);
-    const ids = r.stdout.trim().split(/\r?\n/);
-    batch.forEach((p, i) => out.set(p, r.code === 0 && ids[i] ? ids[i] : `?${Math.random()}`));
-  }
+  for (const p of paths) out.set(p, await fingerprint(path.join(dir, p.replace(/\/$/, ''))));
   return out;
+}
+
+async function fingerprint(file: string): Promise<string> {
+  let st;
+  try {
+    st = await fsp.lstat(file);
+  } catch {
+    return '-';
+  }
+  if (st.isSymbolicLink()) return `link:${await fsp.readlink(file).catch(() => '?')}`;
+  if (st.isDirectory()) return 'dir';
+  try {
+    const h = createHash('sha1');
+    for await (const chunk of createReadStream(file)) h.update(chunk as Buffer);
+    return h.digest('hex');
+  } catch {
+    // Held open by another program: its size and time still tell a change apart.
+    return `?${st.size}:${st.mtimeMs}`;
+  }
 }
 
 /** True when the working tree has edits or untracked files that are not committed. */

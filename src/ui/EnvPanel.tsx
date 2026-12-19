@@ -69,6 +69,9 @@ export function EnvPanel({ onClose }: { onClose: () => void }) {
 
   const start = async () => {
     const n = ++run.current;
+    // A check run again (after a fix) stops the agents the last run is still starting, rather than starting more.
+    for (const checkId of pending.current) void call('agents.checkCancel', { checkId }).catch(() => undefined);
+    pending.current.clear();
     setRunning(true);
     setIdentity(false);
     const on = (state.config?.profiles ?? []).filter((p) => p.enabled);
@@ -132,7 +135,7 @@ export function EnvPanel({ onClose }: { onClose: () => void }) {
   const gitInit = async () => {
     const ok = await confirm({
       title: 'git 저장소와 첫 커밋',
-      body: `${room?.projectDir}\n\n이 폴더를 git 저장소로 만들고(이미 저장소면 그대로 써요), 지금 있는 파일을 모두 첫 커밋으로 담아요. .gitignore에 적힌 건 빠져요. node_modules, .env, 키 파일이 들어갈 것 같으면 커밋하지 않고 알려 드려요.`,
+      body: `${room?.projectDir}\n\n이 폴더를 git 저장소로 만들고(이미 저장소면 그대로 써요), 지금 있는 파일을 모두 첫 커밋으로 담아요. .gitignore에 적힌 건 빠져요. node_modules, .env, 키 파일, 폴더 밖을 가리키는 링크가 들어갈 것 같으면 커밋하지 않고 알려 드려요.`,
       ok: '만들기',
     });
     if (!ok) return;
