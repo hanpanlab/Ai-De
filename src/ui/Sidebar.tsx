@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react';
-import type { AgentProfile } from '../core/types';
-import { Avatar, bumpFs, focusMessage, ROLE_LABEL, roleOf, timeText, useApp, useFsVersion } from './util';
+import { useEffect, useMemo, useState } from 'react';
+import type { AgentProfile, UsageInfo } from '../core/types';
+import { Avatar, bumpFs, focusMessage, money, ROLE_LABEL, roleOf, timeText, tokens, usageText, useApp, useFsVersion } from './util';
 
 export function Sidebar({ selectedFile }: { selectedFile: string | null }) {
   const { state, act, openAgent, openFile, promptText } = useApp();
@@ -25,6 +25,13 @@ export function Sidebar({ selectedFile }: { selectedFile: string | null }) {
     }
   };
 
+  const modelLists = state.config?.modelLists ?? {};
+  // Each agent's latest context report in this conversation.
+  const usage = useMemo(() => {
+    const out = new Map<string, UsageInfo>();
+    for (const m of room?.messages ?? []) if (m.usage && (m.usage.used || m.usage.cost || m.usage.output)) out.set(m.author, m.usage);
+    return out;
+  }, [room?.messages]);
   const saveProfiles = (next: AgentProfile[]) => act('agents.save', { profiles: next });
   const toggleEnabled = (p: AgentProfile) => saveProfiles(profiles.map((x) => (x.id === p.id ? { ...x, enabled: !x.enabled } : x)));
   const toggleExecutor = (id: string) => {
@@ -60,8 +67,10 @@ export function Sidebar({ selectedFile }: { selectedFile: string | null }) {
                   </div>
                   <div className="sub">
                     @{p.id} · {p.driver === 'acp' ? 'CLI' : 'API'}
-                    {p.model ? ` · ${p.model}` : ''}
+                    {!(modelLists[p.id]?.length && p.enabled) && p.model ? ` · ${p.model}` : ''}
                   </div>
+                  {p.enabled && !!modelLists[p.id]?.length && <ModelPick p={p} models={modelLists[p.id]} busy={busy} />}
+                  {p.enabled && usage.get(p.id) && <ContextMeter u={usage.get(p.id)!} />}
                 </div>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 4, alignItems: 'flex-end' }} onClick={(e) => e.stopPropagation()}>
                   <button className={`toggle ${p.enabled ? 'on' : ''}`} title={p.enabled ? '끄기' : '켜기'} onClick={() => toggleEnabled(p)} />
@@ -178,6 +187,47 @@ function ago(ts: number): string {
   if (s < 86400) return `${Math.floor(s / 3600)}시간 전`;
   if (s < 86400 * 30) return `${Math.floor(s / 86400)}일 전`;
   return new Date(ts).toLocaleDateString('ko-KR');
+}
+
+/** The agent's model; a running session switches without starting over when the agent allows it. */
+function ModelPick({ p, models, busy }: { p: AgentProfile; models: { id: string; name: string }[]; busy: boolean }) {
+  const { act } = useApp();
+  const known = models.some((m) => m.id === p.model);
+  return (
+    <select
+      className="sel model-pick"
+      value={p.model ?? ''}
+      disabled={busy}
+      title={busy ? '답하는 중에는 모델을 바꿀 수 없어요' : '모델 (대화는 이어져요)'}
+      onClick={(e) => e.stopPropagation()}
+      onChange={(e) => void act('agents.setModel', { id: p.id, model: e.target.value })}
+    >
+      {p.driver === 'acp' && <option value="">기본 모델</option>}
+      {p.model && !known && <option value={p.model}>{p.model}</option>}
+      {models.map((m) => (
+        <option key={m.id} value={m.id}>
+          {m.name}
+        </option>
+      ))}
+    </select>
+  );
+}
+
+function ContextMeter({ u }: { u: UsageInfo }) {
+  const pct = u.used && u.size ? Math.min(100, (u.used / u.size) * 100) : undefined;
+  return (
+    <div className="ctx-meter" title={usageText(u)}>
+      {pct !== undefined && (
+        <span className="bar">
+          <span style={{ width: `${pct}%`, background: pct > 85 ? 'var(--err)' : pct > 60 ? 'var(--warn)' : 'var(--accent)' }} />
+        </span>
+      )}
+      <span className="t">
+        {pct !== undefined ? `${Math.round(pct)}%` : u.used ? tokens(u.used) : ''}
+        {u.cost ? ` · ${money(u.cost)}` : ''}
+      </span>
+    </div>
+  );
 }
 
 type Hit = { sessionId: string; title: string; messageId: string; author: string; ts: number; snippet: string };

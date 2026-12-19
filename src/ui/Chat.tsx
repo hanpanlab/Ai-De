@@ -1,10 +1,10 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import type { AgentProfile, Attachment, ChatMessage, PermissionRequestInfo, ToolDetail, ToolEvent } from '../core/types';
+import type { AgentProfile, Attachment, ChatMessage, PermissionRequestInfo, PlanEntry, ToolDetail, ToolEvent } from '../core/types';
 import { token } from './api';
 import { FilesChip, UserRestore } from './Checkpoints';
-import { Avatar, clearWantedMessage, DiffView, leaderOf, onFocusMessage, onUiCommand, takeWantedMessage, timeText, useApp } from './util';
+import { Avatar, clearWantedMessage, DiffView, leaderOf, onFocusMessage, onUiCommand, takeWantedMessage, timeText, usageText, useApp } from './util';
 
 const KIND_LABEL: Record<string, string> = { edit: '파일 수정', execute: '명령 실행', delete: '삭제', move: '이동', read: '읽기', search: '검색', fetch: '웹', switch_mode: '모드 전환' };
 
@@ -61,6 +61,60 @@ export function Chat() {
       )}
       <Composer profiles={profiles.filter((p) => p.enabled)} />
     </section>
+  );
+}
+
+export function durationText(ms: number): string {
+  const s = Math.max(0, Math.round(ms / 1000));
+  if (s < 60) return `${s}초`;
+  const m = Math.floor(s / 60);
+  if (m < 60) return `${m}분 ${s % 60}초`;
+  return `${Math.floor(m / 60)}시간 ${m % 60}분`;
+}
+
+/** How long the answer took; counts up while it streams. */
+function Elapsed({ m }: { m: ChatMessage }) {
+  const [, tick] = useState(0);
+  useEffect(() => {
+    if (!m.streaming) return;
+    const t = window.setInterval(() => tick((n) => n + 1), 1000);
+    return () => window.clearInterval(t);
+  }, [m.streaming]);
+  const ms = (m.streaming ? Date.now() : (m.doneTs ?? m.ts)) - m.ts;
+  if (!m.streaming && ms < 1000) return null;
+  return (
+    <span className="time" title={m.streaming ? '답하는 중' : '답하는 데 걸린 시간'}>
+      {m.streaming ? '⏱ ' : ''}
+      {durationText(ms)}
+    </span>
+  );
+}
+
+const PLAN_MARK: Record<PlanEntry['status'], string> = { completed: '✓', in_progress: '◐', pending: '○' };
+
+/** The agent's to-do list: open while the answer streams, folded once it is done. */
+function PlanView({ plan, live }: { plan: PlanEntry[]; live: boolean }) {
+  const [open, setOpen] = useState<boolean | null>(null);
+  const shown = open ?? live;
+  const done = plan.filter((e) => e.status === 'completed').length;
+  const now = plan.find((e) => e.status === 'in_progress');
+  return (
+    <div className="plan">
+      <button className="tools-sum" onClick={() => setOpen(!shown)}>
+        <span className="chev">{shown ? '▾' : '▸'}</span> 할 일 {done}/{plan.length}
+        {!shown && now && <span className="hint"> · {now.content.length > 60 ? now.content.slice(0, 60) + '…' : now.content}</span>}
+      </button>
+      {shown && (
+        <ul className="plan-list">
+          {plan.map((e, i) => (
+            <li key={i} className={e.status}>
+              <span className="mark">{PLAN_MARK[e.status]}</span>
+              <span>{e.content}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
   );
 }
 
@@ -213,6 +267,8 @@ const Message = memo(function Message({ m, profile }: { m: ChatMessage; profile?
           {m.review && <span className="task-tag review" title={`@${m.review.authorId}의 변경을 자동으로 리뷰했어요`}>리뷰 · @{m.review.authorId}{m.review.taskId ? ` #${m.review.taskId}` : ''}</span>}
           {m.askedBy && <span className="task-tag ask" title={m.question}>@{m.askedBy}의 질문에 답</span>}
           <span className="time">{timeText(m.ts)}</span>
+          {!isUser && (m.streaming || m.doneTs) && <Elapsed m={m} />}
+          {!isUser && m.usage && usageText(m.usage) && <span className="time usage">{usageText(m.usage)}</span>}
           {isUser && <UserRestore m={m} />}
         </div>
         {m.askedBy && m.question && <div className="asked">❓ {m.question.length > 300 ? m.question.slice(0, 300) + '…' : m.question}</div>}
@@ -222,6 +278,7 @@ const Message = memo(function Message({ m, profile }: { m: ChatMessage; profile?
             <div>{m.thought}</div>
           </details>
         )}
+        {!!m.plan?.length && <PlanView plan={m.plan} live={!!m.streaming} />}
         {!!m.tools?.length && <ToolList m={m} />}
         {!!m.attachments?.length && <Thumbs list={m.attachments} />}
         <div className="md">

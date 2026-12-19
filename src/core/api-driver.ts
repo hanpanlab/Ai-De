@@ -29,7 +29,7 @@ export class ApiDriver implements AgentDriver {
   private client?: Anthropic;
 
   constructor(
-    public readonly profile: AgentProfile,
+    public profile: AgentProfile,
     public readonly cwd: string,
     private getSecret: (ref: string) => Promise<string | undefined>,
     private log: (line: string) => void,
@@ -101,6 +101,8 @@ export class ApiDriver implements AgentDriver {
   // ------------------------------------------------------------ OpenAI-compatible (chat completions)
 
   private async runOpenAI(text: string, ev: DriverEvents, signal: AbortSignal, images: PromptImage[] = []): Promise<{ stopReason: string }> {
+    let turnIn = 0;
+    let turnOut = 0;
     const base = (this.profile.baseUrl ?? '').replace(/\/+$/, '');
     if (!base) throw new Error(`${this.profile.name}: API 주소(baseUrl)가 비어 있어요`);
     const key = await this.apiKey();
@@ -118,6 +120,11 @@ export class ApiDriver implements AgentDriver {
       const res = await fetch(`${base}/chat/completions`, { method: 'POST', headers, body: JSON.stringify(body), signal });
       if (!res.ok) throw new Error(`API 오류 ${res.status}: ${(await res.text()).slice(0, 500)}`);
       const data: any = await res.json();
+      if (data?.usage) {
+        turnIn += Number(data.usage.prompt_tokens ?? 0);
+        turnOut += Number(data.usage.completion_tokens ?? 0);
+        ev.onUsage?.({ used: Number(data.usage.total_tokens ?? 0) || undefined, input: turnIn, output: turnOut });
+      }
       const choice = data?.choices?.[0];
       const m = choice?.message ?? {};
       const calls: any[] = Array.isArray(m.tool_calls) ? m.tool_calls : [];
@@ -152,6 +159,8 @@ export class ApiDriver implements AgentDriver {
   // ------------------------------------------------------------ Anthropic Messages API (official SDK)
 
   private async runAnthropic(text: string, ev: DriverEvents, signal: AbortSignal, images: PromptImage[] = []): Promise<{ stopReason: string }> {
+    let turnIn = 0;
+    let turnOut = 0;
     const key = await this.apiKey();
     if (!this.client) {
       this.client = new Anthropic({
@@ -193,6 +202,13 @@ export class ApiDriver implements AgentDriver {
         if (e instanceof Anthropic.APIError) throw new Error(`${this.profile.name}: API 오류 ${e.status ?? ''} ${e.message}`);
         throw e;
       }
+      if (resp.usage) {
+        const u = resp.usage;
+        const inTok = (u.input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0);
+        turnIn += inTok;
+        turnOut += u.output_tokens ?? 0;
+        ev.onUsage?.({ used: inTok + (u.output_tokens ?? 0), input: turnIn, output: turnOut });
+      }
       // Append the full content (thinking/fallback blocks included) so history stays append-only.
       this.anthropicHistory.push({ role: 'assistant', content: resp.content as Anthropic.Beta.BetaContentBlockParam[] });
       const toolUses: Anthropic.Beta.BetaToolUseBlock[] = [];
@@ -226,6 +242,13 @@ export class ApiDriver implements AgentDriver {
     }
     ev.onText('\n(도구 호출 횟수 한도에 닿아 멈췄어요)');
     return { stopReason: 'max_steps' };
+  }
+
+  /** The next request uses the new model; the conversation so far stays. */
+  async setModel(model: string | undefined): Promise<boolean> {
+    if (!model?.trim()) return false;
+    this.profile = { ...this.profile, model: model.trim() };
+    return true;
   }
 
   async cancel(): Promise<void> {

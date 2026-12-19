@@ -376,6 +376,10 @@ export class App {
       messages,
       tasks: proj.data.tasks,
       worktreeRoot: path.join(this.dataDir, 'worktrees', proj.hash),
+      onDriverStarted: (id, driver) => {
+        const models = driver.describe?.().models;
+        if (models?.length) this.rememberModels(id, models);
+      },
       createDriver: (profile, cwd, log, ctx) =>
         profile.driver === 'api'
           ? new ApiDriver(profile, cwd, (name) => this.secrets.get(name), log)
@@ -763,6 +767,15 @@ export class App {
     this.saveConfig();
     await this.room?.updateProfiles(profiles);
     this.broadcast({ type: 'state', state: this.state() });
+  }
+
+  /** Picks an agent's model (empty: the agent's default). A running session switches when the agent allows it. */
+  async setModel(id: string, model: string): Promise<void> {
+    const profiles = this.config.profiles.map((p) => (p.id === id ? { ...p, model: model.trim() || undefined } : p));
+    const p = profiles.find((x) => x.id === id);
+    if (!p) throw new Error('없는 에이전트예요');
+    if (p.driver === 'api' && !p.model) throw new Error('API 에이전트는 모델을 골라야 해요');
+    await this.saveProfiles(profiles);
   }
 
   private checks = new Map<string, (e: Error) => void>();

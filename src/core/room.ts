@@ -10,6 +10,7 @@ import {
   type AgentProfile,
   type Attachment,
   type ChatMessage,
+  type DriverEvents,
   type FileChange,
   type KeptFile,
   type PermissionAsk,
@@ -47,6 +48,8 @@ export interface RoomOptions {
   saveToolDetails?(msgId: string, details: Record<string, ToolDetail>): void;
   /** Reads back details saved by saveToolDetails. */
   loadToolDetail?(msgId: string, toolId: string): ToolDetail | undefined;
+  /** A driver's session is up (each turn): what it offers can be remembered. */
+  onDriverStarted?(agentId: string, driver: AgentDriver): void;
   /** Where an attached image's file is. */
   attachmentPath?(id: string): string | undefined;
 }
@@ -382,27 +385,40 @@ export class Room {
     return this.profiles.find((p) => p.id === id);
   }
 
-  /** Agents whose running session these profiles would end. */
-  private changedAgents(profiles: AgentProfile[]): string[] {
-    const out: string[] = [];
-    for (const id of this.drivers.keys()) {
+  /**
+   * Agents whose running session these profiles would end, and those whose only change is the model (switched on the
+   * running session when the driver can).
+   */
+  private changedAgents(profiles: AgentProfile[]): { restart: string[]; model: string[] } {
+    const out = { restart: [] as string[], model: [] as string[] };
+    for (const [id, d] of this.drivers) {
       const now = profiles.find((p) => p.id === id);
       const old = this.profile(id);
-      if (!now || !now.enabled || !old || processKey(now) !== processKey(old)) out.push(id);
+      if (!now || !now.enabled || !old) out.restart.push(id);
+      else if (processKey(now) === processKey(old)) continue;
+      else if (d.setModel && processKey({ ...now, model: undefined }) === processKey({ ...old, model: undefined })) out.model.push(id);
+      else out.restart.push(id);
     }
     return out;
   }
 
-  /** Throws when saving these profiles would end the session of an agent that is answering right now. */
+  /** Throws when saving these profiles would change the session of an agent that is answering right now. */
   checkProfiles(profiles: AgentProfile[]): void {
-    const busy = this.changedAgents(profiles).find((id) => this.active === id || this.asking?.to === id || this.asking?.from === id);
+    const c = this.changedAgents(profiles);
+    const busy = [...c.restart, ...c.model].find((id) => this.active === id || this.asking?.to === id || this.asking?.from === id);
     if (busy) throw new Error(`${this.profile(busy)?.name ?? busy}이(가) 답하는 중이라 실행 설정을 바꿀 수 없어요. 끝나거나 중단한 뒤에 저장해 주세요.`);
   }
 
   async updateProfiles(profiles: AgentProfile[]): Promise<void> {
     this.checkProfiles(profiles);
-    const changed = this.changedAgents(profiles);
+    const { restart, model } = this.changedAgents(profiles);
     this.profiles = profiles;
+    const changed = [...restart];
+    for (const id of model) {
+      const d = this.drivers.get(id)!;
+      const ok = await d.setModel!(profiles.find((p) => p.id === id)!.model).catch(() => false);
+      if (!ok) changed.push(id);
+    }
     for (const id of changed) {
       const d = this.drivers.get(id)!;
       this.drivers.delete(id);
@@ -581,10 +597,25 @@ export class Room {
 
   /** Call after the driver started: a new session (crash, kill after a stop, new process) gets introduced again. */
   private syncSession(id: string, driver: AgentDriver): void {
+    this.opts.onDriverStarted?.(id, driver);
     const key = driver.sessionKey?.() ?? '';
     const mark = this.sessionMark.get(id);
     if (mark && (mark.driver !== driver || mark.key !== key)) this.resetSession(id);
     this.sessionMark.set(id, { driver, key });
+  }
+
+  /** Plan and usage reports of a streaming agent message. */
+  private progressEvents(msg: ChatMessage): Pick<DriverEvents, 'onPlan' | 'onUsage'> {
+    return {
+      onPlan: (entries) => {
+        msg.plan = entries.length ? entries : undefined;
+        this.emitMessage(msg);
+      },
+      onUsage: (u) => {
+        msg.usage = { ...msg.usage, ...u };
+        this.emitMessage(msg);
+      },
+    };
   }
 
   /** True while a turn runs, turns are queued or a task is running. */
@@ -848,6 +879,7 @@ export class Room {
           this.checkAdvisorTool(profile, role, t);
           this.emitMessage(msg);
         },
+        ...this.progressEvents(msg),
         onPermission: (ask) => this.decidePermission(profile, role, ask),
       }, images.length ? { images } : undefined);
       notSent = !!r.notSent;
@@ -859,6 +891,7 @@ export class Room {
       msg.text = (msg.text ? msg.text + '\n\n' : '') + `오류: ${e?.message ?? e}`;
     } finally {
       msg.streaming = false;
+      msg.doneTs = Date.now();
       if (!msg.text.trim()) msg.text = turn.stopped ? '(중단됨)' : '(빈 응답)';
       this.emitMessage(msg, true);
       if (notSent) {
@@ -1086,6 +1119,7 @@ export class Room {
             this.checkAdvisorTool(target, 'advisor', t);
             this.emitMessage(msg);
           },
+          ...this.progressEvents(msg),
           onPermission: (a) => this.decidePermission(target, 'advisor', a),
         });
         notSent = !!r.notSent;
@@ -1103,6 +1137,7 @@ export class Room {
       }
       signal?.removeEventListener('abort', onCallerAbort);
       msg.streaming = false;
+      msg.doneTs = Date.now();
       const cancelled = ac.signal.aborted || !!turn?.stopped;
       if (!msg.text.trim()) msg.text = cancelled ? '(중단됨)' : '(빈 응답)';
       this.emitMessage(msg, true);
@@ -1276,6 +1311,7 @@ export class Room {
           this.trackTool(msg, t, d);
           this.emitMessage(msg);
         },
+        ...this.progressEvents(msg),
         onPermission: (ask) => this.decidePermission(profile, 'worker', ask, task.id),
       });
       if (taskEnded(task)) return;
@@ -1301,6 +1337,7 @@ export class Room {
       }
     } finally {
       msg.streaming = false;
+      msg.doneTs = Date.now();
       if (!msg.text.trim()) msg.text = '(응답 없음)';
       this.emitMessage(msg, true);
       const d = this.taskDrivers.get(task.id);

@@ -3,7 +3,7 @@ import type { ChildProcess } from 'node:child_process';
 import { JsonRpcPeer } from './jsonrpc';
 import { killTree, resolveCommand, spawnResolved } from './proc';
 import { acpToolUpdate, formatRawInput } from './tooldetail';
-import { NotSentError, type AgentDriver, type AgentProfile, type DriverEvents, type PromptExtra, type PromptResult, type Role, type ToolDetail, type ToolEvent } from './types';
+import { NotSentError, type AgentDriver, type AgentProfile, type DriverEvents, type PlanEntry, type PromptExtra, type PromptResult, type Role, type ToolDetail, type ToolEvent } from './types';
 
 export { formatRawInput };
 
@@ -38,7 +38,7 @@ export class AcpDriver implements AgentDriver {
   private imageOk = false;
 
   constructor(
-    public readonly profile: AgentProfile,
+    public profile: AgentProfile,
     public readonly cwd: string,
     private log: (line: string) => void,
     /** MCP servers to give the agent; httpOk says whether it advertised http transport. */
@@ -168,6 +168,34 @@ export class AcpDriver implements AgentDriver {
     if (typeof current === 'string') this.appliedMode = current;
     await this.applyModel();
     await this.applyMode();
+  }
+
+  async setModel(model: string | undefined): Promise<boolean> {
+    const want = model?.trim() || undefined;
+    if (!this.rpc || !this.sessionId) {
+      this.profile = { ...this.profile, model: want };
+      return true;
+    }
+    // The agent's own default has no id to go back to on a running session.
+    if (!want) return false;
+    const models: any[] = this.session?.models?.availableModels ?? [];
+    const opt = (this.session?.configOptions ?? []).find((o: any) => o.id === 'model');
+    try {
+      if (models.some((m) => m.modelId === want)) {
+        await this.rpc.request('session/set_model', { sessionId: this.sessionId, modelId: want }, 30000);
+      } else if (opt && (opt.options ?? []).some((o: any) => o.value === want)) {
+        await this.rpc.request('session/set_config_option', { sessionId: this.sessionId, configId: 'model', value: want }, 30000);
+      } else {
+        return false;
+      }
+    } catch (e: any) {
+      this.log(`모델 바꾸기 실패: ${e.message}`);
+      return false;
+    }
+    this.profile = { ...this.profile, model: want };
+    this.liveModel = want;
+    this.log(`모델: ${want}`);
+    return true;
   }
 
   private async applyModel(): Promise<void> {
@@ -369,10 +397,48 @@ export class AcpDriver implements AgentDriver {
       case 'current_mode_update':
         this.appliedMode = u.currentModeId;
         break;
+      case 'plan':
+        ev?.onPlan?.(planEntries(u.entries));
+        break;
+      case 'plan_update': {
+        const plan = u.plan ?? {};
+        ev?.onPlan?.(plan.type === 'markdown' ? planFromMarkdown(String(plan.content ?? '')) : planEntries(plan.entries));
+        break;
+      }
+      case 'plan_removed':
+        ev?.onPlan?.([]);
+        break;
+      case 'usage_update': {
+        const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : undefined);
+        const cost = u.cost && num(u.cost.amount) !== undefined ? { amount: Number(u.cost.amount), currency: String(u.cost.currency ?? 'USD') } : undefined;
+        ev?.onUsage?.({ used: num(u.used), size: num(u.size), cost });
+        break;
+      }
       default:
         break;
     }
   }
+}
+
+const PLAN_STATUS = new Set(['pending', 'in_progress', 'completed']);
+
+function planEntries(list: unknown): PlanEntry[] {
+  if (!Array.isArray(list)) return [];
+  return list
+    .filter((e) => e && typeof e.content === 'string')
+    .slice(0, 50)
+    .map((e) => ({ content: String(e.content).slice(0, 400), status: PLAN_STATUS.has(e.status) ? e.status : 'pending', priority: typeof e.priority === 'string' ? e.priority : undefined }));
+}
+
+/** A markdown plan: its checklist items, or the whole text as one entry. */
+function planFromMarkdown(md: string): PlanEntry[] {
+  const items: PlanEntry[] = [];
+  for (const line of md.split('\n')) {
+    const m = /^\s*[-*]\s+\[( |x|X|~|-)\]\s+(.+)$/.exec(line);
+    if (m) items.push({ content: m[2].trim().slice(0, 400), status: m[1] === ' ' ? 'pending' : m[1] === '~' || m[1] === '-' ? 'in_progress' : 'completed' });
+  }
+  if (items.length) return items.slice(0, 50);
+  return md.trim() ? [{ content: md.trim().slice(0, 1200), status: 'pending' }] : [];
 }
 
 /**

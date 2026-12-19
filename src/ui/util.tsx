@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useState } from 'react';
-import type { AgentProfile, Role, RoomSettings } from '../core/types';
+import type { AgentProfile, Role, RoomSettings, UsageInfo } from '../core/types';
 import type { Action, UiState } from './store';
 
 export interface Ctx {
@@ -149,4 +149,16 @@ export function onUiCommand(l: (c: UiCommand) => void): () => void {
   return () => {
     commandListeners.delete(l);
   };
+}
+
+export const tokens = (n: number) => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1)}M` : n >= 1000 ? `${Math.round(n / 1000)}k` : String(n));
+export const money = (c: { amount: number; currency: string }) => `${c.currency === 'USD' ? '$' : c.currency + ' '}${c.amount.toFixed(c.amount < 1 ? 3 : 2)}`;
+
+export function usageText(u: UsageInfo): string {
+  const parts: string[] = [];
+  if (u.used && u.size) parts.push(`컨텍스트 ${tokens(u.used)}/${tokens(u.size)} (${Math.round((u.used / u.size) * 100)}%)`);
+  else if (u.used) parts.push(`컨텍스트 ${tokens(u.used)}`);
+  if (u.input || u.output) parts.push(`이번 답 입력 ${tokens(u.input ?? 0)} · 출력 ${tokens(u.output ?? 0)}`);
+  if (u.cost) parts.push(`비용 ${money(u.cost)}`);
+  return parts.join(' · ');
 }

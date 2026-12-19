@@ -151,6 +151,12 @@ export interface ChatMessage {
   /** An answer to another agent's in-turn question (ask_agent). */
   askedBy?: string;
   question?: string;
+  /** Agent message: its to-do plan as last reported. */
+  plan?: PlanEntry[];
+  /** Agent message: context and cost after the turn, as the agent reported them. */
+  usage?: UsageInfo;
+  /** Agent message: when it finished (ts is when it started). */
+  doneTs?: number;
 }
 
 export interface PermissionOption {
@@ -241,8 +247,27 @@ export interface PermissionAsk {
   mcpServer?: string;
 }
 
+export interface PlanEntry {
+  content: string;
+  status: 'pending' | 'in_progress' | 'completed';
+  priority?: string;
+}
+
+/** How much of its context an agent has used, and what its session cost so far (when the agent says). */
+export interface UsageInfo {
+  used?: number;
+  size?: number;
+  cost?: { amount: number; currency: string };
+  /** API agents: this turn's tokens. */
+  input?: number;
+  output?: number;
+}
+
 export interface DriverEvents {
   onText(chunk: string): void;
+  /** The agent's to-do plan, whole each time (an empty list removes it). */
+  onPlan?(entries: PlanEntry[]): void;
+  onUsage?(u: UsageInfo): void;
   onThought?(chunk: string): void;
   /** detail: the tool's input/output so far, when the driver has them. */
   onTool(ev: ToolEvent, detail?: ToolDetail): void;
@@ -275,6 +300,13 @@ export interface AgentDriver {
   isBusy(): boolean;
   /** Changes when the agent's conversation memory starts over (a new session or process). */
   sessionKey?(): string;
+  /**
+   * Switches the model, keeping the conversation: on the running session, or for the next one. False when it can't
+   * (the agent doesn't offer that model live, or going back to its default), and the driver has to start over.
+   */
+  setModel?(model: string | undefined): Promise<boolean>;
+  /** What the started session offers (ACP agents). */
+  describe?(): { agent: string; models: { id: string; name: string }[]; currentModel?: string; modes: string[]; images: boolean };
 }
 
 export const DEFAULT_SETTINGS: RoomSettings = {
