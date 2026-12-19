@@ -46,6 +46,8 @@ export function useNotifications(state: UiState) {
       const n = new Notification(title, { body: body.slice(0, 180), tag, icon: '/favicon.ico' });
       n.onclick = () => {
         window.focus();
+        // The app's own window (WebView2) brings itself forward: a page can't raise the window it sits in.
+        (window as any).chrome?.webview?.postMessage('focus');
         n.close();
       };
     } catch {

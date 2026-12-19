@@ -9,7 +9,7 @@
 
 | 항목 | 결정 |
 |---|---|
-| 형태 | 데스크톱 앱. 로컬 Node 서버(127.0.0.1) + React UI를 Edge 앱 창(`msedge --app`)으로 띄워. 빌드는 esbuild |
+| 형태 | 데스크톱 앱. 로컬 Node 서버(127.0.0.1) + React UI를 앱 전용 WebView2 창(`window\AgentIDE.Window.exe`)으로 띄워. 그 창이 없거나 못 뜨면 Edge 앱 창(`msedge --app`). 빌드는 esbuild |
 | 에이전트 | Claude, GPT(Codex), Gemini, 로컬 모델. 다만 실제 검증은 Claude·Gemini만 가능 |
 | 연결 | CLI(구독 활용)와 API 키 직접 호출 둘 다 |
 | 협업 방식 | 그룹 채팅, 리더+자문단, 역할 분담 병렬 개발(git worktree)을 모두 지원 |
@@ -28,7 +28,7 @@
 ## 3. 구조
 
 ```
-Edge 앱 창 (React UI: 대화방·에이전트·파일·diff·작업·명령창)
+앱 창: WebView2 (없으면 Edge 앱 창) (React UI: 대화방·에이전트·파일·diff·작업·명령창)
     │  fetch POST /api/<동작>  +  SSE /api/events
     ▼
 Node 로컬 서버 (src/server, 127.0.0.1 전용)
@@ -96,7 +96,8 @@ Node 로컬 서버 (src/server, 127.0.0.1 전용)
   - `rooms/<프로젝트 해시>/sessions/<대화 id>.json`: 대화 기록. 예전 `rooms/<해시>.json`은 첫 대화로 옮기고 `.migrated`로 이름을 바꿔.
   - `plugins/<id>/`: 설치한 플러그인
   - `server.json`: 실행 중인 서버의 pid·포트·토큰(단일 인스턴스용)
-  - `edge-profile/`: 앱 창 전용 Edge 프로필(사용자의 평소 Edge와 분리). Edge의 `Preferences`를 읽지 못하면 알림 허용을 넣지 않고 그대로 둬(빈 설정으로 덮지 않아).
+  - `webview2/`: 앱 창(WebView2)의 프로필. `window.txt`: 앱 창의 위치·크기·최대화. `window.log`: 앱 창이 못 떴거나 멈춘 기록.
+  - `edge-profile/`: Edge 앱 창으로 열 때 쓰는 전용 Edge 프로필(사용자의 평소 Edge와 분리). Edge의 `Preferences`를 읽지 못하면 알림 허용을 넣지 않고 그대로 둬(빈 설정으로 덮지 않아). WebView2 창으로 바꾼 뒤에도 지우지 않아.
 - 상태 파일(`config.json`, `secrets.json`, `project.json`, 대화 파일, `server.json`)은 임시 파일에 쓰고 fsync한 뒤 이름을 바꿔서 통째로 바꿔. 강제 종료나 정전 때 반쪽 파일이 남지 않아. 바이러스 검사기가 잠깐 잡고 있으면 몇 번 다시 하고, 그래도 안 되면 제자리에 써.
 - 읽을 수 없는 상태 파일(잘렸거나 모양이 틀림)은 `<이름>.bad-<시각>`으로 옮겨 두고 기본값으로 시작해서, 다음 저장이 원본을 덮지 못해. 창 위에 경고를 띄우고 `확인`을 누를 때까지 남겨(`state().warnings`, `warnings.dismiss`). `project.json`이 깨지면 대화 목록을 대화 파일에서 다시 만들어(제목은 첫 메시지에서, 방 설정과 작업 목록은 기본값). 파일 내용은 경고에 넣지 않아.
 - 병렬 작업 worktree는 `%APPDATA%/agent-ide/worktrees/<프로젝트 해시>/`에 둬서, 사용자 프로젝트 폴더를 더럽히지 않아.
@@ -171,6 +172,7 @@ Node 로컬 서버 (src/server, 127.0.0.1 전용)
 
 ### 알림
 - 앱 창(UI)이 직접 띄우는 웹 알림이야. 창이 포커스를 잃었을 때만, 차례가 모두 끝남, 새 승인 카드, 병렬 작업 완료·실패를 알려. 창 제목에 안 본 알림 수 `(n)`을 붙이고 창이 앞으로 오면 지워. 🔔 설정은 localStorage에 저장해.
+- 앱 창(WebView2)은 페이지를 띄우기 전에 자기 주소의 알림을 허용해 둬(`CoreWebView2Profile.SetPermissionStateAsync`). 알림은 Windows 알림 센터에 `127.0.0.1:47615` 이름으로 떠. 알림을 누르면 페이지가 `chrome.webview.postMessage('focus')`로 창을 앞으로 불러(페이지는 자기 창을 앞으로 못 가져와).
 - Edge 앱 창에는 주소 표시줄이 없어서 권한을 묻는 조용한 아이콘이 보일 곳이 없어. 그래서 서버가 앱 전용 Edge 프로필(`edge-profile/Default/Preferences`)에 자기 주소의 알림 허용을 미리 적어(Edge가 켜져 있지 않을 때만, 사용자가 이미 정한 값은 안 바꿔).
 - 이 허용과 localStorage가 다음 실행에도 맞으려면 주소가 같아야 해서, 기본 포트를 47615로 고정했어. 쓰이고 있거나(EADDRINUSE) 막혀 있으면(EACCES, Windows 예약 포트) 빈 포트로 띄워. `--port`를 주면 예전처럼 그 포트를 기다려(업데이트 재시작용).
 
@@ -180,16 +182,18 @@ Node 로컬 서버 (src/server, 127.0.0.1 전용)
 - 정적 파일에는 CSP(`default-src 'self'`)와 `nosniff`, `no-cache`를 붙여.
 
 ### 수명
-- `AgentIDE.cmd` → `node dist/server.js`(숨김) → Edge 앱 창. 서버가 이미 떠 있으면 새 서버를 만들지 않고 창만 열어.
+- `AgentIDE.exe`(또는 `AgentIDE.cmd`) → `node dist/server.js`(숨김) → 앱 창. 서버가 이미 떠 있으면 새 서버를 만들지 않고 창만 열어.
+- 앱 창: 서버가 `window\AgentIDE.Window.exe --url=… --data=<데이터 폴더>`를 띄워. 이 exe가 없으면(git 폴더) 바로, 15초 안에 오류로 끝나면(WebView2 런타임 없음 3, 시작 실패 4, 멈춤 5, 브라우저 프로세스 끝남 6) Edge 앱 창을 대신 열어. 같은 주소의 링크만 창 안에서 열고, 다른 http/https 링크는 기본 브라우저로, 그 밖의 주소는 열지 않아(대화 속 링크는 에이전트가 쓴 거라서). 자동 완성과 비밀번호 저장은 꺼(설정에 API 키를 넣어서). 제목 표시줄은 어두운 색이고 페이지 제목(`(n)` 알림 수)을 따라가. 작업 표시줄에 고정한 앱 창을 누르면(주소 없이 실행) `AgentIDE.exe`를 띄워.
 - 마지막 창이 닫히고(SSE 끊김) 20초가 지나면 서버가 에이전트 프로세스를 정리하고 종료해. 창이 90초 안에 연결되지 않아도 종료해. 개발용 `--keep-alive`는 예외.
 
 ### 설치 파일
 - `npm run release`가 `out/release/AgentIDE-Setup-<버전>.exe`를 만들어. Windows에 들어 있는 것만 써: .NET Framework 4의 `csc.exe`(C# 5)로 실행 파일 두 개를 컴파일하고, `tar.exe`로 압축해.
   - `AgentIDE.exe`(런처): 창 없이 `runtime\node.exe app\dist\server.js`를 띄워. `/uninstall`이면 바로 가기·제거 항목·앱 폴더를 지워(`install.ini`와 `app\RELEASE.json`이 있는 폴더만).
+  - `window\AgentIDE.Window.exe`(앱 창): `installer/Window.cs`와 `vendor/webview2`의 WebView2 SDK 파일(1.0.4402.50, 해시 고정, Microsoft 서명)로 x64로 컴파일해. SDK DLL 세 개와 SDK 라이선스·고지 파일을 같이 넣어. WebView2 런타임은 넣지 않아(Windows 11에 들어 있어). `window\BUILD`는 이 창을 만든 파일들의 해시야(csc 결과물은 빌드마다 바이트가 달라서).
   - 설치 프로그램: exe 뒤에 zip을 붙인 자체 압축 해제 파일. 끝 48바이트에 버전, zip 길이, 표시(`AGIDEPK1`)가 있어.
-- 설치 폴더(`%LOCALAPPDATA%\Programs\AgentIDE`): `AgentIDE.exe`, `runtime\node.exe`(빌드한 PC의 Node, 지금 v24), `app\`(dist, package.json, 운영용 node_modules, `RELEASE.json`), `install.ini`.
+- 설치 폴더(`%LOCALAPPDATA%\Programs\AgentIDE`): `AgentIDE.exe`, `runtime\node.exe`(빌드한 PC의 Node, 지금 v24), `app\`(dist, package.json, 운영용 node_modules, `RELEASE.json`), `window\`(앱 창), `install.ini`.
 - 관리자 권한 없이 현재 사용자 범위에만 설치해: HKCU 제거 항목, 시작 메뉴·바탕 화면 바로 가기.
-- 파일 교체는 `.staging`에 푼 뒤 `app`·`runtime` 폴더를 통째로 바꿔(실패하면 원래대로 되돌려). 되돌릴 때 새 폴더를 지우지 못하면 `.failed-<시각>`으로 옮겨 두고(나중에 지움) 옛 폴더를 제자리로 가져와. 예전에는 지우기가 실패하면 옛 폴더를 되돌리는 것까지 건너뛰어서 앱이 안 떴어. 설치 폴더의 node.exe로 돌고 있는 서버가 있으면 먼저 끝내.
+- 파일 교체는 `.staging`에 푼 뒤 `app`·`runtime` 폴더를 통째로 바꿔(실패하면 원래대로 되돌려). `window` 폴더는 `BUILD`나 파일 크기가 달라졌을 때만 바꿔. 그때는 열린 앱 창을 닫기 버튼처럼 닫고(5초 안에 안 닫히면 강제로) 바꾼 뒤, 새 서버가 창을 다시 열어(`--no-open`을 빼고 실행). 안 바뀌었으면 창이 열린 채로 새 서버에 다시 연결돼. 서버가 스스로 끝나지 않아 설치 프로그램이 프로세스 트리째 끝내면 앱 창도 같이 끝날 수 있어(서버가 띄운 창이 그 트리에 있고, 모든 창이 WebView2 브라우저 프로세스 하나를 같이 써서 다른 실행에서 연 창도 따라 끝나). 그래서 시작할 때 앱 창이 있었는데 다시 띄울 때 하나도 없으면, 이유와 상관없이 새 서버가 창을 열어. 설치·제거는 앱 창을 먼저 닫고 서버를 끝내. 앱 창은 설치 폴더 경로로만 찾아서, 다른 폴더의 설치본 창은 건드리지 않아. 0.3.4 이하에서 업데이트하면 열려 있던 Edge 창이 그대로 다시 연결되고, 다음 실행부터 앱 창으로 떠. 되돌릴 때 새 폴더를 지우지 못하면 `.failed-<시각>`으로 옮겨 두고(나중에 지움) 옛 폴더를 제자리로 가져와. 예전에는 지우기가 실패하면 옛 폴더를 되돌리는 것까지 건너뛰어서 앱이 안 떴어. 설치 폴더의 node.exe로 돌고 있는 서버가 있으면 먼저 끝내.
 - 크기: 운영용 node_modules가 약 360MB(그중 Claude 에이전트 SDK의 Windows 실행 파일이 약 300MB)라서 설치 파일도 크게 나와.
 - 서명하지 않았어. SmartScreen 경고가 뜨고, 스마트 앱 컨트롤이 켜진 PC에서는 막혀.
 - 검증 (2026-12-18, 임시 폴더에 `/S /dir= /shortcuts= /noreg`로 설치, 분리된 데이터 폴더):
@@ -212,6 +216,7 @@ Node 로컬 서버 (src/server, 127.0.0.1 전용)
 - 검증: 로컬 가짜 원격으로 자동 확인 → 배지 → 적용(npm ci 포함, 약 2분) → 재시작 → 창 새로고침 → 새 버전 표시까지, 그리고 수정이 있는 폴더의 거부를 확인했어. 실제 GitHub에는 확인(fetch)만 해 봤어.
 
 ## 4. 알려진 위험
+- **창**: Edge 앱 창은 작업 표시줄·창 모양에서 Edge로 보여서, 앱 전용 WebView2 창으로 바꿨어(사용자 결정, 2026-12-19). Electron보다 설치 파일이 몇 MB만 늘고, 엔진 보안 업데이트는 Windows가 해.
 - **스마트 앱 컨트롤(SAC)**: 켜져 있을 때 서명 없는 `electron.exe`와 vite의 rolldown 네이티브 모듈이 막혀서, Electron 대신 Node 서버 + Edge 앱 창으로 바꿨어. esbuild, tsx, node.exe는 통과했어. 사용자가 SAC를 끈 뒤(2026-12-18)에는 `electron.exe`가 더 이상 막히지 않는 것까지 확인했어(Node 모드로 실행). Electron 창 자체는 시험하지 않았어. 서버와 UI가 분리돼 있어서, 나중에 Electron 껍데기를 씌우는 건 창 띄우는 부분만 바꾸면 돼.
 - Claude 어댑터는 사용자의 Claude 설정(스킬, MCP 커넥터)을 그대로 불러와. 방 전용으로 제한하는 옵션은 후속 작업이야.
 - 플러그인의 MCP 서버는 사용자 권한으로 프로그램을 실행해. 그래서 프로젝트 플러그인은 기본으로 꺼 두고, 켤 때 확인 창을 띄워.

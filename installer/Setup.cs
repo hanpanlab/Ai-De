@@ -26,6 +26,8 @@ static class Setup
 
     static string[] Args;
     static bool Silent, Update, Relaunch, NoReg;
+    /// <summary>App windows of this install were open when the install started.</summary>
+    static bool HadWindows;
     static string Dir, ShortcutsOpt, RegName, Version = "?";
     static int WaitPid;
 
@@ -52,7 +54,7 @@ static class Setup
             if (MessageBox.Show(msg, Common.AppName + " 설치", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return 1;
         }
 
-        if (!Update && WaitPid == 0 && Common.AnyNodeIn(Dir))
+        if (!Update && WaitPid == 0 && (Common.AnyNodeIn(Dir) || Common.AnyWindowIn(Dir)))
         {
             if (!Silent && MessageBox.Show(Common.AppName + "가 실행 중이에요. 닫고 계속할까요?\n진행 중인 대화 턴은 멈춰요.", Common.AppName + " 설치", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes)
                 return 1;
@@ -80,7 +82,7 @@ static class Setup
         }
         if (error != null) return Fail((Update ? "업데이트" : "설치") + "하지 못했어요: " + error);
 
-        if (Relaunch) Start(Common.Rest(Args));
+        if (Relaunch) Start(RelaunchArgs());
         else if (!Silent && !Update)
         {
             if (MessageBox.Show("설치했어요. 지금 " + Common.AppName + "를 실행할까요?", Common.AppName + " 설치", MessageBoxButtons.YesNo, MessageBoxIcon.Information) == DialogResult.Yes)
@@ -94,8 +96,20 @@ static class Setup
         if (!Silent) MessageBox.Show(msg, Common.AppName, MessageBoxButtons.OK, MessageBoxIcon.Error);
         else Console.Error.WriteLine(msg);
         // An update that failed must not leave the user without a running app.
-        if (Relaunch && File.Exists(Path.Combine(Dir, "AgentIDE.exe"))) Start(Common.Rest(Args));
+        if (Relaunch && File.Exists(Path.Combine(Dir, "AgentIDE.exe"))) Start(RelaunchArgs());
         return 2;
+    }
+
+    /// <summary>
+    /// The arguments after "--", without --no-open when windows were open at the start and none is now. They were
+    /// closed for the window\ swap, or ended with a server that had to be stopped: its process tree holds the windows it
+    /// opened, and all windows share one WebView2 browser process, so even a window from another launch can go with it.
+    /// </summary>
+    static string[] RelaunchArgs()
+    {
+        List<string> a = new List<string>(Common.Rest(Args));
+        if (HadWindows && !Common.AnyWindowIn(Dir)) a.RemoveAll(delegate (string x) { return x == "--no-open"; });
+        return a.ToArray();
     }
 
     static void Start(string[] args)
@@ -164,14 +178,17 @@ static class Setup
     static void Install(Action<string> say)
     {
         if (say == null) say = delegate { };
+        HadWindows = Common.AnyWindowIn(Dir);
         if (WaitPid > 0)
         {
             say("이전 " + Common.AppName + "가 끝나기를 기다리는 중…");
             try { Process.GetProcessById(WaitPid).WaitForExit(60000); } catch { }
         }
-        if (Common.AnyNodeIn(Dir))
+        if (Common.AnyNodeIn(Dir) || (!Update && Common.AnyWindowIn(Dir)))
         {
             say("실행 중인 " + Common.AppName + "를 닫는 중…");
+            // An update hands open windows to the new server (same port and token); an install starts over without them.
+            if (!Update) Common.CloseWindowsIn(Dir);
             Common.StopNodeIn(Dir);
         }
 
@@ -204,9 +221,17 @@ static class Setup
             // Swap whole folders so a failure halfway leaves the old version in place.
             string stamp = DateTime.Now.Ticks.ToString();
             List<string[]> moved = new List<string[]>();
+            List<string> names = new List<string>(new string[] { "app", "runtime" });
+            // window\ is the open windows' own exe: it is swapped only when it changed, so most updates leave them open.
+            string freshWindow = Path.Combine(staging, "window");
+            if (Directory.Exists(freshWindow) && !SameWindow(freshWindow, Path.Combine(Dir, "window")))
+            {
+                Common.CloseWindowsIn(Dir);
+                names.Add("window");
+            }
             try
             {
-                foreach (string name in new string[] { "app", "runtime" })
+                foreach (string name in names)
                 {
                     string cur = Path.Combine(Dir, name);
                     string old = cur + ".old-" + stamp;
@@ -286,6 +311,26 @@ static class Setup
             File.WriteAllLines(ini, lines.ToArray(), new UTF8Encoding(false));
         }
         say("끝났어요.");
+    }
+
+    /// <summary>
+    /// The window\ just unpacked is the one installed: the same BUILD stamp (a hash of its sources, written by
+    /// release.mjs, since csc builds differ byte for byte) and every file present with the same size.
+    /// </summary>
+    static bool SameWindow(string fresh, string cur)
+    {
+        try
+        {
+            string a = Path.Combine(fresh, "BUILD"), b = Path.Combine(cur, "BUILD");
+            if (!File.Exists(a) || !File.Exists(b) || File.ReadAllText(a).Trim() != File.ReadAllText(b).Trim()) return false;
+            foreach (string f in Directory.GetFiles(fresh))
+            {
+                string c = Path.Combine(cur, Path.GetFileName(f));
+                if (!File.Exists(c) || new FileInfo(c).Length != new FileInfo(f).Length) return false;
+            }
+            return true;
+        }
+        catch { return false; }
     }
 
     /// <summary>Shortcuts an earlier version made as AgentIDE.lnk get the app's current name. Returns the new list for install.ini.</summary>

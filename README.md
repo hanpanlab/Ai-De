@@ -28,7 +28,7 @@ gh repo clone heekwankim0401-collab/agent-ide
 
 ## 실행
 
-앱 창은 Edge 앱 모드로 떠. 창을 닫으면 20초 뒤에 백그라운드 서버도 꺼져.
+설치본은 앱 전용 창(WebView2: Windows에 들어 있는 Edge 엔진)으로 떠. 작업 표시줄에도 앱 아이콘으로 따로 보여. WebView2 런타임이 없거나 창을 띄우지 못하면, 그리고 git 폴더에서 실행할 때는 예전처럼 Edge 앱 모드 창으로 떠. 창을 닫으면 20초 뒤에 백그라운드 서버도 꺼져. 대화 속 링크는 기본 브라우저로 열려.
 
 - Claude: `claude` CLI에 구독 로그인이 돼 있어야 해 (어댑터는 앱에 들어 있어)
 - Gemini: Antigravity CLI(`agy`)에 구글 로그인이 돼 있어야 해

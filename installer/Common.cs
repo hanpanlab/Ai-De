@@ -92,6 +92,40 @@ static class Common
         return false;
     }
 
+    /// <summary>The app's own window, in the install's window\ folder.</summary>
+    public const string WindowExe = "AgentIDE.Window.exe";
+
+    /// <summary>App windows that run from this install. Matched by path, never by name alone: another install may be open.</summary>
+    static List<Process> WindowsIn(string installDir)
+    {
+        string exe = Path.GetFullPath(Path.Combine(installDir, "window", WindowExe));
+        List<Process> found = new List<Process>();
+        foreach (Process p in Process.GetProcessesByName(Path.GetFileNameWithoutExtension(WindowExe)))
+        {
+            try { if (string.Equals(Path.GetFullPath(p.MainModule.FileName), exe, StringComparison.OrdinalIgnoreCase)) found.Add(p); }
+            catch { /* another user's process, or already gone */ }
+        }
+        return found;
+    }
+
+    public static bool AnyWindowIn(string installDir)
+    {
+        return WindowsIn(installDir).Count > 0;
+    }
+
+    /// <summary>Closes this install's app windows (they hold window\ open), as the close button would. Returns how many.</summary>
+    public static int CloseWindowsIn(string installDir)
+    {
+        List<Process> found = WindowsIn(installDir);
+        foreach (Process p in found) { try { p.CloseMainWindow(); } catch { } }
+        foreach (Process p in found)
+        {
+            try { if (!p.WaitForExit(5000)) { p.Kill(); p.WaitForExit(5000); } }
+            catch { }
+        }
+        return found.Count;
+    }
+
     public static Dictionary<string, string> ReadIni(string file)
     {
         Dictionary<string, string> d = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);

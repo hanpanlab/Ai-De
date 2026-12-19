@@ -3,8 +3,9 @@
 //   node scripts/release.mjs --publish       build, then create a GitHub release v<version> with the exe
 //   node scripts/release.mjs --version 0.1.9 build with another version number (for testing updates)
 //   node scripts/release.mjs --notes "..."   release notes (default: the commits since the last tag)
-// The installer holds a production copy of the app, the Node runtime that runs this script, and AgentIDE.exe.
-// It needs only what ships with Windows (csc.exe of .NET Framework 4.x, tar.exe) plus npm and gh.
+// The installer holds a production copy of the app, the Node runtime that runs this script, AgentIDE.exe and the app
+// window (window/, built with the WebView2 SDK files in vendor/webview2). It needs only what ships with Windows
+// (csc.exe of .NET Framework 4.x, tar.exe) plus npm and gh.
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { closeSync, cpSync, existsSync, mkdirSync, openSync, readFileSync, readSync, rmSync, statSync, writeFileSync, writeSync } from 'node:fs';
@@ -24,6 +25,14 @@ const outDir = path.join(root, 'out', 'release');
 const stage = path.join(outDir, 'stage');
 const csc = path.join(process.env.WINDIR ?? 'C:\\Windows', 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe');
 const tar = path.join(process.env.WINDIR ?? 'C:\\Windows', 'System32', 'tar.exe');
+/** vendor/webview2 (see its README): the SDK files the app window is built with, pinned. */
+const WEBVIEW2 = {
+  'Microsoft.Web.WebView2.Core.dll': 'e0d7ce1a7cd11f5ba3ca15986eef8fee405b40b72aa69d0fa98030baa910b9e7',
+  'Microsoft.Web.WebView2.WinForms.dll': '8427511721a4cb7ada8d0e4466a46ef34106a20f9dfdf51f3ff0b12d969ec494',
+  'WebView2Loader.dll': 'aab9cedc175f7c4173a864e4d8b5708ccde7a2bd5fd07ea7365e85944e6aaff3',
+  'LICENSE.txt': '0af8f1b807512aae39c2ac1aa4d0cae65cabecb6fd554b8439a5162a0d6eca55',
+  'NOTICE.txt': '106423785c5b7eba0a8e61d1837f2132e9c828e20ad530f565d981c1df60dd90',
+};
 
 function run(file, argv, opts = {}) {
   const r = spawnSync(file, argv, { stdio: 'inherit', ...opts });
@@ -58,7 +67,7 @@ console.log(`AgentIDE ${version} (${sha.slice(0, 7)}) → ${repo}`);
 // 1. Build the app.
 run(process.execPath, ['scripts/build.mjs'], { env: { ...process.env, AGENTIDE_VERSION: version } });
 
-// 2. Stage a production copy: app/ (dist + production node_modules), runtime/node.exe, AgentIDE.exe.
+// 2. Stage a production copy: app/ (dist + production node_modules), runtime/node.exe, window/, AgentIDE.exe.
 rmSync(outDir, { recursive: true, force: true });
 mkdirSync(path.join(stage, 'app'), { recursive: true });
 mkdirSync(path.join(stage, 'runtime'), { recursive: true });
@@ -76,10 +85,28 @@ run(csc, [...common, `/out:${path.join(stage, 'AgentIDE.exe')}`, 'installer\\Lau
 const stub = path.join(outDir, 'setup-stub.exe');
 run(csc, [...common, '/r:System.Drawing.dll', '/r:System.IO.Compression.dll', '/r:System.IO.Compression.FileSystem.dll', `/out:${stub}`, 'installer\\Setup.cs', 'installer\\Common.cs']);
 
+// window/: the app's own WebView2 window. BUILD is a hash of everything it is made from: csc output differs byte for
+// byte between builds, and the installer swaps window/ (closing open windows) only when BUILD changed.
+const winDir = path.join(stage, 'window');
+mkdirSync(winDir, { recursive: true });
+for (const [file, want] of Object.entries(WEBVIEW2)) {
+  const got = createHash('sha256').update(readFileSync(path.join('vendor', 'webview2', file))).digest('hex');
+  if (got !== want) throw new Error(`vendor/webview2/${file}의 해시가 달라: ${got}`);
+}
+const winArgs = [...common, '/platform:x64', '/r:System.Drawing.dll', '/r:vendor\\webview2\\Microsoft.Web.WebView2.Core.dll', '/r:vendor\\webview2\\Microsoft.Web.WebView2.WinForms.dll'];
+const winSources = ['installer\\Window.cs', 'installer\\Common.cs'];
+run(csc, [...winArgs, `/out:${path.join(winDir, 'AgentIDE.Window.exe')}`, ...winSources]);
+for (const file of ['Microsoft.Web.WebView2.Core.dll', 'Microsoft.Web.WebView2.WinForms.dll', 'WebView2Loader.dll']) cpSync(path.join('vendor', 'webview2', file), path.join(winDir, file));
+cpSync(path.join('vendor', 'webview2', 'LICENSE.txt'), path.join(winDir, 'WebView2-LICENSE.txt'));
+cpSync(path.join('vendor', 'webview2', 'NOTICE.txt'), path.join(winDir, 'WebView2-NOTICE.txt'));
+const winBuild = createHash('sha256').update(JSON.stringify(winArgs));
+for (const f of [...winSources, 'installer\\app.manifest', 'installer\\agentide.ico', ...Object.keys(WEBVIEW2).map((x) => path.join('vendor', 'webview2', x))]) winBuild.update(f).update(readFileSync(f));
+writeFileSync(path.join(winDir, 'BUILD'), `${winBuild.digest('hex')}\n`);
+
 // 3. Zip the stage and append it to the stub: [stub][zip][version: 32 bytes][zip length: int64 LE][magic].
 const zip = path.join(outDir, 'payload.zip');
 console.log('압축하는 중…');
-run(tar, ['-a', '-c', '-f', zip, '-C', stage, 'app', 'runtime', 'AgentIDE.exe']);
+run(tar, ['-a', '-c', '-f', zip, '-C', stage, 'app', 'runtime', 'window', 'AgentIDE.exe']);
 const exe = path.join(outDir, `AgentIDE-Setup-${version}.exe`);
 cpSync(stub, exe);
 const zipLen = statSync(zip).size;

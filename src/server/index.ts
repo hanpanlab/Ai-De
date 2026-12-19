@@ -1,4 +1,4 @@
-// AgentIDE server: serves the UI on 127.0.0.1 and opens it in an Edge app window.
+// AgentIDE server: serves the UI on 127.0.0.1 and opens it in the app's own WebView2 window (an Edge app window as fallback).
 // Usage: node dist/server.js [--no-open] [--keep-alive] [--port N] [--project DIR]
 import { spawn } from 'node:child_process';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
@@ -77,7 +77,44 @@ function allowNotifications(profileDir: string, origin: string): void {
   }
 }
 
-function openWindow(url: string): void {
+/** The app's own window, window\AgentIDE.Window.exe beside app\ in an installed copy; none in a dev checkout. */
+function windowHost(): string | undefined {
+  const exe = path.join(path.dirname(appRoot), 'window', 'AgentIDE.Window.exe');
+  return existsSync(exe) ? exe : undefined;
+}
+
+/**
+ * Opens the UI in the app's own WebView2 window, or in an Edge app window where there is none or it can't start
+ * (no WebView2 Runtime). Resolves once the window has stayed up for a while or the Edge window has been started.
+ */
+function openWindow(url: string): Promise<void> {
+  const host = windowHost();
+  if (!host) {
+    openEdge(url);
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = (fallback: boolean) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      if (fallback) {
+        console.log('앱 창을 열지 못해서 Edge 창으로 열어요');
+        openEdge(url);
+      }
+      resolve();
+    };
+    const timer = setTimeout(() => finish(false), 15000);
+    // Not the app folder as working directory, as for Edge below.
+    const child = spawn(host, [`--url=${url}`, `--data=${dataDir}`], { cwd: os.tmpdir(), detached: true, stdio: 'ignore' });
+    child.on('error', () => finish(true));
+    child.on('exit', (code) => finish(code !== 0));
+    child.unref();
+  });
+}
+
+function openEdge(url: string): void {
   const edge = edgePath();
   // The window outlives this server, so it must not keep the app folder as its working directory:
   // Windows can't rename a folder some process sits in, and the installer swaps the app folder on update.
@@ -147,7 +184,8 @@ async function existingInstance(): Promise<string | undefined> {
 
 const running = await existingInstance();
 if (running) {
-  if (!flag('--no-open')) openWindow(running);
+  // Wait while the window starts, so this process can still open Edge if it can't.
+  if (!flag('--no-open')) await openWindow(running);
   console.log(`이미 실행 중인 Agent 아이-데를 열었어요: ${running.split('#')[0]}`);
   process.exit(0);
 }
@@ -514,7 +552,7 @@ async function onListening(): Promise<void> {
       console.log(`프로젝트를 열지 못했어요: ${e.message}`);
     }
   }
-  if (!flag('--no-open')) openWindow(url);
+  if (!flag('--no-open')) void openWindow(url);
   // If the window never connects (Edge failed to open, etc.), don't leave the server running in the background.
   if (!flag('--keep-alive')) {
     setTimeout(() => {

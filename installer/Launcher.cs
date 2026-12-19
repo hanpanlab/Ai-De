@@ -1,4 +1,4 @@
-// AgentIDE.exe: starts the bundled Node server without a console window (the server opens the Edge app window),
+// AgentIDE.exe: starts the bundled Node server without a console window (the server opens the app window),
 // and removes the app with /uninstall.
 using System;
 using System.Collections.Generic;
@@ -53,6 +53,7 @@ static class Launcher
             return 1;
 
         Dictionary<string, string> info = Common.ReadIni(ini);
+        Common.CloseWindowsIn(dir);
         Common.StopNodeIn(dir);
         string links;
         if (info.TryGetValue("shortcuts", out links))
@@ -64,7 +65,7 @@ static class Launcher
 
         // This exe is running from the folder, so a short-lived cmd removes the known parts after it exits.
         string q = "\"" + dir + "\\";
-        string cmd = "/d /c ping -n 3 127.0.0.1 >nul & rmdir /s /q " + q + "app\" & rmdir /s /q " + q + "runtime\" & del /f /q " + q + "AgentIDE.exe\" " + q + "install.ini\" & rmdir \"" + dir + "\"";
+        string cmd = "/d /c ping -n 3 127.0.0.1 >nul & rmdir /s /q " + q + "app\" & rmdir /s /q " + q + "runtime\" & rmdir /s /q " + q + "window\" & del /f /q " + q + "AgentIDE.exe\" " + q + "install.ini\" & rmdir \"" + dir + "\"";
         ProcessStartInfo psi = new ProcessStartInfo("cmd.exe", cmd);
         psi.CreateNoWindow = true;
         psi.UseShellExecute = false;
