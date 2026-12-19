@@ -1631,6 +1631,29 @@ if (process.platform === 'win32') {
   }
 }
 
+// 32. What a task took: each run's time, the cost its agent reported at the end (a session's running total) and its
+// tokens, added up over the task's runs (a follow-up too).
+{
+  let run = 0;
+  const t = await makeRoom('spent', { mode: 'parallel', leaderId: 'a' }, {
+    b: async (_p, _r, _n, { cwd, ev }) => {
+      run++;
+      ev.onUsage?.({ cost: { amount: 0.1, currency: 'USD' }, input: 100 });
+      ev.onUsage?.({ cost: { amount: run === 1 ? 0.25 : 0.5, currency: 'USD' }, input: 1000, output: 200 });
+      await new Promise((r) => setTimeout(r, 120));
+      writeFileSync(path.join(cwd, `r${run}.ts`), 'x\n');
+      return '했어요';
+    },
+  }, { git: true });
+  const task = (await t.room.createTask('b', '비용 작업', 'user'))!;
+  await until(() => task.status === 'done', 'task done', 30000);
+  check(task.spent?.cost?.amount === 0.25 && task.spent.input === 1000 && task.spent.output === 200 && task.spent.ms >= 100, "a run counts the agent's last reported cost and tokens, and its time", JSON.stringify(task.spent));
+  await t.room.followUpTask(task.id, '한 번 더');
+  await until(() => task.status === 'done' && !task.followUp, 'follow-up done', 30000);
+  check(task.spent?.cost?.amount === 0.75 && task.spent.input === 2000 && task.runs === 2, "a follow-up's run is added to the task's", JSON.stringify(task.spent));
+  await t.room.dispose();
+}
+
 rmSync(base, { recursive: true, force: true });
 console.log(failures ? `\n${failures}개 실패` : '\n모두 통과');
 process.exit(failures ? 1 : 0);

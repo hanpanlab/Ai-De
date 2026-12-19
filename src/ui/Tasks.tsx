@@ -1,9 +1,10 @@
 // The tasks tab: parallel tasks in their own git worktrees, and the per-project commands that prepare, check and follow them.
 import { useEffect, useState } from 'react';
-import type { DiffComment, TaskHooks, TaskInfo, TaskStage } from '../core/types';
+import type { DiffComment, TaskHooks, TaskInfo, TaskSpent, TaskStage } from '../core/types';
+import { durationText } from './Chat';
 import { call } from './api';
 import { TaskFiles } from './TaskFiles';
-import { DiffView, timeText, useApp } from './util';
+import { DiffView, money, timeText, tokens, useApp } from './util';
 
 const ST_LABEL: Record<string, string> = { queued: '대기', running: '진행 중', done: '완료', failed: '실패', cancelled: '중단', merged: '병합됨', discarded: '폐기됨' };
 const STAGE_LABEL: Record<TaskStage, string> = { setup: '작업 준비 중', check: '확인 중', merge: '병합 중', postMerge: '병합 후 명령 중', pr: 'PR 만드는 중', sync: '최신 반영 중' };
@@ -82,6 +83,38 @@ function HookSettings() {
           </div>
         </div>
       )}
+    </div>
+  );
+}
+
+/** What a task's runs took: time, then cost and tokens as the agent reported them. */
+function spentText(s: TaskSpent, runs?: number): string {
+  const parts = [`${runs && runs > 1 ? `${runs}번 실행 · ` : ''}${durationText(s.ms)}`];
+  if (s.cost) parts.push(`비용 ${money(s.cost)}${s.otherCost ? ` 외 다른 통화 ${s.otherCost}번` : ''}`);
+  if (s.input || s.output) parts.push(`입력 ${tokens(s.input ?? 0)} · 출력 ${tokens(s.output ?? 0)}`);
+  return parts.join(' · ');
+}
+
+/** The tasks of this project together; cost in each currency reported. */
+function Totals({ tasks }: { tasks: TaskInfo[] }) {
+  const done = tasks.filter((t) => t.spent);
+  if (!done.length) return null;
+  let ms = 0;
+  let input = 0;
+  let output = 0;
+  const cost = new Map<string, number>();
+  for (const t of done) {
+    ms += t.spent!.ms;
+    input += t.spent!.input ?? 0;
+    output += t.spent!.output ?? 0;
+    if (t.spent!.cost) cost.set(t.spent!.cost.currency, (cost.get(t.spent!.cost.currency) ?? 0) + t.spent!.cost.amount);
+  }
+  const parts = [`작업 ${done.length}개 · 실행 ${durationText(ms)}`];
+  if (cost.size) parts.push(`비용 ${[...cost].map(([currency, amount]) => money({ currency, amount })).join(' + ')}`);
+  if (input || output) parts.push(`입력 ${tokens(input)} · 출력 ${tokens(output)}`);
+  return (
+    <div className="hint totals" title="이 프로젝트의 작업이 지금까지 쓴 시간과, 에이전트가 알려 준 비용·토큰의 합이에요. 비용을 알려 주지 않는 에이전트는 빠져요.">
+      합계: {parts.join(' · ')}
     </div>
   );
 }
@@ -268,6 +301,7 @@ function TaskCard({ t, diff, onDiff }: { t: TaskInfo; diff: string | null; onDif
           </button>
         </div>
       )}
+      {t.spent && <div className="hint">{spentText(t.spent, t.runs)}</div>}
       {t.diffStat && <pre>{t.diffStat}</pre>}
       {t.error && <pre style={{ color: 'var(--err)' }}>{t.error}</pre>}
       {t.note && (
@@ -510,6 +544,7 @@ export function TasksPanel() {
         </div>
       </div>
       {room.isGitRepo && <HookSettings />}
+      <Totals tasks={room.tasks} />
       {rows.map((r) =>
         r.kind === 'one' ? (
           <TaskCard key={r.t.id} t={r.t} diff={diffOf?.id === r.t.id ? diffOf.diff : null} onDiff={showDiff} />

@@ -171,6 +171,22 @@ function cleanComments(raw: unknown): DiffComment[] {
   return out;
 }
 
+/**
+ * Adds a run to what a task took. Each run is a session of its own, so the cost an agent reports at its end (a session's
+ * running total) is that run's; tokens are the turn's.
+ */
+function addSpent(t: TaskInfo, msg: ChatMessage): void {
+  const s = (t.spent ??= { ms: 0 });
+  s.ms += Math.max(0, (msg.doneTs ?? Date.now()) - msg.ts);
+  const u = msg.usage;
+  if (u?.cost && Number.isFinite(u.cost.amount)) {
+    if (!s.cost || s.cost.currency === u.cost.currency) s.cost = { amount: (s.cost?.amount ?? 0) + u.cost.amount, currency: u.cost.currency };
+    else s.otherCost = (s.otherCost ?? 0) + 1;
+  }
+  if (u?.input) s.input = (s.input ?? 0) + u.input;
+  if (u?.output) s.output = (s.output ?? 0) + u.output;
+}
+
 /** The file names in `git diff --stat` output. */
 function statFiles(stat?: string): string[] {
   return (stat ?? '')
@@ -1581,6 +1597,7 @@ export class Room {
       msg.doneTs = Date.now();
       if (!msg.text.trim()) msg.text = '(응답 없음)';
       this.emitMessage(msg, true);
+      addSpent(task, msg);
       // The list is on disk; keepOf reads it again when it is needed.
       this.setupKeep.delete(task.id);
       const d = this.taskDrivers.get(task.id);

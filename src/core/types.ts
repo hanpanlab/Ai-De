@@ -228,6 +228,17 @@ export interface TaskInfo {
   todos?: TaskTodo[];
   /** Its pull request on GitHub, as gh last said. */
   pr?: PrStatus;
+  /** What its runs took together: time from start to commit, and what the agent reported spending. */
+  spent?: TaskSpent;
+}
+
+export interface TaskSpent {
+  ms: number;
+  /** In one currency; runs reported in another are counted in `otherCost`. */
+  cost?: { amount: number; currency: string };
+  otherCost?: number;
+  input?: number;
+  output?: number;
 }
 
 export interface TaskTodo {
