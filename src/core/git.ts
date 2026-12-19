@@ -31,14 +31,68 @@ export async function createWorktree(repo: string, wtPath: string, branch: strin
   if (r.code !== 0) throw new Error(`worktree 생성 실패: ${r.stderr.trim() || r.stdout.trim()}`);
 }
 
-/** Stage and commit everything in a worktree. Returns false when there was nothing to commit. */
-export async function commitAll(wt: string, message: string, agentName: string): Promise<boolean> {
+/**
+ * Stage and commit everything in a worktree. Returns false when there was nothing to commit.
+ * `keep`: files the task's setup made or copied (see fingerprints); those still as setup left them stay out of the commit.
+ */
+export async function commitAll(wt: string, message: string, agentName: string, keep?: Map<string, string>): Promise<{ committed: boolean; held: number }> {
   await git(wt, ['add', '-A']);
-  const st = await git(wt, ['status', '--porcelain']);
-  if (!st.stdout.trim()) return false;
+  let held = 0;
+  if (keep?.size) {
+    const now = await fingerprints(wt, [...keep.keys()]);
+    const same = [...keep].filter(([p, h]) => now.get(p) === h).map(([p]) => p);
+    for (const batch of batches(same)) await git(wt, ['--literal-pathspecs', 'reset', '-q', '--', ...batch]);
+    held = same.length;
+  }
+  const staged = await git(wt, ['diff', '--cached', '--quiet']);
+  if (staged.code === 0) return { committed: false, held };
   const r = await git(wt, [...(await identityArgs(wt, agentName)), 'commit', '-m', message, '--no-verify']);
   if (r.code !== 0) throw new Error(`커밋 실패: ${r.stderr.trim() || r.stdout.trim()}`);
-  return true;
+  return { committed: true, held };
+}
+
+/** Paths in groups short enough for one command line. */
+function batches(paths: string[], max = 12000): string[][] {
+  const out: string[][] = [];
+  let cur: string[] = [];
+  let len = 0;
+  for (const p of paths) {
+    if (cur.length && len + p.length + 3 > max) {
+      out.push(cur);
+      cur = [];
+      len = 0;
+    }
+    cur.push(p);
+    len += p.length + 3;
+  }
+  if (cur.length) out.push(cur);
+  return out;
+}
+
+/** Paths git would commit in a working tree now: new, changed or deleted, relative with forward slashes. */
+export async function changedPaths(dir: string): Promise<string[]> {
+  const r = await git(dir, ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--no-renames']);
+  if (r.code !== 0) return [];
+  return r.stdout
+    .split('\0')
+    .filter((e) => e.length > 3)
+    .map((e) => e.slice(3));
+}
+
+/** What each file holds now (its blob id), or "-" for a file that isn't there: to tell later whether it changed. */
+export async function fingerprints(dir: string, paths: string[]): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  const present: string[] = [];
+  for (const p of paths) {
+    if (existsSync(path.join(dir, p))) present.push(p);
+    else out.set(p, '-');
+  }
+  for (const batch of batches(present)) {
+    const r = await git(dir, ['hash-object', '--', ...batch]);
+    const ids = r.stdout.trim().split(/\r?\n/);
+    batch.forEach((p, i) => out.set(p, r.code === 0 && ids[i] ? ids[i] : `?${Math.random()}`));
+  }
+  return out;
 }
 
 /** True when the working tree has edits or untracked files that are not committed. */

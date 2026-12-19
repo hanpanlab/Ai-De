@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
-import type { TaskInfo } from '../core/types';
 import { FileEditor } from './FileEditor';
 import { Preview } from './Preview';
+import { TasksPanel } from './Tasks';
 import { TerminalPanel } from './Terminal';
 import type { GitStatus } from '../server/gitops';
-import { bumpGit, DiffView, leaderOf, timeText, useApp, useGitVersion, type RightTab } from './util';
+import { bumpGit, DiffView, leaderOf, useApp, useGitVersion, type RightTab } from './util';
 
 const TABS: { id: RightTab; label: string }[] = [
   { id: 'diff', label: '변경' },
@@ -40,7 +40,7 @@ export function RightPanel({ tab, setTab, fileRel }: { tab: RightTab; setTab: (t
         ) : tab === 'diff' ? (
           <WorkingDiff />
         ) : tab === 'tasks' ? (
-          <Tasks />
+          <TasksPanel />
         ) : tab === 'file' ? (
           <FileEditor rel={fileRel} />
         ) : tab === 'term' ? (
@@ -226,104 +226,6 @@ function WorkingDiff() {
         <span className="hint">커밋 안 된 변경 (git diff HEAD)</span>
       </div>
       <DiffView diff={data.diff} />
-    </>
-  );
-}
-
-const ST_LABEL: Record<string, string> = { queued: '대기', running: '진행 중', done: '완료', failed: '실패', cancelled: '중단', merged: '병합됨', discarded: '폐기됨' };
-
-function Tasks() {
-  const { state, act, toast, confirm } = useApp();
-  const room = state.room!;
-  const enabled = (state.config?.profiles ?? []).filter((p) => p.enabled);
-  const [agentId, setAgentId] = useState(enabled[0]?.id ?? '');
-  const [desc, setDesc] = useState('');
-  const [diffOf, setDiffOf] = useState<{ id: string; diff: string } | null>(null);
-
-  const showDiff = async (t: TaskInfo) => {
-    const r = await act<{ diff: string }>('task.diff', { id: t.id });
-    if (r) setDiffOf({ id: t.id, diff: r.diff });
-  };
-  const merge = async (t: TaskInfo) => {
-    if (!(await confirm({ title: '작업 병합', body: `작업 #${t.id}의 브랜치를 현재 브랜치에 병합할까요?`, ok: '병합' }))) return;
-    const ok = await act('task.merge', { id: t.id });
-    if (ok !== undefined) toast(`작업 #${t.id}을 병합했어요`, 'info');
-  };
-
-  return (
-    <>
-      {!room.isGitRepo && <div className="note" style={{ marginBottom: 10 }}>병렬 작업은 git 저장소에서만 돼요. 프로젝트 폴더에서 git init 후 첫 커밋을 만들어 주세요.</div>}
-      <div className="task">
-        <div className="row" style={{ marginBottom: 6 }}>
-          <span className="hint">새 작업</span>
-          <select className="sel" value={agentId} onChange={(e) => setAgentId(e.target.value)}>
-            {enabled.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name}
-              </option>
-            ))}
-          </select>
-        </div>
-        <textarea className="inp" style={{ width: '100%', minHeight: 60 }} placeholder="할 일을 적으세요. 에이전트가 별도 worktree에서 작업해요." value={desc} onChange={(e) => setDesc(e.target.value)} />
-        <div className="t-actions">
-          <button
-            className="btn primary small"
-            disabled={!desc.trim() || !agentId || !room.isGitRepo}
-            onClick={async () => {
-              await act('task.create', { agentId, description: desc.trim() });
-              setDesc('');
-            }}
-          >
-            작업 맡기기
-          </button>
-        </div>
-      </div>
-      {[...room.tasks].reverse().map((t) => (
-        <div key={t.id} className="task">
-          <div className="t-head">
-            <span className={`st ${t.status}`}>{ST_LABEL[t.status]}</span>
-            <span className="t-title" title={t.description}>
-              #{t.id} @{t.agentId} · {t.title}
-            </span>
-            <span className="hint">{timeText(t.createdAt)}</span>
-          </div>
-          <div className="hint">브랜치 {t.branch}</div>
-          {t.diffStat && <pre>{t.diffStat}</pre>}
-          {t.error && <pre style={{ color: 'var(--err)' }}>{t.error}</pre>}
-          <div className="t-actions">
-            {(t.status === 'running' || t.status === 'done' || t.status === 'cancelled' || t.status === 'failed') && (
-              <button className="btn small" onClick={() => showDiff(t)}>
-                diff 보기
-              </button>
-            )}
-            {t.status === 'done' && (
-              <button className="btn small primary" onClick={() => merge(t)}>
-                병합
-              </button>
-            )}
-            {(t.status === 'running' || t.status === 'queued') && (
-              <button className="btn small danger" onClick={() => act('task.cancel', { id: t.id })}>
-                중단
-              </button>
-            )}
-            {t.status !== 'merged' && t.status !== 'discarded' && (
-              <button
-                className="btn small ghost"
-                onClick={async () => {
-                  if (await confirm({ title: '작업 폐기', body: `작업 #${t.id}의 worktree와 브랜치를 지울까요? 되돌릴 수 없어요.`, ok: '폐기', danger: true })) act('task.discard', { id: t.id });
-                }}
-              >
-                폐기
-              </button>
-            )}
-          </div>
-          {diffOf?.id === t.id && (
-            <div style={{ marginTop: 8 }}>
-              <DiffView diff={diffOf.diff} />
-            </div>
-          )}
-        </div>
-      ))}
     </>
   );
 }

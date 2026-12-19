@@ -382,3 +382,16 @@ kbd { font: 12px var(--mono); background: var(--panel-2); border: 1px solid var(
 .fp-err { color: var(--err); padding: 8px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .fp-empty { padding: 10px 8px; }
 .fp-here { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+
+/* Tasks: per-project setup and merge commands, check results */
+.task.hooks .t-title { font-weight: 600; }
+.hooks-sum { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: right; }
+.hooks-form { display: flex; flex-direction: column; gap: 8px; margin-top: 6px; }
+.hooks-form label { display: flex; flex-direction: column; gap: 3px; font-size: 12.5px; color: var(--text-2); }
+.hooks-form .inp { width: 100%; resize: vertical; }
+.inp.mono { font-family: var(--mono); font-size: 12px; }
+details.t-check { margin: 4px 0; font-size: 12px; }
+details.t-check summary { cursor: pointer; }
+details.t-check summary.ok { color: var(--ok); }
+details.t-check summary.err { color: var(--err); }
+details.t-check pre { max-height: 220px; }

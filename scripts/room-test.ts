@@ -781,6 +781,72 @@ if (process.platform === 'win32') {
   check(again === undefined && !existsSync(wt), 'once it is free, the folder is removed');
 }
 
+// 22. Task folder commands: files copied in, setup before the agent, its files kept out of the commit, the check before
+// a merge, the command after it; a failing setup line stops the rest; a discard stops a running check.
+{
+  const seen: Record<string, boolean> = {};
+  const t = await makeRoom('hooks', { mode: 'parallel', leaderId: 'a', maxConcurrentTasks: 2 }, {
+    b: (p, _r, _n, { cwd }) => {
+      seen.env = existsSync(path.join(cwd, '.env'));
+      seen.setup = existsSync(path.join(cwd, 'setup-made.txt'));
+      writeFileSync(path.join(cwd, 'feature.ts'), 'export const f = 1;\n');
+      writeFileSync(path.join(cwd, 'setup-made2.txt'), 'changed by the agent\n');
+      return '기능 추가';
+    },
+  }, { git: true });
+  writeFileSync(path.join(t.dir, '.gitignore'), '.env\n');
+  git(t.dir, 'add', '.gitignore');
+  git(t.dir, 'commit', '-qm', 'ignore');
+  writeFileSync(path.join(t.dir, '.env'), 'SECRET=1\n');
+  writeFileSync(path.join(t.dir, 'local.json'), '{}\n');
+  writeFileSync(path.join(t.dir, 'other.json'), '{}\n');
+  const node = (js: string) => `node -e "${js}"`;
+  t.room.updateSettings({
+    hooks: {
+      copy: ['.env', 'local.json', '*.json', '../outside', 'missing.txt'],
+      setup: node("require('fs').writeFileSync('setup-made.txt','x')") + '\n' + node("require('fs').writeFileSync('setup-made2.txt','x')"),
+      check: node("process.exit(require('fs').existsSync('pass.flag')?0:3)"),
+      postMerge: node("require('fs').writeFileSync('post.txt',process.env.AGENTIDE_TASK_ID)"),
+      dev: '',
+    },
+  });
+  const task = (await t.room.createTask('b', '훅 시험', 'user'))!;
+  await until(() => task.status !== 'running' && task.status !== 'queued', 'hook task ends', 60000);
+  const prep = t.systemMsgs().find((m) => m.includes(`작업 #${task.id} 준비`)) ?? '';
+  check(task.status === 'done' && seen.env && seen.setup, 'copied files and the setup command are in place before the agent starts', `${task.status} ${JSON.stringify(seen)} ${task.error ?? ''}`);
+  check(/\.\.\/outside \(/.test(prep) && /missing\.txt \(/.test(prep) && /local\.json \(작업 폴더에 이미/.test(prep) && prep.includes('other.json'), 'paths outside the project and missing files are reported, each file copied once', prep.slice(0, 300));
+  const stat = task.diffStat ?? '';
+  check(stat.includes('feature.ts') && stat.includes('setup-made2.txt') && !stat.includes('setup-made.txt') && !stat.includes('local.json') && !stat.includes('other.json') && !stat.includes('.env'), "setup's own files stay out of the task commit; files the agent changed go in", stat);
+  await t.room.mergeTask(task.id).then(
+    () => check(false, 'a failing check stops the merge'),
+    (e) => check(/확인 실패/.test(e.message) && task.status === 'done' && task.check?.ok === false && !existsSync(path.join(t.dir, 'feature.ts')), 'a failing check stops the merge and is kept on the task', e.message),
+  );
+  writeFileSync(path.join(task.worktree, 'pass.flag'), '');
+  await t.room.mergeTask(task.id);
+  await until(() => !task.stage, 'after-merge command ends', 30000);
+  check(task.status === 'merged' && existsSync(path.join(t.dir, 'feature.ts')), 'a passing check lets the merge through');
+  check(existsSync(path.join(t.dir, 'post.txt')) && readFileSync(path.join(t.dir, 'post.txt'), 'utf8') === task.id, 'the after-merge command runs in the project with the task in its environment');
+
+  t.room.updateSettings({ hooks: { copy: [], setup: node('process.exit(2)') + '\n' + node("require('fs').writeFileSync('after.txt','x')"), check: '', postMerge: '', dev: '' } });
+  const bad = (await t.room.createTask('b', '준비 실패', 'user'))!;
+  await until(() => bad.status !== 'running' && bad.status !== 'queued', 'failing setup ends', 60000);
+  check(bad.status === 'failed' && /종료 코드 2/.test(bad.error ?? '') && !existsSync(path.join(bad.worktree, 'after.txt')) && !t.all.some((d) => d.cwd === bad.worktree && d.prompts.length), 'a failing setup line stops the rest, fails the task and never prompts the agent', bad.error?.slice(0, 120));
+  await t.room.discardTask(bad.id);
+
+  t.room.updateSettings({ hooks: { copy: [], setup: '', check: node('setTimeout(()=>{},30000)'), postMerge: '', dev: '' } });
+  const slow = (await t.room.createTask('b', '느린 확인', 'user'))!;
+  await until(() => slow.status === 'done', 'slow task done', 60000);
+  const merging = t.room.mergeTask(slow.id).then(() => 'merged', (e) => String(e.message));
+  await until(() => slow.stage === 'check', 'check starts', 15000);
+  check(t.room.isBusy(), 'a running check counts as busy');
+  const t0 = Date.now();
+  await t.room.discardTask(slow.id);
+  const how = await merging;
+  check(slow.status === 'discarded' && !existsSync(slow.worktree) && Date.now() - t0 < 10000 && /멈춰서/.test(how), 'a discard stops a running check and the merge does not happen', `${how} ${Date.now() - t0}ms`);
+  check(!t.room.isBusy(), 'nothing runs afterwards');
+  await t.room.dispose();
+}
+
 rmSync(base, { recursive: true, force: true });
 console.log(failures ? `\n${failures}개 실패` : '\n모두 통과');
 process.exit(failures ? 1 : 0);

@@ -1,0 +1,232 @@
+// Task folder commands the user sets per project (setup, the check before a merge, after a merge) and the files copied
+// into a new task folder. Commands run in Windows PowerShell, one line after another, and stop at the first line that
+// fails: a program that exits with a code other than 0, or a PowerShell command that reports an error.
+import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { promises as fsp, lstatSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
+import { leaves, within } from './paths';
+import { cleanEnv, killTree } from './proc';
+import type { TaskHooks } from './types';
+
+export const EMPTY_HOOKS: TaskHooks = { copy: [], setup: '', check: '', postMerge: '', dev: '' };
+
+const MAX_COMMAND = 4000;
+const MAX_COPY = 50;
+
+/** Hooks from a settings patch: strings only, trimmed and bounded. */
+export function cleanHooks(h: any): TaskHooks {
+  const str = (v: unknown) => (typeof v === 'string' ? v.replace(/\r\n/g, '\n').trim().slice(0, MAX_COMMAND) : '');
+  const copy = (Array.isArray(h?.copy) ? h.copy : typeof h?.copy === 'string' ? h.copy.split(/\r?\n/) : [])
+    .map((x: unknown) => (typeof x === 'string' ? x.trim() : ''))
+    .filter((x: string) => x && !x.startsWith('#'))
+    .slice(0, MAX_COPY);
+  return { copy, setup: str(h?.setup), check: str(h?.check), postMerge: str(h?.postMerge), dev: str(h?.dev) };
+}
+
+export interface HookResult {
+  ok: boolean;
+  /** Exit code; null when the command was stopped or timed out. */
+  code: number | null;
+  /** The end of what it printed (stdout and stderr together). */
+  output: string;
+  timedOut: boolean;
+  stopped: boolean;
+  ms: number;
+}
+
+const TAIL = 20000;
+
+function psQuote(s: string): string {
+  return `'${s.replace(/'/g, "''")}'`;
+}
+
+/** The PowerShell script for a command: each line runs in turn, echoed first, and the first failing line ends it. */
+export function hookScript(command: string): string {
+  const out = [
+    "$ErrorActionPreference = 'Continue'",
+    "$ProgressPreference = 'SilentlyContinue'",
+    '[Console]::OutputEncoding = [Text.Encoding]::UTF8',
+    '$OutputEncoding = [Text.Encoding]::UTF8',
+  ];
+  for (const line of command.split(/\r?\n/).map((l) => l.trim())) {
+    if (!line || line.startsWith('#')) continue;
+    out.push(`Write-Host ('> ' + ${psQuote(line)})`, '$global:LASTEXITCODE = 0', line);
+    out.push('if (-not $? -or $LASTEXITCODE -ne 0) { if ($LASTEXITCODE) { exit $LASTEXITCODE } else { exit 1 } }');
+  }
+  out.push('exit 0');
+  return out.join('\n');
+}
+
+/** Why a command failed, in a few words. */
+export function failText(r: HookResult): string {
+  if (r.stopped) return '중지됨';
+  if (r.timedOut) return '시간 초과';
+  return `종료 코드 ${r.code ?? '?'}`;
+}
+
+export function runHook(
+  command: string,
+  cwd: string,
+  opts: { env?: Record<string, string>; timeoutMs?: number; signal?: AbortSignal; onLine?: (line: string) => void } = {},
+): Promise<HookResult> {
+  const started = Date.now();
+  // A script file, not -EncodedCommand: that one wraps errors and Write-Host in CLIXML. The BOM makes Windows PowerShell read it as UTF-8.
+  const file = path.join(os.tmpdir(), `agentide-hook-${randomUUID().slice(0, 8)}.ps1`);
+  try {
+    writeFileSync(file, '\ufeff' + hookScript(command), 'utf8');
+  } catch (e: any) {
+    return Promise.resolve({ ok: false, code: -1, output: `명령 파일을 만들지 못했어요: ${e?.message ?? e}`, timedOut: false, stopped: false, ms: 0 });
+  }
+  return new Promise((resolve) => {
+    let output = '';
+    let line = '';
+    let timedOut = false;
+    let stopped = false;
+    let done = false;
+    const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', file], {
+      cwd,
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: { ...cleanEnv(), ...(opts.env ?? {}) },
+    });
+    const finish = (code: number | null, extra = '') => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      rmSync(file, { force: true });
+      opts.signal?.removeEventListener('abort', onAbort);
+      if (line) opts.onLine?.(line);
+      output = (output + extra).slice(-TAIL);
+      resolve({ ok: code === 0 && !timedOut && !stopped, code: timedOut || stopped ? null : code, output, timedOut, stopped, ms: Date.now() - started });
+    };
+    const take = (dec: StringDecoder) => (d: Buffer) => {
+      const s = dec.write(d);
+      output = (output + s).slice(-TAIL * 2);
+      line += s;
+      const parts = line.split(/\r?\n/);
+      line = parts.pop() ?? '';
+      for (const p of parts) if (p.trim()) opts.onLine?.(p);
+    };
+    child.stdout.on('data', take(new StringDecoder('utf8')));
+    child.stderr.on('data', take(new StringDecoder('utf8')));
+    const onAbort = () => {
+      stopped = true;
+      void killTree(child.pid);
+    };
+    if (opts.signal?.aborted) onAbort();
+    else opts.signal?.addEventListener('abort', onAbort);
+    const timer = setTimeout(() => {
+      timedOut = true;
+      void killTree(child.pid);
+    }, opts.timeoutMs ?? 30 * 60_000);
+    child.on('error', (e) => finish(-1, `\n실행하지 못했어요: ${e.message}`));
+    child.on('close', (code) => finish(code));
+  });
+}
+
+export interface CopyResult {
+  copied: string[];
+  /** What was not copied, with the reason. */
+  skipped: string[];
+}
+
+function globRe(name: string): RegExp {
+  const body = name.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.');
+  return new RegExp(`^${body}$`, 'i');
+}
+
+function isLink(p: string): boolean {
+  try {
+    return lstatSync(p).isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Copies the listed files and folders from the project into a new task folder. Nothing outside the project, no links
+ * (a junction would let the task write into the project), nothing inside .git, and nothing the task folder already has.
+ */
+export async function copyIntoTask(project: string, taskDir: string, patterns: string[], stop: () => boolean = () => false): Promise<CopyResult> {
+  const res: CopyResult = { copied: [], skipped: [] };
+  for (const raw of patterns) {
+    if (stop()) break;
+    const pat = raw.replace(/\\/g, '/').replace(/^\.\/+/, '').replace(/\/+$/, '');
+    const segs = pat.split('/');
+    if (!pat || path.isAbsolute(raw) || /^[A-Za-z]:/.test(pat) || segs.some((s) => s === '..' || s === '') || segs.some((s) => s.toLowerCase() === '.git')) {
+      res.skipped.push(`${raw} (프로젝트 안의 상대 경로만 돼요)`);
+      continue;
+    }
+    if (segs.slice(0, -1).some((s) => /[*?]/.test(s))) {
+      res.skipped.push(`${raw} (* 와 ? 는 마지막 이름에만 쓸 수 있어요)`);
+      continue;
+    }
+    const dirRel = segs.slice(0, -1).join('/');
+    const last = segs[segs.length - 1];
+    let names: string[];
+    if (/[*?]/.test(last)) {
+      const re = globRe(last);
+      try {
+        names = (await fsp.readdir(path.join(project, dirRel))).filter((n) => re.test(n) && n.toLowerCase() !== '.git');
+      } catch {
+        names = [];
+      }
+      if (!names.length) {
+        res.skipped.push(`${raw} (맞는 파일이 없어요)`);
+        continue;
+      }
+    } else names = [last];
+    for (const n of names) {
+      const rel = dirRel ? `${dirRel}/${n}` : n;
+      const src = path.join(project, rel);
+      const dst = path.join(taskDir, rel);
+      if (!within(project, src) || leaves(path.relative(taskDir, dst))) {
+        res.skipped.push(`${rel} (프로젝트 밖이에요)`);
+        continue;
+      }
+      // A link anywhere on the way (the file or a parent folder) could point outside the project.
+      let p = src;
+      let linked = false;
+      while (within(project, p) && p !== project) {
+        if (isLink(p)) linked = true;
+        p = path.dirname(p);
+      }
+      if (linked) {
+        res.skipped.push(`${rel} (링크나 정션은 복사하지 않아요)`);
+        continue;
+      }
+      let st;
+      try {
+        st = lstatSync(src);
+      } catch {
+        res.skipped.push(`${rel} (프로젝트에 없어요)`);
+        continue;
+      }
+      try {
+        await fsp.access(dst);
+        res.skipped.push(`${rel} (작업 폴더에 이미 있어요)`);
+        continue;
+      } catch {
+        /* not there yet: copy */
+      }
+      try {
+        await fsp.mkdir(path.dirname(dst), { recursive: true });
+        if (st.isDirectory()) {
+          await fsp.cp(src, dst, {
+            recursive: true,
+            force: false,
+            errorOnExist: false,
+            filter: (s) => !isLink(s) && path.basename(s).toLowerCase() !== '.git',
+          });
+        } else await fsp.copyFile(src, dst);
+        res.copied.push(rel);
+      } catch (e: any) {
+        res.skipped.push(`${rel} (${String(e?.code ?? e?.message ?? e)})`);
+      }
+    }
+  }
+  return res;
+}

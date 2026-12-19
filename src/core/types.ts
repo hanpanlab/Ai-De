@@ -191,6 +191,34 @@ export interface TaskInfo {
   summary?: string;
   error?: string;
   diffStat?: string;
+  /** A command of the task's own running now (its folder's setup, the check before a merge, the merge itself). */
+  stage?: TaskStage;
+  /** The last run of the check command in the task folder. */
+  check?: TaskCheck;
+}
+
+export type TaskStage = 'setup' | 'check' | 'merge' | 'postMerge';
+
+export interface TaskCheck {
+  ok: boolean;
+  at: number;
+  command: string;
+  /** The end of what the command printed. */
+  output: string;
+}
+
+/** Commands and files for task folders, set per project by the user (kept in the app's data, never read from the repository). */
+export interface TaskHooks {
+  /** Files and folders copied from the project into each new task folder (.env and the like); `*` and `?` work in the last part. */
+  copy: string[];
+  /** Run in a new task folder before the agent starts, like npm ci. */
+  setup: string;
+  /** Run in the task folder before a merge; when it fails the merge doesn't happen. */
+  check: string;
+  /** Run in the project after a merge, like npm install. */
+  postMerge: string;
+  /** A dev server for a task folder, started in a terminal there. */
+  dev: string;
 }
 
 export interface RoomSettings {
@@ -207,6 +235,8 @@ export interface RoomSettings {
   autoReview: boolean;
   /** Reviewer for autoReview; empty: the first other enabled agent. */
   reviewerId?: string;
+  /** Setup and merge commands for parallel tasks. */
+  hooks?: TaskHooks;
 }
 
 export interface RoomSnapshot {
