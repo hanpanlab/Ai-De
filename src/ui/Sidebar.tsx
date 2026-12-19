@@ -275,7 +275,7 @@ function Sessions() {
     <div className="side-section sessions">
       <div className="side-title">
         대화
-        <button className="icon-btn" title="새 대화" disabled={busy} onClick={() => act('session.new')}>
+        <button className="icon-btn" title="새 대화 (Ctrl+N)" disabled={busy} onClick={() => act('session.new')}>
           ＋
         </button>
       </div>

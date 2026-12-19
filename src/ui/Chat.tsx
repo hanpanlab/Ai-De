@@ -526,6 +526,7 @@ function Composer({ profiles }: { profiles: AgentProfile[] }) {
   };
   const [pop, setPop] = useState<{ kind: '@' | '/'; query: string; index: number } | null>(null);
   const ref = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => onUiCommand((c) => c === 'focus-composer' && ref.current?.focus()), []);
 
   const commands = useMemo(() => {
     const list: { id: string; name: string; color: string }[] = [{ id: 'task', name: '병렬 작업: /task @이름 할 일', color: '#f0b44c' }];
@@ -611,6 +612,7 @@ function Composer({ profiles }: { profiles: AgentProfile[] }) {
         {atts.length > 0 && <Thumbs list={atts} onRemove={removeAtt} />}
         <textarea
           ref={ref}
+          className="composer-input"
           value={text}
           rows={2}
           placeholder="메시지를 입력하세요. @이름으로 특정 에이전트를 부르고, /로 명령을 고를 수 있어요."
@@ -641,6 +643,7 @@ function Composer({ profiles }: { profiles: AgentProfile[] }) {
                 return;
               }
               if (e.key === 'Escape') {
+                e.preventDefault();
                 setPop(null);
                 return;
               }
@@ -666,7 +669,7 @@ function Composer({ profiles }: { profiles: AgentProfile[] }) {
               e.target.value = '';
             }}
           />
-          <span>Enter 보내기 · Shift+Enter 줄바꿈 · /task @이름 할 일 → 병렬 작업</span>
+          <span>Enter 보내기 · Shift+Enter 줄바꿈 · /task @이름 할 일 → 병렬 작업 · Ctrl+/ 단축키</span>
           <div className="spacer" />
           <button className="btn primary small" disabled={(!text.trim() && !ready.length) || uploading} onClick={send}>
             보내기

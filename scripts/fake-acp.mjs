@@ -1,6 +1,7 @@
 // A tiny fake ACP agent for driver tests: newline-delimited JSON-RPC over stdio, no AI. Behaviour is argv[2]:
 //   ok        answers each prompt after 300 ms, stops early on session/cancel
 //   slowstart like ok, but initialize takes 1.5 s (a cold start)
+//   slow      like ok, but takes 8 s to answer (to stop it mid-turn)
 //   hang      never answers a prompt and ignores session/cancel
 //   nomode    has no "plan" mode
 //   modefail  session/set_mode always fails
@@ -58,7 +59,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
       update(' done');
       send({ jsonrpc: '2.0', id: pending, result: { stopReason: 'end_turn' } });
       pending = null;
-    }, 300);
+    }, mode === 'slow' ? 8000 : 300);
     return;
   }
   if (m.method === 'session/cancel' && mode !== 'hang' && pending !== null) {

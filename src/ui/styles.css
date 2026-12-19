@@ -337,3 +337,15 @@ img.lightbox { max-width: 92vw; max-height: 90vh; border-radius: 8px; box-shadow
 .ctx-meter .t { white-space: nowrap; }
 .ctx-meter .bar { width: 36px; height: 4px; border-radius: 2px; background: var(--line); overflow: hidden; display: inline-block; }
 .ctx-meter .bar span { display: block; height: 100%; }
+.modal-back.quick { place-items: start center; padding-top: 12vh; }
+.modal.quick-open { width: min(560px, 94vw); padding: 10px; display: flex; flex-direction: column; gap: 8px; }
+.modal.quick-open .inp { width: 100%; font-size: 14px; }
+.quick-list { max-height: 50vh; overflow: auto; display: flex; flex-direction: column; }
+.quick-item { display: flex; align-items: baseline; gap: 8px; text-align: left; background: none; border: 0; border-radius: 6px; padding: 5px 8px; color: var(--text); min-width: 0; }
+.quick-item.on { background: var(--panel-2); }
+.quick-item .qn { font-size: 13px; white-space: nowrap; }
+.quick-item .qd { font: 11.5px var(--mono); color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+table.keys { border-collapse: collapse; width: 100%; font-size: 13px; }
+table.keys td { padding: 5px 6px; border-bottom: 1px solid var(--line); color: var(--text-2); }
+table.keys td:first-child { width: 90px; }
+kbd { font: 12px var(--mono); background: var(--panel-2); border: 1px solid var(--line-2); border-bottom-width: 2px; border-radius: 5px; padding: 1px 6px; color: var(--text); }

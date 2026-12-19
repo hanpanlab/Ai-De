@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import type { RoomMode } from '../core/types';
 import { AgentEditor } from './AgentEditor';
 import { InstructionsPanel } from './InstructionsPanel';
@@ -58,18 +58,49 @@ export function App() {
     [],
   );
 
+  const [quickOpen, setQuickOpen] = useState(false);
+  const [keysHelp, setKeysHelp] = useState(false);
+  // The key handler is set up once; it reads the latest state from here.
+  const live = useRef({ state, busy: false });
+  live.current = { state, busy: !!state.room?.activeAgentId || (state.room?.queue.length ?? 0) > 0 };
+
   // Window-wide keys. In the Edge fallback window the browser may keep some of them for itself.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const mod = e.ctrlKey && !e.altKey && !e.metaKey;
-      if (mod && !e.shiftKey && e.key.toLowerCase() === 'f' && state.room) {
+      const { state: st, busy } = live.current;
+      if (e.isComposing || e.keyCode === 229) return;
+      const modalOpen = !!document.querySelector('.modal-back');
+      if (e.key === 'Escape') {
+        // Stops the agents only from the chat itself: never while a dialog, menu or popup takes the key.
+        if (e.defaultPrevented || modalOpen || !busy) return;
+        const t = e.target as HTMLElement | null;
+        const fromChat = !t || t === document.body || t.classList?.contains('composer-input') || !!t.closest?.('.messages');
+        if (!fromChat) return;
         e.preventDefault();
-        sendUiCommand('find');
+        void act('room.stop');
+        return;
       }
+      // A key the focused editor already used (its own find, select line) stays with it.
+      if (!(e.ctrlKey && !e.altKey && !e.metaKey) || modalOpen || e.defaultPrevented) return;
+      const k = e.key.toLowerCase();
+      const hit = (f: () => void) => {
+        e.preventDefault();
+        f();
+      };
+      if (!e.shiftKey && k === 'f' && st.room) hit(() => sendUiCommand('find'));
+      else if (!e.shiftKey && k === 'p' && st.room) hit(() => setQuickOpen(true));
+      else if (!e.shiftKey && k === 'n' && st.room)
+        hit(() => {
+          if (busy) toast('에이전트가 답하는 중에는 새 대화를 만들 수 없어요');
+          else void act('session.new');
+        });
+      else if (!e.shiftKey && k === 'l' && st.room) hit(() => sendUiCommand('focus-composer'));
+      else if (!e.shiftKey && k === 'b') hit(() => setRightOpen((v) => !v));
+      else if (k === '/' || e.code === 'Slash') hit(() => setKeysHelp(true));
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [!!state.room]);
+  }, []);
 
   const toast = useCallback((text: string, kind: 'error' | 'info' = 'error') => {
     setToastMsg({ text, kind });
@@ -257,7 +288,7 @@ export function App() {
               ＋ 새 대화
             </button>
           )}
-          <button className="icon-btn" title="오른쪽 패널" onClick={() => setRightOpen((v) => !v)}>
+          <button className="icon-btn" title="오른쪽 패널 (Ctrl+B)" onClick={() => setRightOpen((v) => !v)}>
             {rightOpen ? '⇥' : '⇤'}
           </button>
         </header>
@@ -270,6 +301,8 @@ export function App() {
         {panel === 'update' && <UpdatePanel onClose={() => setPanel(null)} />}
         {panel === 'instructions' && <InstructionsPanel onClose={() => setPanel(null)} />}
         {panel === 'plugins' && <PluginsPanel onClose={() => setPanel(null)} />}
+        {quickOpen && room && <QuickOpen onClose={() => setQuickOpen(false)} />}
+        {keysHelp && <KeysHelp onClose={() => setKeysHelp(false)} />}
         {dialog && (
           <Dialog
             d={dialog}
@@ -294,6 +327,142 @@ export function App() {
         {toastMsg && <div className={`toast ${toastMsg.kind === 'info' ? 'info' : ''}`}>{toastMsg.text}</div>}
       </div>
     </AppCtx.Provider>
+  );
+}
+
+/** Scores a fuzzy match of the query's letters, in order, in the path; higher is better, -1 is no match. */
+function fuzzyScore(path: string, q: string): number {
+  const p = path.toLowerCase();
+  const name = p.slice(p.lastIndexOf('/') + 1);
+  if (name.startsWith(q)) return 1000 - name.length;
+  if (name.includes(q)) return 800 - name.length;
+  if (p.includes(q)) return 600 - p.length / 10;
+  let at = 0;
+  let gaps = 0;
+  for (const ch of q) {
+    const i = p.indexOf(ch, at);
+    if (i < 0) return -1;
+    gaps += i - at;
+    at = i + 1;
+  }
+  return 300 - gaps - p.length / 10;
+}
+
+/** Ctrl+P: open a project file by name. */
+function QuickOpen({ onClose }: { onClose: () => void }) {
+  const { act, openFile } = useApp();
+  const [files, setFiles] = useState<string[] | null>(null);
+  const [capped, setCapped] = useState(false);
+  const [q, setQ] = useState('');
+  const [idx, setIdx] = useState(0);
+  const listRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    void act<{ files: string[]; capped: boolean }>('fs.files').then((r) => {
+      setFiles(r?.files ?? []);
+      setCapped(!!r?.capped);
+    });
+  }, []);
+  const shown = useMemo(() => {
+    if (!files) return [];
+    const needle = q.trim().toLowerCase().replace(/\\/g, '/');
+    if (!needle) return files.slice(0, 60);
+    return files
+      .map((f) => ({ f, s: fuzzyScore(f, needle) }))
+      .filter((x) => x.s >= 0)
+      .sort((a, b) => b.s - a.s)
+      .slice(0, 60)
+      .map((x) => x.f);
+  }, [files, q]);
+  useEffect(() => {
+    listRef.current?.querySelector('.on')?.scrollIntoView({ block: 'nearest' });
+  }, [idx]);
+  const pick = (rel: string | undefined) => {
+    if (!rel) return;
+    onClose();
+    void openFile(rel);
+  };
+  return (
+    <div className="modal-back quick" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+      <div className="modal quick-open" role="dialog" aria-label="파일 열기">
+        <input
+          className="inp"
+          autoFocus
+          placeholder={files ? `파일 이름으로 찾기 (${files.length}개${capped ? '+' : ''})` : '파일 목록을 읽는 중…'}
+          value={q}
+          onChange={(e) => {
+            setQ(e.target.value);
+            setIdx(0);
+          }}
+          onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing) return;
+            if (e.key === 'Escape') {
+              e.preventDefault();
+              onClose();
+            } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+              e.preventDefault();
+              const d = e.key === 'ArrowDown' ? 1 : -1;
+              if (shown.length) setIdx((i) => (i + d + shown.length) % shown.length);
+            } else if (e.key === 'Enter') {
+              e.preventDefault();
+              pick(shown[idx]);
+            }
+          }}
+        />
+        <div className="quick-list" ref={listRef}>
+          {files && !shown.length && <div className="hint">맞는 파일이 없어요</div>}
+          {shown.map((f, i) => {
+            const cut = f.lastIndexOf('/');
+            return (
+              <button key={f} className={`quick-item ${i === idx ? 'on' : ''}`} onMouseEnter={() => setIdx(i)} onClick={() => pick(f)}>
+                <span className="qn">{f.slice(cut + 1)}</span>
+                {cut > 0 && <span className="qd">{f.slice(0, cut)}</span>}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+const SHORTCUTS: [string, string][] = [
+  ['Enter', '보내기 (Shift+Enter 줄바꿈)'],
+  ['Esc', '답하는 중인 에이전트 멈추기 (대화 화면에서)'],
+  ['Ctrl+F', '대화에서 찾기'],
+  ['Ctrl+P', '파일 빠르게 열기'],
+  ['Ctrl+N', '새 대화'],
+  ['Ctrl+L', '입력창으로 가기'],
+  ['Ctrl+B', '오른쪽 패널 열고 닫기'],
+  ['Ctrl+/', '이 단축키 목록'],
+  ['@이름', '특정 에이전트 부르기'],
+  ['/', '명령 고르기'],
+];
+
+function KeysHelp({ onClose }: { onClose: () => void }) {
+  return (
+    <div className="modal-back" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+      <div className="modal dialog" role="dialog" aria-label="단축키" tabIndex={-1} ref={(el) => el?.focus()} onKeyDown={(e) => e.key === 'Escape' && onClose()}>
+        <h2>단축키</h2>
+        <table className="keys">
+          <tbody>
+            {SHORTCUTS.map(([k, d]) => (
+              <tr key={k}>
+                <td>
+                  <kbd>{k}</kbd>
+                </td>
+                <td>{d}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        <div className="modal-foot">
+          <div className="spacer" />
+          <button className="btn primary" onClick={onClose}>
+            닫기
+          </button>
+        </div>
+      </div>
+    </div>
   );
 }
 

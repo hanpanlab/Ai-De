@@ -10,7 +10,7 @@ import { Checkpoints } from '../core/checkpoints';
 import * as G from '../core/git';
 import { leaves, within } from '../core/paths';
 import { DEFAULT_PROFILES, refreshDefaultNote } from '../core/presets';
-import { killTree, nodeRuntime, which } from '../core/proc';
+import { killTree, nodeRuntime, run, which } from '../core/proc';
 import { BRIDGE_SERVER, Room } from '../core/room';
 import type { AgentProfile, Attachment, ChatMessage, RoomEvent, RoomSettings, TaskInfo, ToolDetail } from '../core/types';
 import { acpMcpServers, EXAMPLE_MANIFEST, expandCommand, loadPlugins, MANIFEST, pluginInfo, type LoadedPlugin } from './plugins';
@@ -867,6 +867,35 @@ export class App {
     const r = path.relative(room.projectDir, abs);
     if (leaves(r)) throw new Error('프로젝트 밖 경로예요');
     return abs;
+  }
+
+  /**
+   * The project's files for quick open: git's list (tracked and untracked, ignored ones left out) in a repository,
+   * otherwise a walk that skips the usual build and package folders.
+   */
+  async listFiles(): Promise<{ files: string[]; capped: boolean }> {
+    const room = this.requireRoom();
+    const LIMIT = 20000;
+    const r = await run('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], room.projectDir, 30000);
+    if (r.code === 0) {
+      const files = [...new Set(r.stdout.split('\0').filter(Boolean))];
+      return { files: files.slice(0, LIMIT), capped: files.length > LIMIT };
+    }
+    const SKIP = new Set(['.git', 'node_modules', 'dist', 'build', 'out', '.next', 'target', '.venv', 'venv', '__pycache__', '.cache', 'Library', 'Temp', 'obj', 'bin']);
+    const files: string[] = [];
+    const walk = async (dir: string, rel: string): Promise<void> => {
+      if (files.length >= LIMIT) return;
+      const entries = await fsp.readdir(dir, { withFileTypes: true }).catch(() => []);
+      for (const e of entries) {
+        if (files.length >= LIMIT) return;
+        const r2 = rel ? `${rel}/${e.name}` : e.name;
+        if (e.isDirectory()) {
+          if (!SKIP.has(e.name)) await walk(path.join(dir, e.name), r2);
+        } else if (e.isFile()) files.push(r2);
+      }
+    };
+    await walk(room.projectDir, '');
+    return { files, capped: files.length >= LIMIT };
   }
 
   async listDir(rel: string): Promise<{ name: string; rel: string; dir: boolean }[]> {
