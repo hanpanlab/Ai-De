@@ -349,6 +349,7 @@ const actions: Record<string, Handler> = {
   'perm.answer': (b) => app.requireRoom().answerPermission(String(b.id), b.optionId ?? null),
   'agents.save': (b) => app.saveProfiles(b.profiles),
   'agents.reset': () => app.resetProfiles(),
+  'agents.registry': (b) => app.acpRegistry(b.force === true),
   'agents.setModel': (b) => app.setModel(String(b.id ?? ''), String(b.model ?? '')),
   'agents.check': (b) => app.checkAgent(b.profile, String(b.apiKey ?? ''), String(b.checkId ?? '')),
   'agents.checkCancel': (b) => app.cancelCheck(String(b.checkId ?? '')),

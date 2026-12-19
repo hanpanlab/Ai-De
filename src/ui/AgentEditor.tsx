@@ -1,5 +1,6 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { DEFAULT_PROFILES } from '../core/presets';
+import { profileFromEntry, type RegistryEntry } from '../core/acp-registry';
 import type { AgentProfile, Role } from '../core/types';
 import { call } from './api';
 import { useApp } from './util';
@@ -77,6 +78,14 @@ export function AgentEditor({ id, onClose }: { id: string; onClose: () => void }
   };
 
   const keySaved = !!p.apiKeyRef && state.secretNames.includes(p.apiKeyRef);
+  const [registry, setRegistry] = useState(false);
+  const pickEntry = (e: RegistryEntry) => {
+    const copy = profileFromEntry(e, profiles.map((x) => x.id));
+    setP(copy);
+    setArgsText((copy.args ?? []).join('\n'));
+    setEnvText(envToText(copy.env));
+    setRegistry(false);
+  };
 
   type Check = { agent: string; models: { id: string; name: string }[]; currentModel?: string; modes: string[]; images: boolean; modelFound?: boolean; ms: number };
   const [check, setCheck] = useState<{ id: string; result?: Check; error?: string } | null>(null);
@@ -99,6 +108,8 @@ export function AgentEditor({ id, onClose }: { id: string; onClose: () => void }
   const stopCheck = () => {
     if (check) void act('agents.checkCancel', { checkId: check.id });
   };
+
+  if (registry) return <RegistryPicker onPick={pickEntry} onClose={() => setRegistry(false)} />;
 
   return (
     <div className="modal-back" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
@@ -126,6 +137,12 @@ export function AgentEditor({ id, onClose }: { id: string; onClose: () => void }
                 <option value="blank-acp">빈 CLI(ACP) 에이전트</option>
                 <option value="blank-api">빈 API 에이전트</option>
               </select>
+              <label>ACP 레지스트리</label>
+              <div>
+                <button className="btn small" onClick={() => setRegistry(true)} title="Agent Client Protocol 레지스트리에 올라온 에이전트를 골라 채워요. 저장하기 전에 명령과 환경 변수를 확인할 수 있어요">
+                  레지스트리에서 고르기…
+                </button>
+              </div>
             </>
           )}
           <label>이름</label>
@@ -270,6 +287,89 @@ export function AgentEditor({ id, onClose }: { id: string; onClose: () => void }
               기본 목록 복원
             </button>
           )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** The ACP registry's agents: one picked fills the editor, where its command and environment are seen before saving. */
+function RegistryPicker({ onPick, onClose }: { onPick: (e: RegistryEntry) => void; onClose: () => void }) {
+  const [list, setList] = useState<RegistryEntry[] | null>(null);
+  const [error, setError] = useState('');
+  const [q, setQ] = useState('');
+  const load = async (force = false) => {
+    setError('');
+    try {
+      setList(await call<RegistryEntry[]>('agents.registry', { force }));
+    } catch (e: any) {
+      setError(String(e?.message ?? e));
+    }
+  };
+  useEffect(() => {
+    void load();
+  }, []);
+  const shown = (list ?? []).filter((e) => !q.trim() || `${e.name} ${e.id} ${e.description}`.toLowerCase().includes(q.trim().toLowerCase()));
+  const cmd = (e: RegistryEntry) => (e.run ? [e.run.runner, ...(e.run.runner === 'npx' ? ['-y'] : []), e.run.package, ...e.run.args].join(' ') : '');
+  return (
+    <div className="modal-back" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+      <div className="modal registry">
+        <h2>ACP 레지스트리</h2>
+        <div className="hint" style={{ marginBottom: 8 }}>
+          agentclientprotocol.com의 에이전트 목록이에요. 고르면 에이전트 설정에 채워지고, 저장은 직접 해요. 앱이 확인해 본 에이전트가 아니에요. 고른 명령은 npx나 uvx가 패키지를 받아 실행해요.
+        </div>
+        <div className="row" style={{ gap: 6, marginBottom: 8 }}>
+          <input className="inp" style={{ flex: 1 }} placeholder="이름으로 찾기" value={q} onChange={(e) => setQ(e.target.value)} autoFocus />
+          <button className="btn small ghost" onClick={() => load(true)}>
+            새로 받기
+          </button>
+        </div>
+        {error && <div className="note" style={{ color: 'var(--err)' }}>{error}</div>}
+        {!list && !error && <div className="hint">받는 중…</div>}
+        <div className="reg-list">
+          {shown.map((e) => (
+            <div key={e.id} className="reg-item">
+              <div className="row" style={{ gap: 8 }}>
+                <b>{e.name}</b>
+                <span className="hint">
+                  {e.id} {e.version}
+                  {e.license ? ` · ${e.license}` : ''}
+                </span>
+                <div className="spacer" />
+                {(e.website || e.repository) && (
+                  <a href={e.website ?? e.repository} target="_blank" rel="noopener noreferrer" className="hint">
+                    소개
+                  </a>
+                )}
+                {e.run ? (
+                  <button className="btn small" onClick={() => onPick(e)}>
+                    고르기
+                  </button>
+                ) : (
+                  e.download && (
+                    <a href={e.download} target="_blank" rel="noopener noreferrer" className="btn small ghost">
+                      실행 파일 받기
+                    </a>
+                  )
+                )}
+              </div>
+              {e.description && <div className="hint">{e.description}</div>}
+              {e.run ? (
+                <div className="mono reg-cmd">
+                  {cmd(e)}
+                  {Object.keys(e.run.env).length > 0 && <div>환경 변수: {Object.entries(e.run.env).map(([k, v]) => `${k}=${v}`).join(' ')}</div>}
+                </div>
+              ) : (
+                <div className="hint" style={{ color: 'var(--warn)' }}>{e.why}</div>
+              )}
+            </div>
+          ))}
+        </div>
+        <div className="row" style={{ marginTop: 10 }}>
+          <div className="spacer" />
+          <button className="btn" onClick={onClose}>
+            닫기
+          </button>
         </div>
       </div>
     </div>

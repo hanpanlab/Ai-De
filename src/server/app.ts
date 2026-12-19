@@ -17,6 +17,7 @@ import type { AgentProfile, Attachment, ChatMessage, PrStatus, RoomEvent, RoomSe
 import { acpMcpServers, EXAMPLE_MANIFEST, expandCommand, loadPlugins, MANIFEST, pluginInfo, type LoadedPlugin } from './plugins';
 import { readJsonFile, writeFileAtomic } from './files';
 import { listFolders, warmFolders, type FolderListing } from './folders';
+import { parseRegistry, REGISTRY_URL, type RegistryEntry } from '../core/acp-registry';
 import { commitContext, commitFiles, createBranch, createPr, gitStatus, prForBranch, prStatus, push } from './gitops';
 import { SecretStore } from './secrets';
 import { Terminals } from './terminals';
@@ -1044,6 +1045,35 @@ export class App {
     this.saveConfig();
     await this.room?.updateProfiles(profiles);
     this.broadcast({ type: 'state', state: this.state() });
+  }
+
+  private registry?: { at: number; src: string; list: RegistryEntry[] };
+
+  /** The ACP registry's agents (fetched at most every 10 minutes). AGENTIDE_ACP_REGISTRY may name a local file instead. */
+  async acpRegistry(force = false): Promise<RegistryEntry[]> {
+    const src = process.env.AGENTIDE_ACP_REGISTRY || REGISTRY_URL;
+    if (!force && this.registry && this.registry.src === src && Date.now() - this.registry.at < 600000) return this.registry.list;
+    let body: string;
+    if (/^https:\/\//.test(src)) {
+      let r: Response;
+      try {
+        r = await fetch(src, { signal: AbortSignal.timeout(20000) });
+      } catch (e: any) {
+        throw new Error(`ACP 레지스트리를 받지 못했어요: ${e?.message ?? e}`);
+      }
+      if (!r.ok) throw new Error(`ACP 레지스트리를 받지 못했어요 (HTTP ${r.status})`);
+      body = await r.text();
+    } else body = readFileSync(src, 'utf8');
+    if (body.length > 5_000_000) throw new Error('ACP 레지스트리가 너무 커요');
+    let json: unknown;
+    try {
+      json = JSON.parse(body);
+    } catch {
+      throw new Error('ACP 레지스트리를 읽지 못했어요 (JSON이 아니에요)');
+    }
+    const list = parseRegistry(json);
+    this.registry = { at: Date.now(), src, list };
+    return list;
   }
 
   /** Picks an agent's model (empty: the agent's default). A running session switches when the agent allows it. */

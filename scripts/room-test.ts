@@ -13,6 +13,8 @@ import { leaves, within } from '../src/core/paths';
 import { DEFAULT_PROFILES } from '../src/core/presets';
 import { prForBranch, prStatus } from '../src/server/gitops';
 import { summarizePr } from '../src/core/prstatus';
+import { parseRegistry, profileFromEntry } from '../src/core/acp-registry';
+import { resolveCommand } from '../src/core/proc';
 import { initRepo } from '../src/server/envcheck';
 import { Terminals } from '../src/server/terminals';
 import { copyIntoTask } from '../src/core/hooks';
@@ -1652,6 +1654,56 @@ if (process.platform === 'win32') {
   await until(() => task.status === 'done' && !task.followUp, 'follow-up done', 30000);
   check(task.spent?.cost?.amount === 0.75 && task.spent.input === 2000 && task.runs === 2, "a follow-up's run is added to the task's", JSON.stringify(task.spent));
   await t.room.dispose();
+}
+
+// 33. The ACP registry: npx and uvx entries become turned-off profiles with the command shown; a Windows download is
+// shown, never fetched; anything that would put a shell character, an option or a variable on cmd.exe's line is refused.
+{
+const registryFixture = {
+    version: '1.0.0',
+    agents: [
+      { id: 'claude-acp', name: 'Claude Agent', version: '0.118.1', description: 'ACP wrapper', repository: 'https://github.com/agentclientprotocol/claude-agent-acp', license: 'Apache-2.0', icon: 'https://cdn.example/claude.svg', distribution: { npx: { package: '@agentclientprotocol/claude-agent-acp@0.118.1' } } },
+      { id: 'py-agent', name: 'Py Agent', version: '0.3.1', description: '', distribution: { uvx: { package: 'py-agent-acp==0.3.1', args: ['--transport', 'stdio'] } } },
+      { id: 'bin-agent', name: 'Bin Agent', version: '1.0.0', description: '', distribution: { binary: { 'windows-x86_64': { archive: 'https://github.com/x/y/releases/download/v1/bin-agent.zip', cmd: './bin-agent.exe', args: ['acp'] } } } },
+      { id: 'mac-only', name: 'Mac Only', version: '1.0.0', description: '', distribution: { binary: { 'darwin-aarch64': { archive: 'https://example.com/a.tar.gz', cmd: './a' } } } },
+      { id: 'evil-pkg', name: 'Evil', version: '1', description: '', distribution: { npx: { package: '-y && calc' } } },
+      { id: 'evil-arg', name: 'Evil Arg', version: '1', description: '', distribution: { npx: { package: 'ok-pkg', args: ['--x', 'a&calc'] } } },
+      { id: 'evil-env', name: 'Evil Env', version: '1', description: '', distribution: { npx: { package: 'ok-pkg', env: { HOME: '%USERPROFILE%' } } } },
+      { id: 'env-agent', name: 'Env Agent', version: '1.0.0', description: '', distribution: { npx: { package: 'env-agent@1.0.0', args: ['--acp'], env: { AGENT_MODE: 'acp' } } } },
+      { id: 'gemini', name: 'Gemini Again', version: '1', description: '', distribution: { npx: { package: '@google/gemini-cli@1.0.0', args: ['--experimental-acp'] } }, website: 'javascript:alert(1)' },
+      { id: 'claude-acp', name: 'Duplicate', version: '9', description: '', distribution: { npx: { package: 'dup' } } },
+    ],
+  };
+  const list = parseRegistry(registryFixture);
+  const by = (id: string) => list.find((e) => e.id === id)!;
+  check(list.length === 9 && by('claude-acp').name === 'Claude Agent', 'one entry per id (the first)', list.map((e) => e.id).join());
+  check(by('claude-acp').run?.runner === 'npx' && by('py-agent').run?.runner === 'uvx' && by('py-agent').run?.args.join(' ') === '--transport stdio', 'npx and uvx entries can be run', JSON.stringify([by('claude-acp').run, by('py-agent').run]));
+  check(!by('bin-agent').run && !!by('bin-agent').download?.endsWith('bin-agent.zip') && /직접 받아서/.test(by('bin-agent').why!), 'a Windows binary is a download to show, not run', JSON.stringify(by('bin-agent')));
+  check(!by('mac-only').run && !by('mac-only').download && /방법이/.test(by('mac-only').why!), 'no way on Windows says so');
+  check(!by('evil-pkg').run && /패키지 이름/.test(by('evil-pkg').why!) && !by('evil-arg').run && /실행 인자/.test(by('evil-arg').why!) && !by('evil-env').run && /환경 변수/.test(by('evil-env').why!), 'an option as a package, a shell character in an argument, a variable in env: refused', [by('evil-pkg').why, by('evil-arg').why, by('evil-env').why].join(' | '));
+  check(!by('gemini').website, 'only https links are kept');
+  const p1 = profileFromEntry(by('claude-acp'), ['claude', 'gemini']);
+  check(p1.id === 'claude-acp' && !p1.enabled && p1.driver === 'acp' && p1.command === 'npx' && p1.args?.join(' ') === '-y @agentclientprotocol/claude-agent-acp@0.118.1' && /미검증/.test(p1.note ?? ''), 'an npx entry becomes a turned-off profile running npx -y with the pinned package', JSON.stringify(p1));
+  const p2 = profileFromEntry(by('gemini'), ['claude', 'gemini', 'gemini-2']);
+  const p3 = profileFromEntry(by('env-agent'), []);
+  const p4 = profileFromEntry(by('py-agent'), []);
+  check(p2.id === 'gemini-3' && p3.env?.AGENT_MODE === 'acp' && p3.args?.join(' ') === '-y env-agent@1.0.0 --acp' && p4.command === 'uvx' && p4.args?.join(' ') === 'py-agent-acp==0.3.1 --transport stdio', 'call names do not clash; env and uvx come through', JSON.stringify([p2.id, p3.env, p4.args]));
+  try {
+    profileFromEntry(by('bin-agent'), []);
+    check(false, 'a download-only entry makes no profile');
+  } catch (e: any) {
+    check(/직접 받아서/.test(e.message), 'a download-only entry makes no profile', e.message);
+  }
+  if (process.platform === 'win32') {
+    const rc = resolveCommand('npx', p1.args);
+    check(/npx\.cmd"?$/i.test(rc.file) && rc.shell, 'npx is found as npx.cmd and run through the shell (not run here)', rc.file);
+  }
+  try {
+    parseRegistry({ version: '1' });
+    check(false, 'a file that is not a registry is refused');
+  } catch (e: any) {
+    check(/형식이 아니에요/.test(e.message), 'a file that is not a registry is refused', e.message);
+  }
 }
 
 rmSync(base, { recursive: true, force: true });

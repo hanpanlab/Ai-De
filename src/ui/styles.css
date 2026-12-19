@@ -415,6 +415,10 @@ kbd { font: 12px var(--mono); background: var(--panel-2); border: 1px solid var(
 .task .todo.done label { color: var(--text-2); text-decoration: line-through; }
 .task .todo-add { margin-top: 6px; }
 .totals { margin: 2px 2px 8px; }
+.modal.registry { width: min(760px, 94vw); }
+.reg-list { max-height: 60vh; overflow: auto; display: flex; flex-direction: column; gap: 6px; }
+.reg-item { border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; }
+.reg-cmd { font-family: var(--mono); font-size: 12px; color: var(--text-2); margin-top: 3px; word-break: break-all; }
 .task .followup textarea { width: 100%; }
 details.t-check { margin: 4px 0; font-size: 12px; }
 details.t-check summary { cursor: pointer; }

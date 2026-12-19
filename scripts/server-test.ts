@@ -45,9 +45,16 @@ writeFileSync(path.join(data, 'rooms', projHash, 'project.json'), JSON.stringify
 const gitGlobal = path.join(base, 'gitconfig');
 writeFileSync(gitGlobal, '');
 
+// The ACP registry comes from a local file: the test never asks the internet.
+const registryFile = path.join(base, 'registry.json');
+writeFileSync(
+  registryFile,
+  JSON.stringify({ version: '1.0.0', agents: [{ id: 'fake-acp', name: 'Fake', version: '1.0.0', description: 'd', distribution: { npx: { package: 'fake-acp@1.0.0', args: ['--acp'] } } }] }),
+);
+
 const child = spawn(process.execPath, ['dist/server.js', '--no-open', '--keep-alive', '--port', '0', '--project', proj], {
   cwd: path.resolve(import.meta.dirname, '..'),
-  env: { ...process.env, AGENTIDE_DATA_DIR: data, GIT_CONFIG_GLOBAL: gitGlobal },
+  env: { ...process.env, AGENTIDE_DATA_DIR: data, GIT_CONFIG_GLOBAL: gitGlobal, AGENTIDE_ACP_REGISTRY: registryFile },
   stdio: ['ignore', 'pipe', 'pipe'],
 });
 let log = '';
@@ -214,6 +221,8 @@ try {
   const addTemp = await api('agents.save', { profiles: [...profiles0, { ...profiles0[0], id: 'tempbot', name: 'Temp', enabled: false }] });
   const goneSetup = await api('setups.save', { setup: { name: '임시', agents: ['tempbot'], terminals: [] } });
   await api('agents.save', { profiles: profiles0 });
+  const reg = await api('agents.registry', {});
+  check(reg.ok && reg.result.length === 1 && reg.result[0].run?.package === 'fake-acp@1.0.0', 'the ACP registry is read (here from a local file)', JSON.stringify(reg).slice(0, 200));
   const before = profiles0.map((p: any) => `${p.id}:${p.enabled}`).join();
   const goneAp = goneSetup.ok ? await api('setups.apply', { id: goneSetup.result.id }) : goneSetup;
   const afterGone = (await api('state', {})).result.config.profiles.map((p: any) => `${p.id}:${p.enabled}`).join();
