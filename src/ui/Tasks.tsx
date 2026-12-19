@@ -1,6 +1,6 @@
 // The tasks tab: parallel tasks in their own git worktrees, and the per-project commands that prepare, check and follow them.
 import { useEffect, useState } from 'react';
-import type { DiffComment, TaskHooks, TaskInfo, TaskSpent, TaskStage } from '../core/types';
+import type { DiffComment, TaskHooks, TaskInfo, TaskSchedule, TaskSpent, TaskStage } from '../core/types';
 import { durationText } from './Chat';
 import { call } from './api';
 import { TaskFiles } from './TaskFiles';
@@ -81,6 +81,118 @@ function HookSettings() {
               닫기
             </button>
           </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+const DAYS = ['일', '월', '화', '수', '목', '금', '토'];
+const EVERY_DAY = [0, 1, 2, 3, 4, 5, 6];
+const daysText = (d: number[]) =>
+  d.length === 7 ? '매일' : d.join() === '1,2,3,4,5' ? '평일' : d.join() === '0,6' ? '주말' : d.map((x) => DAYS[x]).join('·');
+
+/** Tasks that start at a time of day while the app has this project open. */
+function Schedules() {
+  const { state, act, toast, confirm } = useApp();
+  const room = state.room!;
+  const list = room.settings.schedules ?? [];
+  const enabled = (state.config?.profiles ?? []).filter((p) => p.enabled);
+  const [open, setOpen] = useState(false);
+  const blank = (): TaskSchedule => ({ id: '', name: '', time: '09:00', days: [1, 2, 3, 4, 5], agentIds: enabled[0] ? [enabled[0].id] : [], description: '', enabled: true });
+  const [draft, setDraft] = useState<TaskSchedule | null>(null);
+  const save = async (next: TaskSchedule[]) => (await act('room.settings', { patch: { schedules: next } })) !== undefined;
+  const submit = async () => {
+    if (!draft) return;
+    const next = draft.id ? list.map((s) => (s.id === draft.id ? draft : s)) : [...list, draft];
+    if (await save(next)) {
+      setDraft(null);
+      toast(draft.id ? '예약을 바꿨어요' : '예약을 만들었어요. 다음 시각부터 돌아요.', 'info');
+    }
+  };
+  const set = (patch: Partial<TaskSchedule>) => setDraft((d) => (d ? { ...d, ...patch } : d));
+  return (
+    <div className="task hooks">
+      <div className="t-head" style={{ cursor: 'pointer' }} onClick={() => setOpen(!open)}>
+        <span className="t-title">{open ? '▾' : '▸'} 예약 실행</span>
+        {!open && (
+          <span className="hint hooks-sum">
+            {list.length ? list.map((s) => `${s.enabled ? '' : '(꺼짐) '}${s.name} ${daysText(s.days)} ${s.time}`).join(' · ') : '예약 없음'}
+          </span>
+        )}
+      </div>
+      {open && (
+        <div className="hooks-form">
+          <div className="hint">정한 요일·시각에 작업을 맡겨요. 앱이 켜져 있고 이 프로젝트가 열려 있을 때만 돌아요. 그 시각을 10분 넘게 놓치면 건너뛰고, 지난번 작업이 아직 돌고 있어도 건너뛰어요.</div>
+          {list.map((s) => (
+            <div key={s.id} className="row sched" style={{ gap: 8 }}>
+              <input type="checkbox" checked={s.enabled} title="켜기/끄기" onChange={(e) => save(list.map((x) => (x.id === s.id ? { ...x, enabled: e.target.checked } : x)))} />
+              <span className="t-title" title={s.description}>
+                {s.name}
+              </span>
+              <span className="hint">
+                {daysText(s.days)} {s.time} · {s.agentIds.map((a) => `@${a}`).join(' ')}
+                {s.lastRun ? ` · 마지막 ${timeText(s.lastRun)}` : ''}
+              </span>
+              <div className="spacer" />
+              <button className="btn small ghost" onClick={async () => (await act<string[]>('schedule.run', { id: s.id }))?.length && toast(`「${s.name}」 작업을 맡겼어요`, 'info')}>
+                지금 실행
+              </button>
+              <button className="btn small ghost" onClick={() => setDraft({ ...s })}>
+                고치기
+              </button>
+              <button
+                className="btn small ghost"
+                onClick={async () => {
+                  if (await confirm({ title: '예약 지우기', body: `예약 「${s.name}」을 지울까요? 이미 맡긴 작업은 그대로예요.`, ok: '지우기', danger: true })) save(list.filter((x) => x.id !== s.id));
+                }}
+              >
+                지우기
+              </button>
+            </div>
+          ))}
+          {draft ? (
+            <div className="sched-form">
+              <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+                <input className="inp" style={{ flex: 1, minWidth: 160 }} placeholder="이름 (비우면 작업 첫 줄)" value={draft.name} onChange={(e) => set({ name: e.target.value })} />
+                <input className="inp" type="time" value={draft.time} onChange={(e) => set({ time: e.target.value })} />
+              </div>
+              <div className="row" style={{ gap: 4, flexWrap: 'wrap' }}>
+                {EVERY_DAY.map((d) => (
+                  <label key={d} className={`agent-pick ${draft.days.includes(d) ? 'on' : ''}`}>
+                    <input type="checkbox" checked={draft.days.includes(d)} onChange={() => set({ days: draft.days.includes(d) ? draft.days.filter((x) => x !== d) : [...draft.days, d].sort() })} />
+                    {DAYS[d]}
+                  </label>
+                ))}
+                <span className="hint" style={{ marginLeft: 8 }}>맡길 에이전트</span>
+                {enabled.map((p) => (
+                  <label key={p.id} className={`agent-pick ${draft.agentIds.includes(p.id) ? 'on' : ''}`}>
+                    <input
+                      type="checkbox"
+                      checked={draft.agentIds.includes(p.id)}
+                      onChange={() => set({ agentIds: draft.agentIds.includes(p.id) ? draft.agentIds.filter((x) => x !== p.id) : [...draft.agentIds, p.id] })}
+                    />
+                    {p.name}
+                  </label>
+                ))}
+              </div>
+              <textarea className="inp" rows={3} style={{ width: '100%' }} placeholder="할 일 (예: 의존성 업데이트를 확인하고 테스트를 돌려 줘)" value={draft.description} onChange={(e) => set({ description: e.target.value })} />
+              <div className="t-actions">
+                <button className="btn small primary" disabled={!draft.description.trim() || !draft.days.length || !draft.agentIds.length} onClick={submit}>
+                  {draft.id ? '저장' : '예약 만들기'}
+                </button>
+                <button className="btn small ghost" onClick={() => setDraft(null)}>
+                  취소
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="t-actions">
+              <button className="btn small" disabled={list.length >= 20} onClick={() => setDraft(blank())}>
+                + 예약 추가
+              </button>
+            </div>
+          )}
         </div>
       )}
     </div>
@@ -544,6 +656,7 @@ export function TasksPanel() {
         </div>
       </div>
       {room.isGitRepo && <HookSettings />}
+      {room.isGitRepo && <Schedules />}
       <Totals tasks={room.tasks} />
       {rows.map((r) =>
         r.kind === 'one' ? (

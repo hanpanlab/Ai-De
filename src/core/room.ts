@@ -27,6 +27,7 @@ import {
   type PrStatus,
   type TaskInfo,
   type TaskProposal,
+  type TaskSchedule,
   type TaskTodo,
   type TaskStage,
   type ToolDetail,
@@ -64,6 +65,55 @@ export interface RoomOptions {
   onDriverStarted?(agentId: string, driver: AgentDriver): void;
   /** Where an attached image's file is. */
   attachmentPath?(id: string): string | undefined;
+  /** The clock schedules go by (tests set it). */
+  now?(): number;
+}
+
+/** Who asks for a task a schedule started: not a name an agent can have. */
+const SCHEDULE_AUTHOR = '$schedule:';
+/** A schedule whose time passed while the app was closed (or busy longer than this) waits for its next time. */
+const SCHEDULE_GRACE_MS = 10 * 60000;
+
+/** Today's start time of a schedule, when today is one of its days. */
+function slotOf(s: TaskSchedule, now: number): number | undefined {
+  const d = new Date(now);
+  if (!s.days.includes(d.getDay())) return undefined;
+  const [h, m] = s.time.split(':').map(Number);
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate(), h, m).getTime();
+}
+
+/**
+ * Schedules as the window sent them, checked. One that is new, or whose time or days changed, waits for its next time
+ * (made at 9:03 for 9:00, it doesn't start at once).
+ */
+function cleanSchedules(raw: unknown, old: TaskSchedule[], now: number): TaskSchedule[] {
+  if (!Array.isArray(raw)) throw new Error('예약 목록이 아니에요');
+  if (raw.length > 20) throw new Error('예약은 20개까지 만들 수 있어요');
+  const out: TaskSchedule[] = [];
+  for (const r of raw as any[]) {
+    const description = typeof r?.description === 'string' ? r.description.trim().slice(0, 20000) : '';
+    if (!description) throw new Error('예약할 작업 내용을 적어 주세요');
+    const time = String(r?.time ?? '');
+    if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) throw new Error(`시각을 HH:MM으로 적어 주세요: ${time}`);
+    const days = [...new Set((Array.isArray(r?.days) ? r.days : []).map(Number).filter((d: number) => Number.isInteger(d) && d >= 0 && d <= 6))].sort() as number[];
+    if (!days.length) throw new Error('예약할 요일을 하나 이상 골라 주세요');
+    const agentIds = [...new Set((Array.isArray(r?.agentIds) ? r.agentIds : []).map(String).filter(Boolean))].slice(0, 10) as string[];
+    if (!agentIds.length) throw new Error('예약할 에이전트를 골라 주세요');
+    const id = typeof r?.id === 'string' && /^[a-z0-9]{1,16}$/.test(r.id) && !out.some((x) => x.id === r.id) ? r.id : shortId();
+    const before = old.find((x) => x.id === id);
+    const same = before && before.time === time && before.days.join() === days.join();
+    out.push({
+      id,
+      name: (typeof r?.name === 'string' ? r.name.trim() : '').slice(0, 60) || description.split(/\r?\n/)[0].slice(0, 60),
+      time,
+      days,
+      agentIds,
+      description,
+      enabled: r?.enabled !== false,
+      lastRun: same ? before.lastRun : now,
+    });
+  }
+  return out;
 }
 
 interface ReviewRequest {
@@ -281,6 +331,8 @@ export class Room {
   private disposed = false;
   /** Tasks whose follow-up was taking in the project's latest commit when the app stopped: init() takes that merge back. */
   private unfinishedSyncs: string[] = [];
+  private scheduleTimer?: NodeJS.Timeout;
+  private schedulesRunning = false;
   /** The look at which files open tasks share: waiting to run, running, and whether to run again after it. */
   private overlapTimer?: NodeJS.Timeout;
   private overlapRun?: Promise<void>;
@@ -307,6 +359,10 @@ export class Room {
 
   async init(): Promise<void> {
     this.gitRepo = await G.isGitRepo(this.projectDir).catch(() => false);
+    if (!this.scheduleTimer && !this.disposed) {
+      this.scheduleTimer = setInterval(() => void this.runDueSchedules().catch(() => undefined), 30000);
+      this.scheduleTimer.unref?.();
+    }
     for (const id of this.unfinishedSyncs.splice(0)) {
       const t = this.tasks.find((x) => x.id === id);
       if (t && existsSync(t.worktree) && (await G.merging(t.worktree))) await G.git(t.worktree, ['merge', '--abort']).catch(() => undefined);
@@ -534,6 +590,7 @@ export class Room {
 
   updateSettings(patch: Partial<RoomSettings>): RoomSettings {
     if (patch.hooks !== undefined) patch = { ...patch, hooks: cleanHooks(patch.hooks) };
+    if (patch.schedules !== undefined) patch = { ...patch, schedules: cleanSchedules(patch.schedules, this.settings.schedules ?? [], this.now()) };
     this.settings = { ...this.settings, ...patch };
     this.emit({ type: 'settings', settings: this.settings });
     this.schedulePersist();
@@ -840,6 +897,10 @@ export class Room {
 
   private label(author: string): string {
     if (author === 'user') return '@user (사용자)';
+    if (author.startsWith(SCHEDULE_AUTHOR)) {
+      const s = this.settings.schedules?.find((x) => x.id === author.slice(SCHEDULE_AUTHOR.length));
+      return `[예약 실행${s ? `: ${s.name}` : ''}]`;
+    }
     if (author === 'system') return '[Agent 아이-데]';
     const p = this.profile(author);
     return p ? `@${p.id} (${p.name})` : `@${author}`;
@@ -1398,6 +1459,55 @@ export class Room {
         true,
       );
     return out;
+  }
+
+  private now(): number {
+    return this.opts.now ? this.opts.now() : Date.now();
+  }
+
+  /** Starts the schedules whose time has come today (checked every 30 s). A time missed by more than 10 minutes is skipped. */
+  async runDueSchedules(): Promise<void> {
+    if (this.disposed || this.schedulesRunning) return;
+    this.schedulesRunning = true;
+    try {
+      const now = this.now();
+      for (const s of this.settings.schedules ?? []) {
+        if (!s.enabled) continue;
+        const slot = slotOf(s, now);
+        if (slot === undefined || now < slot || (s.lastRun ?? 0) >= slot || now - slot > SCHEDULE_GRACE_MS) continue;
+        await this.startSchedule(s, now);
+      }
+    } finally {
+      this.schedulesRunning = false;
+    }
+  }
+
+  /** 「지금 실행」: a schedule's tasks now, whatever its time. */
+  async runScheduleNow(id: string): Promise<TaskInfo[]> {
+    const s = this.settings.schedules?.find((x) => x.id === id);
+    if (!s) throw new Error('예약을 찾을 수 없어요');
+    return this.startSchedule(s, this.now());
+  }
+
+  private async startSchedule(s: TaskSchedule, now: number): Promise<TaskInfo[]> {
+    s.lastRun = now;
+    this.emit({ type: 'settings', settings: this.settings });
+    this.schedulePersist();
+    const author = SCHEDULE_AUTHOR + s.id;
+    // The last run's tasks still going: a second set would do the same work on top of them.
+    const going = this.tasks.filter((t) => t.createdBy === author && (t.status === 'queued' || t.status === 'running'));
+    if (going.length) {
+      this.system(`예약 「${s.name}」: 지난번 작업(#${going.map((t) => t.id).join(', #')})이 아직 진행 중이라 이번은 건너뛰었어요.`, true);
+      return [];
+    }
+    const on = new Set(this.enabledProfiles().map((p) => p.id));
+    const agents = s.agentIds.filter((id) => on.has(id));
+    if (!agents.length) {
+      this.system(`예약 「${s.name}」: 맡길 에이전트(${s.agentIds.map((a) => `@${a}`).join(', ')})가 꺼져 있어서 건너뛰었어요.`, true);
+      return [];
+    }
+    this.system(`예약 「${s.name}」을 실행해요 (${s.time}).`, true);
+    return this.createTasks(agents, s.description, author);
   }
 
   /** Starts the tasks of an agent's proposal, as the user edited them. */
@@ -2319,6 +2429,8 @@ export class Room {
     this.stop();
     this.flush();
     this.disposed = true;
+    clearInterval(this.scheduleTimer);
+    this.scheduleTimer = undefined;
     clearTimeout(this.overlapTimer);
     this.overlapTimer = undefined;
     await this.overlapRun;

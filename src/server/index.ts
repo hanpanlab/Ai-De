@@ -374,6 +374,7 @@ const actions: Record<string, Handler> = {
   'task.diff': async (b) => ({ diff: await app.requireRoom().taskDiff(String(b.id)) }),
   'task.followup': (b) => app.requireRoom().followUpTask(String(b.id), String(b.text ?? ''), b.comments),
   'task.sync': (b) => app.requireRoom().syncTask(String(b.id)),
+  'schedule.run': async (b) => (await app.requireRoom().runScheduleNow(String(b.id ?? ''))).map((t) => t.id),
   'task.approve': async (b) => (await app.requireRoom().approveProposal(String(b.msgId ?? ''), b.items)).map((t) => t.id),
   'task.dropPlan': (b) => app.requireRoom().dropProposal(String(b.msgId ?? '')),
   'task.todo': (b) => app.requireRoom().todoTask(String(b.id), { add: b.add, toggle: b.toggle, remove: b.remove }),

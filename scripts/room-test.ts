@@ -115,6 +115,7 @@ interface RoomExtras {
   persist?: () => void;
   onEvent?: (ev: RoomEvent) => void;
   release?: (dir: string) => Promise<void>;
+  now?: () => number;
 }
 
 const git = (dir: string, ...args: string[]) => execFileSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'core.autocrlf=false', ...args], { encoding: 'utf8', stdio: 'pipe' });
@@ -149,6 +150,7 @@ async function makeRoom(name: string, settings: Partial<RoomSettings>, scripts: 
     },
     persist: extras.persist,
     releaseFolder: extras.release,
+    now: extras.now,
     onEvent: (ev) => {
       extras.onEvent?.(ev);
       if (ev.type !== 'status') return;
@@ -1733,6 +1735,76 @@ if (process.platform === 'win32') {
   const npx = run(servers[0]);
   const say = run(servers[1]);
   check(/^\d+\.\d+/.test(npx.stdout.trim()) && say.stdout.trim() === 'said one "two words"', 'a .cmd server starts through cmd.exe as an agent would start it, also from a folder with a space', JSON.stringify([npx.stdout.trim(), npx.stderr.trim().slice(0, 80), say.stdout.trim(), servers[1].args]));
+}
+
+// 35. Schedules: tasks start at their time on their days, by the room's clock; one made after its time waits for the
+// next; a time missed by more than 10 minutes is skipped; a run whose last tasks still go is skipped; bad ones are refused.
+{
+  // Monday 2026-12-14, 08:00 local.
+  let clock = new Date(2026, 11, 14, 8, 0).getTime();
+  const at = (h: number, m: number, day = 14) => new Date(2026, 11, day, h, m).getTime();
+  let hold: (() => void) | undefined;
+  const t = await makeRoom('sched', { mode: 'parallel', leaderId: 'a', maxConcurrentTasks: 2 }, {
+    b: async (p, _r, _n, { cwd }) => {
+      // The task's own line: other tasks' titles are in the prompt too.
+      if (/\[작업 #\w+\] \(요청: .*\)\n오래 걸리는/.test(p)) await new Promise<void>((r) => (hold = r));
+      writeFileSync(path.join(cwd, `s${Date.now()}.ts`), 'x\n');
+      return '했어요';
+    },
+  }, { git: true, now: () => clock });
+  await t.room.init();
+  const bad = (raw: any, re: RegExp, what: string) => {
+    try {
+      t.room.updateSettings({ schedules: raw });
+      check(false, what);
+    } catch (e: any) {
+      check(re.test(e.message), what, e.message);
+    }
+  };
+  bad([{ time: '25:00', days: [1], agentIds: ['b'], description: 'x' }], /HH:MM/, 'a time that is not HH:MM is refused');
+  bad([{ time: '09:00', days: [9], agentIds: ['b'], description: 'x' }], /요일/, 'no valid day is refused');
+  bad([{ time: '09:00', days: [1], agentIds: [], description: 'x' }], /에이전트/, 'no agent is refused');
+  t.room.updateSettings({ schedules: [{ id: '', name: '', time: '09:00', days: [1, 3], agentIds: ['b'], description: '아침 점검\n자세히', enabled: true } as any] });
+  const s = t.room.snapshot().settings.schedules![0];
+  check(!!s.id && s.name === '아침 점검' && s.lastRun === clock, 'a new schedule gets an id and a name, and waits for its next time', JSON.stringify(s));
+  const tasks = () => t.room.snapshot().tasks.filter((x) => x.createdBy.startsWith('$schedule:'));
+  await t.room.runDueSchedules();
+  check(tasks().length === 0, 'before its time nothing starts');
+  clock = at(9, 0, 14) + 20000;
+  await t.room.runDueSchedules();
+  await t.room.runDueSchedules();
+  check(tasks().length === 1 && tasks()[0].description.startsWith('아침 점검'), 'at its time it starts its task, once', String(tasks().length));
+  await until(() => tasks()[0].status === 'done', 'scheduled task done', 30000);
+  clock = at(9, 0, 15) + 60000;
+  await t.room.runDueSchedules();
+  check(tasks().length === 1, 'not on a day it is not set for (Tuesday)');
+  clock = at(9, 0, 16) + 11 * 60000;
+  await t.room.runDueSchedules();
+  check(tasks().length === 1, 'a time missed by more than 10 minutes is skipped, not run late');
+
+  // Made at 9:03 for 9:00 (Thursday): waits until the next day.
+  clock = at(9, 3, 17);
+  t.room.updateSettings({ schedules: [...t.room.snapshot().settings.schedules!, { id: '', name: '늦게', time: '09:00', days: [0, 1, 2, 3, 4, 5, 6], agentIds: ['b'], description: '오래 걸리는 일', enabled: true } as any] });
+  await t.room.runDueSchedules();
+  check(tasks().length === 1, 'one made after its time today waits for tomorrow');
+  const late = t.room.snapshot().settings.schedules![1];
+  const first = await t.room.runScheduleNow(late.id);
+  await until(() => first[0]?.status === 'running' && !!hold, 'held task running', 30000);
+  const again = await t.room.runScheduleNow(late.id);
+  check(first.length === 1 && again.length === 0 && t.systemMsgs().some((m) => m.includes('아직 진행 중이라')), "a run whose last tasks still go is skipped, saying so", t.systemMsgs().slice(-1)[0]);
+  const p = first[0];
+  hold?.();
+  await until(() => p.status === 'done', 'held task done', 30000);
+  check(t.agentMsgs().some((m) => m.taskId === p.id) && t.all.some((d) => d.prompts.some((q) => q.includes('(요청: [예약 실행: 늦게])'))), 'the task says a schedule asked for it');
+
+  // Turned off: nothing.
+  clock = at(9, 1, 18);
+  t.room.updateSettings({ schedules: t.room.snapshot().settings.schedules!.map((x) => ({ ...x, enabled: false })) });
+  await t.room.runDueSchedules();
+  check(tasks().length === 2, 'a turned-off schedule starts nothing');
+  await t.room.dispose();
+  await t.room.runDueSchedules();
+  check(tasks().length === 2, 'a closed room starts nothing');
 }
 
 rmSync(base, { recursive: true, force: true });

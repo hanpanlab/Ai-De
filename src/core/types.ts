@@ -328,6 +328,22 @@ export interface RoomSettings {
   hooks?: TaskHooks;
   /** Parallel mode: tasks an agent splits off with /task lines wait for the user to edit and approve them. */
   taskApproval?: boolean;
+  /** Tasks started at a time of day, while the app has this project open. */
+  schedules?: TaskSchedule[];
+}
+
+export interface TaskSchedule {
+  id: string;
+  name: string;
+  /** Local time, HH:MM. */
+  time: string;
+  /** Days of the week it runs, 0 Sunday to 6 Saturday. */
+  days: number[];
+  agentIds: string[];
+  description: string;
+  enabled: boolean;
+  /** When it last started its tasks (or was made or changed: it waits for its next time). */
+  lastRun?: number;
 }
 
 /** How a project starts: which agents are on, room settings, terminals with their commands, the preview page. */
