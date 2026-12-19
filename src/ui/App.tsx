@@ -9,6 +9,7 @@ import { UpdatePanel } from './UpdatePanel';
 import { call, connectEvents } from './api';
 import { Chat } from './Chat';
 import { FolderPicker } from './FolderPicker';
+import { Guide } from './Guide';
 import { editorGuard } from './FileEditor';
 import { RightPanel } from './RightPanel';
 import { SetupsPanel } from './SetupsPanel';
@@ -54,6 +55,9 @@ export function App() {
   const [projMenu, setProjMenu] = useState(false);
   const [everConnected, setEverConnected] = useState(false);
   const [panel, setPanel] = useState<Panel | null>(null);
+  /** The first-run guide: open, out of the way while a terminal login runs, or closed. */
+  const [guide, setGuide] = useState<'open' | 'away' | null>(null);
+  const guideChecked = useRef(false);
   const [dialog, setDialog] = useState<DialogState | null>(null);
   const [picker, setPicker] = useState<(FolderPickOpts & { resolve: (dir: string | null) => void }) | null>(null);
   const firstBuild = useRef<string | undefined>(undefined);
@@ -192,6 +196,17 @@ export function App() {
   const activeName = room?.activeAgentId ? nameOf(room.activeAgentId) : '';
   const bell = useNotifications(state);
 
+  // The guide opens by itself for someone new: it was never closed and no project was ever opened.
+  useEffect(() => {
+    if (guideChecked.current || !state.config) return;
+    guideChecked.current = true;
+    if (!state.config.guideSeen && !state.config.recentProjects.length) setGuide('open');
+  }, [state.config]);
+  const closeGuide = () => {
+    setGuide(null);
+    void act('guide.seen');
+  };
+
   const pickProject = async () => {
     setProjMenu(false);
     const dir = await ctx.pickFolder({ title: '프로젝트 폴더 열기', ok: '이 폴더 열기' });
@@ -321,6 +336,9 @@ export function App() {
           <button className="icon-btn" title="환경 점검: git, GitHub CLI, Node.js, 에이전트, 터미널이 제대로 준비됐는지 확인해요" onClick={() => setPanel('env')}>
             🩺
           </button>
+          <button className="btn ghost" onClick={() => setGuide('open')} title="처음 설정 안내: 폴더 열기, 에이전트 로그인, git 이름, 대화 방식">
+            안내
+          </button>
           <button className="btn ghost" onClick={() => setPanel('instructions')} title="에이전트가 따를 지침 (전체, 프로젝트, 에이전트별)">
             지침
           </button>
@@ -343,9 +361,16 @@ export function App() {
         </header>
         <div className={`main ${rightOpen ? '' : 'right-closed'}`}>
           <Sidebar selectedFile={fileRel} />
-          {room ? <Chat /> : <Welcome onPick={pickProject} />}
+          {room ? <Chat /> : <Welcome onPick={pickProject} onGuide={() => setGuide('open')} />}
           {rightOpen ? <RightPanel tab={tab} setTab={setTab} fileRel={fileRel} /> : <div />}
         </div>
+        {/* Before the agent editor, folder picker and dialogs, so the guide's buttons open those on top of it. */}
+        {guide && <Guide hidden={guide === 'away'} onClose={closeGuide} onAway={() => setGuide('away')} />}
+        {guide === 'away' && (
+          <button className="guide-pill" onClick={() => setGuide('open')}>
+            📋 설정 안내로 돌아가기
+          </button>
+        )}
         {editing && <AgentEditor id={editing} onClose={() => setEditing(null)} />}
         {panel === 'update' && <UpdatePanel onClose={() => setPanel(null)} />}
         {panel === 'instructions' && <InstructionsPanel onClose={() => setPanel(null)} />}
@@ -584,7 +609,7 @@ function RecentPath({ dir }: { dir: string }) {
   );
 }
 
-function Welcome({ onPick }: { onPick: () => void }) {
+function Welcome({ onPick, onGuide }: { onPick: () => void; onGuide: () => void }) {
   const { state, act } = useApp();
   const [path, setPath] = useState('');
   return (
@@ -616,6 +641,9 @@ function Welcome({ onPick }: { onPick: () => void }) {
             ))}
           </div>
         )}
+        <button className="btn ghost welcome-guide" onClick={onGuide}>
+          처음이세요? 설정 안내 보기
+        </button>
       </div>
     </div>
   );

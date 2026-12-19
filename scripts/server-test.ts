@@ -265,6 +265,13 @@ try {
     'the git name and email fix checks its input and writes the global git settings',
     `${badMail.error} / ${item(env2, 'git-user')?.detail}`,
   );
+  const who = await api('env.gitUser', {});
+  check(who.ok && who.result?.name === '테스트 사용자' && who.result?.email === 'test@example.test', 'the guide reads the git name and email back', JSON.stringify(who));
+  // The first-run guide: not seen until it is closed once, and that is kept.
+  const seen0 = (await api('state', {})).result.config.guideSeen;
+  const seen = await api('guide.seen', {});
+  const seen1 = (await api('state', {})).result.config.guideSeen;
+  check(!seen0 && seen.ok && seen1 === true && JSON.parse(readFileSync(path.join(data, 'config.json'), 'utf8')).guideSeen === true, 'closing the guide is saved in the config', `${seen0} → ${seen1}`);
   writeFileSync(path.join(proj, '.env'), 'TOKEN=made-up\n');
   // git on Windows goes into a junction: what is behind it would go into the commit.
   if (process.platform === 'win32') execFileSync('cmd.exe', ['/d', '/c', 'mklink', '/J', path.join(proj, 'outlink'), path.join(base, 'outside')], { stdio: 'ignore' });

@@ -12,7 +12,7 @@ import { leaves, within } from '../core/paths';
 import { DEFAULT_PROFILES, refreshDefaultNote } from '../core/presets';
 import { killTree, nodeRuntime, run, which } from '../core/proc';
 import { BRIDGE_SERVER, Room } from '../core/room';
-import { envCheck, initRepo, setGitIdentity, type EnvItem, type WindowInfo } from './envcheck';
+import { envCheck, gitIdentity, initRepo, setGitIdentity, type EnvItem, type WindowInfo } from './envcheck';
 import type { AgentProfile, Attachment, ChatMessage, PrStatus, RoomEvent, RoomSettings, StartSetup, TaskInfo, ToolDetail } from '../core/types';
 import { acpMcpServers, BROWSER_MANIFEST, EXAMPLE_MANIFEST, expandCommand, loadPlugins, MANIFEST, pluginInfo, type LoadedPlugin } from './plugins';
 import { readJsonFile, writeFileAtomic } from './files';
@@ -48,6 +48,8 @@ export interface AppConfig {
   profiles: AgentProfile[];
   lastProject?: string;
   recentProjects: string[];
+  /** The first-run guide was closed once, so it no longer opens by itself (its 안내 button still opens it). */
+  guideSeen?: boolean;
   /** Instructions for every agent in every project. */
   instructions?: string;
   /** Plugin on/off by key ("global:id" or "project:<hash>:id"). Missing: global on, project off. */
@@ -196,6 +198,18 @@ export class App {
 
   envGitIdentity(name: string, email: string): Promise<void> {
     return setGitIdentity(name, email);
+  }
+
+  /** git's user.name and user.email as a commit here would use them; null without git. */
+  envGitUser(): Promise<{ name: string; email: string } | null> {
+    return gitIdentity(this.room?.projectDir ?? os.homedir());
+  }
+
+  guideSeen(): void {
+    if (this.config.guideSeen) return;
+    this.config.guideSeen = true;
+    this.saveConfig();
+    this.broadcast({ type: 'state', state: this.state() });
   }
 
   async envGitInit(): Promise<{ initialized: boolean; committed: boolean; files: number; risky: string[] }> {

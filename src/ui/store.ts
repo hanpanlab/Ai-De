@@ -6,6 +6,7 @@ export interface AppConfig {
   profiles: AgentProfile[];
   lastProject?: string;
   recentProjects: string[];
+  guideSeen?: boolean;
   instructions?: string;
   modelLists?: Record<string, { id: string; name: string }[]>;
 }

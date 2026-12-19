@@ -391,6 +391,8 @@ const actions: Record<string, Handler> = {
   'pty.info': () => app.terminalInfo(),
   'env.check': (b) => app.envCheck(b.inAppWindow === true),
   'env.gitIdentity': (b) => app.envGitIdentity(String(b.name ?? ''), String(b.email ?? '')),
+  'env.gitUser': () => app.envGitUser(),
+  'guide.seen': () => app.guideSeen(),
   'env.gitInit': () => app.envGitInit(),
   'env.ghLogin': () => app.envGhLogin(),
   'pty.open': (b) => app.openTerminal(String(b.shell ?? ''), Number(b.cols), Number(b.rows), b.taskId ? String(b.taskId) : undefined, b.dev === true),
