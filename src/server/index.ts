@@ -339,7 +339,9 @@ const actions: Record<string, Handler> = {
     await app.secrets.set(String(b.name), String(b.value ?? ''));
     broadcast({ type: 'state', state: app.state() });
   },
-  'task.create': (b) => app.requireRoom().createTask(String(b.agentId), String(b.description ?? ''), 'user'),
+  'task.create': (b) =>
+    app.requireRoom().createTasks(Array.isArray(b.agentIds) ? b.agentIds.map(String) : [String(b.agentId ?? '')], String(b.description ?? ''), 'user'),
+  'task.pick': (b) => app.requireRoom().pickTask(String(b.id), { skipCheck: b.skipCheck === true }),
   'task.cancel': (b) => app.requireRoom().cancelTask(String(b.id)),
   'task.merge': (b) => app.requireRoom().mergeTask(String(b.id), { skipCheck: b.skipCheck === true }),
   'task.check': (b) => app.requireRoom().checkTask(String(b.id)),

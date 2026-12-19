@@ -395,3 +395,12 @@ details.t-check summary { cursor: pointer; }
 details.t-check summary.ok { color: var(--ok); }
 details.t-check summary.err { color: var(--err); }
 details.t-check pre { max-height: 220px; }
+
+/* Tasks: one job for several agents */
+.agent-pick { display: inline-flex; align-items: center; gap: 4px; font-size: 12.5px; padding: 1px 8px 1px 4px; border: 1px solid var(--line-2); border-radius: 12px; cursor: pointer; color: var(--text-2); }
+.agent-pick.on { border-color: var(--accent-2); color: var(--text); background: var(--panel-2); }
+.agent-pick input { margin: 0; }
+.task-group { border: 1px dashed var(--line-2); border-radius: 10px; padding: 8px 8px 0; margin-bottom: 10px; }
+.task-group .tg-head { display: flex; gap: 6px; align-items: center; margin-bottom: 2px; }
+.task-group .tg-head .t-title { font-weight: 600; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.task-group .task { background: var(--panel); }

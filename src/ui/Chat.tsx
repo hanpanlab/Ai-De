@@ -254,7 +254,7 @@ function EmptyHint() {
       )}
       {room.settings.mode === 'parallel' && (
         <>
-          <b>병렬 개발</b>: <code>/task @이름 할 일</code> 로 작업을 나누면 각자 별도 브랜치에서 작업해요.
+          <b>병렬 개발</b>: <code>/task @이름 할 일</code> 로 작업을 나누면 각자 별도 브랜치에서 작업해요. <code>/task @이름 @이름 할 일</code> 은 같은 일을 각자 따로 해서 결과를 비교해요.
           {!room.isGitRepo && (
             <>
               <br />이 폴더는 아직 git 저장소가 아니라서 병렬 작업은 못 해요.

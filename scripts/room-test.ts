@@ -847,6 +847,38 @@ if (process.platform === 'win32') {
   await t.room.dispose();
 }
 
+// 23. One job for several agents: "/task @a @b" makes a group, @all takes every enabled agent, a name that isn't an agent
+// stays in the description, a group skips the automatic review, and picking one merges it and discards the rest.
+{
+  const write = (who: string) => (_p: string, _r: Role, _n: number, { cwd }: { cwd: string }) => {
+    writeFileSync(path.join(cwd, 'feature.ts'), `export const by = '${who}';\n`);
+    return `${who} 완료`;
+  };
+  const t = await makeRoom('group', { mode: 'parallel', leaderId: 'a', maxConcurrentTasks: 2, autoReview: true, reviewerId: 'b' }, { a: write('a'), b: write('b') }, { git: true });
+  t.room.postUser('/task @a @b 같은 기능을 만들어');
+  await until(() => t.room.snapshot().tasks.length === 2, 'two tasks', 15000);
+  const [ta, tb] = t.room.snapshot().tasks;
+  check(!!ta.group && ta.group === tb.group && ta.agentId === 'a' && tb.agentId === 'b' && ta.description === '같은 기능을 만들어', 'one line with two names makes two tasks in one group', `${ta.group} ${tb.group} ${ta.description}`);
+  await until(() => [ta, tb].every((x) => x.status === 'done'), 'group done', 60000);
+  await t.settled();
+  check(!t.agentMsgs().some((m) => m.review), 'tasks of a group are not reviewed one by one');
+  const r = await t.room.pickTask(tb.id);
+  check(tb.status === 'merged' && ta.status === 'discarded' && !existsSync(ta.worktree) && r.discarded.join() === ta.id, 'picking one merges it and discards the others', JSON.stringify(r));
+  check(readFileSync(path.join(t.dir, 'feature.ts'), 'utf8').includes("'b'"), "the picked agent's work is in the project");
+
+  t.room.postUser('/task @all 모두에게');
+  t.room.postUser('/task @b @nobody 에게 인사');
+  await until(() => t.room.snapshot().tasks.length === 5, 'three more tasks', 15000);
+  const later = t.room.snapshot().tasks.slice(2);
+  const [all1, all2] = later.filter((x) => x.description === '모두에게');
+  const solo = later.find((x) => x.description !== '모두에게')!;
+  check(all1.group === all2.group && !!all1.group && [all1.agentId, all2.agentId].sort().join() === 'a,b', '@all gives the job to every enabled agent');
+  check(!solo.group && solo.agentId === 'b' && solo.description === '@nobody 에게 인사', 'a name that is not an agent stays in the description', solo.description);
+  await until(() => !t.room.isBusy(), 'tasks idle', 60000);
+  for (const x of t.room.snapshot().tasks) if (x.status !== 'merged' && x.status !== 'discarded') await t.room.discardTask(x.id);
+  await t.room.dispose();
+}
+
 rmSync(base, { recursive: true, force: true });
 console.log(failures ? `\n${failures}개 실패` : '\n모두 통과');
 process.exit(failures ? 1 : 0);

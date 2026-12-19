@@ -484,13 +484,27 @@ export class Room {
     return out;
   }
 
-  /** Lines like "/task @agent description" create parallel tasks. */
-  private parseTasks(text: string): { agentId: string; description: string }[] {
-    const out: { agentId: string; description: string }[] = [];
-    const ids = new Map(this.enabledProfiles().map((p) => [p.id.toLowerCase(), p.id]));
+  /**
+   * Lines like "/task @agent description" create parallel tasks. Several names ("/task @a @b ...", or @all / @모두) give
+   * the same work to each of them; only leading names of enabled agents count, so a description may start with a mention.
+   */
+  private parseTasks(text: string): { agentIds: string[]; description: string }[] {
+    const out: { agentIds: string[]; description: string }[] = [];
+    const enabled = this.enabledProfiles();
+    const ids = new Map(enabled.map((p) => [p.id.toLowerCase(), p.id]));
     for (const line of stripCode(text).split(/\r?\n/)) {
-      const m = /^\s*\/task\s+@([A-Za-z0-9_-]+)\s+(.+)$/i.exec(line);
-      if (m && ids.has(m[1].toLowerCase())) out.push({ agentId: ids.get(m[1].toLowerCase())!, description: m[2].trim() });
+      const m = /^\s*\/task\s+(@.+)$/i.exec(line);
+      if (!m) continue;
+      let rest = m[1];
+      const agentIds: string[] = [];
+      for (let a = /^@([A-Za-z0-9_-]+|모두)\s+/i.exec(rest); a; a = /^@([A-Za-z0-9_-]+|모두)\s+/i.exec(rest)) {
+        const key = a[1].toLowerCase();
+        const add = key === 'all' || key === '모두' ? enabled.map((p) => p.id) : ids.has(key) ? [ids.get(key)!] : [];
+        if (!add.length) break;
+        for (const id of add) if (!agentIds.includes(id)) agentIds.push(id);
+        rest = rest.slice(a[0].length);
+      }
+      if (agentIds.length && rest.trim()) out.push({ agentIds, description: rest.trim() });
     }
     return out;
   }
@@ -503,7 +517,7 @@ export class Room {
     this.reviewsLeft = MAX_REVIEWS;
 
     const tasks = this.parseTasks(trimmed);
-    for (const t of tasks) void this.createTask(t.agentId, t.description, 'user');
+    for (const t of tasks) void this.createTasks(t.agentIds, t.description, 'user');
 
     const withoutTasks = trimmed
       .split(/\r?\n/)
@@ -780,7 +794,7 @@ export class Room {
     }
     let t = `역할: 리더(실행 담당). 작업 폴더의 파일을 수정하고 명령을 실행할 수 있어. 다른 에이전트(${advisors})에게 의견이 필요하면 @이름 으로 물어. 그 답은 다음 차례에 전달돼.`;
     if (this.settings.mode === 'parallel' && this.gitRepo) {
-      t += ' 나눠서 동시에 할 일이 있으면 줄 맨 앞에 `/task @에이전트 작업 내용` 형식으로 써. 그 에이전트가 별도 브랜치(git worktree)에서 작업하고 결과가 방에 보고돼.';
+      t += ' 나눠서 동시에 할 일이 있으면 줄 맨 앞에 `/task @에이전트 작업 내용` 형식으로 써. 그 에이전트가 별도 브랜치(git worktree)에서 작업하고 결과가 방에 보고돼. 같은 일을 여러 에이전트에게 따로 시켜 비교하려면 `/task @a @b 작업 내용`.';
     }
     return t;
   }
@@ -1199,7 +1213,7 @@ export class Room {
 
   private route(profile: AgentProfile, role: Role, text: string, item: QueueItem): void {
     if (role === 'leader' && this.settings.mode === 'parallel') {
-      for (const t of this.parseTasks(text)) void this.createTask(t.agentId, t.description, profile.id);
+      for (const t of this.parseTasks(text)) void this.createTasks(t.agentIds, t.description, profile.id);
     }
     // Replying to a review with "@reviewer thanks" would start a back-and-forth; a fix gets re-reviewed anyway.
     const mentions = this.parseMentions(text, false).filter((id) => id !== profile.id && id !== item.reviewedBy);
@@ -1263,7 +1277,28 @@ export class Room {
 
   // ---------------------------------------------------------------- parallel tasks
 
-  async createTask(agentId: string, description: string, createdBy: string): Promise<TaskInfo | undefined> {
+  /** One task per agent; with several agents they share a group, each on its own branch, and the user keeps one. */
+  async createTasks(agentIds: string[], description: string, createdBy: string): Promise<TaskInfo[]> {
+    const ids = [...new Set(agentIds)];
+    if (ids.length <= 1) {
+      const t = await this.createTask(ids[0] ?? '', description, createdBy);
+      return t ? [t] : [];
+    }
+    const group = shortId();
+    const out: TaskInfo[] = [];
+    for (const id of ids) {
+      const t = await this.createTask(id, description, createdBy, group);
+      if (t) out.push(t);
+    }
+    if (out.length > 1)
+      this.system(
+        `같은 일을 ${out.map((t) => `@${t.agentId}(#${t.id})`).join(', ')}에게 따로 맡겼어요: ${out[0].title}\n모두 끝나면 작업 탭에서 결과를 비교하고, 하나를 골라 「이걸로 병합」을 누르면 나머지는 폐기돼요.`,
+        true,
+      );
+    return out;
+  }
+
+  async createTask(agentId: string, description: string, createdBy: string, group?: string): Promise<TaskInfo | undefined> {
     const profile = this.profile(agentId);
     if (!profile || !profile.enabled) {
       this.system(`작업을 만들 수 없어요: @${agentId} 에이전트가 없거나 꺼져 있어요.`);
@@ -1293,6 +1328,7 @@ export class Room {
       baseCommit: base,
       createdAt: Date.now(),
       createdBy,
+      group,
     };
     this.tasks.push(task);
     this.emitTasks();
@@ -1371,7 +1407,8 @@ export class Room {
         true,
         task.id,
       );
-      if (committed && this.settings.autoReview) this.reviewTask(task);
+      // A group is compared by the user; a review of each would cost one more turn per agent.
+      if (committed && this.settings.autoReview && !task.group) this.reviewTask(task);
     } catch (e: any) {
       if (!taskEnded(task)) {
         task.status = 'failed';
@@ -1581,6 +1618,25 @@ export class Room {
       this.emitTasks();
     }
     if (after) void this.runPostMerge(t, after);
+  }
+
+  /** Merges one task of a group and discards the others; one that can't be discarded is kept and named. */
+  async pickTask(id: string, opts: { skipCheck?: boolean } = {}): Promise<{ discarded: string[]; kept: string[] }> {
+    const t = this.findTask(id);
+    if (!t.group) throw new Error(`작업 #${t.id}은 묶음 작업이 아니에요`);
+    await this.mergeTask(id, opts);
+    const discarded: string[] = [];
+    const kept: string[] = [];
+    for (const s of this.tasks.filter((x) => x.group === t.group && x.id !== t.id && x.status !== 'merged' && x.status !== 'discarded')) {
+      try {
+        await this.discardTask(s.id);
+        discarded.push(s.id);
+      } catch {
+        kept.push(s.id);
+      }
+    }
+    if (kept.length) this.system(`작업 #${kept.join(', #')}은 폐기하지 못해서 남겨 뒀어요. 작업 탭에서 확인해 주세요.`, true);
+    return { discarded, kept };
   }
 
   /** A task folder that couldn't be deleted: say where it is, so it doesn't pile up unseen in the app's data. */

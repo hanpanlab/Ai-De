@@ -24,7 +24,7 @@ interface DialogState extends DialogOpts {
 const MODES: { id: RoomMode; label: string; tip: string }[] = [
   { id: 'chat', label: '그룹 채팅', tip: '멘션이 없으면 켜진 에이전트 전원이 차례로 답해요. 실행 권한은 지정한 에이전트만.' },
   { id: 'lead', label: '리더 + 자문', tip: '리더만 파일을 고치고, 자문들은 의견만 내요. 자문 답은 리더에게 돌아가요.' },
-  { id: 'parallel', label: '병렬 개발', tip: '리더나 사용자가 /task @이름 으로 작업을 나누면 각자 별도 git worktree에서 작업해요.' },
+  { id: 'parallel', label: '병렬 개발', tip: '리더나 사용자가 /task @이름 으로 작업을 나누면 각자 별도 git worktree에서 작업해요. /task @이름 @이름 은 같은 일을 여럿이 따로 해서 비교해요.' },
 ];
 
 export function App() {

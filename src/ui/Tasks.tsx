@@ -82,14 +82,22 @@ function HookSettings() {
 function TaskCard({ t, diff, onDiff }: { t: TaskInfo; diff: string | null; onDiff: (t: TaskInfo) => void }) {
   const { state, act, toast, confirm } = useApp();
   const hooks = state.room!.settings.hooks ?? NO_HOOKS;
+  // The others that did the same work: picking this one discards them.
+  const others = t.group ? state.room!.tasks.filter((x) => x.group === t.group && x.id !== t.id && x.status !== 'merged' && x.status !== 'discarded') : [];
 
   const merge = async (skipCheck = false) => {
-    const body = skipCheck
-      ? `작업 #${t.id}을 병합 전 확인 없이 현재 브랜치에 병합할까요?`
-      : `작업 #${t.id}의 브랜치를 현재 브랜치에 병합할까요?` + (hooks.check ? `\n병합 전에 작업 폴더에서 확인 명령(${short(hooks.check)})을 먼저 실행해요.` : '');
-    if (!(await confirm({ title: '작업 병합', body, ok: skipCheck ? '확인 없이 병합' : '병합', danger: skipCheck }))) return;
-    const ok = await act('task.merge', { id: t.id, skipCheck });
-    if (ok !== undefined) toast(`작업 #${t.id}을 병합했어요`, 'info');
+    const check = hooks.check && !skipCheck ? `\n병합 전에 작업 폴더에서 확인 명령(${short(hooks.check)})을 먼저 실행해요.` : '';
+    const body = t.group
+      ? `작업 #${t.id}(@${t.agentId})을 ${skipCheck ? '병합 전 확인 없이 ' : ''}현재 브랜치에 병합할까요?` +
+        (others.length ? `\n같은 일을 한 나머지 작업은 폐기해요(되돌릴 수 없어요): ${others.map((x) => `#${x.id} @${x.agentId} (${ST_LABEL[x.status]})`).join(', ')}` : '') +
+        check
+      : skipCheck
+        ? `작업 #${t.id}을 병합 전 확인 없이 현재 브랜치에 병합할까요?`
+        : `작업 #${t.id}의 브랜치를 현재 브랜치에 병합할까요?` + check;
+    const ok = t.group ? (skipCheck ? '확인 없이 이걸로 병합' : '이걸로 병합') : skipCheck ? '확인 없이 병합' : '병합';
+    if (!(await confirm({ title: t.group ? '이 결과로 병합' : '작업 병합', body, ok, danger: skipCheck || others.length > 0 }))) return;
+    const r = await act<{ discarded: string[] }>(t.group ? 'task.pick' : 'task.merge', { id: t.id, skipCheck });
+    if (r !== undefined) toast(`작업 #${t.id}을 병합했어요` + (r?.discarded?.length ? ` (나머지 ${r.discarded.length}개 폐기)` : ''), 'info');
   };
   const busy = !!t.stage;
   const finished = t.status === 'done' || t.status === 'failed' || t.status === 'cancelled';
@@ -123,12 +131,12 @@ function TaskCard({ t, diff, onDiff }: { t: TaskInfo; diff: string | null; onDif
         )}
         {t.status === 'done' && (
           <button className="btn small primary" disabled={busy} onClick={() => merge()}>
-            병합
+            {t.group ? '이걸로 병합' : '병합'}
           </button>
         )}
         {t.status === 'done' && hooks.check && t.check && !t.check.ok && (
           <button className="btn small ghost" disabled={busy} onClick={() => merge(true)}>
-            확인 없이 병합
+            {t.group ? '확인 없이 이걸로 병합' : '확인 없이 병합'}
           </button>
         )}
         {finished && hooks.check && (
@@ -167,11 +175,37 @@ function TaskCard({ t, diff, onDiff }: { t: TaskInfo; diff: string | null; onDif
   );
 }
 
+/** Tasks made together for the same work, side by side; the user keeps one. */
+function TaskGroup({ tasks, diffOf, onDiff }: { tasks: TaskInfo[]; diffOf: { id: string; diff: string } | null; onDiff: (t: TaskInfo) => void }) {
+  const open = tasks.filter((t) => t.status !== 'merged' && t.status !== 'discarded');
+  const picked = tasks.find((t) => t.status === 'merged');
+  return (
+    <div className="task-group">
+      <div className="tg-head">
+        <span className="t-title" title={tasks[0].description}>
+          같은 일 {tasks.length}명 · {tasks[0].title}
+        </span>
+      </div>
+      <div className="hint" style={{ marginBottom: 6 }}>
+        {picked
+          ? `@${picked.agentId}의 결과(#${picked.id})를 병합했어요.`
+          : open.some((t) => t.status === 'running' || t.status === 'queued')
+            ? '에이전트마다 따로 작업하고 있어요. 끝나면 결과를 비교해 하나를 「이걸로 병합」하면 나머지는 폐기돼요.'
+            : '결과를 비교하고 하나를 「이걸로 병합」하면 나머지는 폐기돼요.'}
+      </div>
+      {tasks.map((t) => (
+        <TaskCard key={t.id} t={t} diff={diffOf?.id === t.id ? diffOf.diff : null} onDiff={onDiff} />
+      ))}
+    </div>
+  );
+}
+
 export function TasksPanel() {
   const { state, act } = useApp();
   const room = state.room!;
   const enabled = (state.config?.profiles ?? []).filter((p) => p.enabled);
-  const [agentId, setAgentId] = useState(enabled[0]?.id ?? '');
+  const [picked, setPicked] = useState<string[]>(() => (enabled[0] ? [enabled[0].id] : []));
+  const agents = picked.filter((id) => enabled.some((p) => p.id === id));
   const [desc, setDesc] = useState('');
   const [diffOf, setDiffOf] = useState<{ id: string; diff: string } | null>(null);
 
@@ -180,39 +214,60 @@ export function TasksPanel() {
     const r = await act<{ diff: string }>('task.diff', { id: t.id });
     if (r) setDiffOf({ id: t.id, diff: r.diff });
   };
+  const toggle = (id: string) => setPicked(agents.includes(id) ? agents.filter((x) => x !== id) : [...agents, id]);
+
+  // Newest first; a group shows once, where its newest task would be.
+  const rows: ({ kind: 'one'; t: TaskInfo } | { kind: 'group'; id: string; tasks: TaskInfo[] })[] = [];
+  const seen = new Set<string>();
+  for (const t of [...room.tasks].reverse()) {
+    if (!t.group) rows.push({ kind: 'one', t });
+    else if (!seen.has(t.group)) {
+      seen.add(t.group);
+      rows.push({ kind: 'group', id: t.group, tasks: room.tasks.filter((x) => x.group === t.group) });
+    }
+  }
 
   return (
     <>
       {!room.isGitRepo && <div className="note" style={{ marginBottom: 10 }}>병렬 작업은 git 저장소에서만 돼요. 프로젝트 폴더에서 git init 후 첫 커밋을 만들어 주세요.</div>}
       <div className="task">
-        <div className="row" style={{ marginBottom: 6 }}>
+        <div className="row" style={{ marginBottom: 6, flexWrap: 'wrap' }}>
           <span className="hint">새 작업</span>
-          <select className="sel" value={agentId} onChange={(e) => setAgentId(e.target.value)}>
-            {enabled.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name}
-              </option>
-            ))}
-          </select>
+          {enabled.map((p) => (
+            <label key={p.id} className={`agent-pick ${agents.includes(p.id) ? 'on' : ''}`} title="여러 명을 고르면 같은 일을 각자 따로 해서 결과를 비교할 수 있어요">
+              <input type="checkbox" checked={agents.includes(p.id)} onChange={() => toggle(p.id)} />
+              {p.name}
+            </label>
+          ))}
         </div>
-        <textarea className="inp" style={{ width: '100%', minHeight: 60 }} placeholder="할 일을 적으세요. 에이전트가 별도 worktree에서 작업해요." value={desc} onChange={(e) => setDesc(e.target.value)} />
+        <textarea
+          className="inp"
+          style={{ width: '100%', minHeight: 60 }}
+          placeholder={agents.length > 1 ? '할 일을 적으세요. 고른 에이전트마다 따로 worktree에서 같은 일을 해요.' : '할 일을 적으세요. 에이전트가 별도 worktree에서 작업해요.'}
+          value={desc}
+          onChange={(e) => setDesc(e.target.value)}
+        />
         <div className="t-actions">
           <button
             className="btn primary small"
-            disabled={!desc.trim() || !agentId || !room.isGitRepo}
+            disabled={!desc.trim() || !agents.length || !room.isGitRepo}
             onClick={async () => {
-              await act('task.create', { agentId, description: desc.trim() });
-              setDesc('');
+              const r = await act('task.create', { agentIds: agents, description: desc.trim() });
+              if (r !== undefined) setDesc('');
             }}
           >
-            작업 맡기기
+            {agents.length > 1 ? `${agents.length}명에게 맡기기` : '작업 맡기기'}
           </button>
         </div>
       </div>
       {room.isGitRepo && <HookSettings />}
-      {[...room.tasks].reverse().map((t) => (
-        <TaskCard key={t.id} t={t} diff={diffOf?.id === t.id ? diffOf.diff : null} onDiff={showDiff} />
-      ))}
+      {rows.map((r) =>
+        r.kind === 'one' ? (
+          <TaskCard key={r.t.id} t={r.t} diff={diffOf?.id === r.t.id ? diffOf.diff : null} onDiff={showDiff} />
+        ) : (
+          <TaskGroup key={r.id} tasks={r.tasks} diffOf={diffOf} onDiff={showDiff} />
+        ),
+      )}
     </>
   );
 }

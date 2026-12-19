@@ -195,6 +195,8 @@ export interface TaskInfo {
   stage?: TaskStage;
   /** The last run of the check command in the task folder. */
   check?: TaskCheck;
+  /** Tasks made together for the same work by different agents share this; the user keeps one of them. */
+  group?: string;
 }
 
 export type TaskStage = 'setup' | 'check' | 'merge' | 'postMerge';
