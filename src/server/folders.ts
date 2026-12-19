@@ -91,9 +91,18 @@ async function subfolders(dir: string): Promise<string[]> {
   });
 }
 
+function isDir(p: string): boolean {
+  try {
+    return statSync(p).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
 export async function listFolders(dir: string | undefined, recent: string[]): Promise<FolderListing> {
   const home = os.homedir();
-  const start = dir?.trim() ? dir.trim() : recent[0] ? path.dirname(recent[0]) : home;
+  // With no folder asked for, start next to the last project, or at home if that folder is gone.
+  const start = dir?.trim() ? dir.trim() : [recent[0] && path.dirname(recent[0]), home].find((d) => d && isDir(d)) || home;
   let raw = start.replace(/^"|"$/g, '');
   // "C:" alone means the drive's current folder to Windows: here it means the drive.
   if (/^[a-z]:$/i.test(raw)) raw += '\\';
