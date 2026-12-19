@@ -5,6 +5,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
+import { leaves } from '../core/paths';
 import { cleanEnv, getAppRoot, killTree, run, which } from '../core/proc';
 
 export interface ShellInfo {
@@ -19,6 +20,8 @@ export interface TermInfo {
   cwd: string;
   alive: boolean;
   code?: number;
+  /** A terminal opened in a parallel task's folder. */
+  taskId?: string;
 }
 
 interface Term {
@@ -30,6 +33,8 @@ interface Term {
   size: number;
   pending: string;
   timer?: NodeJS.Timeout;
+  /** Typed in once the shell has printed something (its prompt is on the way). */
+  typeLater?: string;
 }
 
 const SCROLLBACK = 256 * 1024;
@@ -83,7 +88,7 @@ export class Terminals {
     return [...this.terms.values()].map((t) => ({ info: t.info, data: t.chunks.join('') + t.pending }));
   }
 
-  async open(cwd: string, shellId: string, cols: number, rows: number): Promise<TermInfo> {
+  async open(cwd: string, shellId: string, cols: number, rows: number, opts: { label?: string; command?: string; taskId?: string } = {}): Promise<TermInfo> {
     if ([...this.terms.values()].filter((t) => t.info.alive).length >= MAX_TERMS) throw new Error(`터미널은 ${MAX_TERMS}개까지 열 수 있어요`);
     const exe = await this.hostExe();
     if (!exe) throw new Error('이 컴퓨터에서는 터미널을 열 수 없어요 (Windows 10 1809 이상과 .NET Framework 4가 필요해요)');
@@ -94,8 +99,9 @@ export class Terminals {
       windowsHide: true,
       env: cleanEnv(),
     }) as ChildProcessWithoutNullStreams;
-    const info: TermInfo = { id, shell: shell.id, title: `${shell.name} ${++this.count}`, cwd, alive: true };
-    const t: Term = { info, proc, decoder: new StringDecoder('utf8'), chunks: [], size: 0, pending: '' };
+    const info: TermInfo = { id, shell: shell.id, title: `${shell.name} ${++this.count}${opts.label ? ` · ${opts.label}` : ''}`, cwd, alive: true, taskId: opts.taskId };
+    const lines = (opts.command ?? '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    const t: Term = { info, proc, decoder: new StringDecoder('utf8'), chunks: [], size: 0, pending: '', typeLater: lines.length ? lines.map((l) => l + '\r').join('') : undefined };
     this.terms.set(id, t);
     proc.stdout.on('data', (d: Buffer) => this.out(t, t.decoder.write(d)));
     let err = '';
@@ -116,6 +122,11 @@ export class Terminals {
 
   private out(t: Term, s: string): void {
     if (!s) return;
+    if (t.typeLater) {
+      const c = t.typeLater;
+      t.typeLater = undefined;
+      setTimeout(() => this.input(t.info.id, c), 400);
+    }
     t.pending += s;
     t.timer ??= setTimeout(() => this.flush(t), 16);
   }
@@ -162,6 +173,12 @@ export class Terminals {
       clearTimeout(late);
     }
     this.emitList();
+  }
+
+  /** Closes the terminals sitting in a folder or below it (a task folder about to be deleted). */
+  async closeWithin(dir: string): Promise<void> {
+    const inside = [...this.terms.values()].filter((t) => !leaves(path.relative(dir, t.info.cwd)));
+    await Promise.all(inside.map((t) => this.close(t.info.id)));
   }
 
   async closeAll(): Promise<void> {

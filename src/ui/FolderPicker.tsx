@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { FolderListing, Place } from '../server/folders';
 import { call } from './api';
-import { useApp, type FolderPickOpts } from './util';
+import { useApp, useEscClose, type FolderPickOpts } from './util';
 
 const ICON: Record<Place['kind'], string> = { home: '🏠', desktop: '🖥', documents: '📄', downloads: '⬇', recent: '🕘', drive: '💽' };
 
@@ -46,23 +46,7 @@ export function FolderPicker({ o, done }: { o: FolderPickOpts; done: (dir: strin
   // Esc closes the picker wherever the focus is (a clicked folder button is gone after the list changes), unless a
   // window opened over it (the new-folder name) is the one on top.
   const back = useRef<HTMLDivElement>(null);
-  const doneRef = useRef(done);
-  doneRef.current = done;
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || e.isComposing) return;
-      // The key came from a window over this one: that window closes, this one stays. (By now React may have taken
-      // that window out of the page already, so look at where the key came from.)
-      const from = (e.target as Element | null)?.closest?.('.modal-back');
-      if (from && from !== back.current) return;
-      const all = document.querySelectorAll('.modal-back');
-      if (!from && all[all.length - 1] !== back.current) return;
-      e.preventDefault();
-      doneRef.current(null);
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, []);
+  useEscClose(back, () => done(null));
 
   const newFolder = async () => {
     if (!list) return;

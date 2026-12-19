@@ -1,6 +1,7 @@
 // The built HTTP server against bad requests, and the editor's reads and saves of non-UTF-8 files. No AI calls: it never
 // posts a chat message, so no agent starts. Usage: npm run test:server   (builds first)
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -27,6 +28,18 @@ writeFileSync(path.join(proj, 'utf8.txt'), '한글\n');
 const brokenConfig = '{"profiles": [{"id": "mybot", "name": "My bot"';
 writeFileSync(path.join(data, 'config.json'), brokenConfig);
 writeFileSync(path.join(data, 'secrets.json'), '{"TEST_KEY": "not-a-real-ke');
+// A finished parallel task saved with the project (no agent runs): its folder has a file, a subfolder and a junction
+// that leads out of it.
+const wt = path.join(base, 'wt', 't1');
+mkdirSync(path.join(wt, 'sub'), { recursive: true });
+mkdirSync(path.join(base, 'outside'), { recursive: true });
+writeFileSync(path.join(wt, 'a.txt'), '작업 파일\n');
+writeFileSync(path.join(base, 'outside', 'secret.txt'), 'outside\n');
+if (process.platform === 'win32') execFileSync('cmd.exe', ['/d', '/c', 'mklink', '/J', path.join(wt, 'link'), path.join(base, 'outside')], { stdio: 'ignore' });
+const projHash = createHash('sha1').update(path.resolve(proj).toLowerCase()).digest('hex').slice(0, 16);
+const task = (id: string, status: string, worktree: string) => ({ id, agentId: 'claude', title: id, status, branch: `agentide/claude-${id}`, worktree, baseCommit: 'x', createdAt: 1, createdBy: 'user', description: id });
+mkdirSync(path.join(data, 'rooms', projHash), { recursive: true });
+writeFileSync(path.join(data, 'rooms', projHash, 'project.json'), JSON.stringify({ projectDir: proj, sessions: [], tasks: [task('t1', 'done', wt), task('t2', 'merged', path.join(base, 'wt', 't2'))] }));
 
 const child = spawn(process.execPath, ['dist/server.js', '--no-open', '--keep-alive', '--port', '0', '--project', proj], {
   cwd: path.resolve(import.meta.dirname, '..'),
@@ -102,6 +115,28 @@ try {
   check(dots.ok && existsSync(path.join(proj, '..notes.txt')), 'a file named "..notes.txt" can be created', dots.error ?? '');
   const up = await api('fs.create', { rel: '../outside.txt', dir: false });
   check(!up.ok && !existsSync(path.join(base, 'outside.txt')), '"../" is still refused', up.error ?? '');
+
+  // 7. A task's folder: listed and read read-only, never outside it (a path or a junction), and gone once merged.
+  const ls = await api('task.files', { id: 't1', rel: '' });
+  check(ls.ok && ls.result.map((e: any) => `${e.dir ? 'd' : 'f'}:${e.name}`).sort().join() === (process.platform === 'win32' ? 'd:sub,f:a.txt,f:link' : 'd:sub,f:a.txt'), "a task folder's entries are listed", JSON.stringify(ls.result ?? ls.error));
+  const rd = await api('task.read', { id: 't1', rel: 'a.txt' });
+  check(rd.ok && rd.result.text === '작업 파일\n', 'a file in it reads', JSON.stringify(rd.result?.text ?? rd.error));
+  const outRel = await api('task.read', { id: 't1', rel: '../../outside/secret.txt' });
+  check(!outRel.ok && /밖/.test(outRel.error), 'a path out of the folder is refused', outRel.error);
+  if (process.platform === 'win32') {
+    const viaLink = await api('task.read', { id: 't1', rel: 'link/secret.txt' });
+    const listLink = await api('task.files', { id: 't1', rel: 'link' });
+    check(!viaLink.ok && !listLink.ok && /링크/.test(viaLink.error), 'a junction that leads out is refused', `${viaLink.error} / ${listLink.error}`);
+  }
+  const gone = await api('task.files', { id: 't2', rel: '' });
+  check(!gone.ok && /작업 폴더가 없어요/.test(gone.error), "a merged task's folder is not offered", gone.error);
+  const noDev = await api('pty.open', { shell: 'powershell', cols: 80, rows: 24, taskId: 't1', dev: true });
+  check(!noDev.ok && /개발 서버 명령/.test(noDev.error), 'a dev server without a command is refused', noDev.error);
+  const term = await api('pty.open', { shell: 'powershell', cols: 80, rows: 24, taskId: 't1' });
+  if (term.ok) {
+    check(term.result.cwd === wt && term.result.taskId === 't1' && /작업 #t1/.test(term.result.title), "a task's terminal opens in its folder", JSON.stringify(term.result));
+    await api('pty.close', { id: term.result.id });
+  } else check(/터미널을 열 수 없어요/.test(term.error), "a task's terminal opens in its folder (or the computer has no terminal host)", term.error);
 
   // 6. Release updates check the download against the release's SHA256.
   const hex = 'ab'.repeat(32);

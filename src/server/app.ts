@@ -1,7 +1,7 @@
 // Application state behind the HTTP API: config, current project room, terminals, logs.
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { appendFileSync, existsSync, mkdirSync, promises as fsp, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, promises as fsp, readdirSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { AcpDriver } from '../core/acp-driver';
@@ -135,8 +135,14 @@ export class App {
   readonly ptys: Terminals;
 
   /** A terminal in the project folder. */
-  async openTerminal(shell: string, cols: number, rows: number) {
-    return this.ptys.open(this.requireRoom().projectDir, shell, cols, rows);
+  /** A terminal in the project, or in a task's folder; `dev` types the project's dev server command there. */
+  async openTerminal(shell: string, cols: number, rows: number, taskId?: string, dev = false) {
+    const room = this.requireRoom();
+    if (!taskId) return this.ptys.open(room.projectDir, shell, cols, rows);
+    const t = this.taskFolder(taskId);
+    const command = dev ? room.snapshot().settings.hooks?.dev : undefined;
+    if (dev && !command) throw new Error('개발 서버 명령이 없어요. 작업 탭의 「작업 준비·병합 설정」에 적어 주세요.');
+    return this.ptys.open(t.worktree, shell, cols, rows, { label: `작업 #${t.id}${dev ? ' 개발 서버' : ''}`, command, taskId: t.id });
   }
 
   async terminalInfo() {
@@ -410,6 +416,7 @@ export class App {
         this.broadcast({ type: 'room', ev });
       },
       persist: (d) => this.persistSession(proj, sessionId, d),
+      releaseFolder: (dir) => this.ptys.closeWithin(dir),
       instructions: (profile) => this.instructionsFor(profile),
       saveToolDetails: (msgId, details) => {
         if (this.project !== proj) return;
@@ -938,6 +945,47 @@ export class App {
 
   // ---------------------------------------------------------------- files & git
 
+  /** A task whose folder is there to look into. */
+  private taskFolder(id: string): TaskInfo {
+    const t = this.requireRoom().taskInfo(id);
+    if (t.status === 'queued' || t.status === 'merged' || t.status === 'discarded' || !existsSync(t.worktree)) throw new Error(`작업 #${t.id}의 작업 폴더가 없어요`);
+    return t;
+  }
+
+  /** A path inside a task's folder; a link inside it must not lead out either. */
+  private taskPath(id: string, rel: string | undefined): { abs: string; root: string } {
+    const root = this.taskFolder(id).worktree;
+    const abs = path.resolve(root, rel || '.');
+    if (leaves(path.relative(root, abs))) throw new Error('작업 폴더 밖 경로예요');
+    let real: string;
+    try {
+      real = realpathSync(abs);
+    } catch {
+      throw new Error(`없어요: ${rel}`);
+    }
+    if (leaves(path.relative(realpathSync(root), real))) throw new Error('작업 폴더 밖을 가리키는 링크예요');
+    return { abs, root };
+  }
+
+  async taskList(id: string, rel: string): Promise<{ name: string; rel: string; dir: boolean }[]> {
+    const { abs, root } = this.taskPath(id, rel);
+    const entries = await fsp.readdir(abs, { withFileTypes: true });
+    return entries
+      .filter((e) => e.name !== '.git')
+      .map((e) => ({ name: e.name, dir: e.isDirectory(), rel: path.relative(root, path.join(abs, e.name)).replace(/\\/g, '/') }))
+      .sort((a, b) => Number(b.dir) - Number(a.dir) || a.name.localeCompare(b.name));
+  }
+
+  async taskRead(id: string, rel: string) {
+    return this.readAt(this.taskPath(id, rel).abs);
+  }
+
+  taskReveal(id: string, rel: string): void {
+    const { abs, root } = this.taskPath(id, rel);
+    if (abs === root) spawn('explorer.exe', [abs], { detached: true, stdio: 'ignore' }).unref();
+    else spawn('explorer.exe', [`/select,"${abs}"`], { detached: true, stdio: 'ignore', windowsVerbatimArguments: true }).unref();
+  }
+
   private projectPath(rel: string | undefined): string {
     const room = this.requireRoom();
     const abs = path.resolve(room.projectDir, rel || '.');
@@ -985,7 +1033,11 @@ export class App {
       .sort((a, b) => Number(b.dir) - Number(a.dir) || a.name.localeCompare(b.name));
   }
 
-  async readFile(rel: string): Promise<{
+  async readFile(rel: string) {
+    return this.readAt(this.projectPath(rel));
+  }
+
+  private async readAt(abs: string): Promise<{
     text: string;
     truncated: boolean;
     binary: boolean;
@@ -996,7 +1048,6 @@ export class App {
     eol: 'crlf' | 'lf';
     bom: boolean;
   }> {
-    const abs = this.projectPath(rel);
     const st = await fsp.stat(abs);
     const fh = await fsp.open(abs, 'r');
     try {

@@ -174,8 +174,13 @@ export function TerminalPanel({ fallback }: { fallback: React.ReactNode }) {
     };
   }, []);
 
-  // Forget terminals the server closed.
+  // Forget terminals the server closed; show ones opened elsewhere (a task card's terminal).
   useEffect(() => {
+    for (const t of list)
+      if (!lives.has(t.id)) {
+        makeLive(t.id, early.get(t.id) ?? '');
+        early.delete(t.id);
+      }
     for (const id of [...lives.keys()])
       if (!list.some((t) => t.id === id)) {
         lives.get(id)!.xterm.dispose();

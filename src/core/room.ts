@@ -41,6 +41,8 @@ export interface RoomOptions {
   createDriver(profile: AgentProfile, cwd: string, log: (line: string) => void, ctx?: { taskId?: string }): AgentDriver;
   onEvent(ev: RoomEvent): void;
   persist?(data: { settings: RoomSettings; messages: ChatMessage[]; tasks: TaskInfo[] }): void;
+  /** Lets go of a task folder about to be deleted (terminals the user opened in it). */
+  releaseFolder?(dir: string): Promise<void>;
   /** The user's instructions for this agent (global, project, plugins, per-agent), already formatted. Empty when none. */
   instructions?(profile: AgentProfile): string;
   /** Snapshots of the project's files around each turn, for undo. */
@@ -1367,11 +1369,11 @@ export class Room {
       await G.createWorktree(this.projectDir, task.worktree, task.branch, task.baseCommit);
       // Cancelled or discarded while the worktree was being made: don't start the agent (discard's cleanup may have run too early).
       if (taskEnded(task)) {
-        if ((task.status as string) === 'discarded') this.noteLeftover(task, await G.removeWorktree(this.projectDir, task.worktree, task.branch));
+        if ((task.status as string) === 'discarded') this.noteLeftover(task, await this.removeTaskFolder(task));
         return;
       }
       if (!(await this.prepareTask(task))) {
-        if ((task.status as string) === 'discarded') this.noteLeftover(task, await G.removeWorktree(this.projectDir, task.worktree, task.branch));
+        if ((task.status as string) === 'discarded') this.noteLeftover(task, await this.removeTaskFolder(task));
         return;
       }
       const driver = this.opts.createDriver(profile, task.worktree, (line) => this.emit({ type: 'agent-log', agentId: profile.id, line: `[#${task.id}] ${line}` }), { taskId: task.id });
@@ -1554,6 +1556,16 @@ export class Room {
     void this.pump();
   }
 
+  /** Deletes a task's folder and branch; what still holds the folder is let go of first. */
+  private async removeTaskFolder(t: TaskInfo): Promise<string | undefined> {
+    await this.opts.releaseFolder?.(t.worktree).catch(() => undefined);
+    return G.removeWorktree(this.projectDir, t.worktree, t.branch);
+  }
+
+  taskInfo(id: string): TaskInfo {
+    return this.findTask(id);
+  }
+
   private findTask(id: string): TaskInfo {
     const t = this.tasks.find((x) => x.id === id);
     if (!t) throw new Error(`작업 #${id}이 없어요`);
@@ -1610,7 +1622,7 @@ export class Room {
         this.system(`작업 #${t.id} 병합 실패. ${what}\n${r.output.slice(0, 1500)}`);
         throw new Error('병합 실패: ' + r.output.slice(0, 300));
       }
-      const left = await G.removeWorktree(this.projectDir, t.worktree, t.branch);
+      const left = await this.removeTaskFolder(t);
       t.status = 'merged';
       this.system(`작업 #${t.id}을 병합했어요 (@${t.agentId}): ${t.title}`, true, t.id);
       this.noteLeftover(t, left);
@@ -1676,7 +1688,7 @@ export class Room {
     if ((t.stage === 'merge' || t.stage === 'pr') && !this.taskHooks.has(id)) throw new Error(`작업 #${t.id}에서 ${STAGE_LABEL[t.stage]}이 진행 중이에요`);
     if (t.status === 'running' || t.status === 'queued') await this.cancelTask(id);
     await this.stopTaskHook(id);
-    const left = await G.removeWorktree(this.projectDir, t.worktree, t.branch);
+    const left = await this.removeTaskFolder(t);
     t.status = 'discarded';
     this.emitTasks();
     this.system(`작업 #${t.id}을 폐기했어요.`);

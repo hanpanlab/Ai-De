@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useState } from 'react';
+import { createContext, useContext, useEffect, useRef, useState, type RefObject } from 'react';
 import type { AgentProfile, Role, RoomSettings, UsageInfo } from '../core/types';
 import type { Action, UiState } from './store';
 
@@ -188,4 +188,27 @@ export function downloadText(name: string, text: string, mime = 'text/markdown')
 export async function exportConversation(act: <T>(a: string, b?: Record<string, unknown>) => Promise<T | undefined>, id: string): Promise<void> {
   const r = await act<{ name: string; markdown: string }>('session.export', { id });
   if (r) downloadText(r.name, r.markdown);
+}
+
+/**
+ * Esc closes an in-app window wherever the focus is, unless a window opened over it is the one on top (that one closes).
+ * `back` is the window's .modal-back.
+ */
+export function useEscClose(back: RefObject<HTMLElement | null>, close: () => void): void {
+  const closeRef = useRef(close);
+  closeRef.current = close;
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.isComposing) return;
+      // By now React may have taken a window over this one out of the page already, so look at where the key came from.
+      const from = (e.target as Element | null)?.closest?.('.modal-back');
+      if (from && from !== back.current) return;
+      const all = document.querySelectorAll('.modal-back');
+      if (!from && all[all.length - 1] !== back.current) return;
+      e.preventDefault();
+      closeRef.current();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
 }

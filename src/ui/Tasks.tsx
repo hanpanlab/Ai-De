@@ -1,6 +1,7 @@
 // The tasks tab: parallel tasks in their own git worktrees, and the per-project commands that prepare, check and follow them.
 import { useEffect, useState } from 'react';
 import type { TaskHooks, TaskInfo, TaskStage } from '../core/types';
+import { TaskFiles } from './TaskFiles';
 import { DiffView, timeText, useApp } from './util';
 
 const ST_LABEL: Record<string, string> = { queued: '대기', running: '진행 중', done: '완료', failed: '실패', cancelled: '중단', merged: '병합됨', discarded: '폐기됨' };
@@ -27,6 +28,7 @@ function HookSettings() {
     hooks.setup ? `준비: ${short(hooks.setup)}` : '',
     hooks.check ? `확인: ${short(hooks.check)}` : '',
     hooks.postMerge ? `병합 후: ${short(hooks.postMerge)}` : '',
+    hooks.dev ? `개발 서버: ${short(hooks.dev)}` : '',
   ].filter(Boolean);
 
   const save = async () => {
@@ -61,6 +63,10 @@ function HookSettings() {
             병합 후 명령 <span className="hint">프로젝트 폴더에서 병합한 뒤에</span>
             <textarea className="inp mono" rows={2} placeholder="npm install" value={d.postMerge} onChange={set('postMerge')} />
           </label>
+          <label>
+            개발 서버 명령 <span className="hint">작업 카드의 「개발 서버」가 작업 폴더의 터미널에서 실행해요</span>
+            <textarea className="inp mono" rows={1} placeholder="npm run dev" value={d.dev} onChange={set('dev')} />
+          </label>
           <div className="hint">
             명령은 Windows PowerShell로 한 줄씩 차례로 실행하고, 실패한 줄(종료 코드가 0이 아니거나 오류가 난 명령)에서 멈춰요. 입력을 기다리는 명령은 쓸 수 없어요. 환경 변수 AGENTIDE_PROJECT, AGENTIDE_TASK_DIR,
             AGENTIDE_TASK_BRANCH, AGENTIDE_TASK_ID를 쓸 수 있어요. 복사하거나 준비 명령이 만든 파일은 에이전트가 고치지 않는 한 작업 커밋에 들어가지 않아요. 이 설정은 이 컴퓨터의 앱 데이터에만 저장돼요.
@@ -80,7 +86,12 @@ function HookSettings() {
 }
 
 function TaskCard({ t, diff, onDiff }: { t: TaskInfo; diff: string | null; onDiff: (t: TaskInfo) => void }) {
-  const { state, act, toast, confirm } = useApp();
+  const { state, act, toast, confirm, showTab } = useApp();
+  const [files, setFiles] = useState(false);
+  const terminal = async (dev = false) => {
+    const r = await act('pty.open', { shell: localStorage.getItem('agentide.shell') ?? 'powershell', cols: 80, rows: 24, taskId: t.id, dev });
+    if (r !== undefined) showTab('term');
+  };
   const hooks = state.room!.settings.hooks ?? NO_HOOKS;
   // The others that did the same work: picking this one discards them.
   const others = t.group ? state.room!.tasks.filter((x) => x.group === t.group && x.id !== t.id && x.status !== 'merged' && x.status !== 'discarded') : [];
@@ -113,6 +124,8 @@ function TaskCard({ t, diff, onDiff }: { t: TaskInfo; diff: string | null; onDif
   };
   const busy = !!t.stage;
   const finished = t.status === 'done' || t.status === 'failed' || t.status === 'cancelled';
+  // The folder is there from the start of the run until a merge or discard (a restart cancels a running task, keeps it).
+  const hasFolder = t.status === 'running' || finished;
 
   return (
     <div className="task">
@@ -192,11 +205,28 @@ function TaskCard({ t, diff, onDiff }: { t: TaskInfo; diff: string | null; onDif
           </button>
         )}
       </div>
+      {hasFolder && (
+        <div className="t-actions t-folder">
+          <span className="hint">작업 폴더</span>
+          <button className="btn small ghost" onClick={() => terminal()} title="이 작업 폴더에서 터미널을 열어요">
+            터미널
+          </button>
+          {hooks.dev && (
+            <button className="btn small ghost" onClick={() => terminal(true)} title={`작업 폴더의 터미널에서 실행: ${hooks.dev}`}>
+              개발 서버
+            </button>
+          )}
+          <button className="btn small ghost" onClick={() => setFiles(true)} title="작업 폴더의 파일을 읽기 전용으로 봐요">
+            파일
+          </button>
+        </div>
+      )}
       {diff !== null && (
         <div style={{ marginTop: 8 }}>
           <DiffView diff={diff} />
         </div>
       )}
+      {files && <TaskFiles task={t} onClose={() => setFiles(false)} />}
     </div>
   );
 }

@@ -404,3 +404,14 @@ details.t-check pre { max-height: 220px; }
 .task-group .tg-head { display: flex; gap: 6px; align-items: center; margin-bottom: 2px; }
 .task-group .tg-head .t-title { font-weight: 600; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .task-group .task { background: var(--panel); }
+
+/* Tasks: the task folder's terminal and files */
+.task .t-folder { margin-top: 4px; align-items: center; }
+.task-files { width: min(980px, 96vw); height: min(640px, 88vh); display: flex; flex-direction: column; padding: 14px 16px; }
+.task-files .tf-head { display: flex; align-items: center; gap: 8px; }
+.task-files .tf-head .spacer { flex: 1; }
+.task-files .tf-path { margin: 4px 0 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono); font-size: 11.5px; }
+.task-files .tf-body { flex: 1; min-height: 0; display: grid; grid-template-columns: 260px 1fr; gap: 10px; }
+.task-files .tf-list { overflow: auto; border: 1px solid var(--line); border-radius: 8px; padding: 4px; background: var(--bg); }
+.task-files .tf-view { overflow: auto; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); min-width: 0; }
+.task-files .tf-view pre { margin: 0; padding: 8px; font: 12px/1.45 var(--mono); white-space: pre; color: var(--text); max-height: none; overflow: visible; }

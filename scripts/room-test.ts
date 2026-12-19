@@ -107,6 +107,7 @@ interface RoomExtras {
   onDriver?: (d: FakeDriver) => void;
   persist?: () => void;
   onEvent?: (ev: RoomEvent) => void;
+  release?: (dir: string) => Promise<void>;
 }
 
 const git = (dir: string, ...args: string[]) => execFileSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'core.autocrlf=false', ...args], { encoding: 'utf8', stdio: 'pipe' });
@@ -140,6 +141,7 @@ async function makeRoom(name: string, settings: Partial<RoomSettings>, scripts: 
       return d;
     },
     persist: extras.persist,
+    releaseFolder: extras.release,
     onEvent: (ev) => {
       extras.onEvent?.(ev);
       if (ev.type !== 'status') return;
@@ -511,6 +513,7 @@ const readdirSafe = (d: string) => {
 
 // 13. Tasks: uncommitted edits are flagged, a worker's own commit counts as a change, a cancel during setup stops it.
 {
+  const released: { dir: string; existed: boolean }[] = [];
   const t = await makeRoom('tasks', { mode: 'parallel', leaderId: 'a', maxConcurrentTasks: 2 }, {
     b: (_p, _r, _n, { cwd }) => {
       writeFileSync(path.join(cwd, 'feature.ts'), 'export const f = 1;\n');
@@ -518,7 +521,7 @@ const readdirSafe = (d: string) => {
       git(cwd, 'commit', '-qm', 'worker committed itself');
       return '기능 추가하고 커밋했어';
     },
-  }, { git: true });
+  }, { git: true, release: async (dir) => void released.push({ dir, existed: existsSync(dir) }) });
   writeFileSync(path.join(t.dir, 'main.ts'), 'export const x = 2; // not committed\n');
   const task = (await t.room.createTask('b', '기능 추가', 'user'))!;
   check(/커밋하지 않은 변경/.test(t.systemMsgs().find((m) => m.includes(`#${task.id}을`)) ?? ''), 'creating a task with uncommitted edits warns that the task starts from the last commit');
@@ -531,6 +534,7 @@ const readdirSafe = (d: string) => {
   check(second.status === 'cancelled' && !t.all.some((d) => d.cwd === second.worktree && d.prompts.length), 'a task cancelled while its worktree is made never prompts the worker');
   await t.room.discardTask(task.id);
   await t.room.discardTask(second.id);
+  check(released.length >= 2 && released.every((r) => r.existed) && released.some((r) => r.dir === task.worktree), 'a task folder is let go of (terminals in it closed) before it is deleted', JSON.stringify(released));
   await t.room.dispose();
 }
 
