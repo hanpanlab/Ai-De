@@ -15,6 +15,7 @@ import { BRIDGE_SERVER, Room } from '../core/room';
 import type { AgentProfile, Attachment, ChatMessage, RoomEvent, RoomSettings, TaskInfo, ToolDetail } from '../core/types';
 import { acpMcpServers, EXAMPLE_MANIFEST, expandCommand, loadPlugins, MANIFEST, pluginInfo, type LoadedPlugin } from './plugins';
 import { readJsonFile, writeFileAtomic } from './files';
+import { commitContext, commitFiles, createBranch, createPr, gitStatus, push } from './gitops';
 import { SecretStore } from './secrets';
 
 /** How long a connection check may take (Claude's first start can be slow). */
@@ -980,6 +981,50 @@ export class App {
   }
 
   // ---------------------------------------------------------------- terminal (non-interactive command runner)
+
+  // ---------------------------------------------------------------- git workflow
+
+  gitStatus() {
+    return gitStatus(this.requireRoom().projectDir);
+  }
+
+  /** Git changes the files agents work on: not while a turn runs. */
+  private gitIdle(): Room {
+    const room = this.requireRoom();
+    if (room.snapshot().activeAgentId || room.snapshot().queue.length) throw new Error('에이전트가 답하는 중이에요. 끝나거나 ■ 중단한 뒤에 해 주세요.');
+    return room;
+  }
+
+  async gitCommit(message: string, paths: string[]) {
+    const room = this.gitIdle();
+    const r = await commitFiles(room.projectDir, message, paths);
+    return r;
+  }
+
+  async gitBranch(name: string) {
+    await createBranch(this.gitIdle().projectDir, name);
+  }
+
+  async gitPush() {
+    return push(this.gitIdle().projectDir);
+  }
+
+  async gitPr(opts: { title?: string; body?: string; draft?: boolean }) {
+    return createPr(this.requireRoom().projectDir, opts);
+  }
+
+  /** An agent's draft of a commit message for the chosen files. */
+  async gitDraft(agentId: string, paths: string[]): Promise<string> {
+    const room = this.requireRoom();
+    const ctx = await commitContext(room.projectDir, paths);
+    const text = await room.oneOff(
+      agentId,
+      '아래 변경에 맞는 git 커밋 메시지를 써 줘. 이 저장소의 최근 커밋 제목과 같은 언어와 형식을 따라. ' +
+        '첫 줄은 72자 안쪽의 요약, 필요하면 빈 줄 뒤에 왜 바꿨는지 짧은 본문. 메시지만 출력하고 코드 블록이나 다른 말은 붙이지 마.\n\n' +
+        ctx,
+    );
+    return text.replace(/^```[a-z]*\n?|\n?```$/g, '').trim();
+  }
 
   runCommand(command: string): string {
     const room = this.requireRoom();

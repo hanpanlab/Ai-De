@@ -296,3 +296,15 @@ img.lightbox { max-width: 92vw; max-height: 90vh; border-radius: 8px; box-shadow
 .check-result.bad { border-color: #7a3438; }
 .check-result pre { margin: 6px 0 0; white-space: pre-wrap; font: 12px/1.45 var(--mono); color: #f5c2c5; max-height: 180px; overflow: auto; }
 .warn-text { color: var(--warn); }
+.gitflow { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; margin-bottom: 10px; background: var(--panel); display: flex; flex-direction: column; gap: 7px; }
+.git-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.git-head .branch, .branch-chip { font: 12.5px var(--mono); color: var(--text); }
+.git-head .ab { color: var(--warn); }
+.git-files { display: flex; flex-direction: column; gap: 1px; max-height: 210px; overflow: auto; }
+.git-files .check { font-size: 12px; }
+.git-files .check.all { color: var(--text); margin-bottom: 3px; }
+.git-files .gf .xy { font-size: 11px; color: var(--text-3); width: 48px; flex: none; }
+.git-files .gf .xy.new { color: var(--ok); }
+.git-files .gf .p { font: 12px var(--mono); overflow: hidden; text-overflow: ellipsis; }
+.commit-msg { width: 100%; resize: vertical; font: 12.5px/1.45 var(--mono); }
+.branch-chip { background: var(--panel-2); border: 1px solid var(--line); border-radius: 6px; padding: 3px 8px; color: var(--text-2); white-space: nowrap; }

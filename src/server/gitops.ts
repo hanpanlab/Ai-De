@@ -1,0 +1,196 @@
+// The project's git from the app: status with branch, commit of chosen files, a new branch, push and a pull request.
+// Arguments always go as argv. Nothing here forces anything: no force push, no reset, no checkout over changes.
+import { execFile } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { git, operationInProgress } from '../core/git';
+
+export interface GitFile {
+  path: string;
+  /** Porcelain XY: index and work-tree status ("??" untracked). */
+  xy: string;
+  /** Renamed from. */
+  from?: string;
+}
+
+export interface GitStatus {
+  isRepo: boolean;
+  branch?: string;
+  /** No commit yet. */
+  unborn?: boolean;
+  detached?: boolean;
+  upstream?: string;
+  ahead: number;
+  behind: number;
+  files: GitFile[];
+  /** A merge, rebase, cherry-pick or revert under way. */
+  operation?: string;
+  hasRemote: boolean;
+}
+
+export async function gitStatus(dir: string): Promise<GitStatus> {
+  const r = await git(dir, ['status', '--porcelain=v1', '-z', '-b', '--untracked-files=all']);
+  if (r.code !== 0) return { isRepo: false, ahead: 0, behind: 0, files: [], hasRemote: false };
+  const parts = r.stdout.split('\0');
+  const out: GitStatus = { isRepo: true, ahead: 0, behind: 0, files: [], hasRemote: false };
+  for (let i = 0; i < parts.length; i++) {
+    const rec = parts[i];
+    if (!rec) continue;
+    if (rec.startsWith('## ')) {
+      const head = rec.slice(3);
+      const m = /^(?:No commits yet on |Initial commit on )(.+)$/.exec(head);
+      if (m) {
+        out.branch = m[1];
+        out.unborn = true;
+      } else if (head.startsWith('HEAD (no branch)')) {
+        out.detached = true;
+      } else {
+        const b = /^(.+?)(?:\.\.\.(\S+))?(?: \[(.*)\])?$/.exec(head);
+        if (b) {
+          out.branch = b[1];
+          out.upstream = b[2];
+          const ab = b[3] ?? '';
+          out.ahead = Number(/ahead (\d+)/.exec(ab)?.[1] ?? 0);
+          out.behind = Number(/behind (\d+)/.exec(ab)?.[1] ?? 0);
+        }
+      }
+      continue;
+    }
+    const xy = rec.slice(0, 2);
+    const file: GitFile = { xy, path: rec.slice(3) };
+    // A rename's original path is the next record.
+    if (xy[0] === 'R' || xy[0] === 'C') file.from = parts[++i];
+    out.files.push(file);
+  }
+  out.operation = await operationInProgress(dir);
+  const remotes = await git(dir, ['remote']);
+  out.hasRemote = remotes.code === 0 && !!remotes.stdout.trim();
+  return out;
+}
+
+/**
+ * Commits exactly the chosen files (their work-tree state), whatever else is staged. Hooks run as usual.
+ * Untracked ones are added first; the list goes through a file, so long selections don't hit the command line limit.
+ */
+export async function commitFiles(dir: string, message: string, paths: string[]): Promise<{ commit: string; output: string }> {
+  const msg = message.trim();
+  if (!msg) throw new Error('커밋 메시지를 써 주세요');
+  if (!paths.length) throw new Error('커밋할 파일을 골라 주세요');
+  const op = await operationInProgress(dir);
+  if (op) throw new Error(`진행 중인 git 작업(${op})이 있어요. 그걸 끝내거나 취소한 뒤에 커밋해 주세요.`);
+  const st = await gitStatus(dir);
+  const known = new Map(st.files.map((f) => [f.path, f]));
+  const chosen = paths.filter((p) => known.has(p));
+  if (!chosen.length) throw new Error('고른 파일에 바뀐 내용이 없어요. 목록을 새로고침해 주세요.');
+  const tmp = mkdtempSync(path.join(os.tmpdir(), 'agentide-commit-'));
+  try {
+    const list = path.join(tmp, 'paths');
+    const untracked = chosen.filter((p) => known.get(p)!.xy === '??');
+    if (untracked.length) {
+      writeFileSync(list, untracked.join('\0'));
+      const add = await git(dir, ['--literal-pathspecs', 'add', `--pathspec-from-file=${list}`, '--pathspec-file-nul']);
+      if (add.code !== 0) throw new Error(`파일을 추가하지 못했어요: ${(add.stderr || add.stdout).trim()}`);
+    }
+    // A rename commits both sides.
+    const all = chosen.flatMap((p) => [p, ...(known.get(p)!.from ? [known.get(p)!.from!] : [])]);
+    writeFileSync(list, all.join('\0'));
+    const msgFile = path.join(tmp, 'message');
+    writeFileSync(msgFile, msg + '\n');
+    const unbornAll = st.unborn;
+    const r = await git(
+      dir,
+      unbornAll
+        ? ['--literal-pathspecs', 'commit', '-F', msgFile, `--pathspec-from-file=${list}`, '--pathspec-file-nul']
+        : ['--literal-pathspecs', 'commit', '--only', '-F', msgFile, `--pathspec-from-file=${list}`, '--pathspec-file-nul'],
+      120000,
+    );
+    if (r.code !== 0) {
+      const out = (r.stderr || r.stdout).trim();
+      if (/Please tell me who you are|user\.email/i.test(out)) throw new Error('git 사용자 이름과 이메일이 설정돼 있지 않아요. 터미널에서 git config user.name / user.email 을 먼저 설정해 주세요.');
+      throw new Error(`커밋하지 못했어요:\n${out}`);
+    }
+    const head = await git(dir, ['rev-parse', '--short', 'HEAD']);
+    return { commit: head.stdout.trim(), output: r.stdout.trim() };
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
+export async function createBranch(dir: string, name: string): Promise<void> {
+  const n = name.trim();
+  const ok = await git(dir, ['check-ref-format', '--branch', n]);
+  if (!n || ok.code !== 0) throw new Error(`브랜치 이름으로 쓸 수 없어요: ${n}`);
+  const op = await operationInProgress(dir);
+  if (op) throw new Error(`진행 중인 git 작업(${op})이 있어요`);
+  // A new branch at HEAD: the working tree stays as it is.
+  const r = await git(dir, ['switch', '-c', n]);
+  if (r.code !== 0) throw new Error(`브랜치를 만들지 못했어요: ${(r.stderr || r.stdout).trim()}`);
+}
+
+/** Runs a program with the user's own environment (their git credentials and gh login), no prompts. */
+function exec(file: string, args: string[], cwd: string, timeoutMs: number): Promise<{ code: number; out: string }> {
+  return new Promise((resolve) => {
+    execFile(
+      file,
+      args,
+      { cwd, windowsHide: true, timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024, encoding: 'utf8', env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GH_PROMPT_DISABLED: '1' } },
+      (err: any, stdout, stderr) => resolve({ code: err ? (typeof err.code === 'number' ? err.code : 1) : 0, out: `${stdout ?? ''}${stderr ? '\n' + stderr : ''}${err && !stderr ? '\n' + (err.message ?? '') : ''}`.trim() }),
+    );
+  });
+}
+
+/** Pushes the current branch; one without an upstream goes to origin under its own name. Never forced. */
+export async function push(dir: string): Promise<string> {
+  const st = await gitStatus(dir);
+  if (!st.isRepo) throw new Error('git 저장소가 아니에요');
+  if (st.detached || !st.branch) throw new Error('브랜치가 아닌 커밋에 있어요. 브랜치를 만든 뒤에 올려 주세요.');
+  if (st.unborn) throw new Error('아직 커밋이 없어요');
+  if (!st.hasRemote) throw new Error('원격 저장소(remote)가 없어요. 먼저 git remote add origin <주소> 로 연결해 주세요.');
+  const args = st.upstream ? ['push'] : ['push', '-u', 'origin', 'HEAD'];
+  const r = await exec('git', args, dir, 180000);
+  if (r.code !== 0) throw new Error(`올리지 못했어요 (git ${args.join(' ')}):\n${r.out.slice(-1500)}`);
+  return r.out;
+}
+
+/** Opens a pull request for the current branch with gh, from its commits (--fill). Returns the PR's address. */
+export async function createPr(dir: string, opts: { title?: string; body?: string; draft?: boolean }): Promise<string> {
+  const st = await gitStatus(dir);
+  if (st.detached || !st.branch) throw new Error('브랜치에서만 PR을 만들 수 있어요');
+  if (!st.upstream) throw new Error('먼저 브랜치를 올려(push) 주세요');
+  if (st.ahead > 0) throw new Error(`올리지 않은 커밋이 ${st.ahead}개 있어요. 먼저 올려(push) 주세요.`);
+  const args = ['pr', 'create'];
+  if (opts.title?.trim()) args.push('--title', opts.title.trim(), '--body', opts.body?.trim() ?? '');
+  else args.push('--fill');
+  if (opts.draft) args.push('--draft');
+  const r = await exec('gh', args, dir, 120000);
+  if (r.code !== 0) {
+    if (/ENOENT|not recognized/i.test(r.out)) throw new Error('GitHub CLI(gh)가 없어요. 설치한 뒤 gh auth login으로 로그인해 주세요.');
+    const existing = /https:\/\/\S+\/pull\/\d+/.exec(r.out);
+    if (existing && /already exists/i.test(r.out)) return existing[0];
+    throw new Error(`PR을 만들지 못했어요 (gh ${args.slice(0, 2).join(' ')}):\n${r.out.slice(-1500)}`);
+  }
+  const url = /https:\/\/\S+\/pull\/\d+/.exec(r.out);
+  return url ? url[0] : r.out.trim().split('\n').pop()!;
+}
+
+/** What an agent needs to write a commit message: recent subjects (for the style), the chosen files and their diff. */
+export async function commitContext(dir: string, paths: string[], maxDiff = 30000): Promise<string> {
+  const log = await git(dir, ['log', '-8', '--format=%s']);
+  const st = await gitStatus(dir);
+  const chosen = st.files.filter((f) => paths.includes(f.path));
+  const tracked = chosen.filter((f) => f.xy !== '??').map((f) => f.path);
+  let diff = '';
+  if (tracked.length && !st.unborn) {
+    const d = await git(dir, ['--literal-pathspecs', 'diff', 'HEAD', '--', ...tracked.slice(0, 200)]);
+    diff = d.stdout;
+  }
+  if (diff.length > maxDiff) diff = diff.slice(0, maxDiff) + '\n… (diff 일부만)';
+  return [
+    log.stdout.trim() ? `[이 저장소의 최근 커밋 제목]\n${log.stdout.trim()}` : '[아직 커밋이 없는 저장소]',
+    `[커밋할 파일]\n${chosen.map((f) => `${f.xy === '??' ? '새 파일' : f.xy.trim()} ${f.path}`).join('\n')}`,
+    diff ? `[diff]\n${diff}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+}

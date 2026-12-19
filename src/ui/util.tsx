@@ -49,6 +49,24 @@ export function useFsVersion(): number {
 }
 export const useApp = () => useContext(AppCtx);
 
+// Git state is read in the header and the changes tab; any git action or finished turn asks both to read it again.
+let gitVersion = 0;
+const gitListeners = new Set<(v: number) => void>();
+export function bumpGit(): void {
+  gitVersion++;
+  for (const l of gitListeners) l(gitVersion);
+}
+export function useGitVersion(): number {
+  const [v, setV] = useState(gitVersion);
+  useEffect(() => {
+    gitListeners.add(setV);
+    return () => {
+      gitListeners.delete(setV);
+    };
+  }, []);
+  return v;
+}
+
 export function profileOf(state: UiState, id: string): AgentProfile | undefined {
   return state.config?.profiles.find((p) => p.id === id);
 }

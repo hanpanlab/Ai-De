@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import type { TaskInfo } from '../core/types';
 import { FileEditor } from './FileEditor';
-import { DiffView, timeText, useApp, type RightTab } from './util';
+import type { GitStatus } from '../server/gitops';
+import { bumpGit, DiffView, leaderOf, timeText, useApp, useGitVersion, type RightTab } from './util';
 
 const TABS: { id: RightTab; label: string }[] = [
   { id: 'diff', label: '변경' },
@@ -43,6 +44,145 @@ export function RightPanel({ tab, setTab, fileRel }: { tab: RightTab; setTab: (t
   );
 }
 
+const XY_LABEL = (xy: string) => (xy === '??' ? '새 파일' : xy.includes('D') ? '삭제' : xy.includes('R') ? '이름 바뀜' : xy.includes('A') ? '추가' : '수정');
+
+/** Commit the chosen files, make a branch, push, open a pull request. */
+function GitFlow({ onDone }: { onDone: () => void }) {
+  const { state, act, toast, promptText, confirm } = useApp();
+  const room = state.room!;
+  const enabled = (state.config?.profiles ?? []).filter((p) => p.enabled);
+  const gv = useGitVersion();
+  const [st, setSt] = useState<GitStatus | null>(null);
+  const [picked, setPicked] = useState<Set<string>>(new Set());
+  const [msg, setMsg] = useState('');
+  const [drafter, setDrafter] = useState(() => leaderOf(state.config?.profiles ?? [], room.settings) ?? '');
+  const [busy, setBusy] = useState<string | null>(null);
+  const seen = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    void act<GitStatus>('git.status').then((r) => {
+      if (!r) return;
+      setSt(r);
+      // New files start checked; ones the user unchecked stay unchecked.
+      setPicked((old) => {
+        const next = new Set<string>();
+        for (const f of r.files) if (old.has(f.path) || !seen.current.has(f.path)) next.add(f.path);
+        for (const f of r.files) seen.current.add(f.path);
+        return next;
+      });
+    });
+  }, [gv, room.projectDir]);
+  if (!st?.isRepo) return null;
+  const turnBusy = !!room.activeAgentId || room.queue.length > 0;
+  const run = async (label: string, f: () => Promise<unknown>) => {
+    setBusy(label);
+    try {
+      await f();
+    } finally {
+      setBusy(null);
+      bumpGit();
+      onDone();
+    }
+  };
+  const commit = () =>
+    run('커밋', async () => {
+      const r = await act<{ commit: string }>('git.commit', { message: msg, paths: [...picked] });
+      if (r) {
+        setMsg('');
+        toast(`커밋했어요 (${r.commit})`, 'info');
+      }
+    });
+  const draft = () =>
+    run('초안', async () => {
+      const r = await act<string>('git.draft', { agentId: drafter, paths: [...picked] });
+      if (r) setMsg(r);
+    });
+  const branch = async () => {
+    const name = await promptText({ title: '새 브랜치', body: '지금 상태 그대로 새 브랜치로 옮겨요. 바뀐 파일은 그대로 남아요.', placeholder: 'feature/할-일', ok: '만들기' });
+    if (name) await run('브랜치', async () => (await act('git.branch', { name })) !== undefined && toast(`브랜치 ${name}로 옮겼어요`, 'info'));
+  };
+  const doPush = () => run('push', async () => (await act('git.push')) !== undefined && toast('올렸어요', 'info'));
+  const pr = async () => {
+    if (st.branch === 'main' || st.branch === 'master') {
+      if (!(await confirm({ title: 'PR 만들기', body: `지금 브랜치가 ${st.branch}예요. 보통은 새 브랜치를 만들어 커밋한 뒤에 PR을 만들어요. 그래도 만들어 볼까요?`, ok: '만들기' }))) return;
+    }
+    await run('PR', async () => {
+      const url = await act<string>('git.pr', {});
+      if (url) {
+        toast('PR을 만들었어요', 'info');
+        if (/^https:\/\//.test(url)) window.open(url, '_blank', 'noopener');
+      }
+    });
+  };
+  const all = st.files.length > 0 && st.files.every((f) => picked.has(f.path));
+  return (
+    <div className="gitflow">
+      <div className="git-head">
+        <span className="branch" title={st.upstream ? `원격: ${st.upstream}` : '원격 브랜치 없음'}>
+          ⎇ {st.detached ? '(브랜치 아님)' : st.branch}
+          {st.ahead > 0 && <span className="ab"> ↑{st.ahead}</span>}
+          {st.behind > 0 && <span className="ab"> ↓{st.behind}</span>}
+        </span>
+        <div className="spacer" />
+        <button className="btn small" disabled={!!busy || turnBusy} onClick={branch} title="새 브랜치를 만들어 옮겨요">
+          ＋ 브랜치
+        </button>
+        <button className="btn small" disabled={!!busy || turnBusy || !st.hasRemote || st.unborn} onClick={doPush} title={st.hasRemote ? '지금 브랜치를 원격에 올려요 (강제 push는 안 해요)' : '원격 저장소가 없어요'}>
+          {busy === 'push' ? '올리는 중…' : '⇡ Push'}
+        </button>
+        <button className="btn small" disabled={!!busy || !st.upstream} onClick={pr} title="GitHub CLI(gh)로 이 브랜치의 PR을 만들어요">
+          {busy === 'PR' ? '만드는 중…' : 'PR 만들기'}
+        </button>
+      </div>
+      {st.operation && <div className="note">진행 중인 git 작업({st.operation})이 있어서 커밋할 수 없어요.</div>}
+      {st.files.length > 0 && (
+        <>
+          <div className="git-files">
+            <label className="check all">
+              <input type="checkbox" checked={all} onChange={() => setPicked(all ? new Set() : new Set(st.files.map((f) => f.path)))} />
+              바뀐 파일 {st.files.length}개 ({picked.size}개 선택)
+            </label>
+            {st.files.map((f) => (
+              <label key={f.path} className="check gf" title={f.from ? `${f.from} → ${f.path}` : f.path}>
+                <input
+                  type="checkbox"
+                  checked={picked.has(f.path)}
+                  onChange={() =>
+                    setPicked((o) => {
+                      const n = new Set(o);
+                      if (n.has(f.path)) n.delete(f.path);
+                      else n.add(f.path);
+                      return n;
+                    })
+                  }
+                />
+                <span className={`xy ${f.xy === '??' ? 'new' : ''}`}>{XY_LABEL(f.xy)}</span>
+                <span className="p">{f.path}</span>
+              </label>
+            ))}
+          </div>
+          <textarea className="inp commit-msg" placeholder="커밋 메시지" value={msg} onChange={(e) => setMsg(e.target.value)} rows={3} />
+          <div className="row" style={{ gap: 6 }}>
+            <select className="sel" value={drafter} onChange={(e) => setDrafter(e.target.value)} title="커밋 메시지 초안을 쓸 에이전트">
+              {enabled.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+            <button className="btn small" disabled={!!busy || turnBusy || !picked.size || !drafter} onClick={draft} title="고른 파일의 diff를 보고 에이전트가 메시지 초안을 써요. 파일은 고치지 않아요.">
+              {busy === '초안' ? '쓰는 중…' : '✎ 초안'}
+            </button>
+            <div className="spacer" />
+            <button className="btn small primary" disabled={!!busy || turnBusy || !picked.size || !msg.trim() || !!st.operation} onClick={commit}>
+              {busy === '커밋' ? '커밋하는 중…' : `커밋 (${picked.size})`}
+            </button>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
 function WorkingDiff() {
   const { state, act } = useApp();
   const [data, setData] = useState<{ diff: string; status: string; isRepo: boolean } | null>(null);
@@ -53,20 +193,29 @@ function WorkingDiff() {
   }, [state.room?.projectDir]);
   // Refresh when an agent finishes a turn.
   useEffect(() => {
-    if (lastActive.current && !state.room?.activeAgentId) void load();
+    if (lastActive.current && !state.room?.activeAgentId) {
+      void load();
+      bumpGit();
+    }
     lastActive.current = state.room?.activeAgentId;
   }, [state.room?.activeAgentId]);
   if (!data) return <div className="hint">불러오는 중…</div>;
   if (!data.isRepo) return <div className="hint">git 저장소가 아니라서 변경 내역을 보여 줄 수 없어요. 프로젝트 폴더에서 git init을 해 주세요.</div>;
   return (
     <>
+      <GitFlow onDone={load} />
       <div className="tab-tools">
-        <button className="btn small" onClick={load}>
+        <button
+          className="btn small"
+          onClick={() => {
+            void load();
+            bumpGit();
+          }}
+        >
           ↻ 새로고침
         </button>
         <span className="hint">커밋 안 된 변경 (git diff HEAD)</span>
       </div>
-      {data.status && <div className="status-list">{data.status}</div>}
       <DiffView diff={data.diff} />
     </>
   );

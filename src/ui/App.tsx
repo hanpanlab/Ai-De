@@ -11,7 +11,8 @@ import { RightPanel } from './RightPanel';
 import { Sidebar } from './Sidebar';
 import { useNotifications } from './notify';
 import { initialState, reducer } from './store';
-import { AppCtx, leaderOf, profileOf, useApp, type Ctx, type DialogOpts, type Panel, type RightTab } from './util';
+import type { GitStatus } from '../server/gitops';
+import { AppCtx, leaderOf, profileOf, useApp, useGitVersion, type Ctx, type DialogOpts, type Panel, type RightTab } from './util';
 
 interface DialogState extends DialogOpts {
   input?: { value: string; placeholder?: string };
@@ -143,6 +144,7 @@ export function App() {
             </button>
             {projMenu && <ProjectMenu onPick={pickProject} onClose={() => setProjMenu(false)} />}
           </div>
+          {room && <BranchChip />}
           {room && (
             <>
               <div className="seg" role="tablist">
@@ -274,6 +276,24 @@ export function App() {
         {toastMsg && <div className={`toast ${toastMsg.kind === 'info' ? 'info' : ''}`}>{toastMsg.text}</div>}
       </div>
     </AppCtx.Provider>
+  );
+}
+
+/** The project's current branch; opens the changes tab. */
+function BranchChip() {
+  const { state, act, showTab } = useApp();
+  const gv = useGitVersion();
+  const [st, setSt] = useState<GitStatus | null>(null);
+  useEffect(() => {
+    void act<GitStatus>('git.status').then((r) => setSt(r ?? null));
+  }, [gv, state.room?.projectDir]);
+  if (!st?.isRepo) return null;
+  return (
+    <button className="branch-chip" title={`브랜치${st.upstream ? ` · 원격 ${st.upstream}` : ''} · 바뀐 파일 ${st.files.length}개 (누르면 변경 탭)`} onClick={() => showTab('diff')}>
+      ⎇ {st.detached ? '(브랜치 아님)' : st.branch}
+      {st.files.length > 0 && ` · ${st.files.length}`}
+      {st.ahead > 0 && ` ↑${st.ahead}`}
+    </button>
   );
 }
 

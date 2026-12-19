@@ -519,6 +519,48 @@ export class Room {
     if (this.active || dropped) this.system('중단했어요.');
   }
 
+  /**
+   * One question to an agent outside the conversation (a commit message draft, a summary): read-only, its answer comes
+   * back here instead of the room, and the agent's place in the room's messages doesn't move. Only when the room is idle;
+   * messages posted meanwhile wait and go out after it. ■ 중단 stops it.
+   */
+  async oneOff(agentId: string, text: string): Promise<string> {
+    const profile = this.profile(agentId);
+    if (!profile || !profile.enabled) throw new Error('켜진 에이전트를 골라 주세요');
+    if (this.turnRunning() || this.pumping) throw new Error('에이전트가 답하는 중이에요. 끝나거나 ■ 중단한 뒤에 해 주세요.');
+    const driver = this.mainDriver(profile);
+    const turn = newTurn();
+    this.turn = turn;
+    this.pumping = true;
+    this.active = profile.id;
+    this.activeDriver = driver;
+    this.emitStatus();
+    let out = '';
+    try {
+      await Promise.race([driver.start(), turn.wake]);
+      if (turn.stopped) throw new Error('중단했어요');
+      this.syncSession(profile.id, driver);
+      await Promise.race([driver.setRole('advisor'), turn.wake]);
+      if (turn.stopped) throw new Error('중단했어요');
+      const r = await driver.prompt(
+        `[Agent 아이-데의 따로 묻는 요청] 대화방과 상관없는 일회성 요청이야. 파일을 고치거나 명령을 실행하지 말고, 요청한 결과만 답해. 이 답은 대화방에 올라가지 않아.\n\n${text}`,
+        {
+          onText: (c) => (out += c),
+          onTool: () => undefined,
+          onPermission: (ask) => this.decidePermission(profile, 'advisor', ask),
+        },
+      );
+      if (turn.stopped || r.stopReason === 'cancelled') throw new Error('중단했어요');
+      return out.trim();
+    } finally {
+      this.active = undefined;
+      this.activeDriver = undefined;
+      this.pumping = false;
+      this.emitStatus();
+      if (this.queue.length) void this.pump();
+    }
+  }
+
   /** Ends every agent session so the next turn starts a fresh one (e.g. after MCP servers change). Idle only. */
   async restartAgents(): Promise<boolean> {
     if (this.isBusy()) return false;

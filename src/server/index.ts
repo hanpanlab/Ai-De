@@ -356,6 +356,12 @@ const actions: Record<string, Handler> = {
   'fs.delete': (b) => app.deleteEntry(String(b.rel ?? '')),
   'fs.openInCode': (b) => app.openInCode(String(b.rel ?? '')),
   'git.diff': () => app.gitDiff(),
+  'git.status': () => app.gitStatus(),
+  'git.commit': (b) => app.gitCommit(String(b.message ?? ''), Array.isArray(b.paths) ? b.paths.map(String) : []),
+  'git.branch': (b) => app.gitBranch(String(b.name ?? '')),
+  'git.push': () => app.gitPush(),
+  'git.pr': (b) => app.gitPr({ title: b.title, body: b.body, draft: !!b.draft }),
+  'git.draft': (b) => app.gitDraft(String(b.agentId ?? ''), Array.isArray(b.paths) ? b.paths.map(String) : []),
   'term.run': (b) => ({ id: app.runCommand(String(b.command ?? '')) }),
   'term.kill': (b) => app.killCommand(String(b.id)),
 };
