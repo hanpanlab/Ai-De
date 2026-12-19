@@ -1,0 +1,207 @@
+// Interactive terminals for the right panel: a shell in a Windows pseudo console, run by AgentIDE.Pty.exe (installer/
+// Pty.cs). An installed copy ships the exe in app\bin; a dev checkout builds it with the csc.exe that comes with Windows.
+import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { createHash, randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import path from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
+import { cleanEnv, getAppRoot, killTree, run, which } from '../core/proc';
+
+export interface ShellInfo {
+  id: string;
+  name: string;
+}
+
+export interface TermInfo {
+  id: string;
+  shell: string;
+  title: string;
+  cwd: string;
+  alive: boolean;
+  code?: number;
+}
+
+interface Term {
+  info: TermInfo;
+  proc: ChildProcessWithoutNullStreams;
+  decoder: StringDecoder;
+  /** Output kept for a window that (re)connects: the last SCROLLBACK characters. */
+  chunks: string[];
+  size: number;
+  pending: string;
+  timer?: NodeJS.Timeout;
+}
+
+const SCROLLBACK = 256 * 1024;
+const MAX_TERMS = 8;
+
+export class Terminals {
+  private terms = new Map<string, Term>();
+  private host?: Promise<string | undefined>;
+  private count = 0;
+
+  constructor(
+    private dataDir: string,
+    private emit: (ev: Record<string, unknown>) => void,
+  ) {}
+
+  /** The shells on this computer, in the order offered. */
+  shells(): ShellInfo[] {
+    const out: ShellInfo[] = [{ id: 'powershell', name: 'PowerShell' }];
+    if (which('pwsh')) out.push({ id: 'pwsh', name: 'PowerShell 7' });
+    out.push({ id: 'cmd', name: '명령 프롬프트' });
+    if (gitBash()) out.push({ id: 'bash', name: 'Git Bash' });
+    return out;
+  }
+
+  /** The pseudo console host, or undefined when this computer can't run one (then the tab falls back to commands). */
+  hostExe(): Promise<string | undefined> {
+    this.host ??= this.findHost().catch(() => undefined);
+    return this.host;
+  }
+
+  private async findHost(): Promise<string | undefined> {
+    const root = getAppRoot();
+    if (!root || process.platform !== 'win32') return undefined;
+    // An installed copy has it in app\bin (app\ is swapped on every update; window\ only when the window changed).
+    const installed = path.join(root, 'bin', 'AgentIDE.Pty.exe');
+    if (existsSync(installed)) return installed;
+    const src = path.join(root, 'installer', 'Pty.cs');
+    const csc = path.join(process.env.WINDIR ?? 'C:\\Windows', 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe');
+    if (!existsSync(src) || !existsSync(csc)) return undefined;
+    const hash = createHash('sha256').update(readFileSync(src)).digest('hex').slice(0, 12);
+    const dir = path.join(this.dataDir, 'bin');
+    const exe = path.join(dir, `AgentIDE.Pty-${hash}.exe`);
+    if (existsSync(exe)) return exe;
+    mkdirSync(dir, { recursive: true });
+    const r = await run(csc, ['/nologo', '/codepage:65001', '/target:exe', '/optimize+', `/out:${exe}`, src], root, 120000);
+    if (r.code !== 0 || !existsSync(exe)) throw new Error(`터미널 도우미를 만들지 못했어요: ${(r.stdout + r.stderr).trim().slice(0, 500)}`);
+    return exe;
+  }
+
+  list(): { info: TermInfo; data: string }[] {
+    return [...this.terms.values()].map((t) => ({ info: t.info, data: t.chunks.join('') + t.pending }));
+  }
+
+  async open(cwd: string, shellId: string, cols: number, rows: number): Promise<TermInfo> {
+    if ([...this.terms.values()].filter((t) => t.info.alive).length >= MAX_TERMS) throw new Error(`터미널은 ${MAX_TERMS}개까지 열 수 있어요`);
+    const exe = await this.hostExe();
+    if (!exe) throw new Error('이 컴퓨터에서는 터미널을 열 수 없어요 (Windows 10 1809 이상과 .NET Framework 4가 필요해요)');
+    const shell = this.shells().find((s) => s.id === shellId) ?? this.shells()[0];
+    const id = randomUUID().slice(0, 8);
+    const proc = spawn(exe, [String(clamp(cols, 2, 1000, 80)), String(clamp(rows, 1, 500, 24)), cwd, commandLine(shell.id)], {
+      cwd,
+      windowsHide: true,
+      env: cleanEnv(),
+    }) as ChildProcessWithoutNullStreams;
+    const info: TermInfo = { id, shell: shell.id, title: `${shell.name} ${++this.count}`, cwd, alive: true };
+    const t: Term = { info, proc, decoder: new StringDecoder('utf8'), chunks: [], size: 0, pending: '' };
+    this.terms.set(id, t);
+    proc.stdout.on('data', (d: Buffer) => this.out(t, t.decoder.write(d)));
+    let err = '';
+    proc.stderr.on('data', (d: Buffer) => (err += d.toString('utf8')));
+    proc.stdin.on('error', () => undefined);
+    proc.on('error', (e) => this.out(t, `\r\n[터미널을 시작하지 못했어요: ${e.message}]\r\n`));
+    proc.on('close', (code) => {
+      this.out(t, t.decoder.end() + (err.trim() ? `\r\n${err.trim().replace(/\n/g, '\r\n')}` : ''));
+      this.flush(t);
+      t.info.alive = false;
+      t.info.code = code ?? undefined;
+      this.emit({ type: 'pty-exit', id, code });
+      this.emitList();
+    });
+    this.emitList();
+    return info;
+  }
+
+  private out(t: Term, s: string): void {
+    if (!s) return;
+    t.pending += s;
+    t.timer ??= setTimeout(() => this.flush(t), 16);
+  }
+
+  /** Output goes out in small batches, and is kept for windows that connect later. */
+  private flush(t: Term): void {
+    if (t.timer) clearTimeout(t.timer);
+    t.timer = undefined;
+    if (!t.pending) return;
+    const data = t.pending;
+    t.pending = '';
+    t.chunks.push(data);
+    t.size += data.length;
+    while (t.size > SCROLLBACK && t.chunks.length > 1) t.size -= t.chunks.shift()!.length;
+    this.emit({ type: 'pty-data', id: t.info.id, data });
+  }
+
+  input(id: string, data: string): void {
+    const t = this.terms.get(id);
+    if (!t?.info.alive || !data) return;
+    t.proc.stdin.write(frame(0, Buffer.from(data, 'utf8')));
+  }
+
+  resize(id: string, cols: number, rows: number): void {
+    const t = this.terms.get(id);
+    if (!t?.info.alive) return;
+    const b = Buffer.alloc(4);
+    b.writeUInt16LE(clamp(cols, 2, 1000, 80), 0);
+    b.writeUInt16LE(clamp(rows, 1, 500, 24), 2);
+    t.proc.stdin.write(frame(1, b));
+  }
+
+  /** Ends the shell and everything it started, and forgets the terminal. */
+  async close(id: string): Promise<void> {
+    const t = this.terms.get(id);
+    if (!t) return;
+    this.terms.delete(id);
+    if (t.info.alive) {
+      // Closing stdin makes the host end its job; the tree kill is for a host that doesn't answer.
+      t.proc.stdin.end();
+      const done = new Promise<void>((r) => t.proc.once('close', () => r()));
+      const late = setTimeout(() => void killTree(t.proc.pid), 1500);
+      await Promise.race([done, new Promise((r) => setTimeout(r, 3000))]);
+      clearTimeout(late);
+    }
+    this.emitList();
+  }
+
+  async closeAll(): Promise<void> {
+    await Promise.all([...this.terms.keys()].map((id) => this.close(id)));
+  }
+
+  private emitList(): void {
+    this.emit({ type: 'pty-list', list: [...this.terms.values()].map((t) => t.info) });
+  }
+}
+
+function frame(type: number, payload: Buffer): Buffer {
+  const head = Buffer.alloc(5);
+  head[0] = type;
+  head.writeInt32LE(payload.length, 1);
+  return Buffer.concat([head, payload]);
+}
+
+function clamp(n: number, lo: number, hi: number, dflt: number): number {
+  const v = Math.round(Number(n));
+  return Number.isFinite(v) ? Math.max(lo, Math.min(hi, v)) : dflt;
+}
+
+function gitBash(): string | undefined {
+  // git.exe sits in Git\cmd or Git\mingw64\bin; bash.exe in Git\bin.
+  const git = which('git');
+  const roots = [process.env.ProgramFiles && path.join(process.env.ProgramFiles, 'Git'), process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, 'Programs', 'Git')];
+  for (let d = git && path.dirname(git), i = 0; d && i < 3; d = path.dirname(d), i++) roots.unshift(d);
+  for (const r of roots) {
+    const bash = r && path.join(r, 'bin', 'bash.exe');
+    if (bash && existsSync(bash)) return bash;
+  }
+  return undefined;
+}
+
+const q = (p: string) => (/\s/.test(p) ? `"${p}"` : p);
+
+function commandLine(shell: string): string {
+  if (shell === 'pwsh') return `${q(which('pwsh')!)} -NoLogo`;
+  if (shell === 'cmd') return 'cmd.exe';
+  if (shell === 'bash') return `${q(gitBash()!)} --login -i`;
+  return 'powershell.exe -NoLogo';
+}

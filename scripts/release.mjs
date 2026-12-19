@@ -81,6 +81,9 @@ else run('cmd.exe', ['/d', '/s', '/c', 'npm ci --omit=dev --no-audit --no-fund']
 cpSync(process.execPath, path.join(stage, 'runtime', 'node.exe'));
 
 const common = ['/nologo', '/codepage:65001', '/target:winexe', '/optimize+', '/win32manifest:installer\\app.manifest', '/win32icon:installer\\agentide.ico', '/r:System.Windows.Forms.dll'];
+// The terminal tab's pseudo console host goes in app\bin, which every update replaces.
+mkdirSync(path.join(stage, 'app', 'bin'), { recursive: true });
+run(csc, ['/nologo', '/codepage:65001', '/target:exe', '/optimize+', `/out:${path.join(stage, 'app', 'bin', 'AgentIDE.Pty.exe')}`, 'installer\\Pty.cs']);
 run(csc, [...common, `/out:${path.join(stage, 'AgentIDE.exe')}`, 'installer\\Launcher.cs', 'installer\\Common.cs']);
 const stub = path.join(outDir, 'setup-stub.exe');
 run(csc, [...common, '/r:System.Drawing.dll', '/r:System.IO.Compression.dll', '/r:System.IO.Compression.FileSystem.dll', `/out:${stub}`, 'installer\\Setup.cs', 'installer\\Common.cs']);

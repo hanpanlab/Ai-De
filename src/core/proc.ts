@@ -9,6 +9,10 @@ export function setAppRoot(dir: string): void {
   appRoot = dir;
 }
 
+export function getAppRoot(): string | undefined {
+  return appRoot;
+}
+
 /** Env for child agents: drop variables that make a nested Claude Code refuse to start or misbehave. */
 export function cleanEnv(extra?: Record<string, string>): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env };

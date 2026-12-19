@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { TaskInfo } from '../core/types';
 import { FileEditor } from './FileEditor';
 import { Preview } from './Preview';
+import { TerminalPanel } from './Terminal';
 import type { GitStatus } from '../server/gitops';
 import { bumpGit, DiffView, leaderOf, timeText, useApp, useGitVersion, type RightTab } from './util';
 
@@ -10,7 +11,7 @@ const TABS: { id: RightTab; label: string }[] = [
   { id: 'tasks', label: '작업' },
   { id: 'file', label: '파일' },
   { id: 'preview', label: '미리보기' },
-  { id: 'term', label: '명령' },
+  { id: 'term', label: '터미널' },
   { id: 'logs', label: '로그' },
 ];
 
@@ -32,7 +33,7 @@ export function RightPanel({ tab, setTab, fileRel }: { tab: RightTab; setTab: (t
           </button>
         ))}
       </div>
-      <div className={`tab-body ${tab === 'preview' ? 'flush' : ''}`}>
+      <div className={`tab-body ${tab === 'preview' || tab === 'term' ? 'flush' : ''}`}>
         {state.room && previewFor === state.room.projectDir && <Preview key={previewFor} hidden={tab !== 'preview'} />}
         {tab === 'preview' && state.room ? null : !state.room && tab !== 'logs' ? (
           <div className="hint">프로젝트를 열면 보여요.</div>
@@ -43,7 +44,7 @@ export function RightPanel({ tab, setTab, fileRel }: { tab: RightTab; setTab: (t
         ) : tab === 'file' ? (
           <FileEditor rel={fileRel} />
         ) : tab === 'term' ? (
-          <Terminal />
+          <TerminalPanel fallback={<div style={{ padding: '10px 12px', overflow: 'auto' }}><Terminal /></div>} />
         ) : (
           <Logs />
         )}

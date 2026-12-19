@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import type { RoomMode } from '../core/types';
 import { AgentEditor } from './AgentEditor';
+import { ptyEvent } from './Terminal';
 import { InstructionsPanel } from './InstructionsPanel';
 import { PluginsPanel } from './PluginsPanel';
 import { UpdatePanel } from './UpdatePanel';
@@ -49,7 +50,7 @@ export function App() {
   useEffect(
     () =>
       connectEvents(
-        (ev) => dispatch({ type: 'event', ev }),
+        (ev) => ptyEvent(ev) || dispatch({ type: 'event', ev }),
         (c) => {
           dispatch({ type: 'connected', value: c });
           if (c) setEverConnected(true);
@@ -69,6 +70,8 @@ export function App() {
     const onKey = (e: KeyboardEvent) => {
       const { state: st, busy } = live.current;
       if (e.isComposing || e.keyCode === 229) return;
+      // Keys typed into a terminal belong to the shell (Ctrl+L, Ctrl+P, Esc...).
+      if ((e.target as HTMLElement | null)?.closest?.('.xterm')) return;
       const modalOpen = !!document.querySelector('.modal-back');
       if (e.key === 'Escape') {
         // Stops the agents only from the chat itself: never while a dialog, menu or popup takes the key.

@@ -17,6 +17,7 @@ import { acpMcpServers, EXAMPLE_MANIFEST, expandCommand, loadPlugins, MANIFEST, 
 import { readJsonFile, writeFileAtomic } from './files';
 import { commitContext, commitFiles, createBranch, createPr, gitStatus, push } from './gitops';
 import { SecretStore } from './secrets';
+import { Terminals } from './terminals';
 
 /** How long a connection check may take (Claude's first start can be slow). */
 const CHECK_LIMIT_MS = 90_000;
@@ -126,6 +127,18 @@ export class App {
     this.pluginDir = path.join(dataDir, 'plugins');
     mkdirSync(this.pluginDir, { recursive: true });
     this.reloadPlugins();
+    this.ptys = new Terminals(dataDir, broadcast);
+  }
+
+  readonly ptys: Terminals;
+
+  /** A terminal in the project folder. */
+  async openTerminal(shell: string, cols: number, rows: number) {
+    return this.ptys.open(this.requireRoom().projectDir, shell, cols, rows);
+  }
+
+  async terminalInfo() {
+    return { available: !!(await this.ptys.hostExe()), shells: this.ptys.shells(), terms: this.ptys.list() };
   }
 
   private loadConfig(): AppConfig {
@@ -1121,6 +1134,7 @@ export class App {
   }
 
   async shutdown(): Promise<void> {
+    await this.ptys.closeAll();
     for (const [, c] of this.terms) await killTree(c.pid);
     this.terms.clear();
     await this.room?.dispose();
