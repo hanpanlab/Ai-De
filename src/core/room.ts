@@ -748,7 +748,7 @@ export class Room {
       await Promise.race([driver.setRole('advisor'), turn.wake]);
       if (turn.stopped) throw new Error('중단했어요');
       const r = await driver.prompt(
-        `[Agent 아이-데의 따로 묻는 요청] 대화방과 상관없는 일회성 요청이야. 파일을 고치거나 명령을 실행하지 말고, 요청한 결과만 답해. 이 답은 대화방에 올라가지 않아.\n\n${text}`,
+        `[Ai-De의 따로 묻는 요청] 대화방과 상관없는 일회성 요청이야. 파일을 고치거나 명령을 실행하지 말고, 요청한 결과만 답해. 이 답은 대화방에 올라가지 않아.\n\n${text}`,
         {
           onText: (c) => (out += c),
           onTool: () => undefined,
@@ -915,7 +915,7 @@ export class Room {
       const s = this.settings.schedules?.find((x) => x.id === author.slice(SCHEDULE_AUTHOR.length));
       return `[예약 실행${s ? `: ${s.name}` : ''}]`;
     }
-    if (author === 'system') return '[Agent 아이-데]';
+    if (author === 'system') return '[Ai-De]';
     const p = this.profile(author);
     return p ? `@${p.id} (${p.name})` : `@${author}`;
   }
@@ -981,8 +981,8 @@ export class Room {
   private preamble(profile: AgentProfile, role: Role, cwd: string, instructions = ''): string {
     const people = ['@user (사용자)', ...this.enabledProfiles().map((p) => `@${p.id} (${p.name}${p.id === profile.id ? ', 너' : ''})`)].join(', ');
     return [
-      '[Agent 아이-데 안내]',
-      `너는 Agent 아이-데 대화방의 참가자 "${profile.name}"(호출 이름 @${profile.id})야. 이 방에는 사용자와 여러 AI 에이전트가 함께 있어.`,
+      '[Ai-De 안내]',
+      `너는 Ai-De 대화방의 참가자 "${profile.name}"(호출 이름 @${profile.id})야. 이 방에는 사용자와 여러 AI 에이전트가 함께 있어.`,
       `참가자: ${people}`,
       `작업 폴더: ${cwd}`,
       '규칙:',
@@ -1669,7 +1669,7 @@ export class Room {
         : this.preamble(profile, 'worker', task.worktree, this.instructionsFor(profile)) +
           `[작업 #${task.id}] (요청: ${this.label(task.createdBy)})\n${task.description}\n\n` +
           this.otherTasksNote(task) +
-          `이 작업 폴더(${task.worktree})에서만 작업해. 끝나면 바꾼 내용을 3줄 이내로 요약해. git 커밋은 Agent 아이-데가 대신 하니 하지 않아도 돼.`;
+          `이 작업 폴더(${task.worktree})에서만 작업해. 끝나면 바꾼 내용을 3줄 이내로 요약해. git 커밋은 Ai-De가 대신 하니 하지 않아도 돼.`;
       await driver.prompt(prompt, {
         onText: (c) => {
           msg.text += c;
@@ -1691,7 +1691,7 @@ export class Room {
         if (left.length) throw new Error(`충돌 표시가 남아 있는 파일이 있어서 커밋하지 않았어요: ${left.join(', ')}`);
       }
       const what = f?.sync ? `최신 반영: ${task.title}` : f ? `후속: ${firstLine(f.text) || task.title}` : task.title;
-      await G.commitAll(task.worktree, `Agent 아이-데 #${task.id} (${profile.name}): ${what}`, profile.name, this.keepOf(task));
+      await G.commitAll(task.worktree, `Ai-De #${task.id} (${profile.name}): ${what}`, profile.name, this.keepOf(task));
       // The merge commit is in: from here the task's own changes are those since the commit it took in.
       if (f?.sync) task.baseCommit = f.sync.head;
       // Judge by the branch, not by this commit: the agent may have committed its work itself.
@@ -1760,7 +1760,7 @@ export class Room {
     if (f.sync)
       parts.push(
         `[충돌 해결 요청] 프로젝트의 최신 커밋(${f.sync.head.slice(0, 8)})을 이 브랜치에 합치다가 충돌이 났어. 충돌한 파일: ${f.sync.files.join(', ')}\n` +
-          '각 파일의 충돌 표시(<<<<<<<, =======, >>>>>>>)를 모두 없애고, 양쪽 변경이 다 살아 있게 고쳐. git merge --abort나 git commit은 하지 마. 커밋은 Agent 아이-데가 해.',
+          '각 파일의 충돌 표시(<<<<<<<, =======, >>>>>>>)를 모두 없애고, 양쪽 변경이 다 살아 있게 고쳐. git merge --abort나 git commit은 하지 마. 커밋은 Ai-De가 해.',
       );
     if (f.text) parts.push(`[후속 요청] (요청: @user)\n${f.text}`);
     if (f.comments?.length)
@@ -1772,7 +1772,7 @@ export class Room {
       );
     const others = this.otherTasksNote(t).trim();
     if (others) parts.push(others);
-    parts.push('이 작업 폴더에서만 작업해. 끝나면 이번에 바꾼 내용을 3줄 이내로 요약해. git 커밋은 Agent 아이-데가 대신 하니 하지 않아도 돼.');
+    parts.push('이 작업 폴더에서만 작업해. 끝나면 이번에 바꾼 내용을 3줄 이내로 요약해. git 커밋은 Ai-De가 대신 하니 하지 않아도 돼.');
     return parts.join('\n\n');
   }
 
@@ -2159,7 +2159,7 @@ export class Room {
           this.notDiscarding(t);
           // Another task merged while this one's check ran: what was checked is not what would be merged.
           if (checked && (await G.headCommit(this.projectDir)) !== checked) return true;
-          const r = await G.mergeBranch(this.projectDir, t.branch, `Agent 아이-데: 작업 #${t.id} 병합 (${t.agentId}): ${t.title}`);
+          const r = await G.mergeBranch(this.projectDir, t.branch, `Ai-De: 작업 #${t.id} 병합 (${t.agentId}): ${t.title}`);
           if (!r.ok) {
             const what = r.aborted
               ? '충돌이 나서 병합을 취소했고, 프로젝트는 병합 전 그대로예요. 작업 탭의 「최신 반영」을 누르면 에이전트가 충돌을 풀어요.'
@@ -2192,7 +2192,7 @@ export class Room {
    * is taken back (the folder as it was) and stops the merge; 「최신 반영」 has the agent resolve it. Returns the commit.
    */
   private async latestBeforeCheck(t: TaskInfo): Promise<string> {
-    const r = await this.takeLatest(t, `Agent 아이-데: 작업 #${t.id}에 프로젝트 최신 커밋 반영 (병합 전 확인)`);
+    const r = await this.takeLatest(t, `Ai-De: 작업 #${t.id}에 프로젝트 최신 커밋 반영 (병합 전 확인)`);
     if (!r.conflicts) return r.head;
     await G.git(t.worktree, ['merge', '--abort']).catch(() => undefined);
     this.system(
@@ -2240,7 +2240,7 @@ export class Room {
     this.emitTasks();
     let conflict: { head: string; files: string[] } | undefined;
     try {
-      const r = await this.takeLatest(t, `Agent 아이-데: 작업 #${t.id}에 프로젝트 최신 커밋 반영`);
+      const r = await this.takeLatest(t, `Ai-De: 작업 #${t.id}에 프로젝트 최신 커밋 반영`);
       if (r.conflicts) {
         if (!profile || !profile.enabled) {
           await G.git(t.worktree, ['merge', '--abort']).catch(() => undefined);

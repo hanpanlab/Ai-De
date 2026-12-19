@@ -763,7 +763,7 @@ export class App {
     const meta = proj?.data.sessions.find((x) => x.id === id);
     if (!proj || !meta) throw new Error('없는 대화예요');
     const names = new Map(this.config.profiles.map((p) => [p.id, p.name]));
-    const who = (a: string) => (a === 'user' ? '나' : a === 'system' ? 'Agent 아이-데' : `${names.get(a) ?? a} (@${a})`);
+    const who = (a: string) => (a === 'user' ? '나' : a === 'system' ? 'Ai-De' : `${names.get(a) ?? a} (@${a})`);
     const when = (ts: number) => new Date(ts).toLocaleString('ko-KR', { dateStyle: 'medium', timeStyle: 'short' });
     const messages = this.sessionMessages(id);
     const lines: string[] = [`# ${meta.title}`, '', `- 프로젝트: \`${proj.dir}\``, `- 내보낸 때: ${when(Date.now())}`, `- 메시지: ${messages.length}개`, ''];
@@ -1573,7 +1573,7 @@ export class App {
       const body =
         `${t.description}\n\n---\n` +
         (t.summary ? `에이전트 요약:\n${t.summary}\n\n` : '') +
-        `Agent 아이-데 병렬 작업 #${t.id} (@${t.agentId})에서 만들었어요.`;
+        `Ai-De 병렬 작업 #${t.id} (@${t.agentId})에서 만들었어요.`;
       url = await prForBranch(room.projectDir, { branch: t.branch, base: t.baseBranch, baseCommit: t.baseCommit, title: t.title, body, draft });
       return url;
     } finally {

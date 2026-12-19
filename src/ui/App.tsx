@@ -225,7 +225,7 @@ export function App() {
               <i style={{ background: '#4285f4' }} />
               <i style={{ background: '#10a37f' }} />
             </div>
-            Agent 아이-데
+            Ai-De
           </button>
           {!!state.update?.behind && state.update.supported && (
             <button className="btn small update-badge" onClick={() => setPanel('update')} title="새 버전이 있어요">

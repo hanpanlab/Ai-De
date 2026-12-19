@@ -9,7 +9,7 @@ import { NotSentError, type AgentDriver, type AgentProfile, type DriverEvents, t
 export { formatRawInput };
 
 declare const __APP_VERSION__: string | undefined;
-const CLIENT_INFO = { name: 'AgentIDE', title: 'Agent 아이-데', version: typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '0.0.0' };
+const CLIENT_INFO = { name: 'AgentIDE', title: 'Ai-De', version: typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '0.0.0' };
 /** How long an agent gets to end its turn after session/cancel before its process is killed. */
 export const CANCEL_GRACE_MS = 10000;
 let instances = 0;

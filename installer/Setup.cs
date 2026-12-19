@@ -311,20 +311,28 @@ static class Setup
         catch { return false; }
     }
 
-    /// <summary>Shortcuts an earlier version made as AgentIDE.lnk get the app's current name. Returns the new list for install.ini.</summary>
+    /// <summary>Shortcuts an earlier version made under an old name (Common.OldNames) get the app's current name. Returns the new list for install.ini.</summary>
     static string RenameOldShortcuts(string links)
     {
         List<string> now = new List<string>();
         foreach (string l in links.Split('|'))
         {
             if (l.Length == 0) continue;
-            if (!string.Equals(Path.GetFileName(l), Common.AppId + ".lnk", StringComparison.OrdinalIgnoreCase) || !File.Exists(l)) { now.Add(l); continue; }
+            if (!IsOldShortcut(l) || !File.Exists(l)) { now.Add(l); continue; }
             string renamed = Path.Combine(Path.GetDirectoryName(l), Common.AppName + ".lnk");
             try { MakeShortcut(renamed); } catch { now.Add(l); continue; }
             now.Add(renamed);
             try { File.Delete(l); } catch { now.Add(l); }
         }
         return string.Join("|", now.ToArray());
+    }
+
+    static bool IsOldShortcut(string lnk)
+    {
+        string name = Path.GetFileName(lnk);
+        foreach (string old in Common.OldNames)
+            if (string.Equals(name, old + ".lnk", StringComparison.OrdinalIgnoreCase)) return true;
+        return false;
     }
 
     static void DeleteLater(string dir)

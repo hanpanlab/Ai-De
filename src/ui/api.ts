@@ -29,7 +29,7 @@ export async function call<T = any>(action: string, body: Record<string, unknown
     headers: { 'content-type': 'application/json', 'x-agentide-token': token },
     body: JSON.stringify(body),
   });
-  if (r.status === 401) throw new Error('인증이 끝났어요. 창을 닫고 Agent 아이-데를 다시 실행해 주세요.');
+  if (r.status === 401) throw new Error('인증이 끝났어요. 창을 닫고 Ai-De를 다시 실행해 주세요.');
   const j = await r.json();
   if (!j.ok) {
     const err: Error & { code?: string } = new Error(j.error ?? '알 수 없는 오류');

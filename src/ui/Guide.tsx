@@ -232,7 +232,7 @@ export function Guide({ hidden, onClose, onAway }: { hidden: boolean; onClose: (
         {step === 'hello' && (
           <div className="guide-body">
             <Mascot pose="hello" size={150} />
-            <h2>반가워요, Agent 아이-데예요</h2>
+            <h2>반가워요, Ai-De예요</h2>
             <p>여러 AI 에이전트가 한 대화방에서 함께 코드를 보고 고쳐요. 필요한 프로그램은 앱에 다 들어 있어서, 시작 전에 세 가지만 정하면 돼요.</p>
             <ul className="guide-list">
               <li>

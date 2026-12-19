@@ -82,7 +82,7 @@ function readManifest(dir: string): { manifest?: PluginManifest; instructions: s
       continue;
     }
     if (RESERVED_COMMANDS.has(c.name)) {
-      problems.push(`/${c.name}은 Agent 아이-데가 쓰는 명령이라 쓸 수 없어요`);
+      problems.push(`/${c.name}은 Ai-De가 쓰는 명령이라 쓸 수 없어요`);
       continue;
     }
     commands.push({ name: c.name, description: typeof c.description === 'string' ? c.description : undefined, prompt: c.prompt });
@@ -94,7 +94,7 @@ function readManifest(dir: string): { manifest?: PluginManifest; instructions: s
       continue;
     }
     if (RESERVED_SERVERS.has(s.name.trim().toLowerCase())) {
-      problems.push(`MCP 서버 이름 "${s.name}"은(는) Agent 아이-데가 써서 쓸 수 없어요`);
+      problems.push(`MCP 서버 이름 "${s.name}"은(는) Ai-De가 써서 쓸 수 없어요`);
       continue;
     }
     servers.push(s);

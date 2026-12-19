@@ -15,8 +15,8 @@ using System.Windows.Forms;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
 
-[assembly: AssemblyTitle("Agent 아이-데")]
-[assembly: AssemblyProduct("Agent 아이-데")]
+[assembly: AssemblyTitle("Ai-De")]
+[assembly: AssemblyProduct("Ai-De")]
 
 static class AppWindow
 {

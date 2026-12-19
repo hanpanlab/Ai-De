@@ -8,9 +8,12 @@ using System.Text;
 static class Common
 {
     /// <summary>The name people see: window titles, shortcuts, the installed-apps entry.</summary>
-    public const string AppName = "Agent 아이-데";
+    public const string AppName = "Ai-De";
     /// <summary>The name in paths and keys (install folder, uninstall key). Kept as is so updates find earlier installs.</summary>
     public const string AppId = "AgentIDE";
+
+    /// <summary>Names earlier versions gave their shortcuts (AgentIDE.lnk, then "Agent 아이-데.lnk"). An update renames those to AppName.</summary>
+    public static readonly string[] OldNames = { AppId, "Agent 아이-데" };
 
     public static bool Has(string[] args, string flag)
     {

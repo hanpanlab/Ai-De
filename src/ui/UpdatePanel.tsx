@@ -21,7 +21,7 @@ export function UpdatePanel({ onClose }: { onClose: () => void }) {
         <div className="about-head">
           <Mascot pose="star" size={64} />
           <div>
-            <h2>Agent 아이-데</h2>
+            <h2>Ai-De</h2>
             <div className="hint">여러 AI 에이전트가 한 대화방에서 같이 일하는 IDE예요.</div>
           </div>
         </div>

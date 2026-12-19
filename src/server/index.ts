@@ -194,7 +194,7 @@ const running = await existingInstance();
 if (running) {
   // Wait while the window starts, so this process can still open Edge if it can't.
   if (!flag('--no-open')) await openWindow(running);
-  console.log(`이미 실행 중인 Agent 아이-데를 열었어요: ${running.split('#')[0]}`);
+  console.log(`이미 실행 중인 Ai-De를 열었어요: ${running.split('#')[0]}`);
   process.exit(0);
 }
 
@@ -649,7 +649,7 @@ async function onListening(): Promise<void> {
   writeFileAtomic(lockFile, JSON.stringify({ pid: process.pid, port, token }));
   app.bridge = { url: `http://127.0.0.1:${port}`, token: bridgeToken, script: path.join(here, 'mcp-bridge.js') };
   const url = `http://127.0.0.1:${port}/#t=${token}`;
-  console.log(`Agent 아이-데 서버: http://127.0.0.1:${port}  (UI: ${uiDir ?? '빌드 없음'})`);
+  console.log(`Ai-De 서버: http://127.0.0.1:${port}  (UI: ${uiDir ?? '빌드 없음'})`);
   if (flag('--print-url')) console.log(`URL: ${url}`);
   const project = opt('--project') ?? app.config.lastProject;
   if (project && existsSync(project)) {

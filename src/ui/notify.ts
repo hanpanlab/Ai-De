@@ -18,7 +18,7 @@ function permission(): NotificationPermission | 'unsupported' {
   return typeof Notification === 'undefined' ? 'unsupported' : Notification.permission;
 }
 
-const BASE_TITLE = document.title || 'Agent 아이-데';
+const BASE_TITLE = document.title || 'Ai-De';
 
 /** Notifications for the room's events; returns the bell's state and its click handler. */
 export function useNotifications(state: UiState) {

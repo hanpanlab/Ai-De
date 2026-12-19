@@ -19,7 +19,7 @@ export function previewUrl(input: string): { url?: string; error?: string } {
   if (u.protocol !== 'http:' && u.protocol !== 'https:') return { error: 'http 또는 https 주소만 열 수 있어요' };
   const h = u.hostname.toLowerCase();
   if (h !== 'localhost' && h !== '127.0.0.1' && !h.endsWith('.localhost')) return { error: '이 컴퓨터에서 도는 개발 서버(localhost, 127.0.0.1)만 미리 볼 수 있어요' };
-  if (u.origin === location.origin) return { error: 'Agent 아이-데 자신은 미리 볼 수 없어요' };
+  if (u.origin === location.origin) return { error: 'Ai-De 자신은 미리 볼 수 없어요' };
   return { url: u.href };
 }
 
