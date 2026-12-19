@@ -224,6 +224,29 @@ export interface TaskInfo {
   overlap?: { tasks: { id: string; files: string[] }[]; project: string[] };
   /** Commits on the project's branch that the task's branch doesn't have yet. */
   behind?: number;
+  /** Things a person has to do before the task is merged (try it, check a screen); a merge waits for all of them. */
+  todos?: TaskTodo[];
+  /** Its pull request on GitHub, as gh last said. */
+  pr?: PrStatus;
+}
+
+export interface TaskTodo {
+  id: string;
+  text: string;
+  done: boolean;
+}
+
+export interface PrStatus {
+  /** OPEN, MERGED or CLOSED. */
+  state: string;
+  pass: number;
+  fail: number;
+  pending: number;
+  /** Names of the checks that failed (a few). */
+  failed: string[];
+  /** APPROVED, CHANGES_REQUESTED, REVIEW_REQUIRED, or none. */
+  review?: string;
+  at: number;
 }
 
 /** A line of a task's diff the user commented on, for a follow-up. */

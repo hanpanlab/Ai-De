@@ -404,6 +404,16 @@ kbd { font: 12px var(--mono); background: var(--panel-2); border: 1px solid var(
 .proposal .p-item textarea { width: 100%; margin-top: 4px; }
 .task .followup { margin-top: 8px; }
 .task .overlap { color: var(--warn); }
+.task .pr-line .ok { color: var(--ok); }
+.task .pr-line .err { color: var(--err); }
+.task .pr-state { border: 1px solid var(--line-2); border-radius: 10px; padding: 0 7px; }
+.task .pr-state.merged { color: var(--accent-2); border-color: var(--accent-2); }
+.task .pr-state.closed { color: var(--text-2); }
+.task .todos { margin-top: 6px; display: flex; flex-direction: column; gap: 3px; }
+.task .todo { display: flex; align-items: center; gap: 6px; font-size: 12.5px; }
+.task .todo label { display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; }
+.task .todo.done label { color: var(--text-2); text-decoration: line-through; }
+.task .todo-add { margin-top: 6px; }
 .task .followup textarea { width: 100%; }
 details.t-check { margin: 4px 0; font-size: 12px; }
 details.t-check summary { cursor: pointer; }

@@ -24,8 +24,10 @@ import {
   type RoomSnapshot,
   type TaskCheck,
   type TaskFollowUp,
+  type PrStatus,
   type TaskInfo,
   type TaskProposal,
+  type TaskTodo,
   type TaskStage,
   type ToolDetail,
   type ToolEvent,
@@ -1958,6 +1960,7 @@ export class Room {
     const t = this.findTask(id);
     if (t.status !== 'done') throw new Error('완료된 작업만 병합할 수 있어요');
     this.notDiscarding(t);
+    this.noOpenTodos(t);
     if (t.stage) throw new Error(`작업 #${t.id}에서 ${STAGE_LABEL[t.stage]}이 진행 중이에요`);
     // The stage is the lock: a second merge click or a discard waits for this one.
     t.stage = 'merge';
@@ -2156,6 +2159,7 @@ export class Room {
   async pickTask(id: string, opts: { skipCheck?: boolean } = {}): Promise<{ discarded: string[]; kept: string[] }> {
     const t = this.findTask(id);
     if (!t.group) throw new Error(`작업 #${t.id}은 묶음 작업이 아니에요`);
+    this.noOpenTodos(t);
     await this.mergeTask(id, opts);
     const discarded: string[] = [];
     const kept: string[] = [];
@@ -2174,6 +2178,42 @@ export class Room {
     }
     if (kept.length) this.system(`작업 #${kept.join(', #')}은 PR이 있거나 폐기하지 못해서 남겨 뒀어요. 작업 탭에서 확인해 주세요.`, true);
     return { discarded, kept };
+  }
+
+  private noOpenTodos(t: TaskInfo): void {
+    const open = (t.todos ?? []).filter((x) => !x.done);
+    if (open.length) throw new Error(`작업 #${t.id}에 끝나지 않은 할 일이 ${open.length}개 있어요: ${open.map((x) => x.text).join(', ').slice(0, 300)}`);
+  }
+
+  /** A person's to-do on a task before it's merged: add one, tick it, or take it away. */
+  todoTask(id: string, op: { add?: unknown; toggle?: unknown; remove?: unknown }): TaskTodo[] {
+    const t = this.findTask(id);
+    if (t.status === 'merged' || t.status === 'discarded') throw new Error(`작업 #${t.id}은 이미 ${t.status === 'merged' ? '병합' : '폐기'}했어요`);
+    const list = (t.todos ??= []);
+    if (typeof op.add === 'string') {
+      if (!op.add.trim()) throw new Error('할 일을 적어 주세요');
+      if (list.length >= 30) throw new Error('할 일은 30개까지 적을 수 있어요');
+      list.push({ id: randomUUID().slice(0, 8), text: op.add.trim().slice(0, 300), done: false });
+    } else if (typeof op.toggle === 'string') {
+      const x = list.find((x) => x.id === op.toggle);
+      if (!x) throw new Error('할 일을 찾을 수 없어요');
+      x.done = !x.done;
+    } else if (typeof op.remove === 'string') {
+      const i = list.findIndex((x) => x.id === op.remove);
+      if (i < 0) throw new Error('할 일을 찾을 수 없어요');
+      list.splice(i, 1);
+    } else throw new Error('무엇을 할지 알 수 없어요');
+    if (!list.length) t.todos = undefined;
+    this.emitTasks();
+    return t.todos ?? [];
+  }
+
+  /** What gh last said about the task's pull request. */
+  setPrStatus(id: string, pr: PrStatus): void {
+    const t = this.findTask(id);
+    if (!t.prUrl) return;
+    t.pr = pr;
+    this.emitTasks();
   }
 
   /** Locks a finished task while its branch is pushed and a pull request made (the server does the git and gh part). */

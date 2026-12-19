@@ -11,7 +11,8 @@ import { mcpServerOf } from '../src/core/acp-driver';
 import { runTool } from '../src/core/api-tools';
 import { leaves, within } from '../src/core/paths';
 import { DEFAULT_PROFILES } from '../src/core/presets';
-import { prForBranch } from '../src/server/gitops';
+import { prForBranch, prStatus } from '../src/server/gitops';
+import { summarizePr } from '../src/core/prstatus';
 import { initRepo } from '../src/server/envcheck';
 import { Terminals } from '../src/server/terminals';
 import { copyIntoTask } from '../src/core/hooks';
@@ -1526,6 +1527,108 @@ if (process.platform === 'win32') {
   check(!t.agentMsgs().filter((m) => m.author === 'a' && m.text.includes('버릴 일')).pop()!.proposal, 'with approval off, /task lines start at once as before');
   await until(() => t.room.snapshot().tasks.every((x) => x.status !== 'running' && x.status !== 'queued'), 'tasks end', 30000);
   await t.room.dispose();
+}
+
+// 31. Before a merge: a person's to-dos on a task hold its merge (and a pick) until all are ticked; a pull request's state,
+// checks and review come from gh (the check list mixes CheckRun and StatusContext entries).
+{
+  const t = await makeRoom('todo', { mode: 'parallel', leaderId: 'a' }, {
+    b: (_p, _r, _n, { cwd }) => {
+      writeFileSync(path.join(cwd, 't.ts'), 't\n');
+      return '했어요';
+    },
+  }, { git: true });
+  const task = (await t.room.createTask('b', '할 일 있는 작업', 'user'))!;
+  await until(() => task.status === 'done', 'task done', 30000);
+  const [first] = t.room.todoTask(task.id, { add: '  화면에서 직접 눌러 보기 ' });
+  t.room.todoTask(task.id, { add: '문서 확인' });
+  let blank = '';
+  try {
+    t.room.todoTask(task.id, { add: '   ' });
+  } catch (e: any) {
+    blank = e.message;
+  }
+  check(task.todos?.length === 2 && /적어 주세요/.test(blank) && first.text === '화면에서 직접 눌러 보기', 'to-dos are added trimmed, blank ones refused', JSON.stringify(task.todos));
+  await t.room.mergeTask(task.id).then(
+    () => check(false, 'an open to-do holds the merge'),
+    (e) => check(/할 일이 2개/.test(e.message) && task.status === 'done' && !task.stage, 'an open to-do holds the merge', e.message),
+  );
+  t.room.todoTask(task.id, { toggle: first.id });
+  t.room.todoTask(task.id, { remove: task.todos![1].id });
+  check(task.todos?.length === 1 && task.todos[0].done, 'a to-do is ticked and one taken away');
+  await t.room.mergeTask(task.id);
+  check(task.status === 'merged', 'with all ticked the task merges');
+  try {
+    t.room.todoTask(task.id, { add: 'x' });
+    check(false, 'a merged task takes no to-dos');
+  } catch (e: any) {
+    check(/이미 병합/.test(e.message), 'a merged task takes no to-dos', e.message);
+  }
+  await t.room.dispose();
+}
+{
+  // Two entries as gh gave them for a public pull request, then the other shapes the list can hold.
+  const json = {
+    state: 'OPEN',
+    reviewDecision: 'CHANGES_REQUESTED',
+    statusCheckRollup: [
+      { __typename: 'CheckRun', completedAt: '2026-12-18T03:31:40Z', conclusion: 'SUCCESS', detailsUrl: 'https://github.com/cli/cli/actions/runs/1/job/1', name: 'CodeQL-Build (go, manual, ./.github/codeql/codeql-config.yml)', startedAt: '2026-12-18T03:29:28Z', status: 'COMPLETED', workflowName: 'Code Scanning' },
+      { __typename: 'CheckRun', completedAt: '2026-12-18T03:31:45Z', conclusion: 'SKIPPED', detailsUrl: 'https://github.com/cli/cli/actions/runs/2/job/2', name: 'label-external', startedAt: '2026-12-18T03:29:29Z', status: 'COMPLETED', workflowName: 'Triage' },
+      { __typename: 'CheckRun', conclusion: '', name: 'build (windows)', status: 'IN_PROGRESS' },
+      { __typename: 'CheckRun', conclusion: 'FAILURE', name: 'lint', status: 'COMPLETED' },
+      { __typename: 'CheckRun', conclusion: 'TIMED_OUT', name: 'e2e', status: 'COMPLETED' },
+      { __typename: 'StatusContext', context: 'ci/legacy', state: 'ERROR', targetUrl: 'https://ci.example/1' },
+      { __typename: 'StatusContext', context: 'deploy/preview', state: 'PENDING' },
+      { __typename: 'StatusContext', context: 'license/cla', state: 'SUCCESS' },
+    ],
+  };
+  const s = summarizePr(json, 123);
+  check(
+    s.state === 'OPEN' && s.pass === 3 && s.fail === 3 && s.pending === 2 && s.failed.join() === 'lint,e2e,ci/legacy' && s.review === 'CHANGES_REQUESTED' && s.at === 123,
+    'a PR summary counts CheckRuns by status and conclusion and StatusContexts by state',
+    JSON.stringify(s),
+  );
+  const none = summarizePr({ state: 'MERGED', reviewDecision: '', statusCheckRollup: [] });
+  check(none.state === 'MERGED' && none.pass + none.fail + none.pending === 0 && !none.review, 'a PR with no checks and no review decision', JSON.stringify(none));
+
+  if (process.platform === 'win32') {
+    const root = path.join(base, 'prstatus');
+    const bin = path.join(root, 'bin');
+    mkdirSync(bin, { recursive: true });
+    const out = path.join(root, 'view.json');
+    writeFileSync(out, JSON.stringify(json));
+    const src = path.join(root, 'gh.cs');
+    writeFileSync(
+      src,
+      'using System; using System.IO; class G { static int Main(string[] a) {' +
+        ' File.WriteAllText(Environment.GetEnvironmentVariable("FAKE_GH_ARGS"), string.Join("\\u0001", a));' +
+        ' if (a.Length > 2 && a[0] == "pr" && a[1] == "view" && a[2].EndsWith("/pull/9")) { Console.Write(File.ReadAllText(Environment.GetEnvironmentVariable("FAKE_GH_VIEW"))); return 0; }' +
+        ' Console.Error.WriteLine("GraphQL: Could not resolve to a PullRequest"); return 1; } }',
+    );
+    const csc = path.join(process.env.WINDIR ?? 'C:\\Windows', 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe');
+    execFileSync(csc, ['/nologo', '/codepage:65001', `/out:${path.join(bin, 'gh.exe')}`, src]);
+    const oldPath = process.env.PATH;
+    process.env.PATH = `${bin};${oldPath}`;
+    process.env.FAKE_GH_VIEW = out;
+    process.env.FAKE_GH_ARGS = path.join(root, 'args.txt');
+    try {
+      const r = await prStatus(root, 'https://github.com/example/repo/pull/9');
+      const args = readFileSync(process.env.FAKE_GH_ARGS, 'utf8').split('\u0001');
+      check(r.fail === 3 && r.pending === 2 && args.join(' ') === 'pr view https://github.com/example/repo/pull/9 --json state,reviewDecision,statusCheckRollup', 'the status comes from gh pr view', args.join(' '));
+      await prStatus(root, 'https://github.com/example/repo/pull/10').then(
+        () => check(false, "gh's error is said"),
+        (e) => check(/PR 상태를 읽지 못했어요/.test(e.message) && /Could not resolve/.test(e.message), "gh's error is said", e.message),
+      );
+      await prStatus(root, 'https://github.com/example/repo/pull/9 --web').then(
+        () => check(false, 'only a PR address goes to gh'),
+        (e) => check(/PR 주소가 아니에요/.test(e.message), 'only a PR address goes to gh', e.message),
+      );
+    } finally {
+      process.env.PATH = oldPath;
+      delete process.env.FAKE_GH_VIEW;
+      delete process.env.FAKE_GH_ARGS;
+    }
+  }
 }
 
 rmSync(base, { recursive: true, force: true });

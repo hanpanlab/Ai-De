@@ -1,6 +1,7 @@
 // The tasks tab: parallel tasks in their own git worktrees, and the per-project commands that prepare, check and follow them.
 import { useEffect, useState } from 'react';
 import type { DiffComment, TaskHooks, TaskInfo, TaskStage } from '../core/types';
+import { call } from './api';
 import { TaskFiles } from './TaskFiles';
 import { DiffView, timeText, useApp } from './util';
 
@@ -85,6 +86,115 @@ function HookSettings() {
   );
 }
 
+const PR_STATE: Record<string, string> = { OPEN: '열림', MERGED: '병합됨', CLOSED: '닫힘' };
+const PR_REVIEW: Record<string, string> = { APPROVED: '승인됨', CHANGES_REQUESTED: '수정 요청', REVIEW_REQUIRED: '리뷰 필요' };
+
+/** The task's pull request: its state, checks and review, as gh said (asked again when old). */
+function PrLine({ t }: { t: TaskInfo }) {
+  const { act } = useApp();
+  const [busy, setBusy] = useState(false);
+  const ask = async (force: boolean) => {
+    setBusy(true);
+    await act('task.prStatus', { id: t.id, force });
+    setBusy(false);
+  };
+  // Once when the card shows: the server answers from what it asked lately.
+  useEffect(() => {
+    // Quietly: no gh, or no login, says so only when asked with the button.
+    if (!t.pr || Date.now() - t.pr.at > 120000) call('task.prStatus', { id: t.id }).catch(() => undefined);
+  }, [t.id]);
+  const p = t.pr;
+  return (
+    <div className="row hint pr-line" style={{ gap: 8, flexWrap: 'wrap' }}>
+      <span>
+        PR:{' '}
+        <a href={t.prUrl} target="_blank" rel="noopener noreferrer">
+          {t.prUrl!.replace(/^https:\/\/github\.com\//, '')}
+        </a>
+      </span>
+      {p && (
+        <>
+          <span className={`pr-state ${p.state.toLowerCase()}`}>{PR_STATE[p.state] ?? p.state}</span>
+          {p.pass + p.fail + p.pending > 0 ? (
+            <span>
+              검사 <span className="ok">통과 {p.pass}</span>
+              {p.fail > 0 && (
+                <span className="err" title={p.failed.join('\n')}>
+                  {' '}
+                  · 실패 {p.fail}
+                  {p.failed.length ? ` (${p.failed.slice(0, 2).join(', ')}${p.fail > 2 ? '…' : ''})` : ''}
+                </span>
+              )}
+              {p.pending > 0 && <span> · 진행 중 {p.pending}</span>}
+            </span>
+          ) : (
+            <span>검사 없음</span>
+          )}
+          {p.review && <span>리뷰: {PR_REVIEW[p.review] ?? p.review}</span>}
+          <span title={new Date(p.at).toLocaleString()}>{timeText(p.at)} 기준</span>
+        </>
+      )}
+      <button className="btn small ghost" disabled={busy} onClick={() => ask(true)} title="gh로 PR 상태를 다시 읽어요">
+        {busy ? '읽는 중…' : '새로 고침'}
+      </button>
+    </div>
+  );
+}
+
+/** What a person has to do before this task is merged; a merge waits until every one is ticked. */
+function Todos({ t }: { t: TaskInfo }) {
+  const { act } = useApp();
+  const [text, setText] = useState('');
+  const [open, setOpen] = useState(false);
+  const list = t.todos ?? [];
+  const live = t.status !== 'merged' && t.status !== 'discarded';
+  const add = async () => {
+    if (!text.trim()) return;
+    if ((await act('task.todo', { id: t.id, add: text })) !== undefined) setText('');
+  };
+  if (!list.length && !open)
+    return live ? (
+      <button className="btn small ghost todo-add" onClick={() => setOpen(true)} title="병합 전에 사람이 직접 할 일(화면 확인, 수동 테스트)을 적어요. 모두 체크해야 병합돼요">
+        + 병합 전 할 일
+      </button>
+    ) : null;
+  return (
+    <div className="todos">
+      {list.map((x) => (
+        <div key={x.id} className={`todo ${x.done ? 'done' : ''}`}>
+          <label>
+            <input type="checkbox" checked={x.done} disabled={!live} onChange={() => act('task.todo', { id: t.id, toggle: x.id })} />
+            {x.text}
+          </label>
+          {live && (
+            <button className="btn small ghost" onClick={() => act('task.todo', { id: t.id, remove: x.id })} title="지우기">
+              ✕
+            </button>
+          )}
+        </div>
+      ))}
+      {live && (
+        <div className="row" style={{ gap: 6 }}>
+          <input
+            className="inp"
+            placeholder="병합 전 할 일 (Enter로 추가)"
+            value={text}
+            maxLength={300}
+            onChange={(e) => setText(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.nativeEvent.isComposing) void add();
+              if (e.key === 'Escape') setOpen(false);
+            }}
+          />
+          <button className="btn small" disabled={!text.trim()} onClick={add}>
+            추가
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function TaskCard({ t, diff, onDiff }: { t: TaskInfo; diff: string | null; onDiff: (t: TaskInfo) => void }) {
   const { state, act, toast, confirm, showTab } = useApp();
   const [files, setFiles] = useState(false);
@@ -130,6 +240,7 @@ function TaskCard({ t, diff, onDiff }: { t: TaskInfo; diff: string | null; onDif
   // The folder is there from the start of the run until a merge or discard (a restart cancels a running task, keeps it).
   const hasFolder = t.status === 'running' || finished;
   const canFollow = finished && !t.prUrl && !busy;
+  const openTodos = (t.todos ?? []).filter((x) => !x.done).length;
   const sendFollow = async () => {
     const r = await act('task.followup', { id: t.id, text: follow ?? '', comments });
     if (r === undefined) return;
@@ -185,14 +296,8 @@ function TaskCard({ t, diff, onDiff }: { t: TaskInfo; diff: string | null; onDif
           )}
         </div>
       )}
-      {t.prUrl && (
-        <div className="hint">
-          PR:{' '}
-          <a href={t.prUrl} target="_blank" rel="noopener noreferrer">
-            {t.prUrl.replace(/^https:\/\/github\.com\//, '')}
-          </a>
-        </div>
-      )}
+      {t.prUrl && <PrLine t={t} />}
+      {(t.todos?.length || (t.status !== 'merged' && t.status !== 'discarded')) && <Todos t={t} />}
       {t.check && t.status !== 'merged' && t.status !== 'discarded' && (
         <details className="t-check">
           <summary className={t.check.ok ? 'ok' : 'err'}>
@@ -208,12 +313,12 @@ function TaskCard({ t, diff, onDiff }: { t: TaskInfo; diff: string | null; onDif
           </button>
         )}
         {t.status === 'done' && (
-          <button className="btn small primary" disabled={busy} onClick={() => merge()}>
+          <button className="btn small primary" disabled={busy || openTodos > 0} onClick={() => merge()} title={openTodos ? `끝나지 않은 할 일이 ${openTodos}개 있어요` : undefined}>
             {t.group ? '이걸로 병합' : '병합'}
           </button>
         )}
         {t.status === 'done' && hooks.check && t.check && !t.check.ok && (
-          <button className="btn small ghost" disabled={busy} onClick={() => merge(true)}>
+          <button className="btn small ghost" disabled={busy || openTodos > 0} onClick={() => merge(true)}>
             {t.group ? '확인 없이 이걸로 병합' : '확인 없이 병합'}
           </button>
         )}

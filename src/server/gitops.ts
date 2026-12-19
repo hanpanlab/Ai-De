@@ -5,6 +5,8 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { git, operationInProgress } from '../core/git';
+import { summarizePr } from '../core/prstatus';
+import type { PrStatus } from '../core/types';
 
 export interface GitFile {
   path: string;
@@ -197,6 +199,23 @@ async function ghRun(dir: string, args: string[]): Promise<string> {
   }
   const url = /https:\/\/\S+\/pull\/\d+/.exec(r.out);
   return url ? url[0] : r.out.trim().split('\n').pop()!;
+}
+
+/** A pull request's state, checks and review, from gh. */
+export async function prStatus(dir: string, url: string): Promise<PrStatus> {
+  if (!/^https:\/\/\S+\/pull\/\d+$/.test(url)) throw new Error(`PR 주소가 아니에요: ${url}`);
+  const r = await exec('gh', ['pr', 'view', url, '--json', 'state,reviewDecision,statusCheckRollup'], dir, 60000);
+  if (r.code !== 0) {
+    if (/ENOENT|not recognized/i.test(r.out)) throw new Error('GitHub CLI(gh)가 없어요. 설치한 뒤 gh auth login으로 로그인해 주세요.');
+    throw new Error(`PR 상태를 읽지 못했어요:\n${r.out.slice(-800)}`);
+  }
+  const a = r.out.indexOf('{');
+  const b = r.out.lastIndexOf('}');
+  try {
+    return summarizePr(JSON.parse(r.out.slice(a, b + 1)));
+  } catch {
+    throw new Error(`gh가 알 수 없는 답을 했어요:\n${r.out.slice(0, 500)}`);
+  }
 }
 
 /**

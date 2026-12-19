@@ -13,11 +13,11 @@ import { DEFAULT_PROFILES, refreshDefaultNote } from '../core/presets';
 import { killTree, nodeRuntime, run, which } from '../core/proc';
 import { BRIDGE_SERVER, Room } from '../core/room';
 import { envCheck, initRepo, setGitIdentity, type EnvItem, type WindowInfo } from './envcheck';
-import type { AgentProfile, Attachment, ChatMessage, RoomEvent, RoomSettings, StartSetup, TaskInfo, ToolDetail } from '../core/types';
+import type { AgentProfile, Attachment, ChatMessage, PrStatus, RoomEvent, RoomSettings, StartSetup, TaskInfo, ToolDetail } from '../core/types';
 import { acpMcpServers, EXAMPLE_MANIFEST, expandCommand, loadPlugins, MANIFEST, pluginInfo, type LoadedPlugin } from './plugins';
 import { readJsonFile, writeFileAtomic } from './files';
 import { listFolders, warmFolders, type FolderListing } from './folders';
-import { commitContext, commitFiles, createBranch, createPr, gitStatus, prForBranch, push } from './gitops';
+import { commitContext, commitFiles, createBranch, createPr, gitStatus, prForBranch, prStatus, push } from './gitops';
 import { SecretStore } from './secrets';
 import { Terminals } from './terminals';
 
@@ -136,6 +136,8 @@ export class App {
   readonly secrets: SecretStore;
   private terms = new Map<string, ChildProcess>();
   private logs = new Map<string, string[]>();
+  /** gh calls for a PR's status still running, by project and address: windows asking at once share one. */
+  private prAsks = new Map<string, Promise<PrStatus>>();
   /** Problems the user should know about (a broken settings file was set aside), shown until dismissed. */
   private warnings: string[] = [];
 
@@ -1422,6 +1424,23 @@ export class App {
     } finally {
       room.endPr(id, url);
     }
+  }
+
+  /** gh asked about a task's pull request; one asked lately (or still being asked) is answered from that. */
+  async taskPrStatus(id: string, force = false): Promise<PrStatus | undefined> {
+    const room = this.requireRoom();
+    const t = room.taskInfo(id);
+    if (!t.prUrl) throw new Error('PR이 없는 작업이에요');
+    if (t.pr && Date.now() - t.pr.at < (force ? 5000 : 120000)) return t.pr;
+    const key = `${room.projectDir}|${t.prUrl}`;
+    let run = this.prAsks.get(key);
+    if (!run) {
+      run = prStatus(room.projectDir, t.prUrl).finally(() => this.prAsks.delete(key));
+      this.prAsks.set(key, run);
+    }
+    const pr = await run;
+    room.setPrStatus(id, pr);
+    return pr;
   }
 
   /** An agent's draft of a commit message for the chosen files. */

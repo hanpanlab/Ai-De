@@ -374,6 +374,8 @@ const actions: Record<string, Handler> = {
   'task.sync': (b) => app.requireRoom().syncTask(String(b.id)),
   'task.approve': async (b) => (await app.requireRoom().approveProposal(String(b.msgId ?? ''), b.items)).map((t) => t.id),
   'task.dropPlan': (b) => app.requireRoom().dropProposal(String(b.msgId ?? '')),
+  'task.todo': (b) => app.requireRoom().todoTask(String(b.id), { add: b.add, toggle: b.toggle, remove: b.remove }),
+  'task.prStatus': (b) => app.taskPrStatus(String(b.id), b.force === true),
   'checkpoint.preview': (b) => app.requireRoom().checkpointPreview(String(b.id ?? '')),
   'checkpoint.restore': (b) => app.requireRoom().checkpointRestore(String(b.id ?? '')),
   'checkpoint.diff': (b) => app.requireRoom().checkpointDiff(String(b.from ?? ''), String(b.to ?? '')),
