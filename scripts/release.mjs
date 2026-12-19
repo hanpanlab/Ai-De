@@ -5,7 +5,8 @@
 //   node scripts/release.mjs --notes "..."   release notes (default: the commits since the last tag)
 // The installer holds a production copy of the app, the Node runtime that runs this script, AgentIDE.exe and the app
 // window (window/, built with the WebView2 SDK files in vendor/webview2) and the terminal tab's pseudo console host
-// (app/bin/AgentIDE.Pty.exe, from installer/Pty.cs), and in runtime/ the build's npm and npx and MinGit (runtime/git),
+// (app/bin/AgentIDE.Pty.exe, from installer/Pty.cs), and in runtime/ the build's npm and npx, Node's LICENSE (from
+// the Node install, else vendor/node) and MinGit (runtime/git),
 // so the installed app needs no separate Node or git. It needs only what ships with Windows (csc.exe of .NET Framework
 // 4.x, tar.exe) plus npm and gh; MinGit is downloaded once into %LOCALAPPDATA%\agentide-build-cache and checked.
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -27,6 +28,20 @@ const outDir = path.join(root, 'out', 'release');
 const stage = path.join(outDir, 'stage');
 const csc = path.join(process.env.WINDIR ?? 'C:\\Windows', 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe');
 const tar = path.join(process.env.WINDIR ?? 'C:\\Windows', 'System32', 'tar.exe');
+/** vendor/node (see its README): the Node.js LICENSE for the version releases are built with, pinned. */
+const NODE_LICENSE = { version: 'v24.20.0', sha256: '5888dbb9a1d2b18f2c3e6c5f6af1b39de658372b402a0577b002777f14c62ace' };
+
+/** The build Node's own LICENSE, else the vendored one when it is for this exact version. No license, no installer. */
+function nodeLicense(nodeDir) {
+  if (existsSync(path.join(nodeDir, 'LICENSE'))) return path.join(nodeDir, 'LICENSE');
+  if (process.version !== NODE_LICENSE.version)
+    throw new Error(`${nodeDir}에 Node.js LICENSE가 없고 vendor/node/LICENSE는 ${NODE_LICENSE.version}용이야(빌드 Node는 ${process.version}). vendor/node/README.md대로 바꿔 줘.`);
+  const file = path.join('vendor', 'node', 'LICENSE');
+  const got = createHash('sha256').update(readFileSync(file)).digest('hex');
+  if (got !== NODE_LICENSE.sha256) throw new Error(`vendor/node/LICENSE의 해시가 달라: ${got}`);
+  return file;
+}
+
 /** vendor/webview2 (see its README): the SDK files the app window is built with, pinned. */
 const WEBVIEW2 = {
   'Microsoft.Web.WebView2.Core.dll': 'e0d7ce1a7cd11f5ba3ca15986eef8fee405b40b72aa69d0fa98030baa910b9e7',
@@ -117,8 +132,7 @@ cpSync(process.execPath, path.join(stage, 'runtime', 'node.exe'));
 const nodeDir = path.dirname(process.execPath);
 cpSync(path.join(nodeDir, 'node_modules', 'npm'), path.join(stage, 'runtime', 'node_modules', 'npm'), { recursive: true });
 for (const f of ['npm.cmd', 'npx.cmd']) cpSync(path.join(nodeDir, f), path.join(stage, 'runtime', f));
-if (existsSync(path.join(nodeDir, 'LICENSE'))) cpSync(path.join(nodeDir, 'LICENSE'), path.join(stage, 'runtime', 'LICENSE-node.txt'));
-else console.warn(`경고: ${nodeDir}에 Node.js LICENSE가 없어서 설치 파일에 넣지 못했어.`);
+cpSync(nodeLicense(nodeDir), path.join(stage, 'runtime', 'LICENSE-node.txt'));
 // runtime\git: MinGit, with where its source is (GPLv2 asks for that).
 const gitDir = path.join(stage, 'runtime', 'git');
 mkdirSync(gitDir, { recursive: true });

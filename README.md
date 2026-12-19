@@ -264,4 +264,4 @@ npm run release      # out/release/AgentIDE-Setup-<버전>.exe 만들기 (--publ
 
 ## 라이선스
 
-MIT (`LICENSE`). 설치 파일에 같이 들어가는 프로그램은 각자의 라이선스를 따라: Claude Code(`@anthropic-ai/claude-agent-sdk`)는 Anthropic 약관, Gemini CLI(`@google/gemini-cli`)는 Apache-2.0, MinGit(`runtime\git`, Git for Windows)은 GPLv2(소스 위치는 `runtime\git\SOURCE.txt`), npm은 Artistic-2.0, WebView2 DLL은 Microsoft 라이선스(`window\WebView2-LICENSE.txt`), Node.js 런타임과 나머지 npm 패키지는 각자의 라이선스.
+MIT (`LICENSE`). 설치 파일에 같이 들어가는 프로그램은 각자의 라이선스를 따라: Claude Code(`@anthropic-ai/claude-agent-sdk`)는 Anthropic 약관, Gemini CLI(`@google/gemini-cli`)는 Apache-2.0, MinGit(`runtime\git`, Git for Windows)은 GPLv2(소스 위치는 `runtime\git\SOURCE.txt`), npm은 Artistic-2.0, WebView2 DLL은 Microsoft 라이선스(`window\WebView2-LICENSE.txt`), Node.js 런타임은 Node.js 라이선스(`runtime\LICENSE-node.txt`), 나머지 npm 패키지는 각자의 라이선스.
