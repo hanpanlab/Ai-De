@@ -2,7 +2,7 @@
 import type { ChildProcess } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { JsonRpcPeer } from './jsonrpc';
-import { killTree, resolveCommand, spawnResolved } from './proc';
+import { killTree, missingProgram, resolveCommand, spawnResolved } from './proc';
 import { acpToolUpdate, formatRawInput, imagesOf } from './tooldetail';
 import { NotSentError, type AgentDriver, type AgentProfile, type DriverEvents, type PlanEntry, type PromptExtra, type PromptResult, type Role, type ToolDetail, type ToolEvent } from './types';
 
@@ -235,6 +235,8 @@ export class AcpDriver implements AgentDriver {
     if (!this.profile.command) throw new Error(`${this.profile.name}: 실행 명령이 비어 있어요`);
     // In-turn questions to another agent (ask_agent) can take minutes; Claude Code's MCP client honours this.
     const rc = resolveCommand(this.profile.command, this.profile.args ?? [], { MCP_TOOL_TIMEOUT: '1800000', ...(this.profile.env ?? {}) });
+    const missing = missingProgram(this.profile.name, rc);
+    if (missing) throw new Error(missing);
     const child = spawnResolved(rc, this.cwd);
     this.child = child;
     const rpc = new JsonRpcPeer(

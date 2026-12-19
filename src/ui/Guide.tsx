@@ -233,7 +233,7 @@ export function Guide({ hidden, onClose, onAway }: { hidden: boolean; onClose: (
           <div className="guide-body">
             <Mascot pose="hello" size={150} />
             <h2>반가워요, Ai-De예요</h2>
-            <p>여러 AI 에이전트가 한 대화방에서 함께 코드를 보고 고쳐요. 필요한 프로그램은 앱에 다 들어 있어서, 시작 전에 세 가지만 정하면 돼요.</p>
+            <p>여러 AI 에이전트가 한 대화방에서 함께 코드를 보고 고쳐요. Claude와 git은 앱에 들어 있고, Gemini는 Antigravity CLI를 따로 설치해서 써요. 시작 전에 세 가지만 정하면 돼요.</p>
             <ul className="guide-list">
               <li>
                 <b>프로젝트 폴더</b> 에이전트가 함께 작업할 곳

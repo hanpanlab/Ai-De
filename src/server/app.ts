@@ -9,8 +9,8 @@ import { ApiDriver, listApiModels } from '../core/api-driver';
 import { Checkpoints } from '../core/checkpoints';
 import * as G from '../core/git';
 import { leaves, within } from '../core/paths';
-import { DEFAULT_PROFILES, refreshDefaultNote } from '../core/presets';
-import { killTree, nodeRuntime, run, which } from '../core/proc';
+import { DEFAULT_PROFILES, migrateProfiles } from '../core/presets';
+import { agyInstalled, killTree, nodeRuntime, run, which } from '../core/proc';
 import { BRIDGE_SERVER, Room } from '../core/room';
 import { envCheck, gitIdentity, initRepo, setGitIdentity, type EnvItem, type WindowInfo } from './envcheck';
 import type { AgentProfile, Attachment, ChatMessage, PrStatus, RoomEvent, RoomSettings, StartSetup, TaskInfo, ToolDetail } from '../core/types';
@@ -240,7 +240,7 @@ export class App {
       );
     }
     const c = r.value;
-    if (c?.profiles.length) return { ...c, profiles: c.profiles.map(refreshDefaultNote), recentProjects: c.recentProjects ?? [] };
+    if (c?.profiles.length) return { ...c, profiles: migrateProfiles(c.profiles, agyInstalled()), recentProjects: c.recentProjects ?? [] };
     return { profiles: structuredClone(DEFAULT_PROFILES), recentProjects: [] };
   }
 

@@ -3,6 +3,7 @@ import { spawn, execFile, type SpawnOptions } from 'node:child_process';
 import { existsSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
+import { AGY_COMMAND } from './presets';
 
 let appRoot: string | undefined;
 export function setAppRoot(dir: string): void {
@@ -54,6 +55,27 @@ export function cleanEnv(extra?: Record<string, string>): NodeJS.ProcessEnv {
 
 export function expandVars(s: string): string {
   return s.replace(/%([A-Za-z0-9_]+)%/g, (m, name) => process.env[name] ?? m);
+}
+
+/** Where to get Antigravity CLI (agy); AGY_COMMAND is where its installer puts it on Windows. */
+export const AGY_INSTALL_URL = 'https://antigravity.google/docs/cli/install';
+
+/** Whether Antigravity CLI is installed where its installer puts it. */
+export function agyInstalled(): boolean {
+  return existsSync(expandVars(AGY_COMMAND));
+}
+
+/**
+ * A plain message when an agent's program is a full path that is not on this PC, before spawning it would only say
+ * ENOENT; undefined when it is there, or when the command is a bare name found on PATH or not at all.
+ */
+export function missingProgram(name: string, rc: ResolvedCommand): string | undefined {
+  const file = rc.plain?.file ?? rc.file;
+  if (!path.isAbsolute(file) || existsSync(file)) return undefined;
+  if (path.basename(file).toLowerCase() === 'agy.exe') {
+    return `${name}: Antigravity CLI(agy)가 이 PC에 설치돼 있지 않아요. ${AGY_INSTALL_URL} 에서 설치한 뒤 다시 확인해 주세요.`;
+  }
+  return `${name}: 실행 파일을 찾지 못했어요 (${file}). 에이전트 설정의 실행 명령을 확인해 주세요.`;
 }
 
 export function nodeRuntime(): { file: string; env: Record<string, string> } {

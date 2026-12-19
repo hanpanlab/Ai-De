@@ -10,12 +10,12 @@ import * as G from '../src/core/git';
 import { mcpServerOf } from '../src/core/acp-driver';
 import { runTool } from '../src/core/api-tools';
 import { leaves, within } from '../src/core/paths';
-import { DEFAULT_PROFILES } from '../src/core/presets';
+import { AGY_COMMAND, DEFAULT_PROFILES, migrateProfiles } from '../src/core/presets';
 import { prForBranch, prStatus } from '../src/server/gitops';
 import { acpMcpServers, BROWSER_MANIFEST } from '../src/server/plugins';
 import { summarizePr } from '../src/core/prstatus';
 import { parseRegistry, profileFromEntry } from '../src/core/acp-registry';
-import { resolveCommand } from '../src/core/proc';
+import { missingProgram, resolveCommand } from '../src/core/proc';
 import { initRepo } from '../src/server/envcheck';
 import { Terminals } from '../src/server/terminals';
 import { copyIntoTask } from '../src/core/hooks';
@@ -1875,6 +1875,63 @@ if (process.platform === 'win32') {
   await t.room.dispose();
   await t.room.runDueSchedules();
   check(tasks().length === 2, 'a closed room starts nothing');
+}
+
+// 0.6.2: Gemini runs Antigravity CLI again. Saved 0.6.0/0.6.1 profiles move only where agy is installed; edits stay.
+{
+  const OLD_CLI_NOTE = 'Gemini CLI가 앱에 들어 있어요. 처음 쓸 때 에이전트 설정의 「로그인」에서 구글 계정으로 로그인해 주세요.';
+  const OLD_AGY_NOTE = 'Antigravity CLI(agy)를 따로 설치하고 구글 로그인을 해 두어야 해요.';
+  const claude = structuredClone(DEFAULT_PROFILES.find((p) => p.id === 'claude')!);
+  const cli061: AgentProfile = { id: 'gemini', name: 'Gemini', color: '#4285f4', enabled: false, driver: 'acp', command: '$gemini-cli', args: ['--acp'], modes: { advisor: 'plan', leader: 'default', worker: 'autoEdit' }, model: '', note: OLD_CLI_NOTE };
+  const agy061: AgentProfile = { id: 'antigravity', name: 'Gemini (Antigravity)', color: '#5c9bf8', enabled: false, driver: 'acp', command: AGY_COMMAND, args: ['acp'], modes: { advisor: 'plan', leader: 'default', worker: 'accept-edits' }, model: 'gemini-4-neon-high', note: OLD_AGY_NOTE };
+  const saved = [claude, cli061, agy061];
+  const byId = (l: AgentProfile[], id: string) => l.find((p) => p.id === id);
+  const preset = (id: string) => DEFAULT_PROFILES.find((p) => p.id === id)!;
+
+  const d = preset('gemini');
+  check(d.enabled && d.command === AGY_COMMAND && d.args?.join(' ') === 'acp' && !preset('gemini-cli').enabled && preset('gemini-cli').command === '$gemini-cli' && !byId(DEFAULT_PROFILES, 'antigravity'), 'the default Gemini runs agy; the bundled Gemini CLI is its own agent, off');
+
+  const moved = migrateProfiles(saved, true);
+  const g = byId(moved, 'gemini')!;
+  check(g.command === AGY_COMMAND && g.args?.join(' ') === 'acp' && g.model === 'gemini-4-neon-high' && g.modes?.worker === 'accept-edits' && g.note === d.note, 'a 0.6.1 Gemini on the bundled CLI moves to agy when agy is installed', JSON.stringify(g));
+  check(g.enabled === false && g.name === 'Gemini' && g.color === '#4285f4', 'it keeps its on/off, name and colour');
+  check(moved.length === 3 && moved.map((p) => p.id).join() === 'claude,gemini,gemini-cli' && JSON.stringify(byId(moved, 'gemini-cli')) === JSON.stringify(preset('gemini-cli')), 'the untouched, switched-off Antigravity profile becomes the Gemini CLI agent', moved.map((p) => p.id).join());
+  check(JSON.stringify(migrateProfiles(moved, true)) === JSON.stringify(moved) && JSON.stringify(migrateProfiles(moved, false)) === JSON.stringify(moved), 'migrating twice changes nothing');
+  check(saved[1].command === '$gemini-cli' && saved[2].id === 'antigravity', 'the saved list itself is not changed');
+
+  const kept = migrateProfiles(saved, false);
+  check(byId(kept, 'gemini')!.command === '$gemini-cli' && byId(kept, 'antigravity')!.command === AGY_COMMAND && !byId(kept, 'gemini-cli'), 'without agy, the Gemini CLI profile and the Antigravity one stay as they were');
+  check(byId(kept, 'antigravity')!.note === d.note, "the Antigravity profile's 0.6.1 note gets today's wording");
+
+  const own = migrateProfiles([claude, { ...cli061, note: '내 메모', instructions: '짧게', env: { X: '1' }, enabled: true }, agy061], true);
+  const og = byId(own, 'gemini')!;
+  check(og.command === AGY_COMMAND && og.note === '내 메모' && og.instructions === '짧게' && og.env?.X === '1' && og.enabled, "the move keeps the user's note, instructions, environment and on/off");
+
+  const picked = migrateProfiles([claude, { ...cli061, model: 'gemini-3-pro' }, agy061], true);
+  check(byId(picked, 'gemini')!.command === '$gemini-cli' && byId(picked, 'antigravity')!.command === AGY_COMMAND, 'a Gemini CLI profile with a model picked is the user\'s choice and stays, and so does Antigravity');
+  const otherArgs = migrateProfiles([{ ...cli061, args: ['--acp', '--debug'] }], true);
+  check(otherArgs[0].command === '$gemini-cli', 'so does one with other arguments');
+
+  for (const [what, edit] of [
+    ['switched on', { enabled: true }],
+    ['renamed', { name: '구글' }],
+    ['with instructions', { instructions: '한국어로' }],
+    ['with its own note', { note: '내 agy' }],
+    ['with another model', { model: 'gemini-4-neon-low' }],
+  ] as [string, Partial<AgentProfile>][]) {
+    const l = migrateProfiles([claude, cli061, { ...agy061, ...edit }], true);
+    check(!!byId(l, 'antigravity') && !byId(l, 'gemini-cli'), `an Antigravity profile ${what} stays`);
+  }
+
+  const old050: AgentProfile = { ...agy061, id: 'gemini', name: 'Gemini', color: '#4285f4', enabled: true, note: 'Antigravity CLI(agy) 구글 로그인을 써요.' };
+  const l050 = migrateProfiles([claude, old050], true);
+  check(l050.length === 2 && byId(l050, 'gemini')!.command === AGY_COMMAND && byId(l050, 'gemini')!.note === d.note, 'a pre-0.6.0 Gemini that already runs agy stays agy, with the new note');
+
+  const noAgy = missingProgram('Gemini', resolveCommand('C:\\nowhere\\agy\\bin\\agy.exe', ['acp']));
+  check(!!noAgy && noAgy.includes('Antigravity CLI(agy)') && noAgy.includes('https://antigravity.google/docs/cli/install'), 'a missing agy says to install it, with where', noAgy);
+  const noExe = missingProgram('X', resolveCommand('C:\\nowhere\\x.exe'));
+  check(!!noExe && noExe.includes('C:\\nowhere\\x.exe'), 'another missing program names its path', noExe);
+  check(!missingProgram('N', resolveCommand('$node', [])) && !missingProgram('C', resolveCommand('$claude-acp', [])), 'programs that are there are not flagged');
 }
 
 rmSync(base, { recursive: true, force: true });

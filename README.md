@@ -42,8 +42,8 @@
     </td>
     <td align="center" valign="top" width="33%">
       <img src="docs/images/feature-install.png" height="140" alt=""><br>
-      <b>설치만 하면 바로</b><br><br>
-      git, Node.js, Claude Code, Gemini CLI가 설치 파일에 들어 있어요. 처음 켜면 설정 안내가 폴더 열기부터 에이전트 로그인까지 도와줘요.
+      <b>설치는 간단하게</b><br><br>
+      git, Node.js, Claude Code가 설치 파일에 들어 있어요. Gemini는 Antigravity CLI만 한 번 설치하면 돼요. 처음 켜면 설정 안내가 폴더 열기부터 에이전트 로그인까지 도와줘요.
     </td>
   </tr>
 </table>
@@ -75,7 +75,7 @@
 
 ## 빠른 시작
 
-1. [최신 릴리스](https://github.com/heekwankim0401-collab/agent-ide/releases/latest)에서 `AgentIDE-Setup-<버전>.exe`를 받아 실행하세요. 관리자 권한도, 따로 설치할 프로그램도 필요 없어요.
+1. [최신 릴리스](https://github.com/heekwankim0401-collab/agent-ide/releases/latest)에서 `AgentIDE-Setup-<버전>.exe`를 받아 실행하세요. 관리자 권한은 필요 없어요. Gemini를 쓰려면 [Antigravity CLI](https://antigravity.google/docs/cli/install)도 설치하세요.
 2. 처음 뜨는 설정 안내를 따라 프로젝트 폴더를 열고, 쓸 에이전트(Claude, Gemini)에 로그인하세요.
 3. 아래 대화창에 하고 싶은 일을 적으세요. 여러 에이전트의 의견을 들으려면 그룹 채팅, 일을 나눠 맡기려면 병렬 개발로 바꾸세요.
 
@@ -86,7 +86,7 @@
 
 [최신 릴리스](https://github.com/heekwankim0401-collab/agent-ide/releases/latest)에서 `AgentIDE-Setup-<버전>.exe`를 받으세요.
 
-받은 exe를 실행하면 `%LOCALAPPDATA%\Programs\AgentIDE`에 설치하고 시작 메뉴와 바탕 화면에 바로 가기를 만들어요. 관리자 권한은 필요 없어요. 따로 설치할 프로그램은 없어요: Node 런타임과 npm·npx, git(MinGit), Claude Code(Claude ACP 어댑터), Gemini CLI가 들어 있어요. 이 컴퓨터에 git이나 Node.js가 따로 깔려 있으면 그쪽을 먼저 써요(앱 것은 PATH 맨 뒤에 붙어요).
+받은 exe를 실행하면 `%LOCALAPPDATA%\Programs\AgentIDE`에 설치하고 시작 메뉴와 바탕 화면에 바로 가기를 만들어요. 관리자 권한은 필요 없어요. Node 런타임과 npm·npx, git(MinGit), Claude Code(Claude ACP 어댑터), Gemini CLI가 들어 있어요. 기본 Gemini 에이전트가 쓰는 Antigravity CLI(`agy`)만 따로 설치하세요([설치 방법](https://antigravity.google/docs/cli/install). `%LOCALAPPDATA%\agy\bin\agy.exe`에 깔려요). 이 컴퓨터에 git이나 Node.js가 따로 깔려 있으면 그쪽을 먼저 써요(앱 것은 PATH 맨 뒤에 붙어요).
 
 - 서명하지 않은 exe라서 SmartScreen이 "Windows의 PC 보호" 창을 띄울 수 있어요. `추가 정보` → `실행`을 누르세요. 스마트 앱 컨트롤이 켜진 PC에서는 실행이 막혀요.
 - 제거: 설정 → 앱 → 설치된 앱 → Ai-De → 제거. 설정과 대화 기록(`%APPDATA%\agent-ide`)은 남겨 둬요.
@@ -107,7 +107,7 @@ git clone https://github.com/heekwankim0401-collab/agent-ide.git
 앱이 여는 창은 다른 창 뒤가 아니라 맨 앞에 떠요. 앱 창, 설치·업데이트 진행 창, 설치·제거 확인 창, 앱이 연 탐색기 창이 그래요. 앱이 직접 그리는 창(앱 창, 설치·제거·오류 안내 창, 진행 창, 폴더 고르기)은 앱과 같은 어두운 테마예요. 폴더 고르기는 Windows 폴더 창 대신 앱 안의 창이에요. 주소를 붙여 넣거나, 홈·바탕 화면·문서·다운로드·최근 프로젝트·드라이브에서 찾아가고, `＋ 새 폴더`로 폴더를 만들 수 있어요. 탐색기, 기본 브라우저, VS Code, Edge 대체 창은 다른 프로그램이라 Windows 테마를 따라가요.
 
 - Claude: 앱에 든 Claude Code를 써요. 처음엔 에이전트 설정 창의 `로그인`에서 Claude 계정이나 Anthropic Console로 로그인하세요(아래 「에이전트 로그인」). 이미 `claude`로 로그인해 둔 컴퓨터면 그 로그인을 그대로 써요.
-- Gemini: 앱에 든 Gemini CLI를 써요. 처음엔 `로그인`에서 구글 계정으로 로그인하세요. Antigravity CLI(`agy`)를 쓰고 싶으면 `Gemini (Antigravity)` 에이전트를 켜세요(따로 설치·로그인 필요). 0.5.0까지 쓰던 `Gemini` 에이전트는 설정에 저장된 그대로 agy를 써요.
+- Gemini: Antigravity CLI(`agy`)를 써요. [설치 방법](https://antigravity.google/docs/cli/install)대로 따로 설치하고, 처음엔 `로그인`에서 구글 계정으로 로그인하세요. 앱에 든 Gemini CLI를 쓰고 싶으면 `Gemini CLI` 에이전트를 켜세요. 0.6.0·0.6.1에서 Gemini CLI로 쓰던 `Gemini` 에이전트는 agy가 설치돼 있으면 0.6.2로 업데이트할 때 agy로 바뀌어요. 켜고 끈 상태, 이름, 지침은 그대로고, 모델을 골라 두었거나 인자를 바꾼 설정은 바꾸지 않아요.
 - API 에이전트(GPT, Gemini API, Claude API, Ollama): 에이전트 설정 창에서 켜고 키를 넣으세요 (Windows DPAPI로 암호화해 저장)
 
 ### 처음 설정 안내
@@ -267,8 +267,8 @@ CLI 에이전트(Claude, Gemini)는 자기 차례 도중에 `ask_agent` 도구�
 
 CLI(ACP) 에이전트 설정 창의 `로그인`은 에이전트를 띄워 로그인 방법을 물어보고(세션은 만들지 않고 메시지도 안 보내요) 에이전트가 알려 준 방법을 그대로 보여 줘요. 로그인은 에이전트가 직접 하고, 앱은 비밀번호나 토큰을 보지도 저장하지도 않아요.
 
-- 터미널 방법(Claude의 `Claude Subscription`, `Anthropic Console`): 프로젝트 터미널 탭에서 에이전트의 로그인 명령(Claude는 앱에 든 Claude Code의 `auth login`)을 실행해요. 브라우저와 터미널에서 안내를 따라 하면 돼요. 터미널이 프로젝트 폴더에서 열려서 폴더를 연 뒤에만 돼요. 설정 창은 닫히지 않으니(저장 안 한 내용도 그대로) 닫고 터미널로 가면 돼요.
-- 에이전트 방법(Gemini CLI의 `Log in with Google` 등): 앱이 에이전트에게 로그인을 맡기고, 에이전트가 브라우저를 열어요. 폴더 없이도 돼요. 4분 안에 끝나야 해요. API 키 방법은 그 에이전트의 환경 변수에 키가 있어야 해요.
+- 터미널 방법(Claude의 `Claude Subscription`, `Anthropic Console`, Gemini의 `Log in from the terminal`): 프로젝트 터미널 탭에서 에이전트의 로그인 명령(Claude는 앱에 든 Claude Code의 `auth login`, Gemini는 `agy acp --login`)을 실행해요. 브라우저와 터미널에서 안내를 따라 하면 돼요. 터미널이 프로젝트 폴더에서 열려서 폴더를 연 뒤에만 돼요. 설정 창은 닫히지 않으니(저장 안 한 내용도 그대로) 닫고 터미널로 가면 돼요.
+- 에이전트 방법(Gemini의 `Continue with Google` 등): 앱이 에이전트에게 로그인을 맡기고, 에이전트가 브라우저를 열어요. 폴더 없이도 돼요. 4분 안에 끝나야 해요. API 키 방법은 그 에이전트의 환경 변수에 키가 있어야 해요.
 - 에이전트가 지원하면 지금 로그인돼 있는지와 계정도 보여 줘요(Claude).
 - 대화 중에 로그인이 필요하다는 오류가 나면 같은 곳에서 로그인한 뒤 다시 보내면 돼요. 그 메시지는 에이전트에게 안 간 것으로 쳐서 다음 차례에 다시 가고, 에이전트는 새로 띄워서 새 로그인을 읽게 해요.
 
