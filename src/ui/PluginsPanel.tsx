@@ -4,7 +4,7 @@ import { call } from './api';
 import { useApp } from './util';
 
 export function PluginsPanel({ onClose }: { onClose: () => void }) {
-  const { state, act, toast, confirm } = useApp();
+  const { state, act, toast, confirm, pickFolder } = useApp();
   const [help, setHelp] = useState(false);
   const plugins = state.plugins;
   const global = plugins.filter((p) => p.scope === 'global');
@@ -26,7 +26,7 @@ export function PluginsPanel({ onClose }: { onClose: () => void }) {
   };
 
   const install = async () => {
-    const dir = await act<string | null>('project.pick');
+    const dir = await pickFolder({ title: '플러그인 설치', hint: 'agentide-plugin.json이 든 플러그인 폴더를 골라 주세요.', ok: '이 폴더 설치' });
     if (!dir) return;
     try {
       const r = await call<{ id: string }>('plugins.install', { dir });

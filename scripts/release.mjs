@@ -85,9 +85,9 @@ const common = ['/nologo', '/codepage:65001', '/target:winexe', '/optimize+', '/
 // The terminal tab's pseudo console host goes in app\bin, which every update replaces.
 mkdirSync(path.join(stage, 'app', 'bin'), { recursive: true });
 run(csc, ['/nologo', '/codepage:65001', '/target:exe', '/optimize+', `/out:${path.join(stage, 'app', 'bin', 'AgentIDE.Pty.exe')}`, 'installer\\Pty.cs']);
-run(csc, [...common, `/out:${path.join(stage, 'AgentIDE.exe')}`, 'installer\\Launcher.cs', 'installer\\Common.cs']);
+run(csc, [...common, '/r:System.Drawing.dll', `/out:${path.join(stage, 'AgentIDE.exe')}`, 'installer\\Launcher.cs', 'installer\\Common.cs', 'installer\\Ui.cs']);
 const stub = path.join(outDir, 'setup-stub.exe');
-run(csc, [...common, '/r:System.Drawing.dll', '/r:System.IO.Compression.dll', '/r:System.IO.Compression.FileSystem.dll', `/out:${stub}`, 'installer\\Setup.cs', 'installer\\Common.cs']);
+run(csc, [...common, '/r:System.Drawing.dll', '/r:System.IO.Compression.dll', '/r:System.IO.Compression.FileSystem.dll', `/out:${stub}`, 'installer\\Setup.cs', 'installer\\Common.cs', 'installer\\Ui.cs']);
 
 // window/: the app's own WebView2 window. BUILD is a hash of everything it is made from: csc output differs byte for
 // byte between builds, and the installer swaps window/ (closing open windows) only when BUILD changed.
@@ -98,7 +98,7 @@ for (const [file, want] of Object.entries(WEBVIEW2)) {
   if (got !== want) throw new Error(`vendor/webview2/${file}의 해시가 달라: ${got}`);
 }
 const winArgs = [...common, '/platform:x64', '/r:System.Drawing.dll', '/r:vendor\\webview2\\Microsoft.Web.WebView2.Core.dll', '/r:vendor\\webview2\\Microsoft.Web.WebView2.WinForms.dll'];
-const winSources = ['installer\\Window.cs', 'installer\\Common.cs'];
+const winSources = ['installer\\Window.cs', 'installer\\Common.cs', 'installer\\Ui.cs'];
 run(csc, [...winArgs, `/out:${path.join(winDir, 'AgentIDE.Window.exe')}`, ...winSources]);
 for (const file of ['Microsoft.Web.WebView2.Core.dll', 'Microsoft.Web.WebView2.WinForms.dll', 'WebView2Loader.dll']) cpSync(path.join('vendor', 'webview2', file), path.join(winDir, file));
 cpSync(path.join('vendor', 'webview2', 'LICENSE.txt'), path.join(winDir, 'WebView2-LICENSE.txt'));

@@ -12,6 +12,7 @@ static class Launcher
     [STAThread]
     static int Main(string[] args)
     {
+        Application.EnableVisualStyles();
         string dir = AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\');
         if (args.Length > 0 && string.Equals(args[0], "/uninstall", StringComparison.OrdinalIgnoreCase)) return Uninstall(dir, args);
 
@@ -19,7 +20,7 @@ static class Launcher
         string server = Path.Combine(dir, "app", "dist", "server.js");
         if (!File.Exists(node) || !File.Exists(server))
         {
-            MessageBox.Show(Common.AppName + " 파일이 없어요. 다시 설치해 주세요.\n" + dir, Common.AppName, MessageBoxButtons.OK, MessageBoxIcon.Error);
+            Ui.Ask(Common.AppName + " 파일이 없어요. 다시 설치해 주세요.\n" + dir, Common.AppName, Ui.Kind.Error, false);
             return 1;
         }
         List<string> all = new List<string>();
@@ -30,10 +31,13 @@ static class Launcher
         psi.CreateNoWindow = true;
         // Not app\: anything that inherits it would stop the installer from swapping that folder on update.
         psi.WorkingDirectory = dir;
+        // The user just started this, so it may bring a window forward; the hidden server it starts may not. Pass that on,
+        // so the app window comes up in front instead of behind what is open.
+        Ui.LetNextWindowForward();
         try { Process.Start(psi); }
         catch (Exception e)
         {
-            MessageBox.Show(Common.AppName + "를 시작하지 못했어요: " + e.Message, Common.AppName, MessageBoxButtons.OK, MessageBoxIcon.Error);
+            Ui.Ask(Common.AppName + "를 시작하지 못했어요: " + e.Message, Common.AppName, Ui.Kind.Error, false);
             return 1;
         }
         return 0;
@@ -46,10 +50,10 @@ static class Launcher
         // Only remove a folder the installer made: never wipe wherever a copied AgentIDE.exe happens to sit.
         if (!File.Exists(ini) || !File.Exists(Path.Combine(dir, "app", "RELEASE.json")))
         {
-            if (!silent) MessageBox.Show("설치 폴더가 아니라서 제거할 수 없어요:\n" + dir, Common.AppName, MessageBoxButtons.OK, MessageBoxIcon.Error);
+            if (!silent) Ui.Ask("설치 폴더가 아니라서 제거할 수 없어요:\n" + dir, Common.AppName, Ui.Kind.Error, false);
             return 1;
         }
-        if (!silent && MessageBox.Show(Common.AppName + "를 제거할까요?\n" + dir + "\n\n설정과 대화 기록(%APPDATA%\\agent-ide)은 남겨 둬요.", Common.AppName + " 제거", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+        if (!silent && !Ui.Ask(Common.AppName + "를 제거할까요?\n" + dir + "\n\n설정과 대화 기록(%APPDATA%\\agent-ide)은 남겨 둬요.", Common.AppName + " 제거", Ui.Kind.Question, true))
             return 1;
 
         Dictionary<string, string> info = Common.ReadIni(ini);
@@ -71,7 +75,7 @@ static class Launcher
         psi.UseShellExecute = false;
         psi.WorkingDirectory = Path.GetTempPath();
         Process.Start(psi);
-        if (!silent) MessageBox.Show(Common.AppName + "를 제거했어요.", Common.AppName, MessageBoxButtons.OK, MessageBoxIcon.Information);
+        if (!silent) Ui.Ask(Common.AppName + "를 제거했어요.", Common.AppName, Ui.Kind.Info, false);
         return 0;
     }
 }

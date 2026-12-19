@@ -35,6 +35,7 @@ static class Setup
     static int Main(string[] args)
     {
         Args = args;
+        Application.EnableVisualStyles();
         Silent = Common.Has(args, "/S");
         Update = Common.Has(args, "/update");
         Relaunch = Common.Has(args, "/relaunch");
@@ -51,12 +52,12 @@ static class Setup
         if (!Silent && !Update)
         {
             string msg = Common.AppName + " " + Version + " 버전을 설치할까요?\n\n설치 위치: " + Dir + "\n시작 메뉴와 바탕 화면에 바로 가기를 만들어요.";
-            if (MessageBox.Show(msg, Common.AppName + " 설치", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return 1;
+            if (!Ui.Ask(msg, Common.AppName + " 설치", Ui.Kind.Question, true)) return 1;
         }
 
         if (!Update && WaitPid == 0 && (Common.AnyNodeIn(Dir) || Common.AnyWindowIn(Dir)))
         {
-            if (!Silent && MessageBox.Show(Common.AppName + "가 실행 중이에요. 닫고 계속할까요?\n진행 중인 대화 턴은 멈춰요.", Common.AppName + " 설치", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes)
+            if (!Silent && !Ui.Ask(Common.AppName + "가 실행 중이에요. 닫고 계속할까요?\n진행 중인 대화 턴은 멈춰요.", Common.AppName + " 설치", Ui.Kind.Warning, true))
                 return 1;
         }
 
@@ -64,8 +65,8 @@ static class Setup
         if (Silent) { try { Install(null); } catch (Exception e) { error = e.Message; } }
         else
         {
-            Form f = ProgressForm(Update ? Common.AppName + "를 업데이트하는 중…" : Common.AppName + "를 설치하는 중…");
-            Label status = (Label)f.Controls[0];
+            Label status;
+            Form f = Ui.Progress(Update ? Common.AppName + "를 업데이트하는 중…" : Common.AppName + "를 설치하는 중…", out status);
             f.Shown += delegate
             {
                 Thread t = new Thread(delegate ()
@@ -77,7 +78,6 @@ static class Setup
                 t.IsBackground = true;
                 t.Start();
             };
-            Application.EnableVisualStyles();
             Application.Run(f);
         }
         if (error != null) return Fail((Update ? "업데이트" : "설치") + "하지 못했어요: " + error);
@@ -85,7 +85,7 @@ static class Setup
         if (Relaunch) Start(RelaunchArgs());
         else if (!Silent && !Update)
         {
-            if (MessageBox.Show("설치했어요. 지금 " + Common.AppName + "를 실행할까요?", Common.AppName + " 설치", MessageBoxButtons.YesNo, MessageBoxIcon.Information) == DialogResult.Yes)
+            if (Ui.Ask("설치했어요. 지금 " + Common.AppName + "를 실행할까요?", Common.AppName + " 설치", Ui.Kind.Info, true))
                 Start(new string[0]);
         }
         return 0;
@@ -93,7 +93,7 @@ static class Setup
 
     static int Fail(string msg)
     {
-        if (!Silent) MessageBox.Show(msg, Common.AppName, MessageBoxButtons.OK, MessageBoxIcon.Error);
+        if (!Silent) Ui.Ask(msg, Common.AppName, Ui.Kind.Error, false);
         else Console.Error.WriteLine(msg);
         // An update that failed must not leave the user without a running app.
         if (Relaunch && File.Exists(Path.Combine(Dir, "AgentIDE.exe"))) Start(RelaunchArgs());
@@ -118,28 +118,6 @@ static class Setup
         psi.UseShellExecute = false;
         psi.WorkingDirectory = Dir;
         try { Process.Start(psi); } catch { }
-    }
-
-    static Form ProgressForm(string text)
-    {
-        Form f = new Form();
-        f.Text = Common.AppName;
-        f.FormBorderStyle = FormBorderStyle.FixedDialog;
-        f.MaximizeBox = false;
-        f.MinimizeBox = false;
-        f.StartPosition = FormStartPosition.CenterScreen;
-        f.ClientSize = new Size(380, 96);
-        f.Font = new Font("Malgun Gothic", 9f);
-        Label l = new Label();
-        l.Text = text;
-        l.SetBounds(16, 16, 348, 22);
-        ProgressBar p = new ProgressBar();
-        p.Style = ProgressBarStyle.Marquee;
-        p.SetBounds(16, 50, 348, 18);
-        f.Controls.Add(l);
-        f.Controls.Add(p);
-        f.ControlBox = false;
-        return f;
     }
 
     struct Trailer { public long Offset; public long Length; public string Version; }

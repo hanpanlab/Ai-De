@@ -15,6 +15,7 @@ import { BRIDGE_SERVER, Room } from '../core/room';
 import type { AgentProfile, Attachment, ChatMessage, RoomEvent, RoomSettings, TaskInfo, ToolDetail } from '../core/types';
 import { acpMcpServers, EXAMPLE_MANIFEST, expandCommand, loadPlugins, MANIFEST, pluginInfo, type LoadedPlugin } from './plugins';
 import { readJsonFile, writeFileAtomic } from './files';
+import { listFolders, warmFolders, type FolderListing } from './folders';
 import { commitContext, commitFiles, createBranch, createPr, gitStatus, push } from './gitops';
 import { SecretStore } from './secrets';
 import { Terminals } from './terminals';
@@ -128,6 +129,7 @@ export class App {
     mkdirSync(this.pluginDir, { recursive: true });
     this.reloadPlugins();
     this.ptys = new Terminals(dataDir, broadcast);
+    setTimeout(warmFolders, 3000).unref();
   }
 
   readonly ptys: Terminals;
@@ -819,19 +821,9 @@ export class App {
     return this.room;
   }
 
-  pickFolder(): Promise<string | null> {
-    const script =
-      'Add-Type -AssemblyName System.Windows.Forms; $f = New-Object System.Windows.Forms.FolderBrowserDialog; ' +
-      "$f.Description = 'Agent 아이-데: 프로젝트 폴더를 골라 주세요'; $f.ShowNewFolderButton = $true; " +
-      '$o = New-Object System.Windows.Forms.Form; $o.TopMost = $true; $o.ShowInTaskbar = $false; ' +
-      "if ($f.ShowDialog($o) -eq 'OK') { [Console]::Out.Write([Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($f.SelectedPath))) }";
-    return new Promise((resolve) => {
-      const child = spawn('powershell.exe', ['-NoProfile', '-STA', '-NonInteractive', '-Command', script], { windowsHide: true });
-      let out = '';
-      child.stdout.on('data', (d) => (out += d.toString('ascii')));
-      child.on('close', () => resolve(out.trim() ? Buffer.from(out.trim(), 'base64').toString('utf8') : null));
-      child.on('error', () => resolve(null));
-    });
+  /** The in-app folder picker: a folder's subfolders and the places to start from. */
+  folders(dir?: string): Promise<FolderListing> {
+    return listFolders(dir, this.config.recentProjects);
   }
 
   // ---------------------------------------------------------------- agents & settings
@@ -1112,7 +1104,9 @@ export class App {
 
   reveal(rel: string): void {
     const abs = this.projectPath(rel);
-    spawn('explorer.exe', [`/select,${abs}`], { detached: true, stdio: 'ignore' }).unref();
+    // Explorer reads /select,"path" only with the quotes after the comma: Node would quote the whole argument when the
+    // path has a space, and Explorer then opens Documents instead.
+    spawn('explorer.exe', [`/select,"${abs}"`], { detached: true, stdio: 'ignore', windowsVerbatimArguments: true }).unref();
   }
 
   openInCode(rel: string): boolean {

@@ -15,6 +15,16 @@ export interface Ctx {
   /** In-app one-line text prompt; null when cancelled. */
   promptText: (o: DialogOpts & { value?: string; placeholder?: string }) => Promise<string | null>;
   openPanel: (p: Panel) => void;
+  /** In-app folder picker; null when cancelled. */
+  pickFolder: (o: FolderPickOpts) => Promise<string | null>;
+}
+
+export interface FolderPickOpts {
+  title: string;
+  hint?: string;
+  ok?: string;
+  /** Folder to start in (default: next to the last project). */
+  start?: string;
 }
 
 export type Panel = 'instructions' | 'plugins' | 'update';

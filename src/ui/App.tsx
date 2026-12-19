@@ -7,13 +7,14 @@ import { PluginsPanel } from './PluginsPanel';
 import { UpdatePanel } from './UpdatePanel';
 import { call, connectEvents } from './api';
 import { Chat } from './Chat';
+import { FolderPicker } from './FolderPicker';
 import { editorGuard } from './FileEditor';
 import { RightPanel } from './RightPanel';
 import { Sidebar } from './Sidebar';
 import { useNotifications } from './notify';
 import { initialState, reducer } from './store';
 import type { GitStatus } from '../server/gitops';
-import { AppCtx, leaderOf, profileOf, sendUiCommand, useApp, useGitVersion, type Ctx, type DialogOpts, type Panel, type RightTab } from './util';
+import { AppCtx, leaderOf, profileOf, sendUiCommand, useApp, useGitVersion, type Ctx, type DialogOpts, type FolderPickOpts, type Panel, type RightTab } from './util';
 
 interface DialogState extends DialogOpts {
   input?: { value: string; placeholder?: string };
@@ -38,6 +39,7 @@ export function App() {
   const [everConnected, setEverConnected] = useState(false);
   const [panel, setPanel] = useState<Panel | null>(null);
   const [dialog, setDialog] = useState<DialogState | null>(null);
+  const [picker, setPicker] = useState<(FolderPickOpts & { resolve: (dir: string | null) => void }) | null>(null);
   const firstBuild = useRef<string | undefined>(undefined);
 
   // After an update the server restarts with a new build; reload so the window runs the new UI too.
@@ -151,6 +153,7 @@ export function App() {
         setDialog({ ...o, input: { value: o.value ?? '', placeholder: o.placeholder }, resolve: (v) => resolve(typeof v === 'string' ? v : null) }),
       ),
     openPanel: (p) => setPanel(p),
+    pickFolder: (o) => new Promise<string | null>((resolve) => setPicker({ ...o, resolve })),
   };
 
   const room = state.room;
@@ -162,7 +165,7 @@ export function App() {
 
   const pickProject = async () => {
     setProjMenu(false);
-    const dir = await act<string | null>('project.pick');
+    const dir = await ctx.pickFolder({ title: '프로젝트 폴더 열기', ok: '이 폴더 열기' });
     if (dir) await act('project.open', { dir });
   };
 
@@ -306,6 +309,15 @@ export function App() {
         {panel === 'plugins' && <PluginsPanel onClose={() => setPanel(null)} />}
         {quickOpen && room && <QuickOpen onClose={() => setQuickOpen(false)} />}
         {keysHelp && <KeysHelp onClose={() => setKeysHelp(false)} />}
+        {picker && (
+          <FolderPicker
+            o={picker}
+            done={(dir) => {
+              setPicker(null);
+              picker.resolve(dir);
+            }}
+          />
+        )}
         {dialog && (
           <Dialog
             d={dialog}

@@ -10,6 +10,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setAppRoot } from '../core/proc';
 import { App } from './app';
+import { makeFolder } from './folders';
 import { writeFileAtomic } from './files';
 import { Updater } from './updater';
 
@@ -300,7 +301,8 @@ const actions: Record<string, Handler> = {
   'update.check': () => updater.check(),
   'update.apply': () => applyUpdate(),
   'project.open': (b) => app.openProject(String(b.dir ?? '')),
-  'project.pick': () => app.pickFolder(),
+  'fs.folders': (b) => app.folders(typeof b.dir === 'string' ? b.dir : undefined),
+  'fs.makeFolder': (b) => makeFolder(String(b.parent ?? ''), String(b.name ?? '')),
   'room.post': (b) => app.post(String(b.text ?? ''), Array.isArray(b.attachments) ? b.attachments : []),
   'attach.add': (b) => app.addAttachment(String(b.name ?? ''), String(b.data ?? '')),
   'attach.remove': (b) => app.removeAttachment(String(b.id ?? '')),
@@ -318,8 +320,8 @@ const actions: Record<string, Handler> = {
   'plugins.reload': () => app.refreshPlugins(),
   'plugins.toggle': (b) => app.togglePlugin(String(b.key ?? ''), !!b.enabled),
   'plugins.install': async (b) => {
-    const dir = typeof b.dir === 'string' && b.dir ? b.dir : await app.pickFolder();
-    return dir ? app.installPlugin(dir, !!b.overwrite) : null;
+    if (typeof b.dir !== 'string' || !b.dir) throw new Error('플러그인 폴더를 골라 주세요');
+    return app.installPlugin(b.dir, !!b.overwrite);
   },
   'plugins.remove': (b) => app.removePlugin(String(b.key ?? '')),
   'plugins.example': () => app.createExamplePlugin(),

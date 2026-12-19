@@ -59,7 +59,9 @@ static class AppWindow
         view.DefaultBackgroundColor = Background;
         view.Dock = DockStyle.Fill;
         form.Controls.Add(view);
-        form.HandleCreated += delegate { StyleTitleBar(form.Handle); };
+        form.HandleCreated += delegate { Ui.StyleTitleBar(form.Handle, Caption); };
+        // A new window comes up in front of what is open, not behind it (the hidden server starts it).
+        form.Shown += delegate { Ui.BringToFront(form); };
         form.Load += delegate { Init(); };
         form.Activated += delegate { if (view.CoreWebView2 != null) view.Focus(); };
         form.FormClosing += delegate { SaveBounds(); };
@@ -97,6 +99,8 @@ static class AppWindow
         // The settings hold API keys: don't offer to remember what is typed into them.
         core.Settings.IsGeneralAutofillEnabled = false;
         core.Settings.IsPasswordAutosaveEnabled = false;
+        // WebView2's own pop-ups (menus, the download list, dialogs) in dark, like the page.
+        try { core.Profile.PreferredColorScheme = CoreWebView2PreferredColorScheme.Dark; } catch { }
         core.DocumentTitleChanged += delegate
         {
             string t = core.DocumentTitle;
@@ -125,7 +129,10 @@ static class AppWindow
             if (!SameOrigin(e.Source)) return;
             string msg = null;
             try { msg = e.TryGetWebMessageAsString(); } catch { }
-            if (msg == "focus") Raise();
+            if (msg == "focus") Ui.BringToFront(form);
+            // The page is about to have the server open another program's window (Explorer, an editor, the updater):
+            // this window has the foreground now, so it lets that one come up in front.
+            else if (msg == "outside") Ui.LetNextWindowForward();
         };
         core.ProcessFailed += delegate (object s, CoreWebView2ProcessFailedEventArgs e)
         {
@@ -164,30 +171,6 @@ static class AppWindow
             Process.Start(psi);
         }
         catch (Exception e) { Log("링크를 열지 못했어요: " + e.Message); }
-    }
-
-    [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr hwnd, int cmd);
-    [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hwnd);
-    [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
-
-    static void Raise()
-    {
-        if (form.WindowState == FormWindowState.Minimized) ShowWindow(form.Handle, 9 /* SW_RESTORE */);
-        form.Activate();
-        SetForegroundWindow(form.Handle);
-    }
-
-    /// <summary>Dark title bar in the header's colour. Windows versions without these attributes keep their own.</summary>
-    static void StyleTitleBar(IntPtr hwnd)
-    {
-        try
-        {
-            int on = 1;
-            DwmSetWindowAttribute(hwnd, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, ref on, 4);
-            int colorref = Caption.R | (Caption.G << 8) | (Caption.B << 16);
-            DwmSetWindowAttribute(hwnd, 35 /* DWMWA_CAPTION_COLOR */, ref colorref, 4);
-        }
-        catch { }
     }
 
     // ------------------------------------------------------------ size and place, kept between runs
