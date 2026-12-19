@@ -205,9 +205,39 @@ export interface TaskInfo {
   baseBranch?: string;
   /** The pull request made from the task's branch. */
   prUrl?: string;
+  /** A request on the finished task, waiting for or under way in the same folder. */
+  followUp?: TaskFollowUp;
+  /** Runs of the agent so far (the first one and each follow-up). */
+  runs?: number;
+  /** A notice about the task that is not a failure (a follow-up that was stopped, say). */
+  note?: string;
 }
 
-export type TaskStage = 'setup' | 'check' | 'merge' | 'postMerge' | 'pr';
+/** A line of a task's diff the user commented on, for a follow-up. */
+export interface DiffComment {
+  path: string;
+  /** Line number on the side the comment is on. */
+  line?: number;
+  /** "old": a removed line. */
+  side?: 'new' | 'old';
+  /** The line's text, so the agent finds it even after other edits. */
+  code?: string;
+  text: string;
+}
+
+export interface TaskFollowUp {
+  text: string;
+  comments?: DiffComment[];
+  /**
+   * What the task was before. A follow-up on a done task that doesn't finish leaves it done, its last commit as it was;
+   * one still waiting for a free slot when it is cancelled leaves any task as it was.
+   */
+  from: 'done' | 'failed' | 'cancelled';
+  /** Resolving the conflicts of taking in the project's latest commit: the commit, and the files that conflicted. */
+  sync?: { head: string; files: string[] };
+}
+
+export type TaskStage = 'setup' | 'check' | 'merge' | 'postMerge' | 'pr' | 'sync';
 
 export interface TaskCheck {
   ok: boolean;

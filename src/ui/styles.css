@@ -195,6 +195,13 @@ img.lightbox { max-width: 92vw; max-height: 90vh; border-radius: 8px; box-shadow
 .tab-tools { display: flex; gap: 6px; align-items: center; margin-bottom: 10px; flex-wrap: wrap; }
 .diff { font: 12px/1.5 var(--mono); white-space: pre; overflow: auto; background: #0b0d12; border: 1px solid var(--line); border-radius: 7px; padding: 8px 0; }
 .diff div { padding: 0 10px; min-height: 18px; }
+.diff .diff-row { padding: 0; }
+.diff .commentable { cursor: pointer; }
+.diff .commentable:hover { outline: 1px solid #3a4560; }
+.diff .diff-cmt { white-space: pre-wrap; font-family: var(--sans, inherit); margin: 2px 10px 4px 24px; padding: 4px 8px; border-left: 3px solid #d8a530; background: #2a2414; color: var(--text); border-radius: 4px; display: flex; gap: 8px; align-items: flex-start; }
+.diff .diff-cmt span { flex: 1; }
+.diff .diff-cmt.edit { flex-direction: column; align-items: stretch; }
+.diff .diff-cmt.edit textarea { width: 100%; }
 .diff .add { background: #12301f; color: #9be3b8; }
 .diff .del { background: #3a1719; color: #f3a6aa; }
 .diff .hunk { color: #8fb4ff; background: #141c30; }
@@ -390,6 +397,8 @@ kbd { font: 12px var(--mono); background: var(--panel-2); border: 1px solid var(
 .hooks-form label { display: flex; flex-direction: column; gap: 3px; font-size: 12.5px; color: var(--text-2); }
 .hooks-form .inp { width: 100%; resize: vertical; }
 .inp.mono { font-family: var(--mono); font-size: 12px; }
+.task .followup { margin-top: 8px; }
+.task .followup textarea { width: 100%; }
 details.t-check { margin: 4px 0; font-size: 12px; }
 details.t-check summary { cursor: pointer; }
 details.t-check summary.ok { color: var(--ok); }

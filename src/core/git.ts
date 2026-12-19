@@ -1,6 +1,6 @@
 // Thin git wrapper for worktree-based parallel tasks and diff views.
 import { createHash } from 'node:crypto';
-import { createReadStream, existsSync, promises as fsp } from 'node:fs';
+import { createReadStream, existsSync, promises as fsp, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { run } from './proc';
 
@@ -100,9 +100,38 @@ export async function commitAll(wt: string, message: string, agentName: string, 
     }
   } else await gitLong(wt, ['add', '-A'], '커밋 실패 (git add)');
   const staged = await git(wt, ['diff', '--cached', '--quiet'], LONG_MS);
-  if (staged.code === 0) return { committed: false, held };
+  // A merge whose result equals the branch (conflicts resolved to its side) still has to be concluded.
+  if (staged.code === 0 && !(await merging(wt))) return { committed: false, held };
   await gitLong(wt, [...(await identityArgs(wt, agentName)), 'commit', '-m', message, '--no-verify'], '커밋 실패');
   return { committed: true, held };
+}
+
+/** A merge stopped on conflicts in this folder, waiting to be finished (MERGE_HEAD is there). */
+export async function merging(dir: string): Promise<boolean> {
+  return (await git(dir, ['rev-parse', '-q', '--verify', 'MERGE_HEAD'])).code === 0;
+}
+
+/**
+ * The private git folder of a worktree (.git/worktrees/<name>), read from its .git file: a place for the app's notes about
+ * the folder that git removes with the worktree. Undefined for a folder that isn't a linked worktree.
+ */
+export function worktreeGitDir(wt: string): string | undefined {
+  try {
+    const m = /^gitdir:\s*(.+?)\s*$/m.exec(readFileSync(path.join(wt, '.git'), 'utf8'));
+    return m ? path.resolve(wt, m[1]) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The files among these that still hold a conflict marker line (<<<<<<< or >>>>>>>). */
+export async function conflictMarkers(dir: string, files: string[]): Promise<string[]> {
+  const out: string[] = [];
+  for (const f of files) {
+    const text = await fsp.readFile(path.join(dir, f), 'utf8').catch(() => '');
+    if (/^(<{7}|>{7})( |$)/m.test(text)) out.push(f);
+  }
+  return out;
 }
 
 /** Each path git would commit now with its two status letters; throws when git can't tell (a commit must not guess). */

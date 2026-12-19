@@ -1,11 +1,11 @@
 // The tasks tab: parallel tasks in their own git worktrees, and the per-project commands that prepare, check and follow them.
 import { useEffect, useState } from 'react';
-import type { TaskHooks, TaskInfo, TaskStage } from '../core/types';
+import type { DiffComment, TaskHooks, TaskInfo, TaskStage } from '../core/types';
 import { TaskFiles } from './TaskFiles';
 import { DiffView, timeText, useApp } from './util';
 
 const ST_LABEL: Record<string, string> = { queued: '대기', running: '진행 중', done: '완료', failed: '실패', cancelled: '중단', merged: '병합됨', discarded: '폐기됨' };
-const STAGE_LABEL: Record<TaskStage, string> = { setup: '작업 준비 중', check: '확인 중', merge: '병합 중', postMerge: '병합 후 명령 중', pr: 'PR 만드는 중' };
+const STAGE_LABEL: Record<TaskStage, string> = { setup: '작업 준비 중', check: '확인 중', merge: '병합 중', postMerge: '병합 후 명령 중', pr: 'PR 만드는 중', sync: '최신 반영 중' };
 const NO_HOOKS: TaskHooks = { copy: [], setup: '', check: '', postMerge: '', dev: '' };
 
 type Draft = { copy: string; setup: string; check: string; postMerge: string; dev: string };
@@ -88,6 +88,9 @@ function HookSettings() {
 function TaskCard({ t, diff, onDiff }: { t: TaskInfo; diff: string | null; onDiff: (t: TaskInfo) => void }) {
   const { state, act, toast, confirm, showTab } = useApp();
   const [files, setFiles] = useState(false);
+  // The follow-up box (null: closed) and the comments on the diff that go with it.
+  const [follow, setFollow] = useState<string | null>(null);
+  const [comments, setComments] = useState<DiffComment[]>([]);
   const terminal = async (dev = false) => {
     const r = await act('pty.open', { shell: localStorage.getItem('agentide.shell') ?? 'powershell', cols: 80, rows: 24, taskId: t.id, dev });
     if (r !== undefined) showTab('term');
@@ -126,6 +129,14 @@ function TaskCard({ t, diff, onDiff }: { t: TaskInfo; diff: string | null; onDif
   const finished = t.status === 'done' || t.status === 'failed' || t.status === 'cancelled';
   // The folder is there from the start of the run until a merge or discard (a restart cancels a running task, keeps it).
   const hasFolder = t.status === 'running' || finished;
+  const canFollow = finished && !t.prUrl && !busy;
+  const sendFollow = async () => {
+    const r = await act('task.followup', { id: t.id, text: follow ?? '', comments });
+    if (r === undefined) return;
+    setFollow(null);
+    setComments([]);
+    toast(`작업 #${t.id}에 후속 지시를 보냈어요`, 'info');
+  };
 
   return (
     <div className="task">
@@ -148,6 +159,11 @@ function TaskCard({ t, diff, onDiff }: { t: TaskInfo; diff: string | null; onDif
       )}
       {t.diffStat && <pre>{t.diffStat}</pre>}
       {t.error && <pre style={{ color: 'var(--err)' }}>{t.error}</pre>}
+      {t.note && (
+        <div className="hint" style={{ color: 'var(--warn)' }}>
+          {t.note}
+        </div>
+      )}
       {t.prUrl && (
         <div className="hint">
           PR:{' '}
@@ -190,6 +206,16 @@ function TaskCard({ t, diff, onDiff }: { t: TaskInfo; diff: string | null; onDif
             확인 실행
           </button>
         )}
+        {canFollow && t.check && !t.check.ok && (
+          <button className="btn small" onClick={() => setFollow('병합 전 확인이 실패했어요. 원인을 찾아 고쳐 주세요.')} title="확인 결과를 붙여 같은 에이전트에게 고치게 해요">
+            에이전트에게 고치게 하기
+          </button>
+        )}
+        {canFollow && (
+          <button className="btn small" onClick={() => setFollow(follow === null ? '' : null)} title="같은 작업 폴더에서 에이전트에게 더 시켜요. diff의 줄을 누르면 코멘트를 달 수 있어요">
+            후속 지시
+          </button>
+        )}
         {(t.status === 'running' || t.status === 'queued') && !t.discarding && (
           <button className="btn small danger" onClick={() => act('task.cancel', { id: t.id })}>
             중단
@@ -229,9 +255,42 @@ function TaskCard({ t, diff, onDiff }: { t: TaskInfo; diff: string | null; onDif
           </button>
         </div>
       )}
+      {follow !== null && canFollow && (
+        <div className="followup">
+          <textarea
+            className="inp"
+            rows={3}
+            autoFocus
+            placeholder="에이전트에게 더 시킬 일이나 고칠 점을 적어 주세요. diff를 열고 줄을 누르면 그 줄에 코멘트를 달 수 있어요."
+            value={follow}
+            onChange={(e) => setFollow(e.target.value)}
+          />
+          {comments.length > 0 && <div className="hint">diff 코멘트 {comments.length}개를 같이 보내요.</div>}
+          <div className="t-actions">
+            <button className="btn small primary" disabled={!follow.trim() && !comments.length} onClick={sendFollow}>
+              보내기
+            </button>
+            <button className="btn small ghost" onClick={() => setFollow(null)}>
+              닫기
+            </button>
+          </div>
+        </div>
+      )}
       {diff !== null && (
         <div style={{ marginTop: 8 }}>
-          <DiffView diff={diff} />
+          <DiffView
+            diff={diff}
+            comments={canFollow ? comments : undefined}
+            onComment={
+              canFollow
+                ? (c) => {
+                    setComments([...comments, c]);
+                    if (follow === null) setFollow('');
+                  }
+                : undefined
+            }
+            onRemove={(c) => setComments(comments.filter((x) => x !== c))}
+          />
         </div>
       )}
       {files && <TaskFiles task={t} onClose={() => setFiles(false)} />}

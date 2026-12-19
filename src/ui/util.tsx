@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useRef, useState, type RefObject } from 'react';
-import type { AgentProfile, Role, RoomSettings, UsageInfo } from '../core/types';
+import type { AgentProfile, DiffComment, Role, RoomSettings, UsageInfo } from '../core/types';
 import type { Action, UiState } from './store';
 
 export interface Ctx {
@@ -101,20 +101,120 @@ export function Avatar({ name, color, size = 28 }: { name: string; color: string
   );
 }
 
-export function DiffView({ diff }: { diff: string }) {
+interface DiffRow {
+  text: string;
+  cls: string;
+  /** A line of a file (added, removed or context): where it is, for a comment. */
+  at?: Omit<DiffComment, 'text'>;
+}
+
+/** Splits a unified diff into rows, following file names and line numbers through each hunk. */
+function diffRows(diff: string): DiffRow[] {
+  let file = '';
+  let oldNo = 0;
+  let newNo = 0;
+  let inHunk = false;
+  return diff
+    .split('\n')
+    .slice(0, 6000)
+    .map((l) => {
+      if (l.startsWith('diff --git')) {
+        inHunk = false;
+        file = / b\/(.+)$/.exec(l)?.[1] ?? '';
+        return { text: l, cls: 'file' };
+      }
+      if (l.startsWith('@@')) {
+        const m = /^@@ -(\d+)(?:,\d+)? \+(\d+)/.exec(l);
+        if (m) {
+          oldNo = Number(m[1]);
+          newNo = Number(m[2]);
+          inHunk = true;
+        }
+        return { text: l, cls: 'hunk' };
+      }
+      if (!inHunk) {
+        if (l.startsWith('+++ b/')) file = l.slice(6);
+        return { text: l, cls: '' };
+      }
+      if (l.startsWith('+')) return { text: l, cls: 'add', at: { path: file, line: newNo++, side: 'new', code: l.slice(1) } };
+      if (l.startsWith('-')) return { text: l, cls: 'del', at: { path: file, line: oldNo++, side: 'old', code: l.slice(1) } };
+      if (l.startsWith(' ')) {
+        oldNo++;
+        return { text: l, cls: '', at: { path: file, line: newNo++, side: 'new', code: l.slice(1) } };
+      }
+      return { text: l, cls: '' };
+    });
+}
+
+const sameLine = (a: Omit<DiffComment, 'text'>, b: Omit<DiffComment, 'text'>) => a.path === b.path && a.line === b.line && (a.side ?? 'new') === (b.side ?? 'new');
+
+/** A unified diff. With onComment, a click on a line of a file opens a box to comment on it; comments show under their lines. */
+export function DiffView({ diff, comments, onComment, onRemove }: { diff: string; comments?: DiffComment[]; onComment?: (c: DiffComment) => void; onRemove?: (c: DiffComment) => void }) {
+  const [open, setOpen] = useState<number | null>(null);
+  const [text, setText] = useState('');
   if (!diff.trim()) return <div className="hint">변경 사항이 없어요.</div>;
-  const lines = diff.split('\n').slice(0, 6000);
+  const rows = diffRows(diff);
+  const add = (at: Omit<DiffComment, 'text'>) => {
+    if (!text.trim()) return;
+    onComment?.({ ...at, text: text.trim() });
+    setText('');
+    setOpen(null);
+  };
   return (
     <div className="diff">
-      {lines.map((l, i) => {
-        let cls = '';
-        if (l.startsWith('diff --git')) cls = 'file';
-        else if (l.startsWith('@@')) cls = 'hunk';
-        else if (l.startsWith('+') && !l.startsWith('+++')) cls = 'add';
-        else if (l.startsWith('-') && !l.startsWith('---')) cls = 'del';
+      {rows.map((r, i) => {
+        const can = !!onComment && !!r.at?.path;
+        const here = r.at && comments ? comments.filter((c) => sameLine(c, r.at!)) : [];
         return (
-          <div key={i} className={cls}>
-            {l || ' '}
+          <div key={i} className="diff-row">
+            <div
+              className={`${r.cls}${can ? ' commentable' : ''}`}
+              title={can ? '클릭해서 이 줄에 코멘트를 달아요' : undefined}
+              onClick={
+                can
+                  ? () => {
+                      setOpen(open === i ? null : i);
+                      setText('');
+                    }
+                  : undefined
+              }
+            >
+              {r.text || ' '}
+            </div>
+            {here.map((c, k) => (
+              <div key={k} className="diff-cmt">
+                <span>💬 {c.text}</span>
+                {onRemove && (
+                  <button className="btn small ghost" onClick={() => onRemove(c)} title="코멘트를 지워요">
+                    ✕
+                  </button>
+                )}
+              </div>
+            ))}
+            {open === i && r.at && (
+              <div className="diff-cmt edit">
+                <textarea
+                  className="inp"
+                  autoFocus
+                  rows={2}
+                  placeholder={`${r.at.path}:${r.at.line}에 대한 코멘트 (Ctrl+Enter로 추가)`}
+                  value={text}
+                  onChange={(e) => setText(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) add(r.at!);
+                    if (e.key === 'Escape') setOpen(null);
+                  }}
+                />
+                <div className="row" style={{ gap: 6 }}>
+                  <button className="btn small primary" disabled={!text.trim()} onClick={() => add(r.at!)}>
+                    코멘트 추가
+                  </button>
+                  <button className="btn small ghost" onClick={() => setOpen(null)}>
+                    닫기
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         );
       })}

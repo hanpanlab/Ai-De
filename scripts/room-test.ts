@@ -1237,6 +1237,161 @@ if (process.platform === 'win32') {
   check(never >= 14500 && never < 16000, 'output that never pauses still gets the command by the 15 s limit', `${never}ms`);
 }
 
+// 27. Follow-ups: a done task goes back to its agent with a request and diff comments, in the same folder, as a new
+// commit; setup's files stay out (also after a restart, from the list kept with the folder); a follow-up that is stopped
+// or fails leaves the task done as before; one still waiting can be cancelled; a task with a PR or still running refuses.
+{
+  let mode = 'first';
+  const prompts: string[] = [];
+  let release: (() => void) | undefined;
+  const t = await makeRoom('follow', { mode: 'parallel', leaderId: 'a', maxConcurrentTasks: 1 }, {
+    b: async (p, _r, _n, { cwd, stop }) => {
+      prompts.push(p);
+      if (mode === 'first') {
+        writeFileSync(path.join(cwd, 'feature.ts'), 'export const f = 1;\n');
+        return '기능을 추가했어요';
+      }
+      if (mode === 'follow') {
+        writeFileSync(path.join(cwd, 'feature.ts'), 'export const f = 2;\n');
+        writeFileSync(path.join(cwd, 'extra.ts'), 'export const e = 1;\n');
+        return '코멘트대로 고쳤어요';
+      }
+      if (mode === 'hang') {
+        writeFileSync(path.join(cwd, 'half.ts'), 'half\n');
+        await new Promise<void>((r) => (release = r));
+        await stop;
+        return '';
+      }
+      if (mode === 'throw') throw new Error('에이전트가 죽었어요');
+      return '그대로';
+    },
+  }, { git: true });
+  writeFileSync(path.join(t.dir, '.env'), 'SECRET=1\n');
+  t.room.updateSettings({ hooks: { copy: ['.env'], setup: '', check: '', postMerge: '', dev: '' } });
+  const task = (await t.room.createTask('b', '후속 시험', 'user'))!;
+  await until(() => task.status === 'done', 'first run done', 60000);
+  const first = git(t.dir, 'rev-parse', task.branch).trim();
+  check(!!task.diffStat?.includes('feature.ts') && !task.diffStat.includes('.env'), 'the first run commits its work, not the copied .env', task.diffStat);
+
+  mode = 'follow';
+  await t.room.followUpTask(task.id, '값을 2로 바꾸고 extra.ts도 추가해 주세요', [{ path: 'feature.ts', line: 1, side: 'new', code: 'export const f = 1;', text: '여기 값이 틀렸어요' }, { path: 5, text: 'bad' }]);
+  check(task.status === 'queued' || task.status === 'running', 'a follow-up puts the task back in line');
+  await until(() => task.status === 'done' && !task.followUp, 'follow-up done', 60000);
+  const p = prompts[prompts.length - 1];
+  check(p.includes('후속 시험') && p.includes('기능을 추가했어요') && p.includes('값을 2로 바꾸고') && p.includes('feature.ts:1') && p.includes('여기 값이 틀렸어요') && !p.includes('bad'), 'the follow-up prompt has the task, its last summary, the request and the comments (bad ones left out)', p.slice(-600));
+  const log = git(t.dir, 'log', '--format=%s', `${first}..${task.branch}`).trim();
+  const tree = git(t.dir, 'ls-tree', '-r', '--name-only', task.branch);
+  check(log.split('\n').length === 1 && log.includes('후속') && task.runs === 2 && !!task.diffStat?.includes('extra.ts'), 'the follow-up is one more commit on the branch', `${log} runs=${task.runs}`);
+  check(!tree.includes('.env'), 'the copied .env stays out of the follow-up commit too', tree);
+
+  // A new session after a restart: the list of setup's files is read back from the folder's git folder.
+  const saved = JSON.parse(JSON.stringify(t.room.snapshot().tasks)) as TaskInfo[];
+  await t.room.dispose();
+  const again: string[] = [];
+  const r2 = new Room({
+    projectDir: t.dir,
+    profiles,
+    tasks: saved,
+    worktreeRoot: path.join(base, 'follow', 'wt'),
+    createDriver: (profile, cwd) =>
+      new FakeDriver(profile, cwd, (pr) => {
+        again.push(pr);
+        writeFileSync(path.join(cwd, 'later.ts'), 'later\n');
+        writeFileSync(path.join(cwd, '.env'), 'SECRET=1\n');
+        return '재시작 뒤 후속';
+      }),
+    onEvent: () => undefined,
+  });
+  await r2.init();
+  const t2 = r2.snapshot().tasks.find((x) => x.id === task.id)!;
+  await r2.followUpTask(task.id, '한 번 더');
+  await until(() => t2.status === 'done' && !t2.followUp, 'follow-up after restart done', 60000);
+  const tree2 = git(t.dir, 'ls-tree', '-r', '--name-only', task.branch);
+  check(tree2.includes('later.ts') && !tree2.includes('.env'), "after a restart a follow-up still leaves setup's .env out", tree2);
+
+  // Stopped: the task is done again, its branch as it was, what was half done only in the folder.
+  const before = git(t.dir, 'rev-parse', task.branch).trim();
+  let hang = true;
+  const r2drivers: string[] = [];
+  (r2 as any).opts.createDriver = (profile: AgentProfile, cwd: string) =>
+    new FakeDriver(profile, cwd, async (_p, _r, _n, { stop }) => {
+      r2drivers.push(cwd);
+      writeFileSync(path.join(cwd, 'half.ts'), 'half\n');
+      if (hang) await stop;
+      else throw new Error('에이전트가 죽었어요');
+      return '';
+    });
+  await r2.followUpTask(task.id, '멈출 일');
+  await until(() => t2.status === 'running' && r2drivers.length === 1, 'hanging follow-up runs', 30000);
+  await r2.cancelTask(task.id);
+  await until(() => t2.status === 'done' && !t2.followUp, 'stopped follow-up back to done', 30000);
+  check(git(t.dir, 'rev-parse', task.branch).trim() === before && /후속 지시를 중단했어요/.test(t2.note ?? '') && existsSync(path.join(t2.worktree, 'half.ts')), 'a stopped follow-up leaves the task done, its branch as it was', t2.note);
+  hang = false;
+  await r2.followUpTask(task.id, '실패할 일');
+  await until(() => t2.status === 'done' && !t2.followUp && /실패했어요/.test(t2.note ?? ''), 'failed follow-up back to done', 30000);
+  check(git(t.dir, 'rev-parse', task.branch).trim() === before && t2.note!.includes('에이전트가 죽었어요'), 'a failed follow-up leaves the task done too, saying why', t2.note);
+  await r2.mergeTask(task.id);
+  check(t2.status === 'merged' && existsSync(path.join(t.dir, 'later.ts')) && !existsSync(path.join(t.dir, 'half.ts')), 'the task still merges as its last commit has it');
+  await r2.dispose();
+}
+
+// 27b. A follow-up still waiting for a slot can be cancelled; a failed task (its setup failed) gets one too, without the
+// copied file; a restart during a follow-up leaves a done task done; a task with a PR or still running refuses.
+{
+  let gateOpen: (() => void) | undefined;
+  let gated = false;
+  const t = await makeRoom('follow2', { mode: 'parallel', leaderId: 'a', maxConcurrentTasks: 1 }, {
+    b: async (p, _r, _n, { cwd }) => {
+      if (p.includes('막아 두기') && !gated) {
+        gated = true;
+        await new Promise<void>((r) => (gateOpen = r));
+      }
+      writeFileSync(path.join(cwd, 'work.ts'), 'work\n');
+      return '했어요';
+    },
+  }, { git: true });
+  writeFileSync(path.join(t.dir, 'secret.txt'), 'S\n');
+  t.room.updateSettings({ hooks: { copy: ['secret.txt'], setup: 'node -e "process.exit(4)"', check: '', postMerge: '', dev: '' } });
+  const bad = (await t.room.createTask('b', '준비 실패', 'user'))!;
+  await until(() => bad.status === 'failed', 'setup fails', 60000);
+  t.room.updateSettings({ hooks: { copy: [], setup: '', check: '', postMerge: '', dev: '' } });
+  const blocker = (await t.room.createTask('b', '막아 두기', 'user'))!;
+  await until(() => blocker.status === 'running' && !!gateOpen, 'blocker runs', 30000);
+  await t.room.followUpTask(blocker.id, 'x').then(
+    () => check(false, 'a running task refuses a follow-up'),
+    (e) => check(/끝난 작업/.test(e.message), 'a running task refuses a follow-up', e.message),
+  );
+  await t.room.followUpTask(bad.id, '준비 없이 해 주세요');
+  check(bad.status === 'queued', 'with no free slot the follow-up waits');
+  await t.room.cancelTask(bad.id);
+  check(bad.status === 'failed' && !bad.followUp, 'cancelling a waiting follow-up leaves the task as it was (failed)', bad.status);
+  await t.room.followUpTask(bad.id, '준비 없이 해 주세요');
+  gateOpen!();
+  await until(() => bad.status === 'done', 'follow-up on the failed task done', 60000);
+  const tree = git(t.dir, 'ls-tree', '-r', '--name-only', bad.branch);
+  check(tree.includes('work.ts') && !tree.includes('secret.txt'), "a failed task's follow-up commits the work but not what setup copied before it failed", tree);
+  bad.prUrl = 'https://github.com/example/repo/pull/1';
+  await t.room.followUpTask(bad.id, 'x').then(
+    () => check(false, 'a task with a PR refuses a follow-up'),
+    (e) => check(/PR/.test(e.message), 'a task with a PR refuses a follow-up', e.message),
+  );
+  bad.prUrl = undefined;
+  await until(() => blocker.status === 'done', 'blocker done', 30000);
+  const saved = JSON.parse(JSON.stringify(t.room.snapshot().tasks)) as TaskInfo[];
+  await t.room.dispose();
+  const b2 = saved.find((x) => x.id === blocker.id)!;
+  b2.status = 'running';
+  b2.followUp = { text: 'x', from: 'done' };
+  const c2 = saved.find((x) => x.id === bad.id)!;
+  c2.status = 'running';
+  c2.followUp = { text: 'x', from: 'failed' };
+  const r2 = new Room({ projectDir: t.dir, profiles, tasks: saved, worktreeRoot: path.join(base, 'follow2', 'wt'), createDriver: () => { throw new Error('no'); }, onEvent: () => undefined });
+  await r2.init();
+  const s2 = r2.snapshot().tasks;
+  check(s2.find((x) => x.id === blocker.id)!.status === 'done' && /다시 시작/.test(s2.find((x) => x.id === blocker.id)!.note ?? '') && s2.find((x) => x.id === bad.id)!.status === 'cancelled' && !s2.some((x) => x.followUp), 'a restart during a follow-up leaves a done task done (and stops the others)');
+  await r2.dispose();
+}
+
 rmSync(base, { recursive: true, force: true });
 console.log(failures ? `\n${failures}개 실패` : '\n모두 통과');
 process.exit(failures ? 1 : 0);
