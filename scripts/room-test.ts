@@ -1493,6 +1493,41 @@ if (process.platform === 'win32') {
   await t.room.dispose();
 }
 
+// 30. Plan approval: with it on, the leader's /task lines wait on its message as a plan; the user's edits decide what
+// starts (agents that aren't on are left out), twice can't start them twice, and a dropped plan starts nothing.
+{
+  const t = await makeRoom('plan', { mode: 'parallel', leaderId: 'a', taskApproval: true, maxConcurrentTasks: 2 }, {
+    a: (p) => (p.includes('계획 세워') ? '나눌게요\n/task @b 화면 만들기\n/task @a @b 테스트 쓰기' : p.includes('다시') ? '/task @b 버릴 일' : '네'),
+    b: (_p, _r, _n, { cwd }) => {
+      writeFileSync(path.join(cwd, 'w.ts'), 'w\n');
+      return '했어요';
+    },
+  }, { git: true });
+  await t.post('계획 세워 줘');
+  const lead = t.agentMsgs().find((m) => m.author === 'a')!;
+  check(!t.room.snapshot().tasks.length && lead.proposal?.state === 'pending' && lead.proposal.items.length === 2 && lead.proposal.items[1].agentIds.join() === 'a,b', 'with approval on, /task lines become a plan and nothing starts', JSON.stringify(lead.proposal));
+  check(t.systemMsgs().some((m) => m.includes('작업 2개를 제안했어요')), 'the room says a plan waits');
+  const made = await t.room.approveProposal(lead.id, [{ agentIds: ['b', 'zzz'], description: '화면 만들기 (고침)' }, { agentIds: ['zzz'], description: '아무도 없음' }, { agentIds: ['b'], description: '  ' }]);
+  check(made.length === 1 && made[0].description === '화면 만들기 (고침)' && made[0].createdBy === 'a' && lead.proposal?.state === 'approved' && lead.proposal.tasks?.join() === made[0].id, "approving starts the plan as the user edited it, agents that aren't on left out", JSON.stringify(lead.proposal));
+  await t.room.approveProposal(lead.id).then(
+    () => check(false, 'a plan starts once'),
+    (e) => check(/이미 승인/.test(e.message) && t.room.snapshot().tasks.length === 1, 'a plan starts once', e.message),
+  );
+  await t.post('다시 계획');
+  const second = t.agentMsgs().find((m) => m.author === 'a' && m.text.includes('버릴 일'))!;
+  t.room.dropProposal(second.id);
+  await t.room.approveProposal(second.id).then(
+    () => check(false, 'a dropped plan starts nothing'),
+    (e) => check(/버린/.test(e.message) && second.proposal?.state === 'dropped' && t.room.snapshot().tasks.length === 1, 'a dropped plan starts nothing', e.message),
+  );
+  t.room.updateSettings({ taskApproval: false });
+  await t.post('다시 계획');
+  await until(() => t.room.snapshot().tasks.length === 2, 'task without approval', 10000);
+  check(!t.agentMsgs().filter((m) => m.author === 'a' && m.text.includes('버릴 일')).pop()!.proposal, 'with approval off, /task lines start at once as before');
+  await until(() => t.room.snapshot().tasks.every((x) => x.status !== 'running' && x.status !== 'queued'), 'tasks end', 30000);
+  await t.room.dispose();
+}
+
 rmSync(base, { recursive: true, force: true });
 console.log(failures ? `\n${failures}개 실패` : '\n모두 통과');
 process.exit(failures ? 1 : 0);

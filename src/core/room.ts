@@ -25,6 +25,7 @@ import {
   type TaskCheck,
   type TaskFollowUp,
   type TaskInfo,
+  type TaskProposal,
   type TaskStage,
   type ToolDetail,
   type ToolEvent,
@@ -862,6 +863,7 @@ export class Room {
     let t = `역할: 리더(실행 담당). 작업 폴더의 파일을 수정하고 명령을 실행할 수 있어. 다른 에이전트(${advisors})에게 의견이 필요하면 @이름 으로 물어. 그 답은 다음 차례에 전달돼.`;
     if (this.settings.mode === 'parallel' && this.gitRepo) {
       t += ' 나눠서 동시에 할 일이 있으면 줄 맨 앞에 `/task @에이전트 작업 내용` 형식으로 써. 그 에이전트가 별도 브랜치(git worktree)에서 작업하고 결과가 방에 보고돼. 같은 일을 여러 에이전트에게 따로 시켜 비교하려면 `/task @a @b 작업 내용`.';
+      if (this.settings.taskApproval) t += ' 이 작업들은 사용자가 계획을 보고 승인한 뒤에 시작돼. 한 번에 필요한 작업을 모두 적어.';
     }
     return t;
   }
@@ -1042,7 +1044,7 @@ export class Room {
     }
     if (failed || turn.stopped) return;
     if (msg.files && this.settings.autoReview && !item.review) this.enqueueReview({ authorId: profile.id, before: msg.files.before, after: msg.files.after });
-    this.route(profile, role, msg.text, item);
+    this.route(profile, role, msg.text, item, msg);
   }
 
   // ---------------------------------------------------------------- checkpoints
@@ -1278,9 +1280,15 @@ export class Room {
     await this.askSettled;
   }
 
-  private route(profile: AgentProfile, role: Role, text: string, item: QueueItem): void {
+  private route(profile: AgentProfile, role: Role, text: string, item: QueueItem, msg?: ChatMessage): void {
     if (role === 'leader' && this.settings.mode === 'parallel') {
-      for (const t of this.parseTasks(text)) void this.createTasks(t.agentIds, t.description, profile.id);
+      const tasks = this.parseTasks(text);
+      // With approval on, the plan waits on the agent's message for the user to edit and approve.
+      if (tasks.length && this.settings.taskApproval && msg) {
+        msg.proposal = { items: tasks.map((t) => ({ agentIds: t.agentIds, description: t.description })), state: 'pending' };
+        this.emitMessage(msg, true);
+        this.system(`@${profile.id}가 작업 ${tasks.length}개를 제안했어요. 대화의 작업 계획 카드에서 고치고 승인하면 시작해요.`);
+      } else for (const t of tasks) void this.createTasks(t.agentIds, t.description, profile.id);
     }
     // Replying to a review with "@reviewer thanks" would start a back-and-forth; a fix gets re-reviewed anyway.
     const mentions = this.parseMentions(text, false).filter((id) => id !== profile.id && id !== item.reviewedBy);
@@ -1363,6 +1371,41 @@ export class Room {
         true,
       );
     return out;
+  }
+
+  /** Starts the tasks of an agent's proposal, as the user edited them. */
+  async approveProposal(msgId: string, items?: unknown): Promise<TaskInfo[]> {
+    const m = this.pendingProposal(msgId);
+    const enabled = new Set(this.enabledProfiles().map((p) => p.id));
+    const raw = Array.isArray(items) ? items : m.proposal!.items;
+    const list: TaskProposal['items'] = [];
+    for (const it of raw.slice(0, 20)) {
+      const description = typeof it?.description === 'string' ? it.description.trim().slice(0, 20000) : '';
+      const agentIds = Array.isArray(it?.agentIds) ? [...new Set(it.agentIds.map(String).filter((id: string) => enabled.has(id)))] as string[] : [];
+      if (description && agentIds.length) list.push({ agentIds, description });
+    }
+    if (!list.length) throw new Error('맡길 작업이 없어요. 켜진 에이전트와 할 일을 적어 주세요.');
+    // Approved before the tasks are made: a second click can't make them twice.
+    m.proposal = { items: list, state: 'approved', tasks: [] };
+    this.emitMessage(m, true);
+    const made: TaskInfo[] = [];
+    for (const it of list) made.push(...(await this.createTasks(it.agentIds, it.description, m.author)));
+    m.proposal.tasks = made.map((t) => t.id);
+    this.emitMessage(m, true);
+    return made;
+  }
+
+  dropProposal(msgId: string): void {
+    const m = this.pendingProposal(msgId);
+    m.proposal = { ...m.proposal!, state: 'dropped' };
+    this.emitMessage(m, true);
+  }
+
+  private pendingProposal(msgId: string): ChatMessage {
+    const m = this.messages.find((x) => x.id === msgId);
+    if (!m?.proposal) throw new Error('작업 계획을 찾을 수 없어요');
+    if (m.proposal.state !== 'pending') throw new Error(m.proposal.state === 'approved' ? '이미 승인한 계획이에요' : '버린 계획이에요');
+    return m;
   }
 
   /** Looks again whether the project is a git repository (after the window made it one). */

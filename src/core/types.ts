@@ -157,6 +157,15 @@ export interface ChatMessage {
   usage?: UsageInfo;
   /** Agent message: when it finished (ts is when it started). */
   doneTs?: number;
+  /** Agent message: the tasks it proposed with /task lines, waiting for the user (RoomSettings.taskApproval). */
+  proposal?: TaskProposal;
+}
+
+export interface TaskProposal {
+  items: { agentIds: string[]; description: string }[];
+  state: 'pending' | 'approved' | 'dropped';
+  /** The tasks made when it was approved. */
+  tasks?: string[];
 }
 
 export interface PermissionOption {
@@ -281,6 +290,8 @@ export interface RoomSettings {
   reviewerId?: string;
   /** Setup and merge commands for parallel tasks. */
   hooks?: TaskHooks;
+  /** Parallel mode: tasks an agent splits off with /task lines wait for the user to edit and approve them. */
+  taskApproval?: boolean;
 }
 
 /** How a project starts: which agents are on, room settings, terminals with their commands, the preview page. */

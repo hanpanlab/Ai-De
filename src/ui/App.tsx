@@ -254,6 +254,12 @@ export function App() {
                 <input type="checkbox" checked={room.settings.autoApproveCommands} onChange={(e) => act('room.settings', { patch: { autoApproveCommands: e.target.checked } })} />
                 명령 자동 승인
               </label>
+              {room.settings.mode === 'parallel' && (
+                <label className="check" title="리더가 /task로 나눈 작업을 바로 시작하지 않고, 대화에 계획 카드로 보여 줘요. 고치고 승인하면 시작해요.">
+                  <input type="checkbox" checked={!!room.settings.taskApproval} onChange={(e) => act('room.settings', { patch: { taskApproval: e.target.checked } })} />
+                  작업 계획 승인
+                </label>
+              )}
               <label className="check" title="에이전트가 파일을 바꾸면 다른 에이전트가 그 변경을 읽기 전용으로 리뷰해요. 고칠 게 있으면 작성자에게 돌려보내요.">
                 <input type="checkbox" checked={!!room.settings.autoReview} onChange={(e) => act('room.settings', { patch: { autoReview: e.target.checked } })} />
                 자동 리뷰

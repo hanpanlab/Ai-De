@@ -397,6 +397,11 @@ kbd { font: 12px var(--mono); background: var(--panel-2); border: 1px solid var(
 .hooks-form label { display: flex; flex-direction: column; gap: 3px; font-size: 12.5px; color: var(--text-2); }
 .hooks-form .inp { width: 100%; resize: vertical; }
 .inp.mono { font-family: var(--mono); font-size: 12px; }
+.proposal { margin-top: 8px; border: 1px solid var(--line-2); border-radius: 8px; padding: 8px 10px; background: var(--panel-2); }
+.proposal.done { color: var(--text-2); font-size: 12.5px; padding: 5px 10px; }
+.proposal .p-head { font-weight: 600; margin-bottom: 6px; }
+.proposal .p-item { border-top: 1px solid var(--line); padding: 6px 0; }
+.proposal .p-item textarea { width: 100%; margin-top: 4px; }
 .task .followup { margin-top: 8px; }
 .task .overlap { color: var(--warn); }
 .task .followup textarea { width: 100%; }

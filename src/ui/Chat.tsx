@@ -317,10 +317,72 @@ const Message = memo(function Message({ m, profile }: { m: ChatMessage; profile?
           {m.streaming && <span className="cursor" />}
         </div>
         {m.files && <FilesChip m={m} />}
+        {m.proposal && <ProposalCard m={m} />}
       </div>
     </div>
   );
 });
+
+/** Tasks an agent proposed, waiting for the user: who does what can be changed before they start. */
+function ProposalCard({ m }: { m: ChatMessage }) {
+  const { state, act, toast } = useApp();
+  const p = m.proposal!;
+  const enabled = (state.config?.profiles ?? []).filter((x) => x.enabled);
+  const [items, setItems] = useState(p.items);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => setItems(p.items), [p.items]);
+  if (p.state !== 'pending')
+    return (
+      <div className="proposal done">
+        작업 계획 {p.items.length}개 ·{' '}
+        {p.state === 'approved' ? `승인했어요${p.tasks?.length ? ` (작업 ${p.tasks.map((id) => `#${id}`).join(', ')})` : ''}` : '버렸어요'}
+      </div>
+    );
+  const set = (i: number, patch: Partial<(typeof items)[number]>) => setItems(items.map((x, k) => (k === i ? { ...x, ...patch } : x)));
+  const ok = items.some((x) => x.description.trim() && x.agentIds.some((id) => enabled.some((p) => p.id === id)));
+  const approve = async () => {
+    setBusy(true);
+    const r = await act<string[]>('task.approve', { msgId: m.id, items });
+    setBusy(false);
+    if (r) toast(`작업 ${r.length}개를 맡겼어요`, 'info');
+  };
+  return (
+    <div className="proposal">
+      <div className="p-head">작업 계획 {items.length}개 · 승인하면 시작해요</div>
+      {items.map((it, i) => (
+        <div key={i} className="p-item">
+          <div className="row" style={{ flexWrap: 'wrap', gap: 6 }}>
+            {enabled.map((a) => (
+              <label key={a.id} className={`agent-pick ${it.agentIds.includes(a.id) ? 'on' : ''}`}>
+                <input
+                  type="checkbox"
+                  checked={it.agentIds.includes(a.id)}
+                  onChange={() => set(i, { agentIds: it.agentIds.includes(a.id) ? it.agentIds.filter((x) => x !== a.id) : [...it.agentIds, a.id] })}
+                />
+                {a.name}
+              </label>
+            ))}
+            <button className="btn small ghost" onClick={() => setItems(items.filter((_, k) => k !== i))} title="이 작업을 계획에서 빼요">
+              빼기
+            </button>
+          </div>
+          <textarea className="inp" rows={2} value={it.description} onChange={(e) => set(i, { description: e.target.value })} />
+        </div>
+      ))}
+      <div className="t-actions">
+        <button className="btn small primary" disabled={!ok || busy} onClick={approve}>
+          승인하고 시작
+        </button>
+        <button className="btn small ghost" disabled={busy} onClick={() => setItems([...items, { agentIds: enabled[0] ? [enabled[0].id] : [], description: '' }])}>
+          작업 추가
+        </button>
+        <button className="btn small ghost" disabled={busy} onClick={() => act('task.dropPlan', { msgId: m.id })}>
+          버리기
+        </button>
+      </div>
+    </div>
+  );
+}
 
 export const attUrl = (id: string) => `/att/${encodeURIComponent(id)}?t=${encodeURIComponent(token)}`;
 
