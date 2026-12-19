@@ -88,7 +88,12 @@ export function useNotifications(state: UiState) {
   const click = async (): Promise<string | undefined> => {
     const p = permission();
     if (p === 'unsupported') return '이 창에서는 알림을 쓸 수 없어요';
-    if (p === 'denied') return 'Edge에서 이 앱의 알림이 차단돼 있어요. 창 오른쪽 위 메뉴(…)의 사이트 권한에서 알림을 허용해 주세요.';
+    if (p === 'denied') {
+      // The app's own window allows notifications each time it starts; an Edge window keeps the choice in its menu.
+      return (window as any).chrome?.webview
+        ? '이 창의 알림이 차단돼 있어요. 앱을 닫았다가 다시 열면 다시 허용돼요.'
+        : 'Edge에서 이 앱의 알림이 차단돼 있어요. 창 오른쪽 위 메뉴(…)의 사이트 권한에서 알림을 허용해 주세요.';
+    }
     if (p === 'default') {
       const r = await Notification.requestPermission();
       setPerm(r);
