@@ -415,3 +415,9 @@ details.t-check pre { max-height: 220px; }
 .task-files .tf-list { overflow: auto; border: 1px solid var(--line); border-radius: 8px; padding: 4px; background: var(--bg); }
 .task-files .tf-view { overflow: auto; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); min-width: 0; }
 .task-files .tf-view pre { margin: 0; padding: 8px; font: 12px/1.45 var(--mono); white-space: pre; color: var(--text); max-height: none; overflow: visible; }
+
+/* Start setups */
+.setups .setup-row { background: var(--bg); }
+.setup-edit { display: flex; flex-direction: column; gap: 12px; }
+.setup-edit .field { display: flex; flex-direction: column; gap: 4px; font-size: 12.5px; color: var(--text-2); }
+.setup-edit .chk { display: inline-flex; align-items: center; gap: 4px; font-size: 12.5px; color: var(--text-2); }

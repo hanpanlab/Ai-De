@@ -36,6 +36,21 @@ export function Preview({ hidden }: { hidden: boolean }) {
   const [autoReload, setAutoReload] = useState(() => localStorage.getItem('agentide.preview.auto') !== '0');
   const frame = useRef<HTMLIFrameElement>(null);
 
+  // A start setup set the address for this project.
+  useEffect(() => {
+    const on = (e: Event) => {
+      const d = (e as CustomEvent).detail;
+      if (d?.projectDir !== room.projectDir) return;
+      const v = previewUrl(d.url).url;
+      if (!v) return;
+      setInput(v);
+      setUrl(v);
+      setError(undefined);
+    };
+    window.addEventListener('agentide-preview', on);
+    return () => window.removeEventListener('agentide-preview', on);
+  }, [room.projectDir]);
+
   // Addresses the agents mentioned lately (a dev server they started), newest first.
   const seen = useMemo(() => {
     const out: string[] = [];

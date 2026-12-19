@@ -10,6 +10,7 @@ import { Chat } from './Chat';
 import { FolderPicker } from './FolderPicker';
 import { editorGuard } from './FileEditor';
 import { RightPanel } from './RightPanel';
+import { SetupsPanel } from './SetupsPanel';
 import { Sidebar } from './Sidebar';
 import { useNotifications } from './notify';
 import { initialState, reducer } from './store';
@@ -26,6 +27,17 @@ const MODES: { id: RoomMode; label: string; tip: string }[] = [
   { id: 'lead', label: '리더 + 자문', tip: '리더만 파일을 고치고, 자문들은 의견만 내요. 자문 답은 리더에게 돌아가요.' },
   { id: 'parallel', label: '병렬 개발', tip: '리더나 사용자가 /task @이름 으로 작업을 나누면 각자 별도 git worktree에서 작업해요. /task @이름 @이름 은 같은 일을 여럿이 따로 해서 비교해요.' },
 ];
+
+/** A start setup was applied (server event): keep its preview address for the project, then let the window show it. */
+function setupEvent(ev: any): boolean {
+  if (ev.type !== 'setup-applied') return false;
+  if (ev.previewUrl && ev.projectDir) {
+    localStorage.setItem(`agentide.preview:${ev.projectDir}`, ev.previewUrl);
+    window.dispatchEvent(new CustomEvent('agentide-preview', { detail: { projectDir: ev.projectDir, url: ev.previewUrl } }));
+  }
+  window.dispatchEvent(new CustomEvent('agentide-setup', { detail: ev }));
+  return true;
+}
 
 export function App() {
   const [state, dispatch] = useReducer(reducer, initialState);
@@ -52,7 +64,7 @@ export function App() {
   useEffect(
     () =>
       connectEvents(
-        (ev) => ptyEvent(ev) || dispatch({ type: 'event', ev }),
+        (ev) => ptyEvent(ev) || setupEvent(ev) || dispatch({ type: 'event', ev }),
         (c) => {
           dispatch({ type: 'connected', value: c });
           if (c) setEverConnected(true);
@@ -60,6 +72,19 @@ export function App() {
       ),
     [],
   );
+
+  // A start setup was applied: its preview page and tab, here and in every other window of the app.
+  useEffect(() => {
+    const on = (e: Event) => {
+      const ev = (e as CustomEvent).detail;
+      if (ev.tab) {
+        setTab(ev.tab);
+        setRightOpen(true);
+      }
+    };
+    window.addEventListener('agentide-setup', on);
+    return () => window.removeEventListener('agentide-setup', on);
+  }, []);
 
   const [quickOpen, setQuickOpen] = useState(false);
   const [keysHelp, setKeysHelp] = useState(false);
@@ -290,6 +315,11 @@ export function App() {
             플러그인
           </button>
           {room && (
+            <button className="btn ghost" onClick={() => setPanel('setups')} title="켤 에이전트, 모드, 터미널과 명령, 미리보기를 저장해 두고 한 번에 적용해요">
+              시작 구성
+            </button>
+          )}
+          {room && (
             <button className="btn ghost" disabled={busy} onClick={() => act('session.new')} title="새 대화를 시작해요. 지금 대화는 왼쪽 대화 목록에 남아요.">
               ＋ 새 대화
             </button>
@@ -307,6 +337,7 @@ export function App() {
         {panel === 'update' && <UpdatePanel onClose={() => setPanel(null)} />}
         {panel === 'instructions' && <InstructionsPanel onClose={() => setPanel(null)} />}
         {panel === 'plugins' && <PluginsPanel onClose={() => setPanel(null)} />}
+        {panel === 'setups' && room && <SetupsPanel onClose={() => setPanel(null)} />}
         {quickOpen && room && <QuickOpen onClose={() => setQuickOpen(false)} />}
         {keysHelp && <KeysHelp onClose={() => setKeysHelp(false)} />}
         {picker && (

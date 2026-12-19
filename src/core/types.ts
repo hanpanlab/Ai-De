@@ -245,6 +245,20 @@ export interface RoomSettings {
   hooks?: TaskHooks;
 }
 
+/** How a project starts: which agents are on, room settings, terminals with their commands, the preview page. */
+export interface StartSetup {
+  id: string;
+  name: string;
+  /** Agents switched on; the others go off. Agents are shared by every project. */
+  agents?: string[];
+  settings?: Partial<Pick<RoomSettings, 'mode' | 'leaderId' | 'executorIds' | 'autoApproveEdits' | 'autoApproveCommands' | 'autoReview' | 'reviewerId' | 'maxConcurrentTasks' | 'maxHops'>>;
+  /** Shells opened in the project folder, each typing its command (none: just the shell). */
+  terminals: { shell: string; command: string }[];
+  previewUrl?: string;
+  /** The right panel tab to show afterwards. */
+  tab?: 'diff' | 'tasks' | 'file' | 'preview' | 'term' | 'logs';
+}
+
 export interface RoomSnapshot {
   projectDir: string;
   settings: RoomSettings;

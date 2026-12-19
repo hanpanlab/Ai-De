@@ -12,7 +12,7 @@ import { leaves, within } from '../core/paths';
 import { DEFAULT_PROFILES, refreshDefaultNote } from '../core/presets';
 import { killTree, nodeRuntime, run, which } from '../core/proc';
 import { BRIDGE_SERVER, Room } from '../core/room';
-import type { AgentProfile, Attachment, ChatMessage, RoomEvent, RoomSettings, TaskInfo, ToolDetail } from '../core/types';
+import type { AgentProfile, Attachment, ChatMessage, RoomEvent, RoomSettings, StartSetup, TaskInfo, ToolDetail } from '../core/types';
 import { acpMcpServers, EXAMPLE_MANIFEST, expandCommand, loadPlugins, MANIFEST, pluginInfo, type LoadedPlugin } from './plugins';
 import { readJsonFile, writeFileAtomic } from './files';
 import { listFolders, warmFolders, type FolderListing } from './folders';
@@ -64,7 +64,13 @@ interface ProjectData {
   tasks?: TaskInfo[];
   activeSession?: string;
   sessions: SessionMeta[];
+  /** Saved ways to start this project; `autoSetup` is applied whenever the project opens. */
+  setups?: StartSetup[];
+  autoSetup?: string;
 }
+
+const SETUP_TABS = ['diff', 'tasks', 'file', 'preview', 'term', 'logs'];
+const SETUP_KEYS = ['mode', 'leaderId', 'executorIds', 'autoApproveEdits', 'autoApproveCommands', 'autoReview', 'reviewerId', 'maxConcurrentTasks', 'maxHops'] as const;
 
 const PROJECT_INSTRUCTIONS_FILE = 'AGENTIDE.md';
 /** The file viewer reads this much; bigger files are read-only in the app. */
@@ -221,6 +227,105 @@ export class App {
     this.config.recentProjects = [abs, ...this.config.recentProjects.filter((p) => p.toLowerCase() !== abs.toLowerCase())].slice(0, 10);
     this.saveConfig();
     this.broadcast({ type: 'state', state: this.state() });
+    const auto = data.setups?.find((x) => x.id === data.autoSetup);
+    if (auto) await this.applySetup(auto.id).catch((e) => this.warn(`시작 구성 「${auto.name}」을 적용하지 못했어요: ${e?.message ?? e}`));
+  }
+
+  // ---------------------------------------------------------------- start setups
+
+  setups(): { list: StartSetup[]; autoId?: string } {
+    const data = this.requireProject().data;
+    return { list: data.setups ?? [], autoId: data.autoSetup };
+  }
+
+  private requireProject(): OpenProject {
+    if (!this.project) throw new Error('먼저 프로젝트 폴더를 열어 주세요');
+    return this.project;
+  }
+
+  /** A setup from the window, checked field by field. */
+  private cleanSetup(raw: any): StartSetup {
+    const name = String(raw?.name ?? '').trim().slice(0, 40);
+    if (!name) throw new Error('시작 구성 이름을 적어 주세요');
+    const ids = new Set(this.config.profiles.map((p) => p.id));
+    const shells = new Set(this.ptys.shells().map((x) => x.id));
+    const out: StartSetup = { id: typeof raw?.id === 'string' && /^[a-z0-9]{1,16}$/.test(raw.id) ? raw.id : randomUUID().slice(0, 8), name, terminals: [] };
+    if (Array.isArray(raw?.agents)) out.agents = raw.agents.map(String).filter((id: string) => ids.has(id));
+    if (raw?.settings && typeof raw.settings === 'object') {
+      const st: Record<string, unknown> = {};
+      for (const k of SETUP_KEYS) if (raw.settings[k] !== undefined) st[k] = raw.settings[k];
+      if (st.mode !== undefined && !['chat', 'lead', 'parallel'].includes(String(st.mode))) delete st.mode;
+      for (const k of ['autoApproveEdits', 'autoApproveCommands', 'autoReview']) if (st[k] !== undefined) st[k] = !!st[k];
+      for (const k of ['maxConcurrentTasks', 'maxHops']) if (st[k] !== undefined) st[k] = Math.max(1, Math.min(k === 'maxHops' ? 50 : 8, Math.round(Number(st[k]) || 1)));
+      for (const k of ['leaderId', 'reviewerId']) if (st[k] !== undefined && (typeof st[k] !== 'string' || !ids.has(st[k] as string))) delete st[k];
+      if (st.executorIds !== undefined) st.executorIds = Array.isArray(st.executorIds) ? (st.executorIds as unknown[]).map(String).filter((id) => ids.has(id)) : [];
+      out.settings = st as StartSetup['settings'];
+    }
+    if (Array.isArray(raw?.terminals))
+      out.terminals = raw.terminals
+        .slice(0, 6)
+        .map((t: any) => ({ shell: shells.has(String(t?.shell)) ? String(t.shell) : 'powershell', command: String(t?.command ?? '').replace(/\r\n/g, '\n').trim().slice(0, 1000) }));
+    const url = String(raw?.previewUrl ?? '').trim();
+    if (url) {
+      if (!/^https?:\/\/\S+$/i.test(url)) throw new Error('미리보기 주소는 http:// 나 https:// 로 시작해야 해요');
+      out.previewUrl = url.slice(0, 500);
+    }
+    if (SETUP_TABS.includes(raw?.tab)) out.tab = raw.tab;
+    return out;
+  }
+
+  saveSetup(raw: unknown): StartSetup {
+    const proj = this.requireProject();
+    const s = this.cleanSetup(raw);
+    const list = proj.data.setups ?? [];
+    const at = list.findIndex((x) => x.id === s.id);
+    if (at < 0 && list.length >= 20) throw new Error('시작 구성은 20개까지 저장할 수 있어요');
+    proj.data.setups = at < 0 ? [...list, s] : list.map((x) => (x.id === s.id ? s : x));
+    this.saveProjectData();
+    return s;
+  }
+
+  deleteSetup(id: string): void {
+    const proj = this.requireProject();
+    proj.data.setups = (proj.data.setups ?? []).filter((x) => x.id !== id);
+    if (proj.data.autoSetup === id) proj.data.autoSetup = undefined;
+    this.saveProjectData();
+  }
+
+  setAutoSetup(id: string | undefined): void {
+    const proj = this.requireProject();
+    if (id && !proj.data.setups?.some((x) => x.id === id)) throw new Error('없는 시작 구성이에요');
+    proj.data.autoSetup = id || undefined;
+    this.saveProjectData();
+  }
+
+  /** Switches agents, room settings, opens the terminals (one already running the same command is left alone). */
+  async applySetup(id: string): Promise<{ opened: number; kept: number }> {
+    const proj = this.requireProject();
+    const room = this.requireRoom();
+    const s = proj.data.setups?.find((x) => x.id === id);
+    if (!s) throw new Error('없는 시작 구성이에요');
+    if (room.isBusy()) throw new Error('에이전트가 응답 중이거나 병렬 작업이 돌고 있어요. 끝나거나 중단한 뒤에 적용해 주세요.');
+    if (s.agents) {
+      const on = new Set(s.agents);
+      if (this.config.profiles.some((p) => p.enabled !== on.has(p.id))) await this.saveProfiles(this.config.profiles.map((p) => ({ ...p, enabled: on.has(p.id) })));
+    }
+    if (s.settings && Object.keys(s.settings).length) room.updateSettings(s.settings);
+    let opened = 0;
+    let kept = 0;
+    const running = this.ptys.list().map((t) => t.info).filter((t) => t.alive && !t.taskId && path.resolve(t.cwd) === path.resolve(room.projectDir));
+    for (const t of s.terminals) {
+      const same = running.findIndex((r) => r.shell === t.shell && (r.command ?? '') === t.command);
+      if (same >= 0) {
+        running.splice(same, 1);
+        kept++;
+        continue;
+      }
+      await this.ptys.open(room.projectDir, t.shell, 80, 24, { command: t.command || undefined });
+      opened++;
+    }
+    this.broadcast({ type: 'setup-applied', projectDir: room.projectDir, name: s.name, previewUrl: s.previewUrl, tab: s.tab });
+    return { opened, kept };
   }
 
   private projectDataDir(h: string): string {

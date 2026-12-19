@@ -22,6 +22,8 @@ export interface TermInfo {
   code?: number;
   /** A terminal opened in a parallel task's folder. */
   taskId?: string;
+  /** What was typed into it when it opened (a dev server, a start setup's command). */
+  command?: string;
 }
 
 interface Term {
@@ -99,7 +101,7 @@ export class Terminals {
       windowsHide: true,
       env: cleanEnv(),
     }) as ChildProcessWithoutNullStreams;
-    const info: TermInfo = { id, shell: shell.id, title: `${shell.name} ${++this.count}${opts.label ? ` · ${opts.label}` : ''}`, cwd, alive: true, taskId: opts.taskId };
+    const info: TermInfo = { id, shell: shell.id, title: `${shell.name} ${++this.count}${opts.label ? ` · ${opts.label}` : ''}`, cwd, alive: true, taskId: opts.taskId, command: opts.command?.trim() || undefined };
     const lines = (opts.command ?? '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
     const t: Term = { info, proc, decoder: new StringDecoder('utf8'), chunks: [], size: 0, pending: '', typeLater: lines.length ? lines.map((l) => l + '\r').join('') : undefined };
     this.terms.set(id, t);

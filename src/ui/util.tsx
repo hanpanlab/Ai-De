@@ -27,7 +27,7 @@ export interface FolderPickOpts {
   start?: string;
 }
 
-export type Panel = 'instructions' | 'plugins' | 'update';
+export type Panel = 'instructions' | 'plugins' | 'update' | 'setups';
 
 export interface DialogOpts {
   title: string;

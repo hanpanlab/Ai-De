@@ -138,6 +138,56 @@ try {
     await api('pty.close', { id: term.result.id });
   } else check(/터미널을 열 수 없어요/.test(term.error), "a task's terminal opens in its folder (or the computer has no terminal host)", term.error);
 
+  // 8. Start setups: checked when saved; applying switches agents and room settings and opens terminals that type their
+  // command; a second apply leaves those running terminals alone; the automatic one applies when the project opens.
+  const ids: string[] = (await api('state', {})).result.config.profiles.map((p: any) => p.id);
+  const noName = await api('setups.save', { setup: { name: ' ', terminals: [] } });
+  const badUrl = await api('setups.save', { setup: { name: 'x', terminals: [], previewUrl: 'javascript:alert(1)' } });
+  check(!noName.ok && !badUrl.ok, 'a setup without a name or with a non-web preview address is refused', `${noName.error} / ${badUrl.error}`);
+  const saved = await api('setups.save', {
+    setup: {
+      name: '평소 개발',
+      agents: [ids[0], 'nobody'],
+      settings: { mode: 'lead', autoApproveCommands: true, bogus: 1, leaderId: 'nobody' },
+      terminals: [{ shell: 'powershell', command: "node -e \"console.log('setup-' + 'ok')\"" }, { shell: 'nosuch', command: '' }],
+      previewUrl: 'http://localhost:5173',
+      tab: 'preview',
+    },
+  });
+  const sv = saved.result;
+  check(
+    saved.ok && sv.agents.join() === ids[0] && sv.settings.mode === 'lead' && !('bogus' in sv.settings) && !('leaderId' in sv.settings) && sv.terminals[1].shell === 'powershell',
+    'a saved setup keeps only known agents, settings and shells',
+    JSON.stringify(sv ?? saved.error),
+  );
+  const ap = await api('setups.apply', { id: sv.id });
+  const after = (await api('state', {})).result;
+  check(
+    ap.ok && after.config.profiles.filter((p: any) => p.enabled).map((p: any) => p.id).join() === ids[0] && after.room.settings.mode === 'lead' && after.room.settings.autoApproveCommands === true,
+    'applying switches agents and room settings',
+    JSON.stringify(ap.error ?? after.room.settings),
+  );
+  const ptyInfo = async () => (await api('pty.info', {})).result as { available: boolean; terms: { info: any; data: string }[] };
+  if ((await ptyInfo()).available) {
+    check(ap.result.opened === 2, 'its terminals open', JSON.stringify(ap.result));
+    let typed = false;
+    for (let i = 0; i < 100 && !typed; i++) {
+      typed = (await ptyInfo()).terms.some((t) => t.info.command && /setup-ok/.test(t.data));
+      if (!typed) await sleep(200);
+    }
+    check(typed, 'a terminal types its command, which runs');
+    const again = await api('setups.apply', { id: sv.id });
+    check(again.ok && again.result.opened === 0 && again.result.kept === 2, 'applying again leaves the running terminals alone', JSON.stringify(again.result ?? again.error));
+    await api('setups.auto', { id: sv.id });
+    await api('room.settings', { patch: { mode: 'chat' } });
+    const reopen = await api('project.open', { dir: proj });
+    const back = (await api('state', {})).result;
+    check(reopen.ok && back.room.settings.mode === 'lead' && (await ptyInfo()).terms.length === 2, 'the automatic setup applies when the project opens, without doubling terminals', `${reopen.error ?? ''} ${back.room.settings.mode} ${(await ptyInfo()).terms.length}`);
+    for (const t of (await ptyInfo()).terms) await api('pty.close', { id: t.info.id });
+  }
+  const del = await api('setups.delete', { id: sv.id });
+  check(del.ok && (await api('setups.list', {})).result.list.length === 0 && !(await api('setups.list', {})).result.autoId, 'a setup can be deleted, and stops applying on open');
+
   // 6. Release updates check the download against the release's SHA256.
   const hex = 'ab'.repeat(32);
   check(releaseSha256({ digest: `sha256:${hex.toUpperCase()}` }, '') === hex, "GitHub's asset digest is used");
