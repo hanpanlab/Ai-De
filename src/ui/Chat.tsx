@@ -330,7 +330,9 @@ function ProposalCard({ m }: { m: ChatMessage }) {
   const enabled = (state.config?.profiles ?? []).filter((x) => x.enabled);
   const [items, setItems] = useState(p.items);
   const [busy, setBusy] = useState(false);
-  useEffect(() => setItems(p.items), [p.items]);
+  // The same message arrives again as a new object (a reconnect, another update): keep edits unless the plan changed.
+  const sig = JSON.stringify(p.items);
+  useEffect(() => setItems(p.items), [sig]);
   if (p.state !== 'pending')
     return (
       <div className="proposal done">

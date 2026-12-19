@@ -416,7 +416,8 @@ kbd { font: 12px var(--mono); background: var(--panel-2); border: 1px solid var(
 .task .todo-add { margin-top: 6px; }
 .totals { margin: 2px 2px 8px; }
 .sched { padding: 3px 0; border-bottom: 1px solid var(--line); }
-.sched .t-title { flex: 0 1 auto; }
+.sched-main { flex: 1 1 150px; min-width: 0; }
+.sched-main .t-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .sched-form { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
 .modal.registry { width: min(760px, 94vw); }
 .reg-list { max-height: 60vh; overflow: auto; display: flex; flex-direction: column; gap: 6px; }

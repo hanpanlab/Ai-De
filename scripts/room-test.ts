@@ -89,6 +89,9 @@ async function until(cond: () => boolean, what: string, ms = 15000): Promise<voi
     await sleep(20);
   }
 }
+/** The task's own text in a worker prompt. The prompt also lists other tasks' titles ([같은 프로젝트의 다른 작업]), so a
+ * script that matches the whole prompt can hit another task's title. */
+const own = (p: string): string => /\[작업 #\w+\] \(요청: .*\)\n(.+)/.exec(p)?.[1] ?? p;
 function gate(): { wait: Promise<void>; open: () => void } {
   let open!: () => void;
   const wait = new Promise<void>((r) => (open = r));
@@ -971,7 +974,7 @@ if (process.platform === 'win32') {
 {
   const t = await makeRoom('order', { mode: 'parallel', leaderId: 'a', maxConcurrentTasks: 3 }, {
     b: (p, _r, _n, { cwd }) => {
-      const name = /하나/.test(p) ? 'one.ts' : /둘/.test(p) ? 'two.ts' : 'three.ts';
+      const name = /하나/.test(own(p)) ? 'one.ts' : /둘/.test(own(p)) ? 'two.ts' : 'three.ts';
       writeFileSync(path.join(cwd, name), `export const n = '${name}';\n`);
       // A repository with no commit can't be added: git add fails for the whole folder.
       if (name === 'three.ts') execFileSync('git', ['init', '-q', path.join(cwd, 'empty-repo')]);
@@ -1107,9 +1110,9 @@ if (process.platform === 'win32') {
   // Setup makes many files; the agent stages everything itself; then the task's commit, and a task stopped by a failed add.
   const many = await makeRoom('many', { mode: 'parallel', leaderId: 'a', maxConcurrentTasks: 2 }, {
     b: (p, _r, _n, { cwd }) => {
-      if (/스테이징/.test(p)) execFileSync('git', ['-C', cwd, 'add', '-A']);
+      if (/스테이징/.test(own(p))) execFileSync('git', ['-C', cwd, 'add', '-A']);
       writeFileSync(path.join(cwd, 'work.ts'), 'export const w = 1;\n');
-      if (/실패/.test(p)) execFileSync('git', ['init', '-q', path.join(cwd, 'empty-repo')]);
+      if (/실패/.test(own(p))) execFileSync('git', ['init', '-q', path.join(cwd, 'empty-repo')]);
       return '끝';
     },
   }, { git: true });
@@ -1348,7 +1351,7 @@ if (process.platform === 'win32') {
   let gated = false;
   const t = await makeRoom('follow2', { mode: 'parallel', leaderId: 'a', maxConcurrentTasks: 1 }, {
     b: async (p, _r, _n, { cwd }) => {
-      if (p.includes('막아 두기') && !gated) {
+      if (own(p).includes('막아 두기') && !gated) {
         gated = true;
         await new Promise<void>((r) => (gateOpen = r));
       }
@@ -1410,12 +1413,13 @@ if (process.platform === 'win32') {
         if (resolve === 'fix') writeFileSync(path.join(cwd, 'shared.ts'), 'export const s = "a+b";\n');
         return '충돌을 풀었어요';
       }
-      if (p.includes('A 일')) {
+      const mine = own(p);
+      if (mine.includes('A 일')) {
         writeFileSync(path.join(cwd, 'shared.ts'), 'export const s = "a";\n');
         writeFileSync(path.join(cwd, 'onlyA.ts'), 'a\n');
-      } else if (p.includes('B 일')) writeFileSync(path.join(cwd, 'shared.ts'), 'export const s = "b";\n');
-      else if (p.includes('C 일')) writeFileSync(path.join(cwd, 'onlyC.ts'), 'c\n');
-      else if (p.includes('D 일')) writeFileSync(path.join(cwd, 'onlyD.ts'), 'd\n');
+      } else if (mine.includes('B 일')) writeFileSync(path.join(cwd, 'shared.ts'), 'export const s = "b";\n');
+      else if (mine.includes('C 일')) writeFileSync(path.join(cwd, 'onlyC.ts'), 'c\n');
+      else if (mine.includes('D 일')) writeFileSync(path.join(cwd, 'onlyD.ts'), 'd\n');
       return '했어요';
     },
   }, { git: true });
@@ -1466,6 +1470,72 @@ if (process.platform === 'win32') {
   check(C.status === 'merged' && D.status === 'merged' && lines.length === 3 && lines[2].endsWith('true true') && t.systemMsgs().some((m) => m.includes('다른 병합이 들어와서')), 'when another merge gets in during a check, the second task is checked again with both changes', lines.join(' | '));
   check(existsSync(path.join(t.dir, 'onlyC.ts')) && existsSync(path.join(t.dir, 'onlyD.ts')), 'both are in the project');
   await t.room.dispose();
+}
+
+// 28b. A sync on a done task from an earlier version (no list of setup's files in its folder): after its agent resolves
+// a conflict, the merge commit still has the project's other, cleanly merged change. A sync still waiting for a free
+// slot, cancelled: the merge it left is taken back and the task is as before.
+{
+  const t = await makeRoom('sync2', { mode: 'parallel', leaderId: 'a', maxConcurrentTasks: 1 }, {
+    b: (p, _r, _n, { cwd }) => {
+      writeFileSync(path.join(cwd, 'shared.ts'), 'export const s = "e";\n');
+      return '했어요';
+    },
+  }, { git: true });
+  writeFileSync(path.join(t.dir, 'shared.ts'), 'export const s = 0;\n');
+  writeFileSync(path.join(t.dir, 'clean.ts'), 'export const c = 0;\n');
+  git(t.dir, 'add', '.');
+  git(t.dir, 'commit', '-qm', 'files');
+  const E0 = (await t.room.createTask('b', 'E 일', 'user'))!;
+  await until(() => E0.status === 'done', 'E done', 30000);
+  // The project moves on: a file the task changed too, and one it didn't.
+  writeFileSync(path.join(t.dir, 'shared.ts'), 'export const s = "p";\n');
+  writeFileSync(path.join(t.dir, 'clean.ts'), 'export const c = 1;\n');
+  git(t.dir, 'commit', '-qam', 'project moves');
+  const saved = JSON.parse(JSON.stringify(t.room.snapshot().tasks)) as TaskInfo[];
+  await t.room.dispose();
+  rmSync(path.join(G.worktreeGitDir(E0.worktree)!, 'agentide-keep.json'), { force: true });
+
+  let gateOpen: (() => void) | undefined;
+  const r2 = new Room({
+    projectDir: t.dir,
+    profiles,
+    settings: { mode: 'parallel', leaderId: 'a', maxConcurrentTasks: 1 },
+    tasks: saved,
+    worktreeRoot: path.join(base, 'sync2', 'wt'),
+    createDriver: (profile, cwd) =>
+      new FakeDriver(profile, cwd, async (pr) => {
+        if (pr.includes('[충돌 해결 요청]')) {
+          writeFileSync(path.join(cwd, 'shared.ts'), 'export const s = "e+p";\n');
+          return '풀었어요';
+        }
+        if (own(pr).includes('막기')) await new Promise<void>((r) => (gateOpen = r));
+        writeFileSync(path.join(cwd, 'block.ts'), 'b\n');
+        return '했어요';
+      }),
+    onEvent: () => undefined,
+  });
+  await r2.init();
+  const E = r2.snapshot().tasks.find((x) => x.id === E0.id)!;
+  await r2.syncTask(E.id);
+  await until(() => E.status === 'done' && !E.followUp, 'sync with a conflict resolved', 30000);
+  const show = (f: string) => git(t.dir, 'show', `${E.branch}:${f}`);
+  check(show('shared.ts').includes('e+p') && show('clean.ts').includes('c = 1') && E.baseCommit === git(t.dir, 'rev-parse', 'HEAD').trim(), "a task from an earlier version keeps the project's cleanly merged change in its sync commit", show('clean.ts').trim());
+
+  // A sync waiting for a slot (another task holds the only one), cancelled.
+  writeFileSync(path.join(t.dir, 'shared.ts'), 'export const s = "q";\n');
+  git(t.dir, 'commit', '-qam', 'project moves again');
+  const blocker = (await r2.createTask('b', '막기', 'user'))!;
+  await until(() => blocker.status === 'running' && !!gateOpen, 'blocker running', 30000);
+  const before = git(t.dir, 'rev-parse', E.branch).trim();
+  await r2.syncTask(E.id);
+  check(E.status === 'queued' && !!E.followUp?.sync && (await G.merging(E.worktree)), 'a sync with a conflict waits for a slot, its merge in the folder');
+  await r2.cancelTask(E.id);
+  const sys = r2.snapshot().messages.filter((m) => m.author === 'system').map((m) => m.text);
+  check(E.status === 'done' && !E.followUp && !(await G.merging(E.worktree)) && git(t.dir, 'rev-parse', E.branch).trim() === before && sys.some((m) => m.includes('최신 반영을 취소')), 'cancelling a sync still waiting takes its merge back; the task is as before');
+  gateOpen!();
+  await until(() => blocker.status === 'done', 'blocker done', 30000);
+  await r2.dispose();
 }
 
 // 29. A worker hears of the other tasks not merged yet, with the files the finished ones changed; not of tasks doing
@@ -1747,7 +1817,7 @@ if (process.platform === 'win32') {
   const t = await makeRoom('sched', { mode: 'parallel', leaderId: 'a', maxConcurrentTasks: 2 }, {
     b: async (p, _r, _n, { cwd }) => {
       // The task's own line: other tasks' titles are in the prompt too.
-      if (/\[작업 #\w+\] \(요청: .*\)\n오래 걸리는/.test(p)) await new Promise<void>((r) => (hold = r));
+      if (own(p).startsWith('오래 걸리는')) await new Promise<void>((r) => (hold = r));
       writeFileSync(path.join(cwd, `s${Date.now()}.ts`), 'x\n');
       return '했어요';
     },

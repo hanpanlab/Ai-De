@@ -57,6 +57,8 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     update(`prompt ${prompts} received`);
     if (mode === 'hang') return;
     if (mode === 'rich') return void rich(m);
+    // Says what a file holds (FAKE_ACP_REPLY), e.g. a leader's /task lines for a look at the plan card.
+    if (mode === 'say' && process.env.FAKE_ACP_REPLY) update('\n' + readFileSync(process.env.FAKE_ACP_REPLY, 'utf8'));
     if (mode === 'image') {
       // A 1x1 PNG and a 1x1 GIF, base64.
       const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';

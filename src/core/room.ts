@@ -337,6 +337,8 @@ export class Room {
   private overlapTimer?: NodeJS.Timeout;
   private overlapRun?: Promise<void>;
   private overlapAgain = false;
+  /** The project commit the last look at overlaps saw: a commit made elsewhere (the 변경 tab, a terminal) means look again. */
+  private overlapHead?: string;
 
   constructor(private opts: RoomOptions) {
     this.projectDir = opts.projectDir;
@@ -360,13 +362,25 @@ export class Room {
   async init(): Promise<void> {
     this.gitRepo = await G.isGitRepo(this.projectDir).catch(() => false);
     if (!this.scheduleTimer && !this.disposed) {
-      this.scheduleTimer = setInterval(() => void this.runDueSchedules().catch(() => undefined), 30000);
+      this.scheduleTimer = setInterval(() => {
+        void this.runDueSchedules().catch(() => undefined);
+        void this.watchProjectHead().catch(() => undefined);
+      }, 30000);
       this.scheduleTimer.unref?.();
     }
     for (const id of this.unfinishedSyncs.splice(0)) {
       const t = this.tasks.find((x) => x.id === id);
       if (t && existsSync(t.worktree) && (await G.merging(t.worktree))) await G.git(t.worktree, ['merge', '--abort']).catch(() => undefined);
     }
+    this.scheduleOverlaps();
+  }
+
+  /** Every 30 seconds while tasks are open: a new project commit (made outside the tasks) means overlaps change. */
+  private async watchProjectHead(): Promise<void> {
+    if (!this.gitRepo || this.disposed || this.overlapTimer || this.overlapRun) return;
+    if (!this.tasks.some((t) => t.status === 'running' || t.status === 'done' || t.status === 'failed' || t.status === 'cancelled')) return;
+    const head = await G.headCommit(this.projectDir);
+    if (head && head !== this.overlapHead) this.scheduleOverlaps(0);
   }
 
   // ---------------------------------------------------------------- snapshot / events
@@ -1486,10 +1500,10 @@ export class Room {
   async runScheduleNow(id: string): Promise<TaskInfo[]> {
     const s = this.settings.schedules?.find((x) => x.id === id);
     if (!s) throw new Error('예약을 찾을 수 없어요');
-    return this.startSchedule(s, this.now());
+    return this.startSchedule(s, this.now(), true);
   }
 
-  private async startSchedule(s: TaskSchedule, now: number): Promise<TaskInfo[]> {
+  private async startSchedule(s: TaskSchedule, now: number, manual = false): Promise<TaskInfo[]> {
     s.lastRun = now;
     this.emit({ type: 'settings', settings: this.settings });
     this.schedulePersist();
@@ -1506,7 +1520,7 @@ export class Room {
       this.system(`예약 「${s.name}」: 맡길 에이전트(${s.agentIds.map((a) => `@${a}`).join(', ')})가 꺼져 있어서 건너뛰었어요.`, true);
       return [];
     }
-    this.system(`예약 「${s.name}」을 실행해요 (${s.time}).`, true);
+    this.system(manual ? `예약 「${s.name}」을 지금 실행해요.` : `예약 「${s.name}」을 실행해요 (${s.time}).`, true);
     return this.createTasks(agents, s.description, author);
   }
 
@@ -2073,7 +2087,10 @@ export class Room {
       t.followUp = undefined;
       t.status = f.from;
       this.emitTasks();
-      this.system(`작업 #${id}의 후속 지시를 취소했어요. 작업은 그대로예요.`);
+      // A sync waiting for its agent left a merge with conflicts in the folder: take it back.
+      if (f.sync && existsSync(t.worktree) && (await G.merging(t.worktree))) await G.git(t.worktree, ['merge', '--abort']).catch(() => undefined);
+      this.system(f.sync ? `작업 #${id}의 최신 반영을 취소했어요. 작업은 그 전 그대로예요.` : `작업 #${id}의 후속 지시를 취소했어요. 작업은 그대로예요.`);
+      this.scheduleOverlaps();
       return;
     }
     t.status = 'cancelled';
@@ -2188,6 +2205,10 @@ export class Room {
     if (!existsSync(t.worktree)) throw new Error(`작업 폴더가 없어요: ${t.worktree}`);
     if (await G.merging(t.worktree)) throw new Error('작업 폴더에 끝나지 않은 병합이 있어요');
     if (await G.isAncestor(t.worktree, head, 'HEAD')) return { head };
+    // A done task from an earlier version has no list of setup's files. Make it now, while what the folder holds beyond
+    // the commit is setup's: once the merge has staged the project's changes they would look like setup's files, and the
+    // agent's commit after a conflict would leave them out (undoing the project's changes in the merge commit).
+    if (!this.keepOf(t)) await this.saveKeep(t, await G.fingerprints(t.worktree, await G.changedPaths(t.worktree)));
     const r = await G.mergeInto(t.worktree, head, message, t.agentId);
     if (r.ok) {
       t.baseCommit = head;
@@ -2261,6 +2282,7 @@ export class Room {
   private async computeOverlaps(): Promise<void> {
     if (!this.gitRepo || this.disposed) return;
     const head = await G.headCommit(this.projectDir);
+    this.overlapHead = head;
     const open = this.tasks.filter((t) => (t.status === 'running' || t.status === 'done' || t.status === 'failed' || t.status === 'cancelled') && !this.discarding.has(t.id) && existsSync(t.worktree));
     const files = new Map<string, Set<string>>();
     for (const t of open) files.set(t.id, new Set(await this.taskFiles(t)));

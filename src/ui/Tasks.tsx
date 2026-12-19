@@ -124,33 +124,38 @@ function Schedules() {
       {open && (
         <div className="hooks-form">
           <div className="hint">정한 요일·시각에 작업을 맡겨요. 앱이 켜져 있고 이 프로젝트가 열려 있을 때만 돌아요. 그 시각을 10분 넘게 놓치면 건너뛰고, 지난번 작업이 아직 돌고 있어도 건너뛰어요.</div>
-          {list.map((s) => (
-            <div key={s.id} className="row sched" style={{ gap: 8 }}>
-              <input type="checkbox" checked={s.enabled} title="켜기/끄기" onChange={(e) => save(list.map((x) => (x.id === s.id ? { ...x, enabled: e.target.checked } : x)))} />
-              <span className="t-title" title={s.description}>
-                {s.name}
-              </span>
-              <span className="hint">
-                {daysText(s.days)} {s.time} · {s.agentIds.map((a) => `@${a}`).join(' ')}
-                {s.lastRun ? ` · 마지막 ${timeText(s.lastRun)}` : ''}
-              </span>
-              <div className="spacer" />
-              <button className="btn small ghost" onClick={async () => (await act<string[]>('schedule.run', { id: s.id }))?.length && toast(`「${s.name}」 작업을 맡겼어요`, 'info')}>
-                지금 실행
-              </button>
-              <button className="btn small ghost" onClick={() => setDraft({ ...s })}>
-                고치기
-              </button>
-              <button
-                className="btn small ghost"
-                onClick={async () => {
-                  if (await confirm({ title: '예약 지우기', body: `예약 「${s.name}」을 지울까요? 이미 맡긴 작업은 그대로예요.`, ok: '지우기', danger: true })) save(list.filter((x) => x.id !== s.id));
-                }}
-              >
-                지우기
-              </button>
-            </div>
-          ))}
+          {list.map((s) => {
+            // lastRun is also set when a schedule is made or changed (so it starts at its next time): the tasks say when it ran.
+            const ran = Math.max(0, ...room.tasks.filter((t) => t.createdBy === `$schedule:${s.id}`).map((t) => t.createdAt));
+            return (
+              <div key={s.id} className="row sched" style={{ gap: 8, flexWrap: 'wrap' }}>
+                <input type="checkbox" checked={s.enabled} title="켜기/끄기" onChange={(e) => save(list.map((x) => (x.id === s.id ? { ...x, enabled: e.target.checked } : x)))} />
+                <div className="sched-main">
+                  <div className="t-title" title={s.description}>
+                    {s.name}
+                  </div>
+                  <div className="hint">
+                    {daysText(s.days)} {s.time} · {s.agentIds.map((a) => `@${a}`).join(' ')}
+                    {ran ? ` · 마지막 실행 ${timeText(ran)}` : ''}
+                  </div>
+                </div>
+                <button className="btn small ghost" onClick={async () => (await act<string[]>('schedule.run', { id: s.id }))?.length && toast(`「${s.name}」 작업을 맡겼어요`, 'info')}>
+                  지금 실행
+                </button>
+                <button className="btn small ghost" onClick={() => setDraft({ ...s })}>
+                  고치기
+                </button>
+                <button
+                  className="btn small ghost"
+                  onClick={async () => {
+                    if (await confirm({ title: '예약 지우기', body: `예약 「${s.name}」을 지울까요? 이미 맡긴 작업은 그대로예요.`, ok: '지우기', danger: true })) save(list.filter((x) => x.id !== s.id));
+                  }}
+                >
+                  지우기
+                </button>
+              </div>
+            );
+          })}
           {draft ? (
             <div className="sched-form">
               <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
@@ -602,13 +607,28 @@ export function TasksPanel() {
   const [picked, setPicked] = useState<string[]>(() => (enabled[0] ? [enabled[0].id] : []));
   const agents = picked.filter((id) => enabled.some((p) => p.id === id));
   const [desc, setDesc] = useState('');
-  const [diffOf, setDiffOf] = useState<{ id: string; diff: string } | null>(null);
+  const [diffOf, setDiffOf] = useState<{ id: string; diff: string; key: string } | null>(null);
+  // What the diff depends on: a follow-up or 「최신 반영」 changes it while it is open.
+  const diffKey = (t: TaskInfo) => `${t.status}|${t.baseCommit}|${t.diffStat ?? ''}`;
 
   const showDiff = async (t: TaskInfo) => {
     if (diffOf?.id === t.id) return setDiffOf(null);
+    const key = diffKey(t);
     const r = await act<{ diff: string }>('task.diff', { id: t.id });
-    if (r) setDiffOf({ id: t.id, diff: r.diff });
+    if (r) setDiffOf({ id: t.id, diff: r.diff, key });
   };
+  const openTask = diffOf ? room.tasks.find((t) => t.id === diffOf.id) : undefined;
+  const openKey = openTask ? diffKey(openTask) : '';
+  useEffect(() => {
+    if (!diffOf || !openTask || openKey === diffOf.key || openTask.status === 'running' || openTask.status === 'queued') return;
+    let live = true;
+    call<{ diff: string }>('task.diff', { id: diffOf.id })
+      .then((r) => live && setDiffOf((d) => (d?.id === diffOf.id ? { id: d.id, diff: r.diff, key: openKey } : d)))
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [openKey]);
   const toggle = (id: string) => setPicked(agents.includes(id) ? agents.filter((x) => x !== id) : [...agents, id]);
 
   // Newest first; a group shows once, where its newest task would be.
