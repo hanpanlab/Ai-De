@@ -9,7 +9,7 @@ import { ApiDriver, listApiModels } from '../core/api-driver';
 import { Checkpoints } from '../core/checkpoints';
 import * as G from '../core/git';
 import { leaves, within } from '../core/paths';
-import { DEFAULT_PROFILES, migrateProfiles } from '../core/presets';
+import { DEFAULT_PROFILES, PROFILE_UPGRADES, upgradeSavedProfiles } from '../core/presets';
 import { agyInstalled, killTree, nodeRuntime, run, which } from '../core/proc';
 import { BRIDGE_SERVER, Room } from '../core/room';
 import { envCheck, gitIdentity, initRepo, setGitIdentity, type EnvItem, type WindowInfo } from './envcheck';
@@ -56,6 +56,8 @@ export interface AppConfig {
   plugins?: Record<string, boolean>;
   /** Models each agent offered when it last started or was checked, for the model picker. */
   modelLists?: Record<string, { id: string; name: string }[]>;
+  /** One-time profile changes this config has had (PROFILE_UPGRADES), so each runs once. */
+  upgrades?: string[];
 }
 
 export interface SessionMeta {
@@ -240,8 +242,14 @@ export class App {
       );
     }
     const c = r.value;
-    if (c?.profiles.length) return { ...c, profiles: migrateProfiles(c.profiles, agyInstalled()), recentProjects: c.recentProjects ?? [] };
-    return { profiles: structuredClone(DEFAULT_PROFILES), recentProjects: [] };
+    if (c?.profiles.length) {
+      const up = upgradeSavedProfiles(c.profiles, c.upgrades, agyInstalled());
+      const next: AppConfig = { ...c, profiles: up.profiles, upgrades: up.done, recentProjects: c.recentProjects ?? [] };
+      // Written now so a one-time change is not run again on a later start that saves nothing.
+      if (up.changed) writeFileAtomic(this.configFile, JSON.stringify(next, null, 2));
+      return next;
+    }
+    return { profiles: structuredClone(DEFAULT_PROFILES), recentProjects: [], upgrades: [...PROFILE_UPGRADES] };
   }
 
   private saveConfig(): void {

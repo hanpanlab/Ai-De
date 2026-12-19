@@ -134,6 +134,20 @@ export function refreshDefaultNote(p: AgentProfile): AgentProfile {
   return next ? { ...p, note: next } : p;
 }
 
+/** One-time changes to saved profiles, by name. A config records the ones it has had, so each runs once. */
+export const PROFILE_UPGRADES = ['gemini-agy'] as const;
+
+/**
+ * Saved profiles as this version reads them. Note wording is refreshed every time; the Gemini move (migrateProfiles)
+ * runs once per config, the first time 0.6.2 or later reads it, whether or not agy is there then: a later switch back to
+ * the Gemini CLI stays, and installing agy later moves nothing. changed says the config should be written.
+ */
+export function upgradeSavedProfiles(list: AgentProfile[], done: string[] | undefined, agyInstalled: boolean): { profiles: AgentProfile[]; done: string[]; changed: boolean } {
+  const had = done ?? [];
+  if (had.includes('gemini-agy')) return { profiles: list.map(refreshDefaultNote), done: had, changed: false };
+  return { profiles: migrateProfiles(list, agyInstalled), done: [...had, 'gemini-agy'], changed: true };
+}
+
 const preset = (id: string) => structuredClone(DEFAULT_PROFILES.find((d) => d.id === id)!);
 const sameArgs = (a: string[] | undefined, b: string[]) => JSON.stringify(a ?? []) === JSON.stringify(b);
 

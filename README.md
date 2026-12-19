@@ -75,7 +75,7 @@
 
 ## 빠른 시작
 
-1. [최신 릴리스](https://github.com/heekwankim0401-collab/agent-ide/releases/latest)에서 `AgentIDE-Setup-<버전>.exe`를 받아 실행하세요. 관리자 권한은 필요 없어요. Gemini를 쓰려면 [Antigravity CLI](https://antigravity.google/docs/cli/install)도 설치하세요.
+1. [최신 릴리스](https://github.com/heekwankim0401-collab/agent-ide/releases/latest)에서 `AgentIDE-Setup-<버전>.exe`를 받아 실행하세요. 관리자 권한은 필요 없어요. Gemini를 쓰려면 [Antigravity CLI](https://antigravity.google/docs/getting-started/?tab=cli)도 설치하세요.
 2. 처음 뜨는 설정 안내를 따라 프로젝트 폴더를 열고, 쓸 에이전트(Claude, Gemini)에 로그인하세요.
 3. 아래 대화창에 하고 싶은 일을 적으세요. 여러 에이전트의 의견을 들으려면 그룹 채팅, 일을 나눠 맡기려면 병렬 개발로 바꾸세요.
 
@@ -86,7 +86,7 @@
 
 [최신 릴리스](https://github.com/heekwankim0401-collab/agent-ide/releases/latest)에서 `AgentIDE-Setup-<버전>.exe`를 받으세요.
 
-받은 exe를 실행하면 `%LOCALAPPDATA%\Programs\AgentIDE`에 설치하고 시작 메뉴와 바탕 화면에 바로 가기를 만들어요. 관리자 권한은 필요 없어요. Node 런타임과 npm·npx, git(MinGit), Claude Code(Claude ACP 어댑터), Gemini CLI가 들어 있어요. 기본 Gemini 에이전트가 쓰는 Antigravity CLI(`agy`)만 따로 설치하세요([설치 방법](https://antigravity.google/docs/cli/install). `%LOCALAPPDATA%\agy\bin\agy.exe`에 깔려요). 이 컴퓨터에 git이나 Node.js가 따로 깔려 있으면 그쪽을 먼저 써요(앱 것은 PATH 맨 뒤에 붙어요).
+받은 exe를 실행하면 `%LOCALAPPDATA%\Programs\AgentIDE`에 설치하고 시작 메뉴와 바탕 화면에 바로 가기를 만들어요. 관리자 권한은 필요 없어요. Node 런타임과 npm·npx, git(MinGit), Claude Code(Claude ACP 어댑터), Gemini CLI가 들어 있어요. 기본 Gemini 에이전트가 쓰는 Antigravity CLI(`agy`)만 따로 설치하세요([설치 방법](https://antigravity.google/docs/getting-started/?tab=cli)). Windows 설치 스크립트는 `%LOCALAPPDATA%\agy\bin`에 깔고, 다른 곳에 깔았으면 앱이 PATH에서 찾아요. 이 컴퓨터에 git이나 Node.js가 따로 깔려 있으면 그쪽을 먼저 써요(앱 것은 PATH 맨 뒤에 붙어요).
 
 - 서명하지 않은 exe라서 SmartScreen이 "Windows의 PC 보호" 창을 띄울 수 있어요. `추가 정보` → `실행`을 누르세요. 스마트 앱 컨트롤이 켜진 PC에서는 실행이 막혀요.
 - 제거: 설정 → 앱 → 설치된 앱 → Ai-De → 제거. 설정과 대화 기록(`%APPDATA%\agent-ide`)은 남겨 둬요.
@@ -107,7 +107,7 @@ git clone https://github.com/heekwankim0401-collab/agent-ide.git
 앱이 여는 창은 다른 창 뒤가 아니라 맨 앞에 떠요. 앱 창, 설치·업데이트 진행 창, 설치·제거 확인 창, 앱이 연 탐색기 창이 그래요. 앱이 직접 그리는 창(앱 창, 설치·제거·오류 안내 창, 진행 창, 폴더 고르기)은 앱과 같은 어두운 테마예요. 폴더 고르기는 Windows 폴더 창 대신 앱 안의 창이에요. 주소를 붙여 넣거나, 홈·바탕 화면·문서·다운로드·최근 프로젝트·드라이브에서 찾아가고, `＋ 새 폴더`로 폴더를 만들 수 있어요. 탐색기, 기본 브라우저, VS Code, Edge 대체 창은 다른 프로그램이라 Windows 테마를 따라가요.
 
 - Claude: 앱에 든 Claude Code를 써요. 처음엔 에이전트 설정 창의 `로그인`에서 Claude 계정이나 Anthropic Console로 로그인하세요(아래 「에이전트 로그인」). 이미 `claude`로 로그인해 둔 컴퓨터면 그 로그인을 그대로 써요.
-- Gemini: Antigravity CLI(`agy`)를 써요. [설치 방법](https://antigravity.google/docs/cli/install)대로 따로 설치하고, 처음엔 `로그인`에서 구글 계정으로 로그인하세요. 앱에 든 Gemini CLI를 쓰고 싶으면 `Gemini CLI` 에이전트를 켜세요. 0.6.0·0.6.1에서 Gemini CLI로 쓰던 `Gemini` 에이전트는 agy가 설치돼 있으면 0.6.2로 업데이트할 때 agy로 바뀌어요. 켜고 끈 상태, 이름, 지침은 그대로고, 모델을 골라 두었거나 인자를 바꾼 설정은 바꾸지 않아요.
+- Gemini: Antigravity CLI(`agy`)를 써요. [설치 방법](https://antigravity.google/docs/getting-started/?tab=cli)대로 따로 설치하고, 처음엔 `로그인`에서 구글 계정으로 로그인하세요. 앱에 든 Gemini CLI를 쓰고 싶으면 `Gemini CLI` 에이전트를 켜세요. 0.6.0·0.6.1에서 Gemini CLI로 쓰던 `Gemini` 에이전트는 agy가 설치돼 있으면 0.6.2로 업데이트할 때 agy로 바뀌어요. 켜고 끈 상태, 이름, 지침은 그대로고, 모델을 골라 두었거나 인자를 바꾼 설정은 바꾸지 않아요.
 - API 에이전트(GPT, Gemini API, Claude API, Ollama): 에이전트 설정 창에서 켜고 키를 넣으세요 (Windows DPAPI로 암호화해 저장)
 
 ### 처음 설정 안내

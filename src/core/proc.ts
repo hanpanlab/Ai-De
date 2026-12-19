@@ -57,12 +57,15 @@ export function expandVars(s: string): string {
   return s.replace(/%([A-Za-z0-9_]+)%/g, (m, name) => process.env[name] ?? m);
 }
 
-/** Where to get Antigravity CLI (agy); AGY_COMMAND is where its installer puts it on Windows. */
-export const AGY_INSTALL_URL = 'https://antigravity.google/docs/cli/install';
+/** Where to get Antigravity CLI (agy): the CLI tab of its quick start. AGY_COMMAND is where its Windows installers
+ * (install.ps1, install.cmd) put it. */
+export const AGY_INSTALL_URL = 'https://antigravity.google/docs/getting-started/?tab=cli';
 
-/** Whether Antigravity CLI is installed where its installer puts it. */
+const isAgy = (file: string) => path.basename(file).toLowerCase() === 'agy.exe';
+
+/** Whether Antigravity CLI is installed: where its installer puts it, or anywhere on PATH. */
 export function agyInstalled(): boolean {
-  return existsSync(expandVars(AGY_COMMAND));
+  return existsSync(expandVars(AGY_COMMAND)) || !!which('agy');
 }
 
 /**
@@ -72,7 +75,7 @@ export function agyInstalled(): boolean {
 export function missingProgram(name: string, rc: ResolvedCommand): string | undefined {
   const file = rc.plain?.file ?? rc.file;
   if (!path.isAbsolute(file) || existsSync(file)) return undefined;
-  if (path.basename(file).toLowerCase() === 'agy.exe') {
+  if (isAgy(file)) {
     return `${name}: Antigravity CLI(agy)가 이 PC에 설치돼 있지 않아요. ${AGY_INSTALL_URL} 에서 설치한 뒤 다시 확인해 주세요.`;
   }
   return `${name}: 실행 파일을 찾지 못했어요 (${file}). 에이전트 설정의 실행 명령을 확인해 주세요.`;
@@ -158,7 +161,8 @@ export function resolveCommand(command: string, args: string[] = [], extraEnv?: 
     return { file: rt.file, args: [entry, ...expandedArgs], env: cleanEnv({ ...rt.env, ...extraEnv }), shell: false };
   }
   const expanded = expandVars(command);
-  const found = which(expanded) ?? expanded;
+  // agy's installer puts it in %LOCALAPPDATA%\agy\bin; one installed some other way is found on PATH.
+  const found = which(expanded) ?? (isAgy(expanded) ? which('agy') : undefined) ?? expanded;
   const lower = found.toLowerCase();
   const needsShell = process.platform === 'win32' && (lower.endsWith('.cmd') || lower.endsWith('.bat'));
   if (needsShell) {

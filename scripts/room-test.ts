@@ -10,12 +10,12 @@ import * as G from '../src/core/git';
 import { mcpServerOf } from '../src/core/acp-driver';
 import { runTool } from '../src/core/api-tools';
 import { leaves, within } from '../src/core/paths';
-import { AGY_COMMAND, DEFAULT_PROFILES, migrateProfiles } from '../src/core/presets';
+import { AGY_COMMAND, DEFAULT_PROFILES, migrateProfiles, upgradeSavedProfiles } from '../src/core/presets';
 import { prForBranch, prStatus } from '../src/server/gitops';
 import { acpMcpServers, BROWSER_MANIFEST } from '../src/server/plugins';
 import { summarizePr } from '../src/core/prstatus';
 import { parseRegistry, profileFromEntry } from '../src/core/acp-registry';
-import { missingProgram, resolveCommand } from '../src/core/proc';
+import { AGY_INSTALL_URL, missingProgram, resolveCommand } from '../src/core/proc';
 import { initRepo } from '../src/server/envcheck';
 import { Terminals } from '../src/server/terminals';
 import { copyIntoTask } from '../src/core/hooks';
@@ -1927,10 +1927,32 @@ if (process.platform === 'win32') {
   const l050 = migrateProfiles([claude, old050], true);
   check(l050.length === 2 && byId(l050, 'gemini')!.command === AGY_COMMAND && byId(l050, 'gemini')!.note === d.note, 'a pre-0.6.0 Gemini that already runs agy stays agy, with the new note');
 
-  const noAgy = missingProgram('Gemini', resolveCommand('C:\\nowhere\\agy\\bin\\agy.exe', ['acp']));
-  check(!!noAgy && noAgy.includes('Antigravity CLI(agy)') && noAgy.includes('https://antigravity.google/docs/cli/install'), 'a missing agy says to install it, with where', noAgy);
-  const noExe = missingProgram('X', resolveCommand('C:\\nowhere\\x.exe'));
-  check(!!noExe && noExe.includes('C:\\nowhere\\x.exe'), 'another missing program names its path', noExe);
+  const first = upgradeSavedProfiles(saved, undefined, true);
+  check(first.changed && first.done.includes('gemini-agy') && byId(first.profiles, 'gemini')!.command === AGY_COMMAND, 'the first start of 0.6.2 moves Gemini and records it');
+  const back = first.profiles.map((p) => (p.id === 'gemini' ? { ...p, command: '$gemini-cli', args: ['--acp'], model: '' } : p));
+  const later = upgradeSavedProfiles(back, first.done, true);
+  check(!later.changed && byId(later.profiles, 'gemini')!.command === '$gemini-cli', 'a Gemini the user switched back to the Gemini CLI stays on later starts');
+  const noneThen = upgradeSavedProfiles(saved, undefined, false);
+  const installedLater = upgradeSavedProfiles(noneThen.profiles, noneThen.done, true);
+  check(noneThen.changed && !installedLater.changed && byId(installedLater.profiles, 'gemini')!.command === '$gemini-cli', 'installing agy after the update moves nothing');
+  check(upgradeSavedProfiles(saved, ['other'], true).done.join() === 'other,gemini-agy', 'other recorded upgrades are kept');
+
+  const savedPath = process.env.PATH;
+  const fakeBin = path.join(base, 'fake-agy-bin');
+  mkdirSync(fakeBin, { recursive: true });
+  writeFileSync(path.join(fakeBin, 'agy.exe'), '');
+  try {
+    process.env.PATH = '';
+    const noAgy = missingProgram('Gemini', resolveCommand('C:\\nowhere\\agy\\bin\\agy.exe', ['acp']));
+    check(!!noAgy && noAgy.includes('Antigravity CLI(agy)') && noAgy.includes(AGY_INSTALL_URL), 'a missing agy says to install it, with where', noAgy);
+    const noExe = missingProgram('X', resolveCommand('C:\\nowhere\\x.exe'));
+    check(!!noExe && noExe.includes('C:\\nowhere\\x.exe'), 'another missing program names its path', noExe);
+    process.env.PATH = fakeBin;
+    const onPath = resolveCommand('C:\\nowhere\\agy\\bin\\agy.exe', ['acp']);
+    check(onPath.file === path.join(fakeBin, 'agy.exe') && !missingProgram('Gemini', onPath), 'agy installed elsewhere is found on PATH', onPath.file);
+  } finally {
+    process.env.PATH = savedPath;
+  }
   check(!missingProgram('N', resolveCommand('$node', [])) && !missingProgram('C', resolveCommand('$claude-acp', [])), 'programs that are there are not flagged');
 }
 
