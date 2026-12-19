@@ -75,6 +75,7 @@ mkdirSync(path.join(stage, 'runtime'), { recursive: true });
 cpSync('dist', path.join(stage, 'app', 'dist'), { recursive: true, filter: (s) => !s.endsWith('.map') });
 cpSync('package.json', path.join(stage, 'app', 'package.json'));
 cpSync('package-lock.json', path.join(stage, 'app', 'package-lock.json'));
+cpSync('LICENSE', path.join(stage, 'app', 'LICENSE'));
 writeFileSync(path.join(stage, 'app', 'RELEASE.json'), JSON.stringify({ version, tag, sha, repo, builtAt: new Date().toISOString() }, null, 2));
 const npmCli = path.join(path.dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js');
 if (existsSync(npmCli)) run(process.execPath, [npmCli, 'ci', '--omit=dev', '--no-audit', '--no-fund'], { cwd: path.join(stage, 'app') });

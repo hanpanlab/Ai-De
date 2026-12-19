@@ -235,7 +235,7 @@ export class Updater {
       let title = '';
       let notes = '';
       let asset: { name: string; url?: string; sha256?: string } | undefined;
-      // The repo may be private: gh's keyring login can read it. Without gh, the public API works only for a public repo.
+      // gh first (its keyring login also reads a private repo); without gh, or logged out, the public API.
       const gh = await exec('gh', ['release', 'view', '--repo', rel.repo, '--json', 'tagName,name,body,assets'], this.appRoot, 60000, gitEnv());
       if (gh.code === 0) {
         const j = JSON.parse(gh.out);
@@ -252,7 +252,7 @@ export class Updater {
           const noGh = /ENOENT|not recognized/i.test(gh.out);
           throw new Error(
             noGh
-              ? `GitHub 저장소(${rel.repo})가 비공개라 업데이트를 확인하려면 GitHub CLI(gh)를 설치하고 gh auth login으로 로그인해 주세요.`
+              ? `GitHub에서 새 버전을 확인하지 못했어요 (${r ? `HTTP ${r.status}` : '연결 실패'}). 인터넷 연결을 확인하고 잠시 뒤 다시 시도해 주세요.`
               : `업데이트 확인 실패 (gh release view):\n${firstLines(gh.out)}`,
           );
         }

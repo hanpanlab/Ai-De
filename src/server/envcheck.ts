@@ -87,7 +87,7 @@ async function checkGit(cwd: string): Promise<EnvItem[]> {
 async function checkGh(cwd: string): Promise<EnvItem[]> {
   const v = await tool('gh', ['--version'], cwd);
   if (!v || v.code !== 0)
-    return [{ id: 'gh', group: 'tools', label: 'GitHub CLI (gh)', status: 'warn', detail: 'gh가 없어요. PR 만들기와 비공개 저장소의 업데이트 확인에 필요해요. 설치: winget install --id GitHub.cli' }];
+    return [{ id: 'gh', group: 'tools', label: 'GitHub CLI (gh)', status: 'warn', detail: 'gh가 없어요. 작업 브랜치로 PR을 만들고 PR 상태를 읽을 때 필요해요. 설치: winget install --id GitHub.cli' }];
   const a = await tool('gh', ['auth', 'status'], cwd);
   const who = /Logged in to (\S+)(?: account| as) (\S+)/.exec(a?.out ?? '');
   const auth: EnvItem =

@@ -6,11 +6,7 @@
 
 ## 설치 (설치 파일)
 
-GitHub 릴리스에 `AgentIDE-Setup-<버전>.exe`가 올라가 있어. 저장소가 비공개라서 로그인한 상태로 받아야 해.
-
-```
-gh release download --repo heekwankim0401-collab/agent-ide --pattern "AgentIDE-Setup-*.exe"
-```
+[최신 릴리스](https://github.com/heekwankim0401-collab/agent-ide/releases/latest)에서 `AgentIDE-Setup-<버전>.exe`를 받아.
 
 받은 exe를 실행하면 `%LOCALAPPDATA%\Programs\AgentIDE`에 설치하고 시작 메뉴와 바탕 화면에 바로 가기를 만들어. 관리자 권한은 필요 없어. Node.js, git, npm이 없어도 돼(Node 런타임이 들어 있어).
 
@@ -21,7 +17,7 @@ gh release download --repo heekwankim0401-collab/agent-ide --pattern "AgentIDE-S
 ## 설치 (git 폴더, 개발용)
 
 ```
-gh repo clone heekwankim0401-collab/agent-ide
+git clone https://github.com/heekwankim0401-collab/agent-ide.git
 ```
 
 `AgentIDE.cmd`를 더블클릭해. 처음이면 의존성을 설치하고 빌드한 뒤 앱 창을 띄워. Node.js 22 이상과 git이 필요해.
@@ -40,9 +36,9 @@ gh repo clone heekwankim0401-collab/agent-ide
 
 앱이 켜질 때와 6시간마다 새 버전이 있는지 확인해. 있으면 위쪽에 `⬆ 업데이트` 버튼이 떠. 왼쪽 위 `Agent 아이-데` 글자를 누르면 언제든 확인할 수 있어.
 
-- **설치본**: 새 GitHub 릴리스의 설치 파일을 받아 실행하고, 설치 프로그램이 파일을 바꾼 뒤 앱을 다시 띄워. 창은 저절로 다시 연결돼. 비공개 저장소라서 GitHub CLI(`gh`)가 설치돼 있고 로그인돼 있어야 해. 받은 설치 파일을 릴리스의 SHA256과 맞춰 보고, 다르면 지우고 멈춰. 릴리스에 SHA256이 없으면 확인하지 못했다고 로그에 남기고 설치해.
+- **설치본**: 새 GitHub 릴리스의 설치 파일을 받아 실행하고, 설치 프로그램이 파일을 바꾼 뒤 앱을 다시 띄워. 창은 저절로 다시 연결돼. GitHub CLI(`gh`)는 없어도 돼. 받은 설치 파일을 릴리스의 SHA256과 맞춰 보고, 다르면 지우고 멈춰. 릴리스에 SHA256이 없으면 확인하지 못했다고 로그에 남기고 설치해.
 - **git 폴더**: `git pull --ff-only` → (의존성이 바뀌었으면 `npm ci`) → 빌드 → 다시 시작. 커밋하지 않은 수정이나 GitHub에 없는 커밋이 있으면 멈춰. `npm ci`나 빌드가 실패하면 업데이트 창에 "끝나지 않은 업데이트"로 남아서 다시 눌러 이어서 할 수 있어.
-- 업데이트용 git·gh 명령만 환경변수 `GITHUB_TOKEN`을 빼고 실행해서, gh에 저장된 로그인으로 비공개 저장소를 읽어.
+- 새 릴리스는 gh가 있고 로그인돼 있으면 gh로, 아니면 GitHub 공개 API로 확인해. 업데이트용 git·gh 명령은 환경변수 `GITHUB_TOKEN`을 빼고 실행해.
 
 ## 쓰는 법
 
@@ -256,3 +252,7 @@ npm run release      # out/release/AgentIDE-Setup-<버전>.exe 만들기 (--publ
 ```
 
 설계와 검증 범위는 [docs/DESIGN.md](docs/DESIGN.md)에 있어.
+
+## 라이선스
+
+MIT (`LICENSE`). 설치 파일에 같이 들어가는 프로그램은 각자의 라이선스를 따라: Claude Code(`@anthropic-ai/claude-agent-sdk`)는 Anthropic 약관, WebView2 DLL은 Microsoft 라이선스(`window\WebView2-LICENSE.txt`), Node.js 런타임과 npm 패키지는 각자의 라이선스.
