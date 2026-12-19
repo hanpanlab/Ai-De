@@ -10,11 +10,19 @@
 //             the working folder and answers with how many images it got.
 //   image     like ok, plus a browser-like tool that sends a screenshot in its content, the same one again in its
 //             raw output (an MCP result) and a second one there
+//   login     lists two logins at initialize (a terminal one that reruns this script with --print-login, and one
+//             the agent does on authenticate), reports auth/status, and refuses session/new with -32000 until
+//             authenticate. Started with --print-login it prints LOGIN OK and exits.
 import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 
 const mode = process.argv[2] ?? 'ok';
+if (process.argv.includes('--print-login')) {
+  process.stdout.write('LOGIN OK\n');
+  process.exit(0);
+}
+let authed = false;
 const send = (o) => process.stdout.write(JSON.stringify(o) + '\n');
 const update = (text) => send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 's1', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } } } });
 let pending = null;
@@ -32,11 +40,28 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     return;
   }
   if (m.method === 'initialize') {
-    const caps = mode === 'rich' ? { promptCapabilities: { image: true } } : {};
-    const reply = () => send({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: 1, agentInfo: { name: 'fake', version: '0' }, agentCapabilities: caps } });
+    const caps = mode === 'rich' ? { promptCapabilities: { image: true } } : mode === 'login' ? { auth: { status: {} } } : {};
+    const terminalOk = m.params?.clientCapabilities?.auth?.terminal === true;
+    const authMethods =
+      mode === 'login'
+        ? [
+            ...(terminalOk ? [{ id: 'fake-terminal', name: 'Fake Terminal', description: 'in a terminal', type: 'terminal', args: ['--print-login'] }] : []),
+            { id: 'fake-agent', name: 'Fake Browser', description: 'the agent does it' },
+          ]
+        : undefined;
+    const reply = () => send({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: 1, agentInfo: { name: 'fake', version: '0' }, agentCapabilities: caps, ...(authMethods ? { authMethods } : {}) } });
     return void setTimeout(reply, mode === 'slowstart' ? 1500 : 10);
   }
+  if (m.method === 'auth/status' && mode === 'login') {
+    return send({ jsonrpc: '2.0', id: m.id, result: authed ? { state: 'authenticated', accounts: [{ kind: 'fake', email: 'me@example.com' }] } : { state: 'unauthenticated' } });
+  }
+  if (m.method === 'authenticate') {
+    if (mode !== 'login' || m.params?.methodId !== 'fake-agent') return send({ jsonrpc: '2.0', id: m.id, error: { code: -32602, message: `Unsupported authentication method: ${m.params?.methodId}` } });
+    authed = true;
+    return send({ jsonrpc: '2.0', id: m.id, result: {} });
+  }
   if (m.method === 'session/new') {
+    if (mode === 'login' && !authed) return send({ jsonrpc: '2.0', id: m.id, error: { code: -32000, message: 'Authentication required' } });
     const modes = mode === 'nomode' ? [{ id: 'auto' }, { id: 'manual' }] : [{ id: 'auto' }, { id: 'plan' }, { id: 'default' }];
     if (typeof m.params?.cwd === 'string') cwd = m.params.cwd;
     const result = { sessionId: 's1', modes: { currentModeId: 'auto', availableModes: modes } };

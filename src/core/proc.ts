@@ -13,6 +13,35 @@ export function getAppRoot(): string | undefined {
   return appRoot;
 }
 
+/** The installed app's runtime\ folder (beside app\): node.exe, npm and npx, and MinGit in git\. */
+export function runtimeDir(): string | undefined {
+  if (!appRoot) return undefined;
+  const rt = path.join(path.dirname(path.resolve(appRoot)), 'runtime');
+  return existsSync(path.join(rt, 'node.exe')) ? rt : undefined;
+}
+
+/**
+ * Puts the installed app's own git and Node (with npm and npx) at the end of PATH, so they work without a separate
+ * install, and a git or Node the user installed still comes first with its own settings. Agents, terminals and task
+ * commands all inherit PATH from the server. Returns the folders added.
+ */
+export function addBundledTools(): string[] {
+  const rt = runtimeDir();
+  if (!rt) return [];
+  const want = [path.join(rt, 'git', 'cmd'), rt].filter((d) => existsSync(d));
+  const parts = (process.env.PATH ?? '').split(path.delimiter).filter(Boolean);
+  const same = (a: string, b: string) => path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
+  const add = want.filter((d) => !parts.some((p) => same(p, d)));
+  if (add.length) process.env.PATH = [...parts, ...add].join(path.delimiter);
+  return add;
+}
+
+/** The file is the installed app's own copy (under runtime\). */
+export function isBundled(file: string | undefined): boolean {
+  const rt = runtimeDir();
+  return !!rt && !!file && path.resolve(file).toLowerCase().startsWith(path.resolve(rt).toLowerCase() + path.sep);
+}
+
 /** Env for child agents: drop variables that make a nested Claude Code refuse to start or misbehave. */
 export function cleanEnv(extra?: Record<string, string>): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env };
@@ -95,6 +124,12 @@ export function resolveCommand(command: string, args: string[] = [], extraEnv?: 
   if (command === '$claude-acp') {
     const entry = findPackageFile('@agentclientprotocol/claude-agent-acp', 'dist/index.js');
     if (!entry) throw new Error('Claude ACP 어댑터(@agentclientprotocol/claude-agent-acp)를 찾지 못했어요. npm install을 확인해 주세요.');
+    const rt = nodeRuntime();
+    return { file: rt.file, args: [entry, ...expandedArgs], env: cleanEnv({ ...rt.env, ...extraEnv }), shell: false };
+  }
+  if (command === '$gemini-cli') {
+    const entry = findPackageFile('@google/gemini-cli', 'bundle/gemini.js');
+    if (!entry) throw new Error('Gemini CLI(@google/gemini-cli)를 찾지 못했어요. npm install을 확인해 주세요.');
     const rt = nodeRuntime();
     return { file: rt.file, args: [entry, ...expandedArgs], env: cleanEnv({ ...rt.env, ...extraEnv }), shell: false };
   }

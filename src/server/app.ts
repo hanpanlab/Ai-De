@@ -24,6 +24,13 @@ import { Terminals } from './terminals';
 
 /** How long a connection check may take (Claude's first start can be slow). */
 const CHECK_LIMIT_MS = 90_000;
+
+/** The promise, or an error when it takes longer than ms. */
+function withTimeout<T>(p: Promise<T>, ms: number, msg: string): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const limit = new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new Error(msg)), ms)));
+  return Promise.race([p, limit]).finally(() => clearTimeout(timer));
+}
 const ATTACHMENT_RE = /^[0-9a-f-]{36}\.(png|jpg|gif|webp)$/;
 const MAX_ATTACHMENT = 3_600_000;
 const MIME_OF_EXT: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp' };
@@ -1141,6 +1148,62 @@ export class App {
    * Checks that an agent can start, from the editor's (maybe unsaved) settings: an ACP agent is started in a scratch
    * folder up to its session (no prompt, so no usage) and stopped; an API agent's model list is read.
    */
+  /** How an ACP agent can log in, as it lists it at initialize; no session, no prompt. */
+  async agentLoginInfo(raw: any) {
+    const profile = this.acpProfile(raw);
+    const driver = new AcpDriver(profile, this.checkDir(), () => undefined);
+    try {
+      return await withTimeout(driver.loginInfo(), CHECK_LIMIT_MS, `${CHECK_LIMIT_MS / 1000}초 안에 시작하지 못했어요`);
+    } finally {
+      await driver.dispose();
+    }
+  }
+
+  /**
+   * Logs an ACP agent in with one of the methods it listed. A terminal method runs its command in a terminal of this
+   * project (the agent's own login asks and answers there); any other is the agent's authenticate, which may open the
+   * browser and waits until the login ends. The app never sees a password or token.
+   */
+  async agentLogin(raw: any, methodId: string): Promise<{ terminal?: string; notYet?: string }> {
+    const profile = this.acpProfile(raw);
+    const room = this.requireRoom();
+    const driver = new AcpDriver(profile, this.checkDir(), () => undefined);
+    try {
+      const info = await withTimeout(driver.loginInfo(), CHECK_LIMIT_MS, `${CHECK_LIMIT_MS / 1000}초 안에 시작하지 못했어요`);
+      const m = info.methods.find((x) => x.id === methodId);
+      if (!m) throw new Error(`${profile.name}이(가) 알려 준 로그인 방법에 ${methodId}이(가) 없어요`);
+      if (m.kind === 'terminal') {
+        const c = driver.terminalLogin(methodId);
+        const lit = (x: string) => `'${x.replace(/'/g, "''")}'`;
+        const t = await this.ptys.open(room.projectDir, 'powershell', 100, 28, { label: `${profile.name} 로그인`, command: `& ${[c.file, ...c.args].map(lit).join(' ')}`, env: c.env });
+        return { terminal: t.id };
+      }
+      // Under the HTTP server's 5-minute request limit; a Google login in the browser takes a minute or two.
+      await driver.authenticate(methodId, 4 * 60000);
+      // An agent may only record the choice (Gemini CLI's API key method does, with no key yet): a session says
+      // whether the login really works. No prompt goes out.
+      try {
+        await withTimeout(driver.start(), CHECK_LIMIT_MS, `${CHECK_LIMIT_MS / 1000}초 안에 세션을 열지 못했어요`);
+      } catch (e: any) {
+        return { notYet: String(e?.message ?? e) };
+      }
+      return {};
+    } finally {
+      await driver.dispose();
+    }
+  }
+
+  private acpProfile(raw: any): AgentProfile {
+    if (!raw || typeof raw !== 'object' || raw.driver !== 'acp') throw new Error('CLI(ACP) 에이전트만 이렇게 로그인해요');
+    return raw as AgentProfile;
+  }
+
+  private checkDir(): string {
+    const dir = path.join(os.tmpdir(), 'agentide-check');
+    mkdirSync(dir, { recursive: true });
+    return dir;
+  }
+
   async checkAgent(raw: any, apiKey: string, checkId: string): Promise<{ agent: string; models: { id: string; name: string }[]; currentModel?: string; modes: string[]; images: boolean; modelFound?: boolean; ms: number }> {
     if (!raw || typeof raw !== 'object' || (raw.driver !== 'acp' && raw.driver !== 'api')) throw new Error('에이전트 설정이 이상해요');
     const profile = raw as AgentProfile;

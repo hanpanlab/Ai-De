@@ -20,7 +20,7 @@ const textToEnv = (s: string) => {
 };
 
 export function AgentEditor({ id, onClose }: { id: string; onClose: () => void }) {
-  const { state, act, toast, confirm } = useApp();
+  const { state, act, toast, confirm, showTab } = useApp();
   const profiles = state.config?.profiles ?? [];
   const existing = id === 'new' ? undefined : profiles.find((p) => p.id === id);
   const [p, setP] = useState<AgentProfile>(() => structuredClone(existing ?? BLANK_ACP));
@@ -90,12 +90,49 @@ export function AgentEditor({ id, onClose }: { id: string; onClose: () => void }
   type Check = { agent: string; models: { id: string; name: string }[]; currentModel?: string; modes: string[]; images: boolean; modelFound?: boolean; ms: number };
   const [check, setCheck] = useState<{ id: string; result?: Check; error?: string } | null>(null);
   const checking = !!check && !check.result && !check.error;
-  const runCheck = async () => {
+  /** The profile as the form shows it now, saved or not. */
+  const draft = (): AgentProfile => {
     const next: AgentProfile = { ...p, id: p.id.trim().toLowerCase() };
     if (next.driver === 'acp') {
       next.args = linesToArgs(argsText);
       next.env = textToEnv(envText);
     }
+    return next;
+  };
+
+  type LoginMethod = { id: string; name: string; description: string; kind: 'terminal' | 'agent' };
+  type LoginInfo = { agent: string; methods: LoginMethod[]; status?: 'authenticated' | 'unauthenticated'; account?: string };
+  const [login, setLogin] = useState<{ info?: LoginInfo; error?: string; busy?: string; done?: string } | null>(null);
+  const loadLogin = async () => {
+    setLogin({});
+    try {
+      setLogin({ info: await call<LoginInfo>('agents.loginInfo', { profile: draft() }) });
+    } catch (e: any) {
+      setLogin({ error: String(e?.message ?? e) });
+    }
+  };
+  const runLogin = async (m: LoginMethod) => {
+    setLogin((l) => ({ ...l, error: undefined, done: undefined, busy: m.id }));
+    try {
+      const r = await call<{ terminal?: string; notYet?: string }>('agents.login', { profile: draft(), methodId: m.id });
+      if (r.terminal) {
+        onClose();
+        showTab('term');
+        toast(`터미널에서 ${p.name || '에이전트'}의 로그인 안내를 따라 주세요. 끝나면 메시지를 다시 보내면 돼요.`, 'info');
+        return;
+      }
+      if (r.notYet) {
+        setLogin((l) => ({ ...l, busy: undefined, error: `${m.name}을(를) 골랐지만 아직 세션을 열 수 없어요. API 키 방법이면 에이전트의 환경 변수에 키를 넣어 주세요.\n\n${r.notYet}` }));
+        return;
+      }
+      setLogin((l) => ({ ...l, info: l?.info && { ...l.info, status: 'authenticated' }, busy: undefined, done: `${m.name}(으)로 로그인했어요. 세션도 열려요.` }));
+    } catch (e: any) {
+      setLogin((l) => ({ ...l, busy: undefined, error: String(e?.message ?? e) }));
+    }
+  };
+
+  const runCheck = async () => {
+    const next = draft();
     const checkId = Math.random().toString(36).slice(2);
     setCheck({ id: checkId });
     try {
@@ -164,7 +201,7 @@ export function AgentEditor({ id, onClose }: { id: string; onClose: () => void }
           {p.driver === 'acp' ? (
             <>
               <label>실행 명령</label>
-              <input className="inp" value={p.command ?? ''} onChange={(e) => set('command', e.target.value)} placeholder="$claude-acp 또는 %LOCALAPPDATA%\agy\bin\agy.exe" />
+              <input className="inp" value={p.command ?? ''} onChange={(e) => set('command', e.target.value)} placeholder="$claude-acp, $gemini-cli 또는 실행 파일 경로" />
               <label>인자 (줄마다 하나)</label>
               <textarea className="inp" value={argsText} onChange={(e) => setArgsText(e.target.value)} placeholder="acp" />
               <label>모델</label>
@@ -178,7 +215,7 @@ export function AgentEditor({ id, onClose }: { id: string; onClose: () => void }
               <label>환경변수</label>
               <textarea className="inp" value={envText} onChange={(e) => setEnvText(e.target.value)} placeholder="KEY=VALUE (줄마다 하나)" />
               <div className="full hint">
-                $claude-acp 는 앱에 들어 있는 Claude ACP 어댑터예요. 모드 이름은 에이전트마다 달라요. 틀리면 로그 탭에 쓸 수 있는 모드 목록이 나와요.
+                $claude-acp 는 앱에 들어 있는 Claude ACP 어댑터, $gemini-cli 는 앱에 들어 있는 Gemini CLI예요(인자 --acp). 모드 이름은 에이전트마다 달라요. 틀리면 로그 탭에 쓸 수 있는 모드 목록이 나와요.
               </div>
             </>
           ) : (
@@ -253,6 +290,40 @@ export function AgentEditor({ id, onClose }: { id: string; onClose: () => void }
             )}
           </div>
         )}
+        {login && (
+          <div className={`check-result login-box ${login.error ? 'bad' : login.done || login.info?.status === 'authenticated' ? 'good' : ''}`}>
+            {!login.info && !login.error && <>로그인 방법을 확인하는 중이에요… 에이전트를 띄워서 물어보고 바로 끌게요.</>}
+            {login.info && (
+              <>
+                <b>
+                  {login.info.status === 'authenticated'
+                    ? `로그인돼 있어요${login.info.account ? ` (${login.info.account})` : ''}`
+                    : login.info.status === 'unauthenticated'
+                      ? '로그인돼 있지 않아요'
+                      : '로그인 방법'}
+                </b>
+                {login.info.methods.length === 0 ? (
+                  <div>이 에이전트는 앱에서 로그인할 방법을 알려 주지 않아요. 에이전트의 CLI에서 직접 로그인해 주세요.</div>
+                ) : (
+                  <>
+                    <div className="hint">아래는 {login.info.agent}이(가) 알려 준 방법이에요. 로그인은 에이전트가 직접 하고, 앱은 비밀번호나 토큰을 보지 않아요.</div>
+                    <div className="login-methods">
+                      {login.info.methods.map((m) => (
+                        <button key={m.id} className="btn small" disabled={!!login.busy} onClick={() => void runLogin(m)} title={m.kind === 'terminal' ? '터미널 탭에서 로그인 명령을 실행해요' : '에이전트에게 로그인을 맡겨요. 브라우저가 열릴 수 있어요.'}>
+                          {login.busy === m.id ? '로그인하는 중…' : m.name}
+                          {m.description && <span className="hint"> · {m.description}</span>}
+                        </button>
+                      ))}
+                    </div>
+                    {login.busy && <div className="hint">브라우저가 열리면 거기서 로그인을 마쳐 주세요. 4분 안에 끝나지 않으면 멈춰요.</div>}
+                  </>
+                )}
+              </>
+            )}
+            {login.done && <div>{login.done}</div>}
+            {login.error && <pre>{login.error}</pre>}
+          </div>
+        )}
         <div className="modal-foot">
           <button className="btn primary" disabled={saving || !p.id} onClick={save}>
             저장
@@ -267,6 +338,11 @@ export function AgentEditor({ id, onClose }: { id: string; onClose: () => void }
           ) : (
             <button className="btn" title="저장하기 전에 이 설정으로 에이전트가 뜨는지 확인해요. 메시지는 보내지 않아서 사용량이 들지 않아요." onClick={runCheck}>
               연결 확인
+            </button>
+          )}
+          {p.driver === 'acp' && (
+            <button className="btn" disabled={!!login && !login.info && !login.error} title="이 에이전트가 알려 주는 로그인 방법을 보여 줘요. 메시지는 보내지 않아요." onClick={() => void loadLogin()}>
+              로그인
             </button>
           )}
           <div className="spacer" />

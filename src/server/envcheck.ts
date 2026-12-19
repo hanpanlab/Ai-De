@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import * as G from '../core/git';
 import { failText, runHook } from '../core/hooks';
-import { resolveCommand, which } from '../core/proc';
+import { isBundled, resolveCommand, which } from '../core/proc';
 import { gitStatus } from './gitops';
 
 export type EnvStatus = 'ok' | 'warn' | 'err' | 'info';
@@ -55,6 +55,9 @@ function tool(cmd: string, args: string[], cwd: string, timeoutMs = 20000): Prom
 
 const firstLine = (s: string) => s.split(/\r?\n/).find((l) => l.trim())?.trim() ?? '';
 
+/** The installed app's own MinGit says so: it has no Git Bash and no credential manager of its own. */
+const gitDetail = (out: string) => `${firstLine(out)}${isBundled(which('git')) ? ' · 앱에 들어 있는 git (Git Bash·로그인 도우미 없음)' : ''}`;
+
 async function checkGit(cwd: string): Promise<EnvItem[]> {
   const v = await tool('git', ['--version'], cwd);
   if (!v || v.code !== 0)
@@ -65,7 +68,7 @@ async function checkGit(cwd: string): Promise<EnvItem[]> {
   const bad = [nameR, emailR].find((r) => r && r.code !== 0 && r.code !== 1);
   if (bad)
     return [
-      { id: 'git', group: 'tools', label: 'git', status: 'ok', detail: firstLine(v.out) },
+      { id: 'git', group: 'tools', label: 'git', status: 'ok', detail: gitDetail(v.out) },
       { id: 'git-user', group: 'tools', label: 'git 사용자', status: 'err', detail: `git 설정을 읽지 못했어요: ${firstLine(bad.out).slice(0, 300)}` },
     ];
   const name = nameR?.code === 0 ? firstLine(nameR.out) : '';
@@ -81,7 +84,7 @@ async function checkGit(cwd: string): Promise<EnvItem[]> {
           detail: `커밋에 쓸 ${!name && !email ? '이름과 이메일이' : !name ? '이름이' : '이메일이'} 없어요. 에이전트 작업은 대신 이름을 붙여 커밋하지만, 변경 탭에서 직접 커밋하면 git이 거절해요.`,
           fix: 'git-identity',
         };
-  return [{ id: 'git', group: 'tools', label: 'git', status: 'ok', detail: firstLine(v.out) }, id];
+  return [{ id: 'git', group: 'tools', label: 'git', status: 'ok', detail: gitDetail(v.out) }, id];
 }
 
 async function checkGh(cwd: string): Promise<EnvItem[]> {
@@ -107,10 +110,10 @@ async function checkNode(cwd: string): Promise<EnvItem[]> {
         group: 'tools',
         label: 'Node.js',
         status: 'warn',
-        detail: `PATH에 Node.js가 없어요. npx로 띄우는 에이전트(Gemini CLI 등)와 npm을 쓰는 작업 명령이 안 돼요. 앱 자체는 내장 런타임(${process.version})으로 돌아가요. https://nodejs.org 에서 LTS를 설치해 주세요.`,
+        detail: `PATH에 Node.js가 없어요. npx로 띄우는 에이전트(Codex 등)와 npm을 쓰는 작업 명령이 안 돼요. 앱 자체는 내장 런타임(${process.version})으로 돌아가요. https://nodejs.org 에서 LTS를 설치해 주세요.`,
       },
     ];
-  return [{ id: 'node', group: 'tools', label: 'Node.js', status: 'ok', detail: `${firstLine(v.out)}${npx ? ' · npx 있음' : ' · npx 없음'}` }];
+  return [{ id: 'node', group: 'tools', label: 'Node.js', status: 'ok', detail: `${firstLine(v.out)}${npx ? ' · npx 있음' : ' · npx 없음'}${isBundled(which('node')) ? ' · 앱에 들어 있는 Node.js' : ''}` }];
 }
 
 async function checkApp(ctx: EnvContext): Promise<EnvItem[]> {

@@ -497,3 +497,6 @@ details.t-check pre { max-height: 220px; }
 .env-fix .inp { flex: 1; }
 .modal.env { max-height: 88vh; display: flex; flex-direction: column; }
 .modal.env .env-body { overflow: auto; min-height: 0; flex: 1; }
+
+.login-box .login-methods { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; margin-top: 8px; }
+.login-box .login-methods .btn { text-align: left; }

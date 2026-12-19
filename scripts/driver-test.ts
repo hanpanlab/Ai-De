@@ -1,7 +1,7 @@
 // The ACP driver against a fake agent process (scripts/fake-acp.mjs), and the ask_agent bridge against a fake server.
 // No AI calls. Covers stop while starting, an agent that ignores stop, advisor mode failures, one prompt at a time and
 // a cancelled bridge call. Usage: node scripts/build.mjs && npx tsx scripts/driver-test.ts
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import http from 'node:http';
 import path from 'node:path';
 import { AcpDriver, CANCEL_GRACE_MS } from '../src/core/acp-driver';
@@ -26,6 +26,53 @@ function make(mode: string, role: Role = 'leader') {
   const ev: DriverEvents = { onText: (c) => (text += c), onTool: () => undefined, onPermission: async () => null };
   const ready = d.setRole(role);
   return { d, logs, ev, text: () => text, ready };
+}
+
+// Logins: the methods the agent lists (it lists the terminal one only to a client that says it can run it), its
+// status, a terminal login's command (the agent's own command plus the method's arguments), authenticate, and the
+// "log in first" error that session/new's -32000 turns into.
+{
+  const t = make('login');
+  const info = await t.d.loginInfo();
+  check(info.methods.map((m) => `${m.id}:${m.kind}`).join() === 'fake-terminal:terminal,fake-agent:agent', 'login methods as the agent lists them', JSON.stringify(info.methods));
+  check(info.status === 'unauthenticated', 'not logged in yet', info.status);
+  const c = t.d.terminalLogin('fake-terminal');
+  check(c.file === process.execPath && c.args.join(' ') === `${FAKE} login --print-login`, 'a terminal login reruns the agent with the method args', JSON.stringify(c));
+  const out = execFileSync(c.file, c.args, { encoding: 'utf8' });
+  check(out.trim() === 'LOGIN OK', 'that command runs', out);
+  let threw = '';
+  try {
+    t.d.terminalLogin('fake-agent');
+  } catch (e: any) {
+    threw = String(e?.message);
+  }
+  check(threw.includes('터미널에서 하지 않아요'), 'an agent login has no terminal command', threw);
+  await t.d.dispose();
+
+  const u = make('login');
+  let err: any;
+  try {
+    await u.d.prompt('hi', u.ev);
+  } catch (e) {
+    err = e;
+  }
+  check(!!err?.notSent && /로그인이 필요해요/.test(String(err?.message)), 'session/new -32000 asks to log in first', String(err?.message));
+  await u.d.dispose();
+
+  const v = make('login');
+  let bad = '';
+  try {
+    await v.d.authenticate('nope');
+  } catch (e: any) {
+    bad = String(e?.message);
+  }
+  check(/Unsupported/.test(bad), 'an unknown method fails', bad);
+  await v.d.authenticate('fake-agent');
+  const after = await v.d.loginInfo();
+  check(after.status === 'authenticated' && after.account === 'me@example.com', 'authenticate logs in, and the status says who', JSON.stringify(after));
+  await v.d.prompt('hi', v.ev);
+  check(v.text().includes('prompt 1 received'), 'the same process then opens a session and answers', v.text());
+  await v.d.dispose();
 }
 
 // A tool's picture (a browser's screenshot) is kept once, even when updates send it again, in content or raw output;

@@ -5,8 +5,9 @@
 //   node scripts/release.mjs --notes "..."   release notes (default: the commits since the last tag)
 // The installer holds a production copy of the app, the Node runtime that runs this script, AgentIDE.exe and the app
 // window (window/, built with the WebView2 SDK files in vendor/webview2) and the terminal tab's pseudo console host
-// (app/bin/AgentIDE.Pty.exe, from installer/Pty.cs). It needs only what ships with Windows
-// (csc.exe of .NET Framework 4.x, tar.exe) plus npm and gh.
+// (app/bin/AgentIDE.Pty.exe, from installer/Pty.cs), and in runtime/ the build's npm and npx and MinGit (runtime/git),
+// so the installed app needs no separate Node or git. It needs only what ships with Windows (csc.exe of .NET Framework
+// 4.x, tar.exe) plus npm and gh; MinGit is downloaded once into %LOCALAPPDATA%\agentide-build-cache and checked.
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { closeSync, cpSync, existsSync, mkdirSync, openSync, readFileSync, readSync, rmSync, statSync, writeFileSync, writeSync } from 'node:fs';
@@ -34,6 +35,36 @@ const WEBVIEW2 = {
   'LICENSE.txt': '0af8f1b807512aae39c2ac1aa4d0cae65cabecb6fd554b8439a5162a0d6eca55',
   'NOTICE.txt': '106423785c5b7eba0a8e61d1837f2132e9c828e20ad530f565d981c1df60dd90',
 };
+
+/** MinGit, Git for Windows' minimal build (GPLv2), pinned by its release digest on GitHub. */
+const MINGIT = {
+  version: '2.56.1.2',
+  tag: 'v2.56.1.windows.2',
+  file: 'MinGit-2.56.1.2-64-bit.zip',
+  sha256: 'e9a9cad9be796c049d2bf709aadb728d85615011675b8e0c67548bda66f30d28',
+};
+
+const sha256Of = (file) => createHash('sha256').update(readFileSync(file)).digest('hex');
+
+/** The pinned MinGit zip, from the build cache or downloaded into it; its hash is checked either way. */
+async function minGitZip() {
+  const dir = path.join(process.env.LOCALAPPDATA ?? path.join(root, 'out'), 'agentide-build-cache');
+  const zip = path.join(dir, MINGIT.file);
+  if (!existsSync(zip) || sha256Of(zip) !== MINGIT.sha256) {
+    mkdirSync(dir, { recursive: true });
+    const url = `https://github.com/git-for-windows/git/releases/download/${MINGIT.tag}/${MINGIT.file}`;
+    console.log(`MinGit 받는 중: ${url}`);
+    const r = await fetch(url);
+    if (!r.ok) throw new Error(`MinGit을 받지 못했어: HTTP ${r.status}`);
+    writeFileSync(zip, Buffer.from(await r.arrayBuffer()));
+  }
+  const got = sha256Of(zip);
+  if (got !== MINGIT.sha256) {
+    rmSync(zip, { force: true });
+    throw new Error(`${MINGIT.file}의 해시가 달라: ${got}`);
+  }
+  return zip;
+}
 
 function run(file, argv, opts = {}) {
   const r = spawnSync(file, argv, { stdio: 'inherit', ...opts });
@@ -81,6 +112,24 @@ const npmCli = path.join(path.dirname(process.execPath), 'node_modules', 'npm', 
 if (existsSync(npmCli)) run(process.execPath, [npmCli, 'ci', '--omit=dev', '--no-audit', '--no-fund'], { cwd: path.join(stage, 'app') });
 else run('cmd.exe', ['/d', '/s', '/c', 'npm ci --omit=dev --no-audit --no-fund'], { cwd: path.join(stage, 'app') });
 cpSync(process.execPath, path.join(stage, 'runtime', 'node.exe'));
+// npm and npx beside node.exe, laid out as in a Node install (npx.cmd finds node.exe and node_modules\npm next to it),
+// for agents and plugins that run through npx. The app puts runtime\ at the end of PATH.
+const nodeDir = path.dirname(process.execPath);
+cpSync(path.join(nodeDir, 'node_modules', 'npm'), path.join(stage, 'runtime', 'node_modules', 'npm'), { recursive: true });
+for (const f of ['npm.cmd', 'npx.cmd']) cpSync(path.join(nodeDir, f), path.join(stage, 'runtime', f));
+if (existsSync(path.join(nodeDir, 'LICENSE'))) cpSync(path.join(nodeDir, 'LICENSE'), path.join(stage, 'runtime', 'LICENSE-node.txt'));
+else console.warn(`경고: ${nodeDir}에 Node.js LICENSE가 없어서 설치 파일에 넣지 못했어.`);
+// runtime\git: MinGit, with where its source is (GPLv2 asks for that).
+const gitDir = path.join(stage, 'runtime', 'git');
+mkdirSync(gitDir, { recursive: true });
+run(tar, ['-x', '-f', await minGitZip(), '-C', gitDir]);
+writeFileSync(
+  path.join(gitDir, 'SOURCE.txt'),
+  `MinGit ${MINGIT.version} (${MINGIT.file}), Git for Windows ${MINGIT.tag}\r\n` +
+    `https://github.com/git-for-windows/git/releases/tag/${MINGIT.tag}\r\n` +
+    `Source code: https://github.com/git-for-windows/git/tree/${MINGIT.tag}\r\n` +
+    `License: GNU GPL v2 (see the license files in this folder)\r\n`,
+);
 
 const common = ['/nologo', '/codepage:65001', '/target:winexe', '/optimize+', '/win32manifest:installer\\app.manifest', '/win32icon:installer\\agentide.ico', '/r:System.Windows.Forms.dll'];
 // The terminal tab's pseudo console host goes in app\bin, which every update replaces.

@@ -14,6 +14,32 @@ const CLIENT_INFO = { name: 'AgentIDE', title: 'Agent 아이-데', version: type
 export const CANCEL_GRACE_MS = 10000;
 let instances = 0;
 
+/** A way to log in that an agent lists at initialize. terminal: the app runs a command in its terminal tab; agent: the
+ * app asks the agent (authenticate) and the agent does the rest, e.g. opens the browser. */
+export interface LoginMethod {
+  id: string;
+  name: string;
+  description: string;
+  kind: 'terminal' | 'agent';
+}
+
+function loginMethod(m: any): LoginMethod | undefined {
+  if (!m || typeof m.id !== 'string') return undefined;
+  const terminal = m.type === 'terminal' || !!m._meta?.['terminal-auth']?.command;
+  return { id: m.id, name: String(m.name ?? m.id), description: String(m.description ?? '').trim(), kind: terminal ? 'terminal' : 'agent' };
+}
+
+/** ACP's "authentication required" is error code -32000; agents also say it in words. */
+export function isAuthError(e: any): boolean {
+  return e?.code === -32000 || /auth|log ?in|api key/i.test(String(e?.message ?? ''));
+}
+
+function loginNeeded(name: string, e: any): Error {
+  const err: Error & { code?: string } = new Error(`${name}: 로그인이 필요해요. 에이전트 설정 창(왼쪽 에이전트 칸의 이름)의 '로그인'에서 로그인한 뒤 다시 보내 주세요. (${String(e?.message ?? e)})`);
+  err.code = 'auth_required';
+  return err;
+}
+
 export class AcpDriver implements AgentDriver {
   private child?: ChildProcess;
   private rpc?: JsonRpcPeer;
@@ -92,7 +118,103 @@ export class AcpDriver implements AgentDriver {
     return this.starting;
   }
 
+  /** The ways to log in that the agent listed at initialize. */
+  private authMethods: any[] = [];
+
+  /** Starts the agent and says how it can log in, without opening a session (no prompt, no usage). */
+  async loginInfo(): Promise<{ agent: string; methods: LoginMethod[]; status?: 'authenticated' | 'unauthenticated'; account?: string }> {
+    const { exited } = await this.connect();
+    let status: 'authenticated' | 'unauthenticated' | undefined;
+    let account: string | undefined;
+    try {
+      const r: any = await Promise.race([this.rpc!.request('auth/status', {}, 20000), exited]);
+      if (r?.state === 'authenticated' || r?.state === 'unauthenticated') status = r.state;
+      const a = r?.accounts?.[0];
+      if (a) account = String(a.email ?? a.name ?? a.label ?? a.kind ?? '').trim() || undefined;
+    } catch {
+      /* the agent has no auth/status */
+    }
+    return { agent: this.agentInfo, methods: this.authMethods.map(loginMethod).filter((m): m is LoginMethod => !!m), status, account };
+  }
+
+  /**
+   * The command a terminal login method runs: the agent's own command with the method's arguments (`type: "terminal"`),
+   * or the command it names in `_meta["terminal-auth"]`. The login itself is the agent's: the app only runs it.
+   */
+  terminalLogin(methodId: string): { file: string; args: string[]; env: Record<string, string> } {
+    const m = this.authMethods.find((x) => x?.id === methodId);
+    if (!m) throw new Error(`${this.profile.name}: 로그인 방법(${methodId})이 없어요`);
+    const meta = m._meta?.['terminal-auth'];
+    const extraEnv: Record<string, string> = {};
+    for (const [k, v] of Object.entries({ ...(this.profile.env ?? {}), ...(m.env ?? {}), ...(meta?.env ?? {}) })) if (typeof v === 'string') extraEnv[k] = v;
+    if (m.type === 'terminal') {
+      const rc = resolveCommand(this.profile.command ?? '', this.profile.args ?? []);
+      return { file: rc.file, args: [...rc.args, ...((m.args ?? []) as unknown[]).map(String)], env: extraEnv };
+    }
+    if (meta?.command) {
+      const rc = resolveCommand(String(meta.command), ((meta.args ?? []) as unknown[]).map(String));
+      return { file: rc.file, args: rc.args, env: extraEnv };
+    }
+    throw new Error(`${this.profile.name}: 이 로그인 방법은 터미널에서 하지 않아요`);
+  }
+
+  /** Asks the agent to log in with one of its methods (Gemini CLI opens the browser itself). */
+  async authenticate(methodId: string, timeoutMs = 10 * 60000): Promise<void> {
+    const { exited } = await this.connect();
+    await Promise.race([this.rpc!.request('authenticate', { methodId }, timeoutMs), exited]);
+  }
+
+  /** Holds `exited` in an object: a promise resolved with a promise would wait for that one to settle. */
+  private connected?: Promise<{ exited: Promise<never> }>;
+  /** Spawns the agent and runs initialize once; `exited` rejects when the process ends. */
+  private connect(): Promise<{ exited: Promise<never> }> {
+    if (!this.connected) {
+      this.connected = this.doConnect().catch((e) => {
+        this.connected = undefined;
+        throw e;
+      });
+    }
+    return this.connected;
+  }
+
   private async doStart(): Promise<void> {
+    const { exited } = await this.connect();
+    const rpc = this.rpc!;
+    const init = this.init;
+    let mcp: any[] = [];
+    try {
+      mcp = this.mcpServers?.(!!init?.agentCapabilities?.mcpCapabilities?.http) ?? [];
+    } catch (e: any) {
+      this.log(`MCP 서버 설정을 만들지 못했어요: ${e?.message ?? e}`);
+    }
+    if (mcp.length) this.log(`MCP 서버: ${mcp.map((s) => s.name).join(', ')}`);
+    const newSession = (servers: any[]) => Promise.race([rpc.request('session/new', { cwd: this.cwd, mcpServers: servers }, 180000), exited]);
+    let sess: any;
+    try {
+      try {
+        sess = await newSession(mcp);
+      } catch (e: any) {
+        // A broken plugin server must not take the agent down with it.
+        if (!mcp.length || isAuthError(e) || !this.child) throw e;
+        this.log(`MCP 서버와 함께 세션을 만들지 못해서 MCP 없이 시작해요: ${e?.message ?? e}`);
+        sess = await newSession([]);
+      }
+    } catch (e: any) {
+      if (isAuthError(e)) throw loginNeeded(this.profile.name, e);
+      throw e;
+    }
+    this.sessionId = sess.sessionId;
+    this.session = sess;
+    this.epoch++;
+    const current = sess?.modes?.currentModeId;
+    if (typeof current === 'string') this.appliedMode = current;
+    await this.applyModel();
+    await this.applyMode();
+  }
+
+  private init: any;
+
+  private async doConnect(): Promise<{ exited: Promise<never> }> {
     if (this.disposed) throw new Error('이미 종료된 에이전트예요');
     if (!this.profile.command) throw new Error(`${this.profile.name}: 실행 명령이 비어 있어요`);
     // In-turn questions to another agent (ask_agent) can take minutes; Claude Code's MCP client honours this.
@@ -122,6 +244,7 @@ export class AcpDriver implements AgentDriver {
       this.log(`프로세스 종료 (코드 ${code})`);
       rpc.failAll(new Error(`${this.profile.name} 프로세스가 종료됐어요 (코드 ${code})`));
       if (this.rpc !== rpc) return; // an old process; a new one may already run
+      this.connected = undefined;
       this.sessionId = undefined;
       this.starting = undefined;
       this.appliedMode = undefined;
@@ -132,45 +255,18 @@ export class AcpDriver implements AgentDriver {
     const init: any = await Promise.race([
       rpc.request('initialize', {
         protocolVersion: 1,
-        clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
+        // auth.terminal: the agent may list logins the app runs in its terminal tab (the Claude adapter does).
+        clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false, auth: { terminal: true } },
         clientInfo: CLIENT_INFO,
       }, 90000),
       exited,
     ]);
+    this.init = init;
+    this.authMethods = Array.isArray(init?.authMethods) ? init.authMethods : [];
     this.agentInfo = `${init?.agentInfo?.name ?? '?'} ${init?.agentInfo?.version ?? ''}`.trim();
     this.log(`연결됨: ${this.agentInfo}`);
     this.imageOk = !!init?.agentCapabilities?.promptCapabilities?.image;
-    let mcp: any[] = [];
-    try {
-      mcp = this.mcpServers?.(!!init?.agentCapabilities?.mcpCapabilities?.http) ?? [];
-    } catch (e: any) {
-      this.log(`MCP 서버 설정을 만들지 못했어요: ${e?.message ?? e}`);
-    }
-    if (mcp.length) this.log(`MCP 서버: ${mcp.map((s) => s.name).join(', ')}`);
-    const newSession = (servers: any[]) => Promise.race([rpc.request('session/new', { cwd: this.cwd, mcpServers: servers }, 180000), exited]);
-    let sess: any;
-    try {
-      try {
-        sess = await newSession(mcp);
-      } catch (e: any) {
-        // A broken plugin server must not take the agent down with it.
-        if (!mcp.length || /auth/i.test(String(e?.message)) || !this.child) throw e;
-        this.log(`MCP 서버와 함께 세션을 만들지 못해서 MCP 없이 시작해요: ${e?.message ?? e}`);
-        sess = await newSession([]);
-      }
-    } catch (e: any) {
-      if (/auth/i.test(String(e?.message))) {
-        throw new Error(`${this.profile.name}: 로그인이 필요해요. 터미널에서 해당 CLI로 먼저 로그인해 주세요. (${e.message})`);
-      }
-      throw e;
-    }
-    this.sessionId = sess.sessionId;
-    this.session = sess;
-    this.epoch++;
-    const current = sess?.modes?.currentModeId;
-    if (typeof current === 'string') this.appliedMode = current;
-    await this.applyModel();
-    await this.applyMode();
+    return { exited };
   }
 
   async setModel(model: string | undefined): Promise<boolean> {
@@ -292,9 +388,10 @@ export class AcpDriver implements AgentDriver {
         if (this.imageOk) for (const img of extra?.images ?? []) prompt.push({ type: 'image', mimeType: img.mime, data: img.data });
         const r: any = await this.rpc.request('session/prompt', { sessionId: this.sessionId, prompt });
         return { stopReason: r?.stopReason ?? 'end_turn' };
-      } catch (e) {
+      } catch (e: any) {
         // Killed after ignoring the cancel: that is a stop, not an error.
         if (this.cancelled) return { stopReason: 'cancelled' };
+        if (e?.code === -32000) throw loginNeeded(this.profile.name, e);
         throw e;
       }
     } finally {
@@ -332,6 +429,8 @@ export class AcpDriver implements AgentDriver {
   private async kill(): Promise<void> {
     const pid = this.child?.pid;
     this.child = undefined;
+    // The next start spawns anew instead of reusing a process that is being killed.
+    this.connected = undefined;
     await killTree(pid);
   }
 

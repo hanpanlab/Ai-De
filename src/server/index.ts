@@ -8,7 +8,7 @@ import os from 'node:os';
 import type { AddressInfo } from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { setAppRoot } from '../core/proc';
+import { addBundledTools, setAppRoot } from '../core/proc';
 import { App } from './app';
 import { makeFolder } from './folders';
 import { writeFileAtomic } from './files';
@@ -34,6 +34,7 @@ function findUp(start: string, file: string): string | undefined {
 }
 const appRoot = findUp(here, 'package.json') ?? process.cwd();
 setAppRoot(appRoot);
+addBundledTools();
 const uiDir = [path.join(here, 'ui'), path.join(appRoot, 'dist', 'ui')].find((d) => existsSync(path.join(d, 'index.html')));
 
 const dataDir = process.env.AGENTIDE_DATA_DIR ?? path.join(process.env.APPDATA ?? path.join(process.env.USERPROFILE ?? '.', 'AppData', 'Roaming'), 'agent-ide');
@@ -354,6 +355,8 @@ const actions: Record<string, Handler> = {
   'agents.setModel': (b) => app.setModel(String(b.id ?? ''), String(b.model ?? '')),
   'agents.check': (b) => app.checkAgent(b.profile, String(b.apiKey ?? ''), String(b.checkId ?? '')),
   'agents.checkCancel': (b) => app.cancelCheck(String(b.checkId ?? '')),
+  'agents.loginInfo': (b) => app.agentLoginInfo(b.profile),
+  'agents.login': (b) => app.agentLogin(b.profile, String(b.methodId ?? '')),
   'warnings.dismiss': () => app.dismissWarnings(),
   'agents.logs': (b) => app.agentLogs(String(b.agentId)),
   'secrets.set': async (b) => {

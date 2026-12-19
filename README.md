@@ -8,7 +8,7 @@
 
 [최신 릴리스](https://github.com/heekwankim0401-collab/agent-ide/releases/latest)에서 `AgentIDE-Setup-<버전>.exe`를 받아.
 
-받은 exe를 실행하면 `%LOCALAPPDATA%\Programs\AgentIDE`에 설치하고 시작 메뉴와 바탕 화면에 바로 가기를 만들어. 관리자 권한은 필요 없어. Node.js, git, npm이 없어도 돼(Node 런타임이 들어 있어).
+받은 exe를 실행하면 `%LOCALAPPDATA%\Programs\AgentIDE`에 설치하고 시작 메뉴와 바탕 화면에 바로 가기를 만들어. 관리자 권한은 필요 없어. 따로 설치할 프로그램은 없어: Node 런타임과 npm·npx, git(MinGit), Claude Code(Claude ACP 어댑터), Gemini CLI가 들어 있어. 이 컴퓨터에 git이나 Node.js가 따로 깔려 있으면 그쪽을 먼저 써(앱 것은 PATH 맨 뒤에 붙어).
 
 - 서명하지 않은 exe라서 SmartScreen이 "Windows의 PC 보호" 창을 띄울 수 있어. `추가 정보` → `실행`을 눌러. 스마트 앱 컨트롤이 켜진 PC에서는 실행이 막혀.
 - 제거: 설정 → 앱 → 설치된 앱 → Agent 아이-데 → 제거. 설정과 대화 기록(`%APPDATA%\agent-ide`)은 남겨 둬.
@@ -28,8 +28,8 @@ git clone https://github.com/heekwankim0401-collab/agent-ide.git
 
 앱이 여는 창은 다른 창 뒤가 아니라 맨 앞에 떠. 앱 창, 설치·업데이트 진행 창, 설치·제거 확인 창, 앱이 연 탐색기 창이 그래. 앱이 직접 그리는 창(앱 창, 설치·제거·오류 안내 창, 진행 창, 폴더 고르기)은 앱과 같은 어두운 테마야. 폴더 고르기는 Windows 폴더 창 대신 앱 안의 창이야. 주소를 붙여 넣거나, 홈·바탕 화면·문서·다운로드·최근 프로젝트·드라이브에서 찾아가고, `＋ 새 폴더`로 폴더를 만들 수 있어. 탐색기, 기본 브라우저, VS Code, Edge 대체 창은 다른 프로그램이라 Windows 테마를 따라가.
 
-- Claude: `claude` CLI에 구독 로그인이 돼 있어야 해 (어댑터는 앱에 들어 있어)
-- Gemini: Antigravity CLI(`agy`)에 구글 로그인이 돼 있어야 해
+- Claude: 앱에 든 Claude Code를 써. 처음엔 에이전트 설정 창의 `로그인`에서 Claude 계정이나 Anthropic Console로 로그인해(아래 「에이전트 로그인」). 이미 `claude`로 로그인해 둔 컴퓨터면 그 로그인을 그대로 써.
+- Gemini: 앱에 든 Gemini CLI를 써. 처음엔 `로그인`에서 구글 계정으로 로그인해. Antigravity CLI(`agy`)를 쓰고 싶으면 `Gemini (Antigravity)` 에이전트를 켜(따로 설치·로그인 필요). 0.5.0 이전부터 쓰던 `Gemini` 에이전트는 설정에 저장된 그대로 agy를 써.
 - API 에이전트(GPT, Gemini API, Claude API, Ollama): 에이전트 설정 창에서 켜고 키를 넣어 (Windows DPAPI로 암호화해 저장)
 
 ## 업데이트
@@ -173,6 +173,15 @@ CLI 에이전트(Claude, Gemini)는 자기 차례 도중에 `ask_agent` 도구�
 - 에이전트가 알려 주면 컨텍스트 사용량과 비용을 답 머리와 왼쪽 에이전트 칸에 보여 줘.
 - 왼쪽 에이전트 칸의 모델 선택으로 바로 모델을 바꿔. 에이전트가 지원하면 대화를 이어 가면서 바꾸고, 아니면 다음 차례에 새로 띄워(지난 대화는 기록으로 다시 보내).
 
+### 에이전트 로그인
+
+CLI(ACP) 에이전트 설정 창의 `로그인`은 에이전트를 띄워 로그인 방법을 물어보고(세션은 만들지 않고 메시지도 안 보내) 에이전트가 알려 준 방법을 그대로 보여 줘. 로그인은 에이전트가 직접 하고, 앱은 비밀번호나 토큰을 보지도 저장하지도 않아.
+
+- 터미널 방법(Claude의 `Claude Subscription`, `Anthropic Console`): 프로젝트 터미널 탭에서 에이전트의 로그인 명령(Claude는 앱에 든 Claude Code의 `auth login`)을 실행해. 브라우저와 터미널에서 안내를 따라 하면 돼.
+- 에이전트 방법(Gemini CLI의 `Log in with Google` 등): 앱이 에이전트에게 로그인을 맡기고, 에이전트가 브라우저를 열어. 4분 안에 끝나야 해. API 키 방법은 그 에이전트의 환경 변수에 키가 있어야 해.
+- 에이전트가 지원하면 지금 로그인돼 있는지와 계정도 보여 줘(Claude).
+- 대화 중에 로그인이 필요하다는 오류가 나면 같은 곳에서 로그인한 뒤 다시 보내면 돼.
+
 ### 에이전트 연결 확인
 
 에이전트 설정 창의 `연결 확인`은 저장하기 전에 그 설정으로 에이전트를 띄워서, 뜨는지와 쓸 수 있는 모델, 이미지를 받는지를 보여 줘. 질문은 보내지 않아서 사용량은 안 들어. API 에이전트는 모델 목록만 받아 와.
@@ -255,4 +264,4 @@ npm run release      # out/release/AgentIDE-Setup-<버전>.exe 만들기 (--publ
 
 ## 라이선스
 
-MIT (`LICENSE`). 설치 파일에 같이 들어가는 프로그램은 각자의 라이선스를 따라: Claude Code(`@anthropic-ai/claude-agent-sdk`)는 Anthropic 약관, WebView2 DLL은 Microsoft 라이선스(`window\WebView2-LICENSE.txt`), Node.js 런타임과 npm 패키지는 각자의 라이선스.
+MIT (`LICENSE`). 설치 파일에 같이 들어가는 프로그램은 각자의 라이선스를 따라: Claude Code(`@anthropic-ai/claude-agent-sdk`)는 Anthropic 약관, Gemini CLI(`@google/gemini-cli`)는 Apache-2.0, MinGit(`runtime\git`, Git for Windows)은 GPLv2(소스 위치는 `runtime\git\SOURCE.txt`), npm은 Artistic-2.0, WebView2 DLL은 Microsoft 라이선스(`window\WebView2-LICENSE.txt`), Node.js 런타임과 나머지 npm 패키지는 각자의 라이선스.

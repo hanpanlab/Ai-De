@@ -342,6 +342,15 @@ Node 로컬 서버 (src/server, 127.0.0.1 전용)
   - 확인 안 한 것: 처음 설치할 때의 확인 창, 기본 위치(`%LOCALAPPDATA%\Programs`)와 시작 메뉴·바탕 화면 바로 가기, 설정의 `설치된 앱`에서 제거(이 세션의 샌드박스에서는 그 위치와 HKCU가 앱 전용이라 따로 시험 못 했어), SmartScreen 경고 화면, gh가 없거나 로그인 안 된 PC에서의 안내 문구, 설치 프로그램으로 업데이트한 뒤의 창 새로고침(시험한 두 버전이 같은 커밋이라 BUILD_ID가 같아서 다시 연결만 됐어. 새로고침 자체는 git 방식에서 확인했어).
   - 업데이트로 받은 설치 파일(약 200MB, `%TEMP%\agentide-update`)은 설치본이 업데이트를 확인할 때마다(시작 15초 뒤, 6시간마다, 확인 버튼) 지워. 이 정리는 업데이트로 설치된 새 버전이 하는 일이라서, 이 기능이 들어간 릴리스(v0.2.0 다음)로 업데이트할 때부터 남지 않아. 막 끝난 설치 프로그램이 아직 파일을 잡고 있으면 그 파일만 남기고 다음 확인 때 다시 지워. 가짜 설치본(`RELEASE.json`이 든 앱 폴더)으로 확인했어: 잠기지 않은 폴더는 첫 확인에서 지워지고, 잠긴 파일은 확인을 오류 없이 넘긴 뒤 잠금이 풀리고 나서 다음 확인에서 지워졌어.
 
+### 내장 도구와 에이전트 로그인
+- 목표: 설치 파일 하나로 다른 프로그램 없이 돌게(사용자 결정, 2026-12-19). 계정 로그인이나 API 키만 사용자가 해.
+- `runtime\`에 node.exe와 함께 빌드한 Node의 npm(`node_modules\npm`, `npm.cmd`, `npx.cmd`)과 MinGit(`runtime\git`, Git for Windows 2.56.1, 릴리스 digest로 고정·확인)을 넣어. 서버가 시작할 때 `runtime\git\cmd`와 `runtime\`를 PATH **맨 뒤**에 붙여서(설치본일 때만), 사용자가 깐 git·Node가 있으면 그게 먼저고(설정·자격 증명 도우미 그대로) 없을 때만 앱 것이 쓰여. 에이전트, 터미널, 작업 명령, MCP 서버는 서버의 PATH를 물려받아. `runtime\`은 업데이트 때 통째로 바뀌어서 설치 프로그램은 손대지 않았어.
+- MinGit에는 Git Bash와 자격 증명 관리자가 없어. 터미널 목록에 Git Bash가 안 나오고, HTTPS push는 gh 로그인(`gh auth setup-git`)이나 사용자가 깐 git이 있어야 편해.
+- Gemini CLI(`@google/gemini-cli`, Apache-2.0)를 의존성으로 넣고 기본 `Gemini` 에이전트는 `$gemini-cli --acp`(앱의 Node로 실행)야. agy는 `Gemini (Antigravity)` 프리셋으로 남겼고, 예전부터 저장된 `gemini` 프로필은 그대로 agy를 써(기본 메모만 agy 설명으로 바뀜).
+- 로그인: initialize에 `clientCapabilities.auth.terminal = true`를 보내고 에이전트가 돌려준 `authMethods`를 걸러 내지 않고 그대로 보여 줘. `type: "terminal"`(또는 `_meta["terminal-auth"]`)은 에이전트 자신의 명령에 그 인자를 붙여 프로젝트 터미널에서 실행하고(Claude 어댑터: `--cli auth login --claudeai|--console` → 앱에 든 claude.exe의 로그인), 나머지는 `authenticate`를 보내 에이전트가 처리해(Gemini: 브라우저로 구글 로그인). 앱은 자격 증명을 보거나 저장하지 않아. Anthropic 안내는 다른 앱이 Claude.ai 로그인을 대신 제공하는 걸 막고 사용자가 고치지 않은 바이너리에 직접 로그인하는 건 허용한다고 읽었는데, 법률 판단은 아니야(추측).
+- `session/new`나 `session/prompt`의 -32000(ACP의 인증 필요)은 "에이전트 설정의 로그인에서 로그인해 달라"는 오류로 바꿔 보여 줘. Claude 어댑터는 로그인이 없어도 세션은 만들고 첫 질문에서 거절해.
+- 검증: 로그아웃 상태(빈 홈 폴더)로 두 에이전트의 initialize와 로그인 목록, Gemini의 인증 필요 오류를 확인했어. 실제 로그인(브라우저)은 사용자 계정 일이라 해 보지 않았어.
+
 ### 업데이트
 - 배포는 GitHub 공개 저장소(`heekwankim0401-collab/agent-ide`, MIT)야. 처음엔 비공개였고, 2026-12-19에 커밋 이메일을 GitHub noreply 주소로 바꾼 기록으로 같은 이름의 새 공개 저장소를 만들었어(예전 저장소는 `agent-ide-private`로 이름을 바꿔 비공개로 둠, 사용자 결정). 앱이 어떻게 깔렸는지에 따라 두 방식으로 나뉘어.
 - **설치본** (`app/RELEASE.json`이 있음): `gh release view`로 최신 릴리스 태그를 보고, 지금 버전보다 높으면 버튼을 띄워. 적용하면 `gh release download`로 설치 파일을 임시 폴더에 받아 `/update /dir=설치폴더 /wait=<서버 pid> /relaunch -- --no-open --port <포트>`로 실행하고 서버는 종료해. 설치 프로그램은 서버가 끝나기를 기다렸다가 파일을 바꾸고, 같은 포트·토큰(환경변수로 물려받음)으로 새 서버를 띄워. 창은 다시 연결되고 BUILD_ID가 바뀐 걸 보고 새로고침해. gh가 없거나 로그인이 안 돼 있으면 GitHub 공개 API로 확인하고 받아.
