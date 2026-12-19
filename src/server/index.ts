@@ -342,6 +342,7 @@ const actions: Record<string, Handler> = {
   'task.create': (b) =>
     app.requireRoom().createTasks(Array.isArray(b.agentIds) ? b.agentIds.map(String) : [String(b.agentId ?? '')], String(b.description ?? ''), 'user'),
   'task.pick': (b) => app.requireRoom().pickTask(String(b.id), { skipCheck: b.skipCheck === true }),
+  'task.pr': (b) => app.taskPr(String(b.id), b.draft === true),
   'task.cancel': (b) => app.requireRoom().cancelTask(String(b.id)),
   'task.merge': (b) => app.requireRoom().mergeTask(String(b.id), { skipCheck: b.skipCheck === true }),
   'task.check': (b) => app.requireRoom().checkTask(String(b.id)),

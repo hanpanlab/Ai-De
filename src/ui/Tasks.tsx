@@ -4,7 +4,7 @@ import type { TaskHooks, TaskInfo, TaskStage } from '../core/types';
 import { DiffView, timeText, useApp } from './util';
 
 const ST_LABEL: Record<string, string> = { queued: '대기', running: '진행 중', done: '완료', failed: '실패', cancelled: '중단', merged: '병합됨', discarded: '폐기됨' };
-const STAGE_LABEL: Record<TaskStage, string> = { setup: '작업 준비 중', check: '확인 중', merge: '병합 중', postMerge: '병합 후 명령 중' };
+const STAGE_LABEL: Record<TaskStage, string> = { setup: '작업 준비 중', check: '확인 중', merge: '병합 중', postMerge: '병합 후 명령 중', pr: 'PR 만드는 중' };
 const NO_HOOKS: TaskHooks = { copy: [], setup: '', check: '', postMerge: '', dev: '' };
 
 type Draft = { copy: string; setup: string; check: string; postMerge: string; dev: string };
@@ -99,6 +99,18 @@ function TaskCard({ t, diff, onDiff }: { t: TaskInfo; diff: string | null; onDif
     const r = await act<{ discarded: string[] }>(t.group ? 'task.pick' : 'task.merge', { id: t.id, skipCheck });
     if (r !== undefined) toast(`작업 #${t.id}을 병합했어요` + (r?.discarded?.length ? ` (나머지 ${r.discarded.length}개 폐기)` : ''), 'info');
   };
+  const pr = async () => {
+    const body =
+      `작업 #${t.id}의 브랜치(${t.branch})를 origin에 올리고 GitHub PR을 만들까요?\n제목: ${t.title}\n` +
+      `받을 브랜치: ${t.baseBranch ? `${t.baseBranch} (원격에 없으면 저장소 기본 브랜치)` : '저장소 기본 브랜치'}\n` +
+      'GitHub CLI(gh)로 로그인돼 있어야 해요. 작업과 작업 폴더는 그대로 남아요.';
+    if (!(await confirm({ title: 'PR 만들기', body, ok: 'PR 만들기' }))) return;
+    const url = await act<string>('task.pr', { id: t.id });
+    if (url) {
+      toast('PR을 만들었어요', 'info');
+      if (/^https:\/\//.test(url)) window.open(url, '_blank', 'noopener');
+    }
+  };
   const busy = !!t.stage;
   const finished = t.status === 'done' || t.status === 'failed' || t.status === 'cancelled';
 
@@ -115,6 +127,14 @@ function TaskCard({ t, diff, onDiff }: { t: TaskInfo; diff: string | null; onDif
       <div className="hint">브랜치 {t.branch}</div>
       {t.diffStat && <pre>{t.diffStat}</pre>}
       {t.error && <pre style={{ color: 'var(--err)' }}>{t.error}</pre>}
+      {t.prUrl && (
+        <div className="hint">
+          PR:{' '}
+          <a href={t.prUrl} target="_blank" rel="noopener noreferrer">
+            {t.prUrl.replace(/^https:\/\/github\.com\//, '')}
+          </a>
+        </div>
+      )}
       {t.check && t.status !== 'merged' && t.status !== 'discarded' && (
         <details className="t-check">
           <summary className={t.check.ok ? 'ok' : 'err'}>
@@ -139,6 +159,11 @@ function TaskCard({ t, diff, onDiff }: { t: TaskInfo; diff: string | null; onDif
             {t.group ? '확인 없이 이걸로 병합' : '확인 없이 병합'}
           </button>
         )}
+        {t.status === 'done' && !t.prUrl && (
+          <button className="btn small" disabled={busy} onClick={pr} title="작업 브랜치를 올리고 GitHub PR을 만들어요 (gh 필요)">
+            PR 만들기
+          </button>
+        )}
         {finished && hooks.check && (
           <button className="btn small" disabled={busy} onClick={() => act('task.check', { id: t.id })} title={`작업 폴더에서 실행: ${hooks.check}`}>
             확인 실행
@@ -157,9 +182,10 @@ function TaskCard({ t, diff, onDiff }: { t: TaskInfo; diff: string | null; onDif
         {t.status !== 'merged' && t.status !== 'discarded' && (
           <button
             className="btn small ghost"
-            disabled={t.stage === 'merge' || t.stage === 'postMerge'}
+            disabled={t.stage === 'merge' || t.stage === 'postMerge' || t.stage === 'pr'}
             onClick={async () => {
-              if (await confirm({ title: '작업 폐기', body: `작업 #${t.id}의 worktree와 브랜치를 지울까요? 되돌릴 수 없어요.`, ok: '폐기', danger: true })) act('task.discard', { id: t.id });
+              const body = `작업 #${t.id}의 worktree와 브랜치를 지울까요? 되돌릴 수 없어요.` + (t.prUrl ? '\nGitHub의 PR과 원격 브랜치는 그대로 남아요.' : '');
+              if (await confirm({ title: '작업 폐기', body, ok: '폐기', danger: true })) act('task.discard', { id: t.id });
             }}
           >
             폐기

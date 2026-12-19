@@ -197,9 +197,13 @@ export interface TaskInfo {
   check?: TaskCheck;
   /** Tasks made together for the same work by different agents share this; the user keeps one of them. */
   group?: string;
+  /** The project's branch when the task was made: a pull request goes there. */
+  baseBranch?: string;
+  /** The pull request made from the task's branch. */
+  prUrl?: string;
 }
 
-export type TaskStage = 'setup' | 'check' | 'merge' | 'postMerge';
+export type TaskStage = 'setup' | 'check' | 'merge' | 'postMerge' | 'pr';
 
 export interface TaskCheck {
   ok: boolean;

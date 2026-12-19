@@ -16,7 +16,7 @@ import type { AgentProfile, Attachment, ChatMessage, RoomEvent, RoomSettings, Ta
 import { acpMcpServers, EXAMPLE_MANIFEST, expandCommand, loadPlugins, MANIFEST, pluginInfo, type LoadedPlugin } from './plugins';
 import { readJsonFile, writeFileAtomic } from './files';
 import { listFolders, warmFolders, type FolderListing } from './folders';
-import { commitContext, commitFiles, createBranch, createPr, gitStatus, push } from './gitops';
+import { commitContext, commitFiles, createBranch, createPr, gitStatus, prForBranch, push } from './gitops';
 import { SecretStore } from './secrets';
 import { Terminals } from './terminals';
 
@@ -1159,6 +1159,23 @@ export class App {
 
   async gitPr(opts: { title?: string; body?: string; draft?: boolean }) {
     return createPr(this.requireRoom().projectDir, opts);
+  }
+
+  /** Pushes a finished task's branch to origin and opens a pull request for it; the task and its folder stay. */
+  async taskPr(id: string, draft = false): Promise<string> {
+    const room = this.requireRoom();
+    const t = room.beginPr(id);
+    let url: string | undefined;
+    try {
+      const body =
+        `${t.description}\n\n---\n` +
+        (t.summary ? `에이전트 요약:\n${t.summary}\n\n` : '') +
+        `Agent 아이-데 병렬 작업 #${t.id} (@${t.agentId})에서 만들었어요.`;
+      url = await prForBranch(room.projectDir, { branch: t.branch, base: t.baseBranch, title: t.title, body, draft });
+      return url;
+    } finally {
+      room.endPr(id, url);
+    }
   }
 
   /** An agent's draft of a commit message for the chosen files. */

@@ -11,6 +11,7 @@ import { mcpServerOf } from '../src/core/acp-driver';
 import { runTool } from '../src/core/api-tools';
 import { leaves, within } from '../src/core/paths';
 import { DEFAULT_PROFILES } from '../src/core/presets';
+import { prForBranch } from '../src/server/gitops';
 import { Room } from '../src/core/room';
 import { initialState, reducer, type UiState } from '../src/ui/store';
 import { NotSentError, type AgentDriver, type AgentProfile, type ChatMessage, type DriverEvents, type Role, type RoomEvent, type RoomSettings } from '../src/core/types';
@@ -877,6 +878,62 @@ if (process.platform === 'win32') {
   await until(() => !t.room.isBusy(), 'tasks idle', 60000);
   for (const x of t.room.snapshot().tasks) if (x.status !== 'merged' && x.status !== 'discarded') await t.room.discardTask(x.id);
   await t.room.dispose();
+}
+
+// 24. A task branch becomes a pull request: pushed under its own name without checking it out, the task's base branch
+// asked for when origin has it, never with a missing origin. gh is a stand-in that records its arguments.
+if (process.platform === 'win32') {
+  const root = path.join(base, 'pr');
+  const dir = path.join(root, 'proj');
+  const remote = path.join(root, 'remote.git');
+  const bin = path.join(root, 'bin');
+  mkdirSync(dir, { recursive: true });
+  mkdirSync(bin, { recursive: true });
+  execFileSync('git', ['init', '-q', '--bare', remote]);
+  writeFileSync(path.join(dir, 'a.txt'), 'a\n');
+  git(dir, 'init', '-q', '-b', 'main');
+  git(dir, 'add', '.');
+  git(dir, 'commit', '-qm', 'init');
+  git(dir, 'remote', 'add', 'origin', remote);
+  git(dir, 'push', '-q', 'origin', 'main');
+  git(dir, 'checkout', '-qb', 'agentide/b-1');
+  writeFileSync(path.join(dir, 'b.txt'), 'b\n');
+  git(dir, 'add', '.');
+  git(dir, 'commit', '-qm', 'task');
+  git(dir, 'checkout', '-q', 'main');
+  const src = path.join(root, 'gh.cs');
+  writeFileSync(
+    src,
+    'using System; using System.IO; class G { static int Main(string[] a) { File.AppendAllText(Environment.GetEnvironmentVariable("FAKE_GH_LOG"), string.Join("\\u0001", a) + "\\u0002");' +
+      ' if (a.Length > 1 && a[0] == "pr" && a[1] == "create") { Console.WriteLine("https://github.com/example/repo/pull/7"); return 0; } return 1; } }',
+  );
+  const csc = path.join(process.env.WINDIR ?? 'C:\\Windows', 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe');
+  execFileSync(csc, ['/nologo', '/codepage:65001', `/out:${path.join(bin, 'gh.exe')}`, src]);
+  const log = path.join(root, 'gh.log');
+  const oldPath = process.env.PATH;
+  process.env.PATH = `${bin};${oldPath}`;
+  process.env.FAKE_GH_LOG = log;
+  try {
+    const url = await prForBranch(dir, { branch: 'agentide/b-1', base: 'main', title: '작업 제목', body: '본문\n둘째 줄' });
+    const calls = readFileSync(log, 'utf8').split('\u0002').filter(Boolean).map((c) => c.split('\u0001'));
+    const args = calls.at(-1) ?? [];
+    const at = (k: string) => args[args.indexOf(k) + 1];
+    check(url === 'https://github.com/example/repo/pull/7', 'the pull request address comes back', url);
+    check(/refs\/heads\/agentide\/b-1/.test(execFileSync('git', ['ls-remote', remote], { encoding: 'utf8' })), 'the task branch is on origin under its own name');
+    check(git(dir, 'symbolic-ref', '--short', 'HEAD').trim() === 'main', 'the project stays on its own branch');
+    check(at('--head') === 'agentide/b-1' && at('--base') === 'main' && at('--title') === '작업 제목' && at('--body') === '본문\n둘째 줄', 'gh gets the branch, the base, the title and the whole body', JSON.stringify(args));
+    await prForBranch(dir, { branch: 'agentide/b-1', base: 'gone', title: 't', body: 'b' });
+    const again = readFileSync(log, 'utf8').split('\u0002').filter(Boolean).at(-1)!.split('\u0001');
+    check(!again.includes('--base'), "a base origin doesn't have is left to gh's default", JSON.stringify(again));
+    git(dir, 'remote', 'remove', 'origin');
+    await prForBranch(dir, { branch: 'agentide/b-1', title: 't', body: 'b' }).then(
+      () => check(false, 'no origin, no pull request'),
+      (e) => check(/origin이 없어요/.test(e.message), 'no origin, no pull request', e.message),
+    );
+  } finally {
+    process.env.PATH = oldPath;
+    delete process.env.FAKE_GH_LOG;
+  }
 }
 
 rmSync(base, { recursive: true, force: true });

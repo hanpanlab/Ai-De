@@ -142,7 +142,7 @@ function processKey(p: AgentProfile): string {
   return JSON.stringify({ ...p, note: undefined, color: undefined, instructions: undefined });
 }
 
-const STAGE_LABEL: Record<TaskStage, string> = { setup: '작업 준비', check: '병합 전 확인', merge: '병합', postMerge: '병합 후 명령' };
+const STAGE_LABEL: Record<TaskStage, string> = { setup: '작업 준비', check: '병합 전 확인', merge: '병합', postMerge: '병합 후 명령', pr: 'PR 만들기' };
 
 function secs(ms: number): string {
   return ms < 60_000 ? `${Math.max(1, Math.round(ms / 1000))}초` : `${Math.round(ms / 60_000)}분`;
@@ -1316,6 +1316,7 @@ export class Room {
     }
     // The worktree starts from the last commit: edits not committed yet are not in it.
     const dirty = await G.hasChanges(this.projectDir).catch(() => false);
+    const baseBranch = await G.currentBranch(this.projectDir).catch(() => undefined);
     const id = shortId();
     const task: TaskInfo = {
       id,
@@ -1329,6 +1330,7 @@ export class Room {
       createdAt: Date.now(),
       createdBy,
       group,
+      baseBranch,
     };
     this.tasks.push(task);
     this.emitTasks();
@@ -1628,6 +1630,11 @@ export class Room {
     const discarded: string[] = [];
     const kept: string[] = [];
     for (const s of this.tasks.filter((x) => x.group === t.group && x.id !== t.id && x.status !== 'merged' && x.status !== 'discarded')) {
+      // One with a pull request is someone's work in review: keep it.
+      if (s.prUrl) {
+        kept.push(s.id);
+        continue;
+      }
       try {
         await this.discardTask(s.id);
         discarded.push(s.id);
@@ -1635,8 +1642,28 @@ export class Room {
         kept.push(s.id);
       }
     }
-    if (kept.length) this.system(`작업 #${kept.join(', #')}은 폐기하지 못해서 남겨 뒀어요. 작업 탭에서 확인해 주세요.`, true);
+    if (kept.length) this.system(`작업 #${kept.join(', #')}은 PR이 있거나 폐기하지 못해서 남겨 뒀어요. 작업 탭에서 확인해 주세요.`, true);
     return { discarded, kept };
+  }
+
+  /** Locks a finished task while its branch is pushed and a pull request made (the server does the git and gh part). */
+  beginPr(id: string): TaskInfo {
+    const t = this.findTask(id);
+    if (t.status !== 'done') throw new Error('완료된 작업만 PR로 올릴 수 있어요');
+    if (t.stage) throw new Error(`작업 #${t.id}에서 ${STAGE_LABEL[t.stage]}이 진행 중이에요`);
+    t.stage = 'pr';
+    this.emitTasks();
+    return t;
+  }
+
+  endPr(id: string, url?: string): void {
+    const t = this.findTask(id);
+    if (t.stage === 'pr') t.stage = undefined;
+    if (url) {
+      t.prUrl = url;
+      this.system(`작업 #${t.id}의 브랜치(${t.branch})를 올리고 PR을 만들었어요: ${url}`, true, t.id);
+    }
+    this.emitTasks();
   }
 
   /** A task folder that couldn't be deleted: say where it is, so it doesn't pile up unseen in the app's data. */
@@ -1646,7 +1673,7 @@ export class Room {
 
   async discardTask(id: string): Promise<void> {
     const t = this.findTask(id);
-    if (t.stage === 'merge' && !this.taskHooks.has(id)) throw new Error(`작업 #${t.id}을 병합하는 중이에요`);
+    if ((t.stage === 'merge' || t.stage === 'pr') && !this.taskHooks.has(id)) throw new Error(`작업 #${t.id}에서 ${STAGE_LABEL[t.stage]}이 진행 중이에요`);
     if (t.status === 'running' || t.status === 'queued') await this.cancelTask(id);
     await this.stopTaskHook(id);
     const left = await G.removeWorktree(this.projectDir, t.worktree, t.branch);

@@ -26,6 +26,12 @@ async function identityArgs(dir: string, agentName: string): Promise<string[]> {
   return args;
 }
 
+/** The branch checked out in a folder, or undefined (a commit rather than a branch). */
+export async function currentBranch(dir: string): Promise<string | undefined> {
+  const r = await git(dir, ['symbolic-ref', '--short', '-q', 'HEAD']);
+  return r.code === 0 && r.stdout.trim() ? r.stdout.trim() : undefined;
+}
+
 export async function createWorktree(repo: string, wtPath: string, branch: string, base: string): Promise<void> {
   const r = await git(repo, ['worktree', 'add', '-b', branch, wtPath, base]);
   if (r.code !== 0) throw new Error(`worktree 생성 실패: ${r.stderr.trim() || r.stdout.trim()}`);

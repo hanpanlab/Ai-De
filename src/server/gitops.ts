@@ -163,6 +163,10 @@ export async function createPr(dir: string, opts: { title?: string; body?: strin
   if (opts.title?.trim()) args.push('--title', opts.title.trim(), '--body', opts.body?.trim() ?? '');
   else args.push('--fill');
   if (opts.draft) args.push('--draft');
+  return ghPrCreate(dir, args);
+}
+
+async function ghPrCreate(dir: string, args: string[]): Promise<string> {
   const r = await exec('gh', args, dir, 120000);
   if (r.code !== 0) {
     if (/ENOENT|not recognized/i.test(r.out)) throw new Error('GitHub CLI(gh)가 없어요. 설치한 뒤 gh auth login으로 로그인해 주세요.');
@@ -172,6 +176,22 @@ export async function createPr(dir: string, opts: { title?: string; body?: strin
   }
   const url = /https:\/\/\S+\/pull\/\d+/.exec(r.out);
   return url ? url[0] : r.out.trim().split('\n').pop()!;
+}
+
+/**
+ * Pushes one branch (a task's) to origin under its own name, without checking it out, and opens a pull request for it.
+ * Never forced. The base is the branch the task started from when origin has it, else the repository's default.
+ */
+export async function prForBranch(dir: string, opts: { branch: string; base?: string; title: string; body: string; draft?: boolean }): Promise<string> {
+  if ((await git(dir, ['remote', 'get-url', 'origin'])).code !== 0) throw new Error('원격 저장소 origin이 없어요. 먼저 git remote add origin <주소> 로 연결해 주세요.');
+  const ref = `refs/heads/${opts.branch}`;
+  if ((await git(dir, ['rev-parse', '-q', '--verify', ref])).code !== 0) throw new Error(`브랜치 ${opts.branch}가 없어요`);
+  const p = await exec('git', ['push', '-u', 'origin', `${ref}:${ref}`], dir, 180000);
+  if (p.code !== 0) throw new Error(`브랜치를 올리지 못했어요 (git push origin ${opts.branch}):\n${p.out.slice(-1500)}`);
+  const args = ['pr', 'create', '--head', opts.branch, '--title', opts.title, '--body', opts.body];
+  if (opts.base && (await exec('git', ['ls-remote', '--exit-code', 'origin', `refs/heads/${opts.base}`], dir, 60000)).code === 0) args.push('--base', opts.base);
+  if (opts.draft) args.push('--draft');
+  return ghPrCreate(dir, args);
 }
 
 /** What an agent needs to write a commit message: recent subjects (for the style), the chosen files and their diff. */
