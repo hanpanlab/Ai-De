@@ -18,10 +18,10 @@ function check(ok: boolean, what: string, detail = ''): void {
   if (!ok) failures++;
 }
 
-function make(mode: string, role: Role = 'leader') {
+function make(mode: string, role: Role = 'leader', mcp?: any[]) {
   const logs: string[] = [];
   const profile: AgentProfile = { ...DEFAULT_PROFILES.find((p) => p.id === 'claude')!, id: 'f', name: 'Fake', command: '$node', args: [FAKE, mode], model: '' };
-  const d = new AcpDriver(profile, root, (l) => logs.push(l));
+  const d = new AcpDriver(profile, root, (l) => logs.push(l), mcp && (() => mcp));
   let text = '';
   const ev: DriverEvents = { onText: (c) => (text += c), onTool: () => undefined, onPermission: async () => null };
   const ready = d.setRole(role);
@@ -73,6 +73,34 @@ function make(mode: string, role: Role = 'leader') {
   await v.d.prompt('hi', v.ev);
   check(v.text().includes('prompt 1 received'), 'the same process then opens a session and answers', v.text());
   await v.d.dispose();
+
+  // -32000 is not always a login: an MCP server's own auth failure still gets the retry without MCP, and a quota
+  // error at prompt time keeps its own message.
+  const stdio = [{ name: 'docs', command: process.execPath, args: ['-e', ''], env: [] }];
+  const w = make('mcpauth', 'leader', stdio);
+  await w.d.prompt('hi', w.ev);
+  check(w.text().includes('prompt 1 received') && w.logs.some((l) => l.includes('MCP 없이 시작해요')), 'an MCP server auth error retries without MCP', w.logs.join(' | '));
+  await w.d.dispose();
+
+  const x = make('login', 'leader', stdio);
+  let both: any;
+  try {
+    await x.d.prompt('hi', x.ev);
+  } catch (e) {
+    both = e;
+  }
+  check(/로그인이 필요해요/.test(String(both?.message)) && x.logs.some((l) => l.includes('MCP 없이 시작해요')), 'logged out with MCP: the bare retry fails too, then log in first', String(both?.message));
+  await x.d.dispose();
+
+  const q = make('quota');
+  let qe: any;
+  try {
+    await q.d.prompt('hi', q.ev);
+  } catch (e) {
+    qe = e;
+  }
+  check(/Quota exceeded/.test(String(qe?.message)) && !/로그인/.test(String(qe?.message)), 'a -32000 quota error is not a login error', String(qe?.message));
+  await q.d.dispose();
 }
 
 // A tool's picture (a browser's screenshot) is kept once, even when updates send it again, in content or raw output;

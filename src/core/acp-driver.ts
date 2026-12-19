@@ -29,9 +29,9 @@ function loginMethod(m: any): LoginMethod | undefined {
   return { id: m.id, name: String(m.name ?? m.id), description: String(m.description ?? '').trim(), kind: terminal ? 'terminal' : 'agent' };
 }
 
-/** ACP's "authentication required" is error code -32000; agents also say it in words. */
-export function isAuthError(e: any): boolean {
-  return e?.code === -32000 || /auth|log ?in|api key/i.test(String(e?.message ?? ''));
+/** Words an agent uses when the error is a missing login. */
+function saysAuth(e: any): boolean {
+  return /auth|log ?in|sign ?in|api key|credential|unauthori[sz]ed/i.test(String(e?.message ?? ''));
 }
 
 function loginNeeded(name: string, e: any): Error {
@@ -137,6 +137,16 @@ export class AcpDriver implements AgentDriver {
     return { agent: this.agentInfo, methods: this.authMethods.map(loginMethod).filter((m): m is LoginMethod => !!m), status, account };
   }
 
+  /** Whether the agent says no one is logged in (`auth/status`); false when it can't tell. */
+  private async loggedOut(): Promise<boolean> {
+    try {
+      const r: any = await this.rpc?.request('auth/status', {}, 5000);
+      return r?.state === 'unauthenticated';
+    } catch {
+      return false;
+    }
+  }
+
   /**
    * The command a terminal login method runs: the agent's own command with the method's arguments (`type: "terminal"`),
    * or the command it names in `_meta["terminal-auth"]`. The login itself is the agent's: the app only runs it.
@@ -194,13 +204,15 @@ export class AcpDriver implements AgentDriver {
       try {
         sess = await newSession(mcp);
       } catch (e: any) {
-        // A broken plugin server must not take the agent down with it.
-        if (!mcp.length || isAuthError(e) || !this.child) throw e;
+        // A broken plugin server must not take the agent down with it. Its error can be -32000 or talk about auth
+        // (an MCP server's own login), so a missing login is only decided by the session without MCP below.
+        if (!mcp.length || !this.child) throw e;
         this.log(`MCP 서버와 함께 세션을 만들지 못해서 MCP 없이 시작해요: ${e?.message ?? e}`);
         sess = await newSession([]);
       }
     } catch (e: any) {
-      if (isAuthError(e)) throw loginNeeded(this.profile.name, e);
+      // ACP's "authentication required" is -32000. Here nothing else is in play: no MCP server, no prompt.
+      if (e?.code === -32000 || saysAuth(e)) throw loginNeeded(this.profile.name, e);
       throw e;
     }
     this.sessionId = sess.sessionId;
@@ -391,7 +403,9 @@ export class AcpDriver implements AgentDriver {
       } catch (e: any) {
         // Killed after ignoring the cancel: that is a stop, not an error.
         if (this.cancelled) return { stopReason: 'cancelled' };
-        if (e?.code === -32000) throw loginNeeded(this.profile.name, e);
+        // -32000 is ACP's "authentication required", but agents use it for other failures too (a quota, a tool):
+        // call it a login problem only when the error says so or the agent reports no login.
+        if (e?.code === -32000 && (saysAuth(e) || (await this.loggedOut()))) throw loginNeeded(this.profile.name, e);
         throw e;
       }
     } finally {

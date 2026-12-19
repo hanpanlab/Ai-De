@@ -55,8 +55,8 @@ function tool(cmd: string, args: string[], cwd: string, timeoutMs = 20000): Prom
 
 const firstLine = (s: string) => s.split(/\r?\n/).find((l) => l.trim())?.trim() ?? '';
 
-/** The installed app's own MinGit says so: it has no Git Bash and no credential manager of its own. */
-const gitDetail = (out: string) => `${firstLine(out)}${isBundled(which('git')) ? ' · 앱에 들어 있는 git (Git Bash·로그인 도우미 없음)' : ''}`;
+/** The installed app's own MinGit says so: it has Git Credential Manager, but no Git Bash and no Git LFS. */
+const gitDetail = (out: string) => `${firstLine(out)}${isBundled(which('git')) ? ' · 앱에 들어 있는 git (Git Bash·Git LFS 없음)' : ''}`;
 
 async function checkGit(cwd: string): Promise<EnvItem[]> {
   const v = await tool('git', ['--version'], cwd);

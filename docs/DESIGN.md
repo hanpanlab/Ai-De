@@ -345,10 +345,10 @@ Node 로컬 서버 (src/server, 127.0.0.1 전용)
 ### 내장 도구와 에이전트 로그인
 - 목표: 설치 파일 하나로 다른 프로그램 없이 돌게(사용자 결정, 2026-12-19). 계정 로그인이나 API 키만 사용자가 해.
 - `runtime\`에 node.exe와 함께 빌드한 Node의 npm(`node_modules\npm`, `npm.cmd`, `npx.cmd`)과 MinGit(`runtime\git`, Git for Windows 2.56.1, 릴리스 digest로 고정·확인)을 넣어. 서버가 시작할 때 `runtime\git\cmd`와 `runtime\`를 PATH **맨 뒤**에 붙여서(설치본일 때만), 사용자가 깐 git·Node가 있으면 그게 먼저고(설정·자격 증명 도우미 그대로) 없을 때만 앱 것이 쓰여. 에이전트, 터미널, 작업 명령, MCP 서버는 서버의 PATH를 물려받아. `runtime\`은 업데이트 때 통째로 바뀌어서 설치 프로그램은 손대지 않았어.
-- MinGit에는 Git Bash와 자격 증명 관리자가 없어. 터미널 목록에 Git Bash가 안 나오고, HTTPS push는 gh 로그인(`gh auth setup-git`)이나 사용자가 깐 git이 있어야 편해.
+- MinGit에는 Git Credential Manager(3.1.0, MinGit 기본 설정 `credential.helper=manager`)가 들어 있어서 HTTPS push 때 GCM이 브라우저 로그인을 띄워(실제 push로는 안 해 봤어). Git Bash와 Git LFS는 없어서 터미널 목록에 Git Bash가 안 나오고, LFS를 쓰는 저장소는 사용자가 Git for Windows를 깔아야 해.
 - Gemini CLI(`@google/gemini-cli`, Apache-2.0)를 의존성으로 넣고 기본 `Gemini` 에이전트는 `$gemini-cli --acp`(앱의 Node로 실행)야. agy는 `Gemini (Antigravity)` 프리셋으로 남겼고, 예전부터 저장된 `gemini` 프로필은 그대로 agy를 써(기본 메모만 agy 설명으로 바뀜).
 - 로그인: initialize에 `clientCapabilities.auth.terminal = true`를 보내고 에이전트가 돌려준 `authMethods`를 걸러 내지 않고 그대로 보여 줘. `type: "terminal"`(또는 `_meta["terminal-auth"]`)은 에이전트 자신의 명령에 그 인자를 붙여 프로젝트 터미널에서 실행하고(Claude 어댑터: `--cli auth login --claudeai|--console` → 앱에 든 claude.exe의 로그인), 나머지는 `authenticate`를 보내 에이전트가 처리해(Gemini: 브라우저로 구글 로그인). 앱은 자격 증명을 보거나 저장하지 않아. Anthropic 안내는 다른 앱이 Claude.ai 로그인을 대신 제공하는 걸 막고 사용자가 고치지 않은 바이너리에 직접 로그인하는 건 허용한다고 읽었는데, 법률 판단은 아니야(추측).
-- `session/new`나 `session/prompt`의 -32000(ACP의 인증 필요)은 "에이전트 설정의 로그인에서 로그인해 달라"는 오류로 바꿔 보여 줘. Claude 어댑터는 로그인이 없어도 세션은 만들고 첫 질문에서 거절해.
+- ACP의 "인증 필요"는 -32000이지만 다른 실패에도 같은 코드를 쓰는 에이전트가 있어서 좁게 판단해. `session/new`는 MCP 서버와 함께 실패하면(MCP 서버 자신의 인증 오류일 수 있어) 먼저 MCP 없이 다시 열고, MCP 없이도 -32000이거나 오류가 로그인을 말할 때만 "에이전트 설정의 로그인에서 로그인해 달라"는 오류로 바꿔. `session/prompt`의 -32000은 오류가 로그인을 말하거나 `auth/status`가 로그아웃이라고 할 때만 바꾸고, 사용량 한도 같은 다른 오류는 원래 문구 그대로 보여 줘. Claude 어댑터는 로그인이 없어도 세션은 만들어(확인함). 로그아웃 상태의 첫 질문에 어떤 오류가 오는지는 실제로 보내 보지 않아서 몰라.
 - 검증: 로그아웃 상태(빈 홈 폴더)로 두 에이전트의 initialize와 로그인 목록, Gemini의 인증 필요 오류를 확인했어. 실제 로그인(브라우저)은 사용자 계정 일이라 해 보지 않았어.
 
 ### 업데이트

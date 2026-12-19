@@ -13,6 +13,8 @@
 //   login     lists two logins at initialize (a terminal one that reruns this script with --print-login, and one
 //             the agent does on authenticate), reports auth/status, and refuses session/new with -32000 until
 //             authenticate. Started with --print-login it prints LOGIN OK and exits.
+//   mcpauth   session/new with MCP servers fails with -32000 and an MCP server's auth error; without them it works
+//   quota     each prompt fails with -32000 "Quota exceeded" (not a login), and there is no auth/status
 import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
@@ -62,6 +64,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   }
   if (m.method === 'session/new') {
     if (mode === 'login' && !authed) return send({ jsonrpc: '2.0', id: m.id, error: { code: -32000, message: 'Authentication required' } });
+    if (mode === 'mcpauth' && m.params?.mcpServers?.length) return send({ jsonrpc: '2.0', id: m.id, error: { code: -32000, message: 'MCP server docs: authentication failed (401)' } });
     const modes = mode === 'nomode' ? [{ id: 'auto' }, { id: 'manual' }] : [{ id: 'auto' }, { id: 'plan' }, { id: 'default' }];
     if (typeof m.params?.cwd === 'string') cwd = m.params.cwd;
     const result = { sessionId: 's1', modes: { currentModeId: 'auto', availableModes: modes } };
@@ -82,6 +85,10 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     update(`prompt ${prompts} received`);
     if (mode === 'hang') return;
     if (mode === 'rich') return void rich(m);
+    if (mode === 'quota') {
+      pending = null;
+      return send({ jsonrpc: '2.0', id: m.id, error: { code: -32000, message: 'Quota exceeded for today' } });
+    }
     // Says what a file holds (FAKE_ACP_REPLY), e.g. a leader's /task lines for a look at the plan card.
     if (mode === 'say' && process.env.FAKE_ACP_REPLY) update('\n' + readFileSync(process.env.FAKE_ACP_REPLY, 'utf8'));
     if (mode === 'image') {
