@@ -162,3 +162,20 @@ export function usageText(u: UsageInfo): string {
   if (u.cost) parts.push(`비용 ${money(u.cost)}`);
   return parts.join(' · ');
 }
+
+/** Saves text as a file through the browser's download (the app window's download list). */
+export function downloadText(name: string, text: string, mime = 'text/markdown'): void {
+  const url = URL.createObjectURL(new Blob([text], { type: `${mime};charset=utf-8` }));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+}
+
+export async function exportConversation(act: <T>(a: string, b?: Record<string, unknown>) => Promise<T | undefined>, id: string): Promise<void> {
+  const r = await act<{ name: string; markdown: string }>('session.export', { id });
+  if (r) downloadText(r.name, r.markdown);
+}

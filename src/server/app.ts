@@ -490,6 +490,67 @@ export class App {
     await this.switchTo(this.addSession().id);
   }
 
+  private sessionMessages(id: string): ChatMessage[] {
+    const proj = this.project;
+    if (!proj) return [];
+    if (id === proj.data.activeSession && this.room) return this.room.snapshot().messages;
+    return readJsonFile<{ messages: ChatMessage[] }>(this.sessionFile(id), (d) => !!d && Array.isArray(d.messages)).value?.messages ?? [];
+  }
+
+  /** A conversation as Markdown, for the user to keep or share. Thought processes are left out. */
+  exportSession(id: string): { name: string; markdown: string } {
+    const proj = this.project;
+    const meta = proj?.data.sessions.find((x) => x.id === id);
+    if (!proj || !meta) throw new Error('없는 대화예요');
+    const names = new Map(this.config.profiles.map((p) => [p.id, p.name]));
+    const who = (a: string) => (a === 'user' ? '나' : a === 'system' ? 'Agent 아이-데' : `${names.get(a) ?? a} (@${a})`);
+    const when = (ts: number) => new Date(ts).toLocaleString('ko-KR', { dateStyle: 'medium', timeStyle: 'short' });
+    const messages = this.sessionMessages(id);
+    const lines: string[] = [`# ${meta.title}`, '', `- 프로젝트: \`${proj.dir}\``, `- 내보낸 때: ${when(Date.now())}`, `- 메시지: ${messages.length}개`, ''];
+    for (const m of messages) {
+      if (m.kind === 'system') {
+        lines.push(`> **${who('system')}** · ${when(m.ts)}`, ...m.text.split('\n').map((l) => `> ${l}`), '');
+        continue;
+      }
+      const tags = [m.taskId ? `작업 #${m.taskId}` : '', m.review ? `@${m.review.authorId}의 변경 리뷰` : '', m.askedBy ? `@${m.askedBy}의 질문에 답` : '', m.kind === 'error' ? '오류' : ''].filter(Boolean);
+      lines.push(`### ${who(m.author)} · ${when(m.ts)}${tags.length ? ` · ${tags.join(' · ')}` : ''}`, '');
+      if (m.question) lines.push(`> 질문: ${m.question.replace(/\n/g, ' ')}`, '');
+      if (m.plan?.length) lines.push(...m.plan.map((e) => `- [${e.status === 'completed' ? 'x' : ' '}] ${e.content}`), '');
+      lines.push(m.text, '');
+      if (m.attachments?.length) lines.push(...m.attachments.map((a) => `*(첨부 이미지: ${a.name})*`), '');
+      if (m.tools?.length) lines.push(`<details><summary>도구 ${m.tools.length}개</summary>`, '', ...m.tools.map((t) => `- ${t.title}${t.status === 'failed' ? ' (실패)' : ''}`), '', '</details>', '');
+      if (m.files?.changes?.length) lines.push(`*바뀐 파일: ${m.files.changes.map((c) => `\`${c.path}\``).join(', ')}*`, '');
+    }
+    const safe = meta.title.replace(/[\\/:*?"<>|\x00-\x1f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60) || '대화';
+    const d = new Date();
+    const stamp = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`;
+    return { name: `${safe} ${stamp}.md`, markdown: lines.join('\n') };
+  }
+
+  /**
+   * Starts a new conversation from a summary of this one: an agent writes it (one read-only question, which uses that
+   * agent's usage), and the new conversation begins with it as a notice every agent reads. The old one stays as is.
+   */
+  async summarizeToNew(agentId: string): Promise<void> {
+    const room = this.requireRoom();
+    const proj = this.project!;
+    const oldTitle = proj.data.sessions.find((x) => x.id === proj.data.activeSession)?.title ?? '이전 대화';
+    const transcript = room.transcript(120_000);
+    if (!transcript.trim()) throw new Error('요약할 대화가 없어요');
+    const summary = await room.oneOff(
+      agentId,
+      '아래는 지금까지의 대화야. 이 대화를 새 대화에서 이어갈 수 있게 요약해 줘. 다음을 빠짐없이 담아:\n' +
+        '1. 목표와 사용자가 정한 방향, 요구 사항\n2. 지금까지 한 일과 바뀐 파일\n3. 내린 결정과 그 이유\n4. 남은 일, 열린 질문, 주의할 점\n' +
+        '사실만 쓰고 추측은 추측이라고 밝혀. 마크다운으로, 길어도 60줄 안쪽으로.\n\n[대화]\n' +
+        transcript,
+    );
+    if (!summary.trim()) throw new Error('요약이 비어 있어요');
+    await this.newSession();
+    const meta = proj.data.sessions.find((x) => x.id === proj.data.activeSession);
+    if (meta) this.renameSession(meta.id, `${oldTitle} (이어서)`.slice(0, 80));
+    this.room!.postSharedNote(`[이전 대화 요약: ${oldTitle}]\n\n${summary.trim()}`);
+  }
+
   /** Messages of this project's conversations that contain the words, newest conversation first. */
   searchSessions(query: string): { sessionId: string; title: string; messageId: string; author: string; ts: number; snippet: string }[] {
     const proj = this.project;
@@ -498,10 +559,7 @@ export class App {
     const out: { sessionId: string; title: string; messageId: string; author: string; ts: number; snippet: string }[] = [];
     const sessions = [...proj.data.sessions].sort((a, b) => b.updatedAt - a.updatedAt);
     for (const meta of sessions) {
-      const messages =
-        meta.id === proj.data.activeSession && this.room
-          ? this.room.snapshot().messages
-          : (readJsonFile<{ messages: ChatMessage[] }>(this.sessionFile(meta.id), (d) => !!d && Array.isArray(d.messages)).value?.messages ?? []);
+      const messages = this.sessionMessages(meta.id);
       if (meta.title.toLowerCase().includes(q) && !messages.some((m) => m.text.toLowerCase().includes(q))) {
         out.push({ sessionId: meta.id, title: meta.title, messageId: '', author: '', ts: meta.updatedAt, snippet: '' });
       }

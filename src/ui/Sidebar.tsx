@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { AgentProfile, UsageInfo } from '../core/types';
-import { Avatar, bumpFs, focusMessage, money, ROLE_LABEL, roleOf, timeText, tokens, usageText, useApp, useFsVersion } from './util';
+import { Avatar, bumpFs, exportConversation, focusMessage, money, ROLE_LABEL, roleOf, timeText, tokens, usageText, useApp, useFsVersion } from './util';
 
 export function Sidebar({ selectedFile }: { selectedFile: string | null }) {
   const { state, act, openAgent, openFile, promptText } = useApp();
@@ -314,6 +314,9 @@ function Sessions() {
             <span className="s-acts" onClick={(e) => e.stopPropagation()}>
               <button className="icon-btn" title="이름 바꾸기" onClick={() => rename(x.id, x.title)}>
                 ✎
+              </button>
+              <button className="icon-btn" title="Markdown으로 내보내기" onClick={() => void exportConversation(act, x.id)}>
+                ⤓
               </button>
               <button className="icon-btn" title="삭제" onClick={() => remove(x.id, x.title)}>
                 🗑

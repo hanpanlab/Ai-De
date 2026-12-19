@@ -366,3 +366,5 @@ kbd { font: 12px var(--mono); background: var(--panel-2); border: 1px solid var(
 .term-tab .x:hover { color: var(--text); background: var(--line); }
 .term-box { flex: 1; min-height: 0; padding: 4px 0 0 6px; background: #0f1218; }
 .xterm-host { width: 100%; height: 100%; }
+.long-hint { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--text-2); background: var(--panel); border: 1px solid var(--line-2); border-radius: 8px; padding: 6px 10px; margin-bottom: 6px; }
+.long-hint span { flex: 1; }

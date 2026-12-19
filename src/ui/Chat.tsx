@@ -4,7 +4,7 @@ import remarkGfm from 'remark-gfm';
 import type { AgentProfile, Attachment, ChatMessage, PermissionRequestInfo, PlanEntry, ToolDetail, ToolEvent } from '../core/types';
 import { token } from './api';
 import { FilesChip, UserRestore } from './Checkpoints';
-import { Avatar, clearWantedMessage, DiffView, leaderOf, onFocusMessage, onUiCommand, takeWantedMessage, timeText, usageText, useApp } from './util';
+import { Avatar, clearWantedMessage, DiffView, exportConversation, leaderOf, onFocusMessage, onUiCommand, takeWantedMessage, timeText, usageText, useApp } from './util';
 
 const KIND_LABEL: Record<string, string> = { edit: '파일 수정', execute: '명령 실행', delete: '삭제', move: '이동', read: '읽기', search: '검색', fetch: '웹', switch_mode: '모드 전환' };
 
@@ -114,6 +114,31 @@ function PlanView({ plan, live }: { plan: PlanEntry[]; live: boolean }) {
           ))}
         </ul>
       )}
+    </div>
+  );
+}
+
+/** A long conversation: offers to carry on in a new one from a summary (never does it by itself). */
+function LongHint({ onSummarize }: { onSummarize: () => void }) {
+  const { state } = useApp();
+  const room = state.room!;
+  const [hidden, setHidden] = useState<string | null>(null);
+  const sid = state.sessions?.activeId ?? '';
+  let pct = 0;
+  for (const m of room.messages) if (m.usage?.used && m.usage.size) pct = Math.max(pct, m.usage.used / m.usage.size);
+  const long = room.messages.length >= 200 || pct >= 0.7;
+  if (!long || hidden === sid || room.activeAgentId) return null;
+  return (
+    <div className="long-hint">
+      <span>
+        대화가 길어졌어요{pct >= 0.7 ? ` (컨텍스트 ${Math.round(pct * 100)}%)` : ''}. 요약해서 새 대화로 이어가면 에이전트가 더 정확하고 빨라져요.
+      </span>
+      <button className="btn small" onClick={onSummarize}>
+        요약해서 새 대화로
+      </button>
+      <button className="icon-btn" title="닫기" onClick={() => setHidden(sid)}>
+        ✕
+      </button>
     </div>
   );
 }
@@ -498,7 +523,7 @@ function Permission({ p, profile }: { p: PermissionRequestInfo; profile?: AgentP
 }
 
 function Composer({ profiles }: { profiles: AgentProfile[] }) {
-  const { act, state, toast } = useApp();
+  const { act, state, toast, confirm } = useApp();
   const [text, setText] = useState('');
   const [atts, setAtts] = useState<(Attachment & { pending?: boolean })[]>([]);
   const [dragging, setDragging] = useState(false);
@@ -529,7 +554,11 @@ function Composer({ profiles }: { profiles: AgentProfile[] }) {
   useEffect(() => onUiCommand((c) => c === 'focus-composer' && ref.current?.focus()), []);
 
   const commands = useMemo(() => {
-    const list: { id: string; name: string; color: string }[] = [{ id: 'task', name: '병렬 작업: /task @이름 할 일', color: '#f0b44c' }];
+    const list: { id: string; name: string; color: string }[] = [
+      { id: 'task', name: '병렬 작업: /task @이름 할 일', color: '#f0b44c' },
+      { id: 'summary', name: '대화를 요약해서 새 대화로 이어가기: /summary [@이름]', color: '#7fb4ff' },
+      { id: 'export', name: '이 대화를 Markdown 파일로 내보내기', color: '#7fb4ff' },
+    ];
     for (const p of state.plugins) {
       if (!p.enabled) continue;
       for (const c of p.commands) if (!list.some((x) => x.id === c.name)) list.push({ id: c.name, name: `${c.description ?? ''} · ${p.name}`, color: '#c792ea' });
@@ -570,11 +599,49 @@ function Composer({ profiles }: { profiles: AgentProfile[] }) {
     });
   };
 
+  /** /summary: an agent sums up this conversation and a new one starts from it. Asks first: it is a real turn. */
+  const summarize = async (agentId?: string): Promise<boolean> => {
+    const room = state.room;
+    if (!room) return false;
+    const id = agentId ?? leaderOf(profiles, room.settings) ?? profiles[0]?.id;
+    const p = profiles.find((x) => x.id === id);
+    if (!p) {
+      toast('켜진 에이전트가 없어요');
+      return false;
+    }
+    const ok = await confirm({
+      title: '요약해서 새 대화로',
+      body: `${p.name}이(가) 지금 대화를 요약하고, 그 요약으로 새 대화를 시작해요. 에이전트가 한 번 답하는 만큼 사용량이 들어요. 지금 대화는 그대로 남아요.`,
+      ok: '요약하기',
+    });
+    if (!ok) return false;
+    setSummarizing(true);
+    try {
+      return (await act('session.summarize', { agentId: p.id })) !== undefined;
+    } finally {
+      setSummarizing(false);
+    }
+  };
+  const [summarizing, setSummarizing] = useState(false);
+
   const ready = atts.filter((a) => !a.pending);
   const uploading = atts.length > ready.length;
   const send = async () => {
     const t = text.trim();
     if ((!t && !ready.length) || uploading) return;
+    // App commands: handled here, never sent to the agents.
+    if (!ready.length && /^\/export\s*$/.test(t)) {
+      setText('');
+      setPop(null);
+      if (state.sessions?.activeId) await exportConversation(act, state.sessions.activeId);
+      return;
+    }
+    const sum = /^\/summary(?:\s+@([\w-]+))?\s*$/.exec(t);
+    if (!ready.length && sum) {
+      setPop(null);
+      if (await summarize(sum[1])) setText('');
+      return;
+    }
     setText('');
     setPop(null);
     setAtts([]);
@@ -583,6 +650,7 @@ function Composer({ profiles }: { profiles: AgentProfile[] }) {
 
   return (
     <div className="composer">
+      <LongHint onSummarize={() => void summarize()} />
       {pop && candidates.length > 0 && (
         <div className="mention-pop">
           {candidates.map((c, i) => (

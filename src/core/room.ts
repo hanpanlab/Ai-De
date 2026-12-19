@@ -577,6 +577,27 @@ export class Room {
     }
   }
 
+  /** The conversation as agents read it (unshared notices left out), its newest part within maxChars. */
+  transcript(maxChars: number): string {
+    let out = '';
+    for (let i = this.messages.length - 1; i >= 0; i--) {
+      const m = this.messages[i];
+      if (m.streaming || (m.kind === 'system' && !m.share)) continue;
+      const l = this.line(m);
+      if (out.length + l.length > maxChars) {
+        out = `(앞부분 ${i + 1}개 메시지는 길이 때문에 뺐어)\n\n` + out;
+        break;
+      }
+      out = l + out;
+    }
+    return out;
+  }
+
+  /** A notice every agent reads with its next prompt (a summary of the conversation this one continues). */
+  postSharedNote(text: string): void {
+    this.system(text, true);
+  }
+
   /** Ends every agent session so the next turn starts a fresh one (e.g. after MCP servers change). Idle only. */
   async restartAgents(): Promise<boolean> {
     if (this.isBusy()) return false;
