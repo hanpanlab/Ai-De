@@ -18,6 +18,7 @@ import {
   type RoomSettings,
   type RoomSnapshot,
   type TaskInfo,
+  type ToolDetail,
   type ToolEvent,
 } from './types';
 
@@ -40,6 +41,10 @@ export interface RoomOptions {
   checkpoints?: Checkpoints;
   /** Whether this agent's sessions get the ask_agent tool. */
   canAsk?(profile: AgentProfile): boolean;
+  /** Keeps the tool details of a finished message (they stay out of the message itself). */
+  saveToolDetails?(msgId: string, details: Record<string, ToolDetail>): void;
+  /** Reads back details saved by saveToolDetails. */
+  loadToolDetail?(msgId: string, toolId: string): ToolDetail | undefined;
 }
 
 interface ReviewRequest {
@@ -61,6 +66,8 @@ interface QueueItem {
 }
 
 const RECENT_CONTEXT = 20;
+/** Tool details held in memory (the rest are on disk through saveToolDetails). */
+const MAX_DETAILS = 3000;
 const MAX_KEEP = 1000;
 /** Files listed on a message; the count stays exact. */
 const MAX_LISTED = 200;
@@ -171,6 +178,9 @@ export class Room {
   private askDriver?: AgentDriver;
   private askAbort?: AbortController;
   private askSettled?: Promise<void>;
+  /** Tool input/output by message id, then tool id; pending ones are saved when the message ends. */
+  private details = new Map<string, Map<string, ToolDetail>>();
+  private unsavedDetails = new Set<string>();
   private cpNoted = false;
   private snapFailed = false;
   private lockedNoted = '';
@@ -226,6 +236,7 @@ export class Room {
       this.emitTimers.delete(m.id);
       this.sendMessage(m, true);
       this.schedulePersist();
+      if (!m.streaming) this.saveDetails(m.id);
       return;
     }
     if (this.emitTimers.has(m.id)) return;
@@ -289,6 +300,51 @@ export class Room {
       this.persistTimer = undefined;
     }
     this.opts.persist({ settings: this.settings, messages: this.messages.slice(-MAX_KEEP), tasks: this.tasks });
+  }
+
+  /** A tool call started or changed: update the message's tool list and keep its detail apart. */
+  private trackTool(msg: ChatMessage, t: ToolEvent, d?: ToolDetail): void {
+    const tools = (msg.tools ??= []);
+    const i = tools.findIndex((x) => x.id === t.id);
+    if (i >= 0) tools[i] = t;
+    else tools.push(t);
+    if (!d) return;
+    let byTool = this.details.get(msg.id);
+    if (!byTool) {
+      byTool = new Map();
+      this.details.set(msg.id, byTool);
+      // Oldest messages' details leave memory first; finished ones are on disk.
+      while (this.details.size > 1 && [...this.details.values()].reduce((n, x) => n + x.size, 0) > MAX_DETAILS) {
+        const oldest = this.details.keys().next().value!;
+        if (oldest === msg.id) break;
+        this.saveDetails(oldest);
+        this.details.delete(oldest);
+      }
+    }
+    byTool.set(t.id, d);
+    this.unsavedDetails.add(msg.id);
+  }
+
+  private saveDetails(msgId: string): void {
+    if (!this.unsavedDetails.delete(msgId)) return;
+    const byTool = this.details.get(msgId);
+    if (!byTool?.size || !this.opts.saveToolDetails) return;
+    try {
+      this.opts.saveToolDetails(msgId, Object.fromEntries(byTool));
+    } catch {
+      /* details are a convenience; the turn goes on */
+    }
+  }
+
+  /** A tool call's input and output, for the window's tool list. */
+  toolDetail(msgId: string, toolId: string): ToolDetail | null {
+    const d = this.details.get(msgId)?.get(toolId);
+    if (d) return d;
+    try {
+      return this.opts.loadToolDetail?.(msgId, toolId) ?? null;
+    } catch {
+      return null;
+    }
   }
 
   private addMessage(partial: Omit<ChatMessage, 'id' | 'ts'>): ChatMessage {
@@ -714,11 +770,8 @@ export class Room {
           msg.thought = (msg.thought ?? '') + c;
           this.emitMessage(msg);
         },
-        onTool: (t) => {
-          const tools = (msg.tools ??= []);
-          const i = tools.findIndex((x) => x.id === t.id);
-          if (i >= 0) tools[i] = t;
-          else tools.push(t);
+        onTool: (t, d) => {
+          this.trackTool(msg, t, d);
           this.checkAdvisorTool(profile, role, t);
           this.emitMessage(msg);
         },
@@ -754,7 +807,8 @@ export class Room {
       try {
         const changes = await this.opts.checkpoints!.changes(before, after);
         if (changes.length) {
-          msg.files = { before, after, changes: changes.slice(0, MAX_LISTED), total: changes.length };
+          const lines = await this.opts.checkpoints!.lineStat(before, after).catch(() => undefined);
+          msg.files = { before, after, changes: changes.slice(0, MAX_LISTED), total: changes.length, ...lines };
           this.emitMessage(msg, true);
         }
       } catch {
@@ -954,11 +1008,8 @@ export class Room {
             msg.thought = (msg.thought ?? '') + c;
             this.emitMessage(msg);
           },
-          onTool: (t) => {
-            const tools = (msg.tools ??= []);
-            const i = tools.findIndex((x) => x.id === t.id);
-            if (i >= 0) tools[i] = t;
-            else tools.push(t);
+          onTool: (t, d) => {
+            this.trackTool(msg, t, d);
             this.checkAdvisorTool(target, 'advisor', t);
             this.emitMessage(msg);
           },
@@ -1148,11 +1199,8 @@ export class Room {
           msg.text += c;
           this.emitMessage(msg);
         },
-        onTool: (t) => {
-          const tools = (msg.tools ??= []);
-          const i = tools.findIndex((x) => x.id === t.id);
-          if (i >= 0) tools[i] = t;
-          else tools.push(t);
+        onTool: (t, d) => {
+          this.trackTool(msg, t, d);
           this.emitMessage(msg);
         },
         onPermission: (ask) => this.decidePermission(profile, 'worker', ask, task.id),

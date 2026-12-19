@@ -122,13 +122,29 @@ select.sel:focus, input.inp:focus, textarea.inp:focus { border-color: var(--acce
 .md h1, .md h2, .md h3 { font-size: 1.05em; margin: 10px 0 6px; }
 .md blockquote { margin: 4px 0; padding-left: 10px; border-left: 3px solid var(--line-2); color: var(--text-2); }
 .cursor { display: inline-block; width: 7px; height: 14px; background: var(--text-2); vertical-align: -2px; animation: pulse 1s infinite; margin-left: 2px; }
-.tools { display: flex; flex-wrap: wrap; gap: 5px; margin: 4px 0 6px; }
-.tool { display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; padding: 1px 8px; border-radius: 10px; background: var(--panel); border: 1px solid var(--line); color: var(--text-2); max-width: 100%; }
-.tool span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: min(380px, 60vw); }
-.tool .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--text-3); flex: none; }
-.tool.completed .dot { background: var(--ok); }
-.tool.failed .dot { background: var(--err); }
-.tool.in_progress .dot, .tool.pending .dot { background: var(--warn); animation: pulse 1s infinite; }
+.tools { margin: 4px 0 6px; }
+.tools-sum { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; padding: 2px 9px; border-radius: 10px; background: var(--panel); border: 1px solid var(--line); color: var(--text-2); max-width: 100%; }
+.tools-sum:hover { border-color: var(--line-2); color: var(--text); }
+.tools-sum .caret { color: var(--text-3); width: 8px; }
+.tools-sum .sub { color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lines { font: 11.5px var(--mono); white-space: nowrap; }
+.lines .add { color: var(--ok); }
+.lines .del { color: var(--err); }
+.tool-rows { margin: 4px 0 0 6px; border-left: 2px solid var(--line); padding-left: 8px; display: flex; flex-direction: column; gap: 1px; }
+.tool-more { font-size: 11.5px; }
+.tool-line { display: flex; align-items: center; gap: 7px; width: 100%; background: none; border: 0; padding: 2px 4px; border-radius: 5px; color: var(--text-2); font-size: 12px; text-align: left; min-width: 0; }
+.tool-line:hover { background: var(--panel); color: var(--text); }
+.tool-line .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--text-3); flex: none; }
+.tool-row.completed .dot { background: var(--ok); }
+.tool-row.failed .dot { background: var(--err); }
+.tool-row.in_progress .dot, .tool-row.pending .dot { background: var(--warn); animation: pulse 1s infinite; }
+.tool-line .kind { color: var(--text-3); flex: none; font-size: 11.5px; }
+.tool-line .t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 0 1 auto; min-width: 0; }
+.tool-line .brief { font: 11.5px var(--mono); color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1 1 0; min-width: 0; }
+.tool-detail { margin: 2px 0 8px 17px; }
+.tool-detail .lbl { color: var(--text-3); font-size: 11.5px; margin: 6px 0 2px; }
+.tool-detail pre { margin: 0; background: #0b0d12; border: 1px solid var(--line); border-radius: 6px; padding: 6px 9px; font: 12px/1.45 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 280px; overflow: auto; }
+.tool-detail .diff { max-height: 320px; }
 details.thought { margin: 2px 0 6px; color: var(--text-3); font-size: 12.5px; }
 details.thought summary { cursor: pointer; }
 details.thought div { white-space: pre-wrap; border-left: 2px solid var(--line-2); padding-left: 8px; margin-top: 4px; max-height: 200px; overflow: auto; }

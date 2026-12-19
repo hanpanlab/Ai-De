@@ -1,9 +1,9 @@
 import { memo, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import type { AgentProfile, ChatMessage, PermissionRequestInfo } from '../core/types';
+import type { AgentProfile, ChatMessage, PermissionRequestInfo, ToolDetail, ToolEvent } from '../core/types';
 import { FilesChip, UserRestore } from './Checkpoints';
-import { Avatar, leaderOf, timeText, useApp } from './util';
+import { Avatar, DiffView, leaderOf, timeText, useApp } from './util';
 
 const KIND_LABEL: Record<string, string> = { edit: '파일 수정', execute: '명령 실행', delete: '삭제', move: '이동', read: '읽기', search: '검색', fetch: '웹', switch_mode: '모드 전환' };
 
@@ -114,16 +114,7 @@ const Message = memo(function Message({ m, profile }: { m: ChatMessage; profile?
             <div>{m.thought}</div>
           </details>
         )}
-        {!!m.tools?.length && (
-          <div className="tools">
-            {m.tools.map((t) => (
-              <span key={t.id} className={`tool ${t.status}`} title={`${KIND_LABEL[t.kind ?? ''] ?? t.kind ?? ''} · ${t.status}`}>
-                <i className="dot" />
-                <span>{t.title}</span>
-              </span>
-            ))}
-          </div>
-        )}
+        {!!m.tools?.length && <ToolList m={m} />}
         <div className="md">
           {isUser ? (
             <p style={{ whiteSpace: 'pre-wrap' }}>{m.text}</p>
@@ -139,6 +130,128 @@ const Message = memo(function Message({ m, profile }: { m: ChatMessage; profile?
     </div>
   );
 });
+
+const STATUS_LABEL: Record<string, string> = { pending: '대기', in_progress: '실행 중', completed: '완료', failed: '실패' };
+/** Tools shown while an answer streams and the list is closed: the latest few. */
+const LIVE_TAIL = 3;
+
+/** An answer's tool calls: one summary line that opens into the list; each tool opens into its input and output. */
+function ToolList({ m }: { m: ChatMessage }) {
+  const tools = m.tools!;
+  const [open, setOpen] = useState(false);
+  const counts = new Map<string, number>();
+  let added = 0;
+  let removed = 0;
+  for (const t of tools) {
+    const k = KIND_LABEL[t.kind ?? ''] ?? '기타';
+    counts.set(k, (counts.get(k) ?? 0) + 1);
+    for (const e of t.edits ?? []) {
+      added += e.added;
+      removed += e.removed;
+    }
+  }
+  const running = tools.filter((t) => t.status === 'pending' || t.status === 'in_progress').length;
+  const failed = tools.filter((t) => t.status === 'failed').length;
+  const shown = open ? tools : m.streaming ? tools.slice(-LIVE_TAIL) : [];
+  return (
+    <div className="tools">
+      <button className="tools-sum" onClick={() => setOpen((v) => !v)} title={open ? '도구 목록 접기' : '도구 목록 펼치기'}>
+        <span className="caret">{open ? '▾' : '▸'}</span>
+        도구 {tools.length}개
+        <span className="sub">
+          {[...counts].map(([k, n]) => `${k} ${n}`).join(' · ')}
+          {running ? ` · 실행 중 ${running}` : ''}
+          {failed ? ` · 실패 ${failed}` : ''}
+        </span>
+        {(added > 0 || removed > 0) && (
+          <span className="lines">
+            <span className="add">+{added}</span> <span className="del">−{removed}</span>
+          </span>
+        )}
+      </button>
+      {shown.length > 0 && (
+        <div className="tool-rows">
+          {!open && tools.length > shown.length && <div className="hint tool-more">… 앞의 {tools.length - shown.length}개</div>}
+          {shown.map((t) => (
+            <ToolRow key={t.id} msgId={m.id} t={t} />
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** A path inside the project, shown from the project folder. */
+function rel(p: string, root: string | undefined): string {
+  if (!root) return p;
+  const norm = (x: string) => x.replace(/\//g, '\\').toLowerCase();
+  const r = norm(root).replace(/\\+$/, '') + '\\';
+  return norm(p).startsWith(r) ? p.slice(r.length).replace(/\\/g, '/') : p;
+}
+
+function ToolRow({ msgId, t }: { msgId: string; t: ToolEvent }) {
+  const { act, state } = useApp();
+  const root = state.room?.projectDir;
+  const [open, setOpen] = useState(false);
+  const [detail, setDetail] = useState<ToolDetail | null | undefined>(undefined);
+  const toggle = async () => {
+    const next = !open;
+    setOpen(next);
+    // Ask again while the tool runs: its output grows.
+    if (next && t.hasDetail && (detail === undefined || t.status === 'in_progress' || t.status === 'pending')) {
+      const d = await act<ToolDetail | null>('tool.detail', { msgId, toolId: t.id });
+      setDetail(d ?? null);
+    }
+  };
+  const edits = t.edits ?? [];
+  return (
+    <div className={`tool-row ${t.status}`}>
+      <button className="tool-line" onClick={toggle} title={`${KIND_LABEL[t.kind ?? ''] ?? t.kind ?? '도구'} · ${STATUS_LABEL[t.status] ?? t.status}`}>
+        <i className="dot" />
+        <span className="kind">{KIND_LABEL[t.kind ?? ''] ?? t.kind ?? '도구'}</span>
+        <span className="t">{t.title}</span>
+        {t.brief && t.brief !== t.title && <span className="brief">{rel(t.brief, root)}</span>}
+        {edits.length > 0 && (
+          <span className="lines">
+            <span className="add">+{edits.reduce((n, e) => n + e.added, 0)}</span> <span className="del">−{edits.reduce((n, e) => n + e.removed, 0)}</span>
+          </span>
+        )}
+      </button>
+      {open && (
+        <div className="tool-detail">
+          {!t.hasDetail ? (
+            <div className="hint">이 도구는 자세한 내용을 보내지 않았어요.</div>
+          ) : detail === undefined ? (
+            <div className="hint">불러오는 중…</div>
+          ) : detail === null ? (
+            <div className="hint">자세한 내용이 남아 있지 않아요.</div>
+          ) : (
+            <>
+              {detail.input && (
+                <>
+                  <div className="lbl">입력</div>
+                  <pre>{detail.input}</pre>
+                </>
+              )}
+              {detail.diffs?.map((d) => (
+                <div key={d.path}>
+                  <div className="lbl">{rel(d.path, root)}</div>
+                  <DiffView diff={d.text} />
+                </div>
+              ))}
+              {detail.output && (
+                <>
+                  <div className="lbl">결과</div>
+                  <pre>{detail.output}</pre>
+                </>
+              )}
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
 
 function Permission({ p, profile }: { p: PermissionRequestInfo; profile?: AgentProfile }) {
   const { act } = useApp();

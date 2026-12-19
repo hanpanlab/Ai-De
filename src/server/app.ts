@@ -1,7 +1,7 @@
 // Application state behind the HTTP API: config, current project room, terminals, logs.
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, promises as fsp, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, promises as fsp, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { AcpDriver } from '../core/acp-driver';
 import { ApiDriver } from '../core/api-driver';
@@ -11,7 +11,7 @@ import { leaves, within } from '../core/paths';
 import { DEFAULT_PROFILES, refreshDefaultNote } from '../core/presets';
 import { killTree, nodeRuntime, which } from '../core/proc';
 import { BRIDGE_SERVER, Room } from '../core/room';
-import type { AgentProfile, ChatMessage, RoomEvent, RoomSettings, TaskInfo } from '../core/types';
+import type { AgentProfile, ChatMessage, RoomEvent, RoomSettings, TaskInfo, ToolDetail } from '../core/types';
 import { acpMcpServers, EXAMPLE_MANIFEST, expandCommand, loadPlugins, MANIFEST, pluginInfo, type LoadedPlugin } from './plugins';
 import { readJsonFile, writeFileAtomic } from './files';
 import { SecretStore } from './secrets';
@@ -191,6 +191,33 @@ export class App {
     return path.join(this.projectDataDir(hash), 'sessions', `${id}.json`);
   }
 
+  /** Tool inputs and outputs of a conversation, one line per finished message. */
+  private toolsFile(id: string, hash = this.project!.hash): string {
+    return path.join(this.projectDataDir(hash), 'sessions', `${id}.tools.jsonl`);
+  }
+
+  private readToolDetail(file: string, msgId: string, toolId: string): ToolDetail | undefined {
+    let text: string;
+    try {
+      text = readFileSync(file, 'utf8');
+    } catch {
+      return undefined;
+    }
+    const lines = text.split('\n');
+    const key = JSON.stringify(msgId);
+    // The latest line for a message wins: a message saves again when it ends after an earlier save.
+    for (let i = lines.length - 1; i >= 0; i--) {
+      if (!lines[i].includes(key)) continue;
+      try {
+        const rec = JSON.parse(lines[i]);
+        if (rec?.m === msgId && rec.d?.[toolId]) return rec.d[toolId] as ToolDetail;
+      } catch {
+        /* a torn line */
+      }
+    }
+    return undefined;
+  }
+
   private loadProjectData(abs: string, h: string): ProjectData {
     const dir = this.projectDataDir(h);
     mkdirSync(path.join(dir, 'sessions'), { recursive: true });
@@ -305,6 +332,11 @@ export class App {
       },
       persist: (d) => this.persistSession(proj, sessionId, d),
       instructions: (profile) => this.instructionsFor(profile),
+      saveToolDetails: (msgId, details) => {
+        if (this.project !== proj) return;
+        appendFileSync(this.toolsFile(sessionId, proj.hash), JSON.stringify({ m: msgId, d: details }) + '\n');
+      },
+      loadToolDetail: (msgId, toolId) => this.readToolDetail(this.toolsFile(sessionId, proj.hash), msgId, toolId),
     });
     await room.init();
     this.room = room;
@@ -412,10 +444,12 @@ export class App {
       this.room = undefined;
     }
     proj.data.sessions.splice(idx, 1);
-    try {
-      unlinkSync(this.sessionFile(id));
-    } catch {
-      /* never saved */
+    for (const f of [this.sessionFile(id), this.toolsFile(id)]) {
+      try {
+        unlinkSync(f);
+      } catch {
+        /* never saved */
+      }
     }
     this.saveProjectData();
     if (active) {

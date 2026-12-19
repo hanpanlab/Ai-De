@@ -83,6 +83,12 @@ export function FilesChip({ m }: { m: ChatMessage }) {
         <button className="files-chip" onClick={() => setOpen(true)} title="바뀐 파일과 변경 내용 보기">
           📄 파일 {f.total}개 {isRestore ? '되돌림' : '변경'}
           {summary && <span className="sub"> ({summary})</span>}
+          {(f.added ?? 0) + (f.removed ?? 0) > 0 && (
+            <span className="lines">
+              {' '}
+              <span className="add">+{f.added}</span> <span className="del">−{f.removed}</span>
+            </span>
+          )}
         </button>
         {!isRestore && !ctx.state.room?.checkpointsOff && (
           <button className="msg-act" title="이 턴이 시작되기 전의 파일 상태로 되돌려요" onClick={() => restoreTo(ctx, f.before, '이 턴 전으로 되돌리기')}>

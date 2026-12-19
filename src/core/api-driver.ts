@@ -1,6 +1,7 @@
 // API-connected agents: OpenAI-compatible (OpenAI, Gemini API, Ollama, LM Studio) and Anthropic (official SDK).
 import Anthropic from '@anthropic-ai/sdk';
 import { describeCall, runTool, TOOL_DEFS, type ToolCtx } from './api-tools';
+import { cap, formatRawInput, MAX_INPUT, MAX_OUTPUT } from './tooldetail';
 import { NotSentError, type AgentDriver, type AgentProfile, type DriverEvents, type PromptResult, type Role } from './types';
 
 const MAX_STEPS = 30;
@@ -124,10 +125,11 @@ export class ApiDriver implements AgentDriver {
         }
         const name = String(tc.function?.name ?? '');
         const def = TOOL_DEFS.find((d) => d.name === name);
-        const toolEv = { id: String(tc.id), title: describeCall(name, args), kind: def?.kind, status: 'in_progress' };
-        ev.onTool(toolEv);
+        const toolEv = { id: String(tc.id), title: describeCall(name, args), kind: def?.kind, status: 'in_progress', hasDetail: true };
+        const input = formatRawInput(args, MAX_INPUT);
+        ev.onTool(toolEv, { input });
         if (!result) result = signal.aborted ? { ok: false, output: '취소됨' } : await runTool(name, args, ctx);
-        ev.onTool({ ...toolEv, status: result.ok ? 'completed' : 'failed' });
+        ev.onTool({ ...toolEv, status: result.ok ? 'completed' : 'failed' }, { input, output: cap(String(result.output ?? ''), MAX_OUTPUT) });
         this.openaiHistory.push({ role: 'tool', tool_call_id: tc.id, content: result.output });
       }
       if (signal.aborted) return { stopReason: 'cancelled' };
@@ -192,10 +194,11 @@ export class ApiDriver implements AgentDriver {
       const results: Anthropic.Beta.BetaToolResultBlockParam[] = [];
       for (const tu of toolUses) {
         const def = TOOL_DEFS.find((d) => d.name === tu.name);
-        const toolEv = { id: tu.id, title: describeCall(tu.name, tu.input), kind: def?.kind, status: 'in_progress' };
-        ev.onTool(toolEv);
+        const toolEv = { id: tu.id, title: describeCall(tu.name, tu.input), kind: def?.kind, status: 'in_progress', hasDetail: true };
+        const input = formatRawInput(tu.input, MAX_INPUT);
+        ev.onTool(toolEv, { input });
         const r = signal.aborted ? { ok: false, output: '취소됨' } : await runTool(tu.name, tu.input, ctx);
-        ev.onTool({ ...toolEv, status: r.ok ? 'completed' : 'failed' });
+        ev.onTool({ ...toolEv, status: r.ok ? 'completed' : 'failed' }, { input, output: cap(String(r.output ?? ''), MAX_OUTPUT) });
         results.push({ type: 'tool_result', tool_use_id: tu.id, content: r.output, is_error: !r.ok });
       }
       // All results go back in one user message.

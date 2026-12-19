@@ -4,6 +4,11 @@
 //   hang      never answers a prompt and ignores session/cancel
 //   nomode    has no "plan" mode
 //   modefail  session/set_mode always fails
+//   rich      like ok, plus what newer agents send (shapes from the ACP schema): tool calls with input, output and a
+//             diff, a plan, usage, a model list, image support. Each prompt also appends two lines to notes.txt in
+//             the working folder and answers with how many images it got.
+import { appendFileSync, existsSync, readFileSync } from 'node:fs';
+import path from 'node:path';
 import { createInterface } from 'node:readline';
 
 const mode = process.argv[2] ?? 'ok';
@@ -12,6 +17,9 @@ const update = (text) => send({ jsonrpc: '2.0', method: 'session/update', params
 let pending = null;
 let timer = null;
 let prompts = 0;
+let cwd = process.cwd();
+let model = 'fast';
+const raw = (update) => send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 's1', update } });
 
 createInterface({ input: process.stdin }).on('line', (line) => {
   let m;
@@ -21,12 +29,20 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     return;
   }
   if (m.method === 'initialize') {
-    const reply = () => send({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: 1, agentInfo: { name: 'fake', version: '0' }, agentCapabilities: {} } });
+    const caps = mode === 'rich' ? { promptCapabilities: { image: true } } : {};
+    const reply = () => send({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: 1, agentInfo: { name: 'fake', version: '0' }, agentCapabilities: caps } });
     return void setTimeout(reply, mode === 'slowstart' ? 1500 : 10);
   }
   if (m.method === 'session/new') {
     const modes = mode === 'nomode' ? [{ id: 'auto' }, { id: 'manual' }] : [{ id: 'auto' }, { id: 'plan' }, { id: 'default' }];
-    return send({ jsonrpc: '2.0', id: m.id, result: { sessionId: 's1', modes: { currentModeId: 'auto', availableModes: modes } } });
+    if (typeof m.params?.cwd === 'string') cwd = m.params.cwd;
+    const result = { sessionId: 's1', modes: { currentModeId: 'auto', availableModes: modes } };
+    if (mode === 'rich') result.models = { currentModelId: model, availableModels: [{ modelId: 'fast', name: 'Fast' }, { modelId: 'smart', name: 'Smart' }] };
+    return send({ jsonrpc: '2.0', id: m.id, result });
+  }
+  if (m.method === 'session/set_model') {
+    model = String(m.params?.modelId ?? model);
+    return send({ jsonrpc: '2.0', id: m.id, result: {} });
   }
   if (m.method === 'session/set_mode') {
     if (mode === 'modefail') return send({ jsonrpc: '2.0', id: m.id, error: { code: -32000, message: 'mode switch failed' } });
@@ -37,6 +53,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     pending = m.id;
     update(`prompt ${prompts} received`);
     if (mode === 'hang') return;
+    if (mode === 'rich') return void rich(m);
     timer = setTimeout(() => {
       update(' done');
       send({ jsonrpc: '2.0', id: pending, result: { stopReason: 'end_turn' } });
@@ -50,3 +67,34 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     pending = null;
   }
 });
+
+/** One turn of the rich agent: a command, an edit, a plan and usage, then the answer. */
+function rich(m) {
+  const blocks = Array.isArray(m.params?.prompt) ? m.params.prompt : [];
+  const images = blocks.filter((b) => b?.type === 'image');
+  const text = blocks.filter((b) => b?.type === 'text').map((b) => b.text).join('\n');
+  const file = path.join(cwd, 'notes.txt');
+  const before = existsSync(file) ? readFileSync(file, 'utf8') : '';
+  const after = before + `line ${prompts}a\nline ${prompts}b\n`;
+  raw({ sessionUpdate: 'plan', entries: [
+    { content: 'Read the request', priority: 'high', status: 'completed' },
+    { content: 'Edit notes.txt', priority: 'medium', status: 'in_progress' },
+    { content: 'Answer', priority: 'low', status: 'pending' },
+  ] });
+  raw({ sessionUpdate: 'tool_call', toolCallId: `t${prompts}-1`, title: 'Run command', kind: 'execute', status: 'in_progress', rawInput: { command: 'echo hello\necho second line' } });
+  raw({ sessionUpdate: 'tool_call_update', toolCallId: `t${prompts}-1`, status: 'completed', content: [{ type: 'content', content: { type: 'text', text: 'hello\nsecond line' } }] });
+  raw({ sessionUpdate: 'tool_call', toolCallId: `t${prompts}-2`, title: 'Edit notes.txt', kind: 'edit', status: 'pending', locations: [{ path: file }], rawInput: { file_path: file } });
+  appendFileSync(file, `line ${prompts}a\nline ${prompts}b\n`);
+  raw({ sessionUpdate: 'tool_call_update', toolCallId: `t${prompts}-2`, status: 'completed', content: [{ type: 'diff', path: file, oldText: before, newText: after }] });
+  raw({ sessionUpdate: 'usage_update', used: 12000 * prompts, size: 200000, cost: { amount: 0.01 * prompts, currency: 'USD' } });
+  timer = setTimeout(() => {
+    raw({ sessionUpdate: 'plan', entries: [
+      { content: 'Read the request', priority: 'high', status: 'completed' },
+      { content: 'Edit notes.txt', priority: 'medium', status: 'completed' },
+      { content: 'Answer', priority: 'low', status: 'completed' },
+    ] });
+    update(` images=${images.length} model=${model}` + (/hello image/.test(text) ? ' saw-text' : ''));
+    send({ jsonrpc: '2.0', id: pending, result: { stopReason: 'end_turn' } });
+    pending = null;
+  }, 300);
+}

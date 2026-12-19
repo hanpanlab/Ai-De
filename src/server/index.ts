@@ -337,6 +337,7 @@ const actions: Record<string, Handler> = {
   'checkpoint.preview': (b) => app.requireRoom().checkpointPreview(String(b.id ?? '')),
   'checkpoint.restore': (b) => app.requireRoom().checkpointRestore(String(b.id ?? '')),
   'checkpoint.diff': (b) => app.requireRoom().checkpointDiff(String(b.from ?? ''), String(b.to ?? '')),
+  'tool.detail': (b) => app.requireRoom().toolDetail(String(b.msgId ?? ''), String(b.toolId ?? '')),
   'fs.list': (b) => app.listDir(String(b.rel ?? '')),
   'fs.read': (b) => app.readFile(String(b.rel ?? '')),
   'fs.reveal': (b) => app.reveal(String(b.rel ?? '')),

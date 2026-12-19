@@ -2,7 +2,10 @@
 import type { ChildProcess } from 'node:child_process';
 import { JsonRpcPeer } from './jsonrpc';
 import { killTree, resolveCommand, spawnResolved } from './proc';
-import { NotSentError, type AgentDriver, type AgentProfile, type DriverEvents, type PromptResult, type Role, type ToolEvent } from './types';
+import { acpToolUpdate, formatRawInput } from './tooldetail';
+import { NotSentError, type AgentDriver, type AgentProfile, type DriverEvents, type PromptResult, type Role, type ToolDetail, type ToolEvent } from './types';
+
+export { formatRawInput };
 
 declare const __APP_VERSION__: string | undefined;
 const CLIENT_INFO = { name: 'AgentIDE', title: 'Agent 아이-데', version: typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '0.0.0' };
@@ -26,6 +29,7 @@ export class AcpDriver implements AgentDriver {
   private killTimer?: NodeJS.Timeout;
   private events?: DriverEvents;
   private tools = new Map<string, ToolEvent>();
+  private details = new Map<string, ToolDetail>();
   private disposed = false;
   private readonly instance = ++instances;
   /** Counts agent sessions; a new one remembers nothing of the old. */
@@ -219,6 +223,7 @@ export class AcpDriver implements AgentDriver {
       this.busy = true;
       this.events = ev;
       this.tools.clear();
+      this.details.clear();
       try {
         const r: any = await this.rpc.request('session/prompt', { sessionId: this.sessionId, prompt: [{ type: 'text', text }] });
         return { stopReason: r?.stopReason ?? 'end_turn' };
@@ -313,7 +318,10 @@ export class AcpDriver implements AgentDriver {
       case 'tool_call_update': {
         const id = String(u.toolCallId ?? '');
         const prev = this.tools.get(id);
+        const { event, detail } = acpToolUpdate(u, prev, this.details.get(id));
         const next: ToolEvent = {
+          ...prev,
+          ...event,
           id,
           title: String(u.title ?? prev?.title ?? u.name ?? '도구'),
           kind: u.kind ?? prev?.kind,
@@ -321,7 +329,8 @@ export class AcpDriver implements AgentDriver {
           mcpServer: mcpServerOf(u) ?? prev?.mcpServer,
         };
         this.tools.set(id, next);
-        ev?.onTool(next);
+        this.details.set(id, detail);
+        ev?.onTool(next, next.hasDetail ? detail : undefined);
         break;
       }
       case 'current_mode_update':
@@ -349,14 +358,3 @@ export function mcpServerOf(tc: any): string | undefined {
   return typeof sn === 'string' && sn ? sn : undefined;
 }
 
-/** Shows a tool's raw input readably: multi-line strings keep real line breaks instead of JSON escapes. */
-export function formatRawInput(raw: unknown): string {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return JSON.stringify(raw, null, 2).slice(0, 4000);
-  const parts: string[] = [];
-  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
-    if (typeof v === 'string') parts.push(v.includes('\n') ? `${k}:\n${v}` : `${k}: ${v}`);
-    else parts.push(`${k}: ${JSON.stringify(v)}`);
-  }
-  const text = parts.join('\n');
-  return text.length > 4000 ? text.slice(0, 4000) + '\n…' : text;
-}

@@ -53,6 +53,20 @@ export interface ToolEvent {
   status: string;
   /** MCP server the tool belongs to, when the agent says so. */
   mcpServer?: string;
+  /** One short line under the title: the command or the first file it touches. */
+  brief?: string;
+  /** Lines an edit tool added and removed, per file (at most a few files). */
+  edits?: { path: string; added: number; removed: number }[];
+  /** The room holds the tool's input and output; the window asks for them (tool.detail) when opened. */
+  hasDetail?: boolean;
+}
+
+/** What a tool call got and gave back, kept apart from the message so long outputs don't ride on every update. */
+export interface ToolDetail {
+  input?: string;
+  output?: string;
+  /** A short diff per edited file (changed lines with a little context). */
+  diffs?: { path: string; text: string }[];
 }
 
 /** A file that differs between two checkpoints. status: A added, M modified, D deleted. */
@@ -77,6 +91,9 @@ export interface TurnFiles {
   /** At most MAX_LISTED entries; total has the real count. */
   changes: FileChange[];
   total: number;
+  /** Lines added and removed across all the changed text files. */
+  added?: number;
+  removed?: number;
 }
 
 export type MessageKind = 'text' | 'system' | 'error';
@@ -198,7 +215,8 @@ export interface PermissionAsk {
 export interface DriverEvents {
   onText(chunk: string): void;
   onThought?(chunk: string): void;
-  onTool(ev: ToolEvent): void;
+  /** detail: the tool's input/output so far, when the driver has them. */
+  onTool(ev: ToolEvent, detail?: ToolDetail): void;
   /** Resolve with the chosen optionId, or null to cancel. */
   onPermission(req: PermissionAsk): Promise<string | null>;
 }

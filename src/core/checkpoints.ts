@@ -369,6 +369,25 @@ export class Checkpoints {
     });
   }
 
+  /** Lines added and removed between two checkpoints (binary files don't count). */
+  lineStat(from: string, to: string): Promise<{ added: number; removed: number }> {
+    return this.lock(async () => {
+      if (!(await this.valid(from)) || !(await this.valid(to))) throw new Error('없는 체크포인트예요');
+      const r = await this.run(['diff', '--numstat', '--no-renames', '-z', from, to]);
+      if (r.code !== 0) throw new Error(`줄 수를 세지 못했어요: ${r.stderr.trim()}`);
+      let added = 0;
+      let removed = 0;
+      for (const rec of r.stdout.split('\0')) {
+        const m = /^(\d+)\t(\d+)\t/.exec(rec);
+        if (m) {
+          added += Number(m[1]);
+          removed += Number(m[2]);
+        }
+      }
+      return { added, removed };
+    });
+  }
+
   /** Unified diff between two checkpoints, cut at maxChars. */
   diff(from: string, to: string, maxChars = 400_000): Promise<{ diff: string; truncated: boolean }> {
     return this.lock(async () => {
