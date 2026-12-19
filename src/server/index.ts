@@ -206,8 +206,12 @@ const clients = new Set<http.ServerResponse>();
 let everConnected = false;
 let idleTimer: NodeJS.Timeout | undefined;
 
+/** A start setup applied while no window was connected (on launch): its preview page and tab go to the first window. */
+let unsentSetup: string | undefined;
+
 function broadcast(ev: Record<string, unknown>): void {
   const data = `data: ${JSON.stringify(ev)}\n\n`;
+  if (ev.type === 'setup-applied') unsentSetup = clients.size ? undefined : data;
   for (const c of clients) c.write(data);
 }
 
@@ -427,6 +431,8 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
     }
     res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
     res.write(`data: ${JSON.stringify({ type: 'state', state: fullState() })}\n\n`);
+    if (unsentSetup) res.write(unsentSetup);
+    unsentSetup = undefined;
     clients.add(res);
     everConnected = true;
     if (idleTimer) clearTimeout(idleTimer);

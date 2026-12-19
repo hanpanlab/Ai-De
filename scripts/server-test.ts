@@ -179,7 +179,10 @@ try {
       typed = (await ptyInfo()).terms.some((t) => t.info.command && /setup-ok/.test(t.data));
       if (!typed) await sleep(200);
     }
-    check(typed, 'a terminal types its command, which runs');
+    // Once failed with a 10 s wait (passed twice at 20 s): slow PowerShell start or a lost command is not known, so a
+    // failure shows what the terminals printed.
+    const tails = typed ? '' : (await ptyInfo()).terms.map((t) => JSON.stringify(t.data.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').slice(-300))).join(' | ');
+    check(typed, 'a terminal types its command, which runs', tails);
     const again = await api('setups.apply', { id: sv.id });
     check(again.ok && again.result.opened === 0 && again.result.kept === 2, 'applying again leaves the running terminals alone', JSON.stringify(again.result ?? again.error));
     await api('setups.auto', { id: sv.id });
