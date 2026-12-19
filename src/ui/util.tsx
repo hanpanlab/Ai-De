@@ -26,7 +26,7 @@ export interface DialogOpts {
   danger?: boolean;
 }
 
-export type RightTab = 'diff' | 'tasks' | 'file' | 'term' | 'logs';
+export type RightTab = 'diff' | 'tasks' | 'file' | 'preview' | 'term' | 'logs';
 
 export const AppCtx = createContext<Ctx>(null as any);
 

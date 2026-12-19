@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { TaskInfo } from '../core/types';
 import { FileEditor } from './FileEditor';
+import { Preview } from './Preview';
 import type { GitStatus } from '../server/gitops';
 import { bumpGit, DiffView, leaderOf, timeText, useApp, useGitVersion, type RightTab } from './util';
 
@@ -8,6 +9,7 @@ const TABS: { id: RightTab; label: string }[] = [
   { id: 'diff', label: '변경' },
   { id: 'tasks', label: '작업' },
   { id: 'file', label: '파일' },
+  { id: 'preview', label: '미리보기' },
   { id: 'term', label: '명령' },
   { id: 'logs', label: '로그' },
 ];
@@ -15,6 +17,11 @@ const TABS: { id: RightTab; label: string }[] = [
 export function RightPanel({ tab, setTab, fileRel }: { tab: RightTab; setTab: (t: RightTab) => void; fileRel: string | null }) {
   const { state } = useApp();
   const running = state.room?.tasks.filter((t) => t.status === 'running' || t.status === 'queued').length ?? 0;
+  // The preview stays loaded behind other tabs once opened, so the page keeps its state; a new project starts over.
+  const [previewFor, setPreviewFor] = useState<string | null>(null);
+  useEffect(() => {
+    if (tab === 'preview' && state.room) setPreviewFor(state.room.projectDir);
+  }, [tab, state.room?.projectDir]);
   return (
     <aside className="right">
       <div className="tabs">
@@ -25,8 +32,9 @@ export function RightPanel({ tab, setTab, fileRel }: { tab: RightTab; setTab: (t
           </button>
         ))}
       </div>
-      <div className="tab-body">
-        {!state.room && tab !== 'logs' ? (
+      <div className={`tab-body ${tab === 'preview' ? 'flush' : ''}`}>
+        {state.room && previewFor === state.room.projectDir && <Preview key={previewFor} hidden={tab !== 'preview'} />}
+        {tab === 'preview' && state.room ? null : !state.room && tab !== 'logs' ? (
           <div className="hint">프로젝트를 열면 보여요.</div>
         ) : tab === 'diff' ? (
           <WorkingDiff />

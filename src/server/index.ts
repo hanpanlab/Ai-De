@@ -346,6 +346,7 @@ const actions: Record<string, Handler> = {
   'tool.detail': (b) => app.requireRoom().toolDetail(String(b.msgId ?? ''), String(b.toolId ?? '')),
   'fs.list': (b) => app.listDir(String(b.rel ?? '')),
   'fs.files': () => app.listFiles(),
+  'preview.probe': (b) => probePreview(String(b.url ?? '')),
   'fs.read': (b) => app.readFile(String(b.rel ?? '')),
   'fs.reveal': (b) => app.reveal(String(b.rel ?? '')),
   'fs.write': (b) =>
@@ -494,9 +495,34 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
     'Content-Type': MIME[path.extname(file)] ?? 'application/octet-stream',
     'Cache-Control': 'no-cache',
     'X-Content-Type-Options': 'nosniff',
-    'Content-Security-Policy': "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'",
+    // Frames: only the preview of a dev server on this computer. The app itself is never framed.
+    'Content-Security-Policy':
+      "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; " +
+      'frame-src http://localhost:* https://localhost:* http://127.0.0.1:* https://127.0.0.1:* http://*.localhost:* https://*.localhost:*; ' +
+      "frame-ancestors 'none'",
   });
   res.end(readFileSync(file));
+}
+
+/** Whether a dev server answers at a loopback address (the preview's "no answer" hint). Never other hosts. */
+async function probePreview(raw: string): Promise<boolean> {
+  let u: URL;
+  try {
+    u = new URL(raw);
+  } catch {
+    return false;
+  }
+  const h = u.hostname.toLowerCase();
+  if ((u.protocol !== 'http:' && u.protocol !== 'https:') || !(h === 'localhost' || h === '127.0.0.1' || h.endsWith('.localhost'))) return false;
+  // *.localhost names may not resolve outside the browser: ask 127.0.0.1 with the same port and path.
+  if (h.endsWith('.localhost')) u.hostname = '127.0.0.1';
+  try {
+    const r = await fetch(u, { method: 'GET', redirect: 'manual', signal: AbortSignal.timeout(2500) });
+    void r.body?.cancel();
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function scheduleIdleExit(): void {
