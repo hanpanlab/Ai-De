@@ -209,6 +209,20 @@ try {
     check(reopen.ok && back.room.settings.mode === 'lead' && (await ptyInfo()).terms.length === 2, 'the automatic setup applies when the project opens, without doubling terminals', `${reopen.error ?? ''} ${back.room.settings.mode} ${(await ptyInfo()).terms.length}`);
     for (const t of (await ptyInfo()).terms) await api('pty.close', { id: t.info.id });
   }
+  // An agent removed after the setup was saved: with none of its agents left, the agents stay as they are (not all off).
+  const profiles0 = (await api('state', {})).result.config.profiles;
+  const addTemp = await api('agents.save', { profiles: [...profiles0, { ...profiles0[0], id: 'tempbot', name: 'Temp', enabled: false }] });
+  const goneSetup = await api('setups.save', { setup: { name: '임시', agents: ['tempbot'], terminals: [] } });
+  await api('agents.save', { profiles: profiles0 });
+  const before = profiles0.map((p: any) => `${p.id}:${p.enabled}`).join();
+  const goneAp = goneSetup.ok ? await api('setups.apply', { id: goneSetup.result.id }) : goneSetup;
+  const afterGone = (await api('state', {})).result.config.profiles.map((p: any) => `${p.id}:${p.enabled}`).join();
+  check(
+    addTemp.ok && goneSetup.ok && goneAp.ok && afterGone === before && goneAp.result.failed.some((f: string) => /저장된 에이전트가 이제 없어서/.test(f)),
+    "a setup whose agents are all gone leaves the agents as they are, and says so",
+    `${addTemp.error ?? ''} ${goneSetup.error ?? ''} ${JSON.stringify(goneAp.result ?? goneAp.error)} ${before} → ${afterGone}`,
+  );
+  if (goneSetup.ok) await api('setups.delete', { id: goneSetup.result.id });
   const del = await api('setups.delete', { id: sv.id });
   check(del.ok && (await api('setups.list', {})).result.list.length === 0 && !(await api('setups.list', {})).result.autoId, 'a setup can be deleted, and stops applying on open');
 

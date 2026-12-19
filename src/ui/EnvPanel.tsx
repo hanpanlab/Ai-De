@@ -149,7 +149,7 @@ export function EnvPanel({ onClose }: { onClose: () => void }) {
     if (r.committed) toast(`${r.initialized ? '저장소를 만들고 ' : ''}파일 ${r.files}개로 첫 커밋을 했어요`, 'info');
     else if (r.risky.length)
       toast(
-        `${r.initialized ? '저장소는 만들었지만 ' : ''}첫 커밋은 하지 않았어요. 이것들이 들어갈 뻔했어요: ${r.risky.join(', ')}\n.gitignore에 넣은 뒤 다시 눌러 주세요.`,
+        `${r.initialized ? '저장소는 만들었지만 ' : ''}첫 커밋은 하지 않았어요. 이것들이 들어갈 뻔했어요: ${r.risky.join(', ')}\n.gitignore에 넣은 뒤 다시 눌러 주세요. 커밋해도 되는 파일이면 터미널에서 직접 커밋해 주세요.`,
       );
     else toast(r.initialized ? '저장소를 만들었어요. 담을 파일이 없어서 커밋은 하지 않았어요.' : '담을 파일이 없어요', 'info');
     void start();

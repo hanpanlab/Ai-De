@@ -13,10 +13,11 @@ import { leaves, within } from '../src/core/paths';
 import { DEFAULT_PROFILES } from '../src/core/presets';
 import { prForBranch } from '../src/server/gitops';
 import { initRepo } from '../src/server/envcheck';
+import { Terminals } from '../src/server/terminals';
 import { copyIntoTask } from '../src/core/hooks';
 import { Room } from '../src/core/room';
 import { initialState, reducer, type UiState } from '../src/ui/store';
-import { NotSentError, type AgentDriver, type AgentProfile, type ChatMessage, type DriverEvents, type Role, type RoomEvent, type RoomSettings } from '../src/core/types';
+import { NotSentError, type AgentDriver, type AgentProfile, type ChatMessage, type DriverEvents, type Role, type RoomEvent, type RoomSettings, type TaskInfo } from '../src/core/types';
 
 /** ctx.stop resolves when the room cancels the prompt; a script may ignore it, like an agent that keeps going. */
 type Script = (prompt: string, role: Role, turn: number, ctx: { stop: Promise<void>; cwd: string; ev: DriverEvents }) => Promise<string> | string;
@@ -1002,7 +1003,12 @@ if (process.platform === 'win32') {
   }, { git: true });
   const run = (await late.room.createTask('b', '오래 걸림', 'user'))!;
   await until(() => run.status === 'running' && late.all.some((d) => d.cwd === run.worktree && d.isBusy()), 'task runs', 30000);
-  await late.room.discardTask(run.id);
+  const discarding = late.room.discardTask(run.id);
+  await sleep(300);
+  const shown = late.room.snapshot().tasks.find((x) => x.id === run.id);
+  check(!!shown?.discarding && run.status !== 'discarded', 'a task being discarded shows it while the discard waits for the agent', `${shown?.discarding} ${run.status}`);
+  await discarding;
+  check(!run.discarding, 'the mark goes once the discard is done');
   await sleep(1200);
   check(run.status === 'discarded' && !existsSync(run.worktree), "a discard waits for the stopped agent, so its folder doesn't come back", existsSync(run.worktree) ? 'folder left' : run.status);
   await late.room.discardTask(run.id).then(
@@ -1046,6 +1052,189 @@ if (process.platform === 'win32') {
       (e) => check(/상위 폴더의 git 저장소/.test(e.message) && !git(outer, 'status', '--porcelain').includes('A '), 'no first commit for a parent repository', e.message),
     );
   }
+}
+
+// 26. From the second review: a merge waiting behind another task's after-merge command shows what it waits for and
+// leaves the line on a cancel or a discard; nothing waiting runs after dispose; setup's files are never added (even ones
+// the agent staged itself); a task stopped before its commit shows its folder as its diff; a stop or discard while the
+// commit runs says no "done" and asks no review; git's warnings don't hide its error; the first commit judges key and
+// config files by what they hold and names a repository inside; a terminal's start command waits for the prompt.
+{
+  const t = await makeRoom('wait', { mode: 'parallel', leaderId: 'a', maxConcurrentTasks: 4 }, {
+    b: (p, _r, _n, { cwd }) => {
+      const name = (p.match(/이름:(\w+)/) ?? [])[1] ?? 'x';
+      writeFileSync(path.join(cwd, `${name}.ts`), `export const n = '${name}';\n`);
+      return name;
+    },
+  }, { git: true });
+  t.room.updateSettings({ hooks: { copy: [], setup: '', check: '', postMerge: 'Start-Sleep -Seconds 4', dev: '' } });
+  const four: TaskInfo[] = [];
+  for (const n of ['a1', 'b1', 'c1', 'd1']) four.push((await t.room.createTask('b', `이름:${n}`, 'user'))!);
+  const [ta, tb, tc, td] = four;
+  await until(() => four.every((x) => x.status === 'done'), 'four tasks done', 60000);
+  await t.room.mergeTask(ta.id);
+  await until(() => ta.stage === 'postMerge', "a's after-merge command runs");
+  let t0 = Date.now();
+  const mb = t.room.mergeTask(tb.id).then(() => 'merged', (e) => String(e.message));
+  await sleep(300);
+  check(tb.stage === 'merge' && /병합 후 명령이 끝나기를 기다려요/.test(tb.waiting ?? '') && t.room.isBusy(), 'a merge waiting its turn says what it waits for', `${tb.stage} ${tb.waiting}`);
+  await t.room.cancelTask(tb.id);
+  const rb = await mb;
+  check(/병합 대기를 취소/.test(rb) && !tb.stage && !tb.waiting && tb.status === 'done' && Date.now() - t0 < 2500, 'a cancel takes a waiting merge out of the line at once', `${rb} after ${Date.now() - t0}ms`);
+  t0 = Date.now();
+  const mc = t.room.mergeTask(tc.id).then(() => 'merged', (e) => String(e.message));
+  await sleep(300);
+  await t.room.discardTask(tc.id);
+  const rc = await mc;
+  check(tc.status === 'discarded' && !existsSync(tc.worktree) && /취소/.test(rc) && Date.now() - t0 < 3500, 'a discard takes a waiting merge out of the line and discards at once', `${tc.status} ${rc} after ${Date.now() - t0}ms`);
+  await until(() => !ta.stage, "a's after-merge command ends", 20000);
+  await t.room.mergeTask(tb.id);
+  check(tb.status === 'merged' && existsSync(path.join(t.dir, 'b1.ts')), 'a merge taken out of the line can be merged later');
+  await until(() => tb.stage === 'postMerge', "b's after-merge command runs");
+  const md = t.room.mergeTask(td.id).then(() => 'merged', (e) => String(e.message));
+  await sleep(300);
+  await t.room.dispose();
+  const rd = await md;
+  await sleep(500);
+  check(/프로젝트를 닫아서/.test(rd) && td.status === 'done' && !existsSync(path.join(t.dir, 'd1.ts')), 'a merge still waiting when the project closes does not run', `${rd} ${td.status}`);
+
+  // Setup makes many files; the agent stages everything itself; then the task's commit, and a task stopped by a failed add.
+  const many = await makeRoom('many', { mode: 'parallel', leaderId: 'a', maxConcurrentTasks: 2 }, {
+    b: (p, _r, _n, { cwd }) => {
+      if (/스테이징/.test(p)) execFileSync('git', ['-C', cwd, 'add', '-A']);
+      writeFileSync(path.join(cwd, 'work.ts'), 'export const w = 1;\n');
+      if (/실패/.test(p)) execFileSync('git', ['init', '-q', path.join(cwd, 'empty-repo')]);
+      return '끝';
+    },
+  }, { git: true });
+  writeFileSync(path.join(many.dir, 'mk.js'), "const fs=require('fs');fs.mkdirSync('deps',{recursive:true});for(let i=0;i<1500;i++)fs.writeFileSync('deps/f'+i+'.js','x'+i+'\\n');");
+  many.room.updateSettings({ hooks: { copy: ['mk.js'], setup: 'node mk.js', check: '', postMerge: '', dev: '' } });
+  const staged = (await many.room.createTask('b', '스테이징', 'user'))!;
+  const failed = (await many.room.createTask('b', '실패', 'user'))!;
+  await until(() => [staged, failed].every((x) => x.status !== 'running' && x.status !== 'queued'), 'both tasks end', 180000);
+  check(
+    staged.status === 'done' && (staged.diffStat ?? '').includes('work.ts') && !/deps|mk\.js/.test(staged.diffStat ?? ''),
+    "setup's files stay out of the commit, even when the agent staged them itself",
+    `${staged.status} ${staged.error ?? ''} ${staged.diffStat ?? ''}`,
+  );
+  const fd = failed.status === 'failed' ? await many.room.taskDiff(failed.id) : '';
+  check(
+    failed.status === 'failed' && fd.includes('b/work.ts') && fd.includes('+export const w = 1;') && !fd.includes('deps/') && !fd.includes('mk.js'),
+    "a task stopped before its commit shows what its folder holds as its diff, without setup's files",
+    `${failed.status} ${fd.slice(0, 200)}`,
+  );
+  await many.room.discardTask(failed.id);
+  await many.room.dispose();
+
+  // A discard or a stop while the finished agent's work is committed (auto review on).
+  for (const how of ['discard', 'cancel'] as const) {
+    let returned = 0;
+    const r = await makeRoom(`commit-${how}`, { mode: 'parallel', leaderId: 'a', autoReview: true, reviewerId: 'a' }, {
+      a: () => '리뷰했어',
+      b: (_p, _r, _n, { cwd }) => {
+        writeFileSync(path.join(cwd, 'work.ts'), 'export const w = 1;\n');
+        returned = Date.now();
+        return '끝';
+      },
+    }, { git: true });
+    const task = (await r.room.createTask('b', '일', 'user'))!;
+    await until(() => returned > 0, 'agent returned');
+    await sleep(20);
+    const was = task.status;
+    if (how === 'discard') await r.room.discardTask(task.id);
+    else await r.room.cancelTask(task.id);
+    await sleep(1500);
+    const reviewAsked = r.all.some((x) => x.profile.id === 'a' && x.prompts.some((q) => q.includes('[자동 리뷰 요청]')));
+    const doneSaid = r.systemMsgs().some((m) => m.startsWith(`작업 #${task.id} 완료`));
+    check(
+      was === 'running' && task.status === (how === 'discard' ? 'discarded' : 'cancelled') && !reviewAsked && !doneSaid,
+      `a ${how === 'discard' ? 'discard' : 'stop'} while the commit runs says no "done" and asks no review`,
+      `${was} → ${task.status}; review asked ${reviewAsked}; done said ${doneSaid}`,
+    );
+    await until(() => !r.room.isBusy(), 'idle', 20000);
+    await r.room.dispose();
+  }
+
+  const warn = "warning: in the working copy of 'deps/f0.js', LF will be replaced by CRLF the next time Git touches it\n";
+  const e1 = G.gitError({ code: 128, stdout: '', stderr: warn.repeat(20) + 'fatal: the real cause' }, 300000);
+  const e2 = G.gitError({ code: 1, stdout: '', stderr: warn.repeat(20), killed: true }, 300000);
+  check(e1 === 'fatal: the real cause' && /300초 안에 끝나지 않아서 멈췄어요/.test(e2) && !e2.includes('warning'), "git's warnings don't hide its error, and a time limit is said as one", `${e1} | ${e2}`);
+
+  const fc = path.join(base, 'firstc');
+  mkdirSync(path.join(fc, 'docs'), { recursive: true });
+  writeFileSync(path.join(fc, '.npmrc'), 'save-exact=true\n');
+  writeFileSync(path.join(fc, '.env.example'), 'API_URL=\n');
+  writeFileSync(path.join(fc, 'docs', 'public.key'), '-----BEGIN PUBLIC KEY-----\nMFkwEwYHKoZIzj0C\n-----END PUBLIC KEY-----\n');
+  writeFileSync(path.join(fc, 'docs', 'deploy.key'), 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample deploy@host\n');
+  writeFileSync(path.join(fc, 'docs', 'raw.key'), 'not pem, maybe a secret\n');
+  const ok = await initRepo(fc);
+  check(!ok.committed && ok.risky.join() === 'docs/raw.key', 'a key file that is neither PEM nor an OpenSSH public key still stops a first commit', JSON.stringify(ok));
+  rmSync(path.join(fc, 'docs', 'raw.key'));
+  const ok2 = await initRepo(fc);
+  check(ok2.committed && ok2.files === 4, 'a first commit takes an .npmrc without a token, an env example and public keys', JSON.stringify(ok2));
+  const fc2 = path.join(base, 'firstc2');
+  mkdirSync(path.join(fc2, 'vendor', 'lib'), { recursive: true });
+  writeFileSync(path.join(fc2, 'a.ts'), 'x\n');
+  writeFileSync(path.join(fc2, '.npmrc'), '//registry.npmjs.org/:_authToken=abc\n');
+  writeFileSync(path.join(fc2, 'server.key'), '-----BEGIN PRIVATE KEY-----\nMIIE\n-----END PRIVATE KEY-----\n');
+  writeFileSync(path.join(fc2, 'vendor', 'lib', 'x.ts'), 'x\n');
+  git(path.join(fc2, 'vendor', 'lib'), 'init', '-q');
+  git(path.join(fc2, 'vendor', 'lib'), 'add', '.');
+  git(path.join(fc2, 'vendor', 'lib'), 'commit', '-qm', 'x');
+  const no = await initRepo(fc2);
+  check(
+    !no.committed && ['.npmrc', 'server.key', 'vendor/lib/ (안쪽 git 저장소)'].every((x) => no.risky.includes(x)) && no.risky.length === 3,
+    'a first commit stops at a token in .npmrc, a private key, and a repository inside',
+    JSON.stringify(no.risky),
+  );
+
+  // When a new terminal's start command is typed, from crafted output (no shell): after the prompt, not before, and
+  // by the 15 s limit when the output never pauses.
+  const sent: { at: number; id: string }[] = [];
+  const terms: any = new Terminals(path.join(base, 'term-data'), () => undefined);
+  terms.input = (id: string) => sent.push({ at: Date.now(), id });
+  const fakeTerm = (id: string) => {
+    const term: any = { info: { id, alive: true }, chunks: [], size: 0, pending: '', typeLater: 'npm run dev\r' };
+    // As open() does: the limit from the start, which output doesn't move.
+    term.typeMax = setTimeout(() => terms.typeNow(term), 15000);
+    return term;
+  };
+  const typedAt = (id: string, start: number) => sent.find((x) => x.id === id)?.at ?? start - 1;
+  const play = async (id: string, steps: [number, string][]): Promise<{ prompt: number; typed: number }> => {
+    const term = fakeTerm(id);
+    const start = Date.now();
+    let prompt = -1;
+    for (const [wait, out] of steps) {
+      await sleep(wait);
+      if (out.includes('PS C:')) prompt = Date.now() - start;
+      terms.out(term, out);
+    }
+    await sleep(800);
+    clearTimeout(term.typeTimer);
+    clearTimeout(term.typeMax);
+    return { prompt, typed: typedAt(id, start) - start };
+  };
+  const noisy = async (): Promise<number> => {
+    const term = fakeTerm('noisy');
+    const start = Date.now();
+    const iv = setInterval(() => terms.out(term, '.'), 100);
+    await sleep(16000);
+    clearInterval(iv);
+    clearTimeout(term.typeTimer);
+    clearTimeout(term.typeMax);
+    return typedAt('noisy', start) - start;
+  };
+  const ps = (title: string) => `\x1b[?25l\x1b[2J\x1b[m\x1b[H\x1b]0;${title}`;
+  const [plain, split, banner, never] = await Promise.all([
+    play('plain', [[0, ps('powershell.exe\x07\x1b[?25h')], [900, 'PS C:\\proj> ']]),
+    play('split', [[0, ps('C:\\WINDOWS\\System32\\Win')], [5, 'dowsPowerShell\\v1.0\\powershell.exe\x07\x1b[?25h'], [900, 'PS C:\\proj> ']]),
+    play('banner', [[0, '\x1b[?25l\x1b[2J\x1b[m\x1b[H'], [400, 'Loading personal and system profiles...\r\n'], [1200, 'PS C:\\proj> ']]),
+    noisy(),
+  ]);
+  for (const term of terms.terms?.values?.() ?? []) clearTimeout(term.timer);
+  const after = (r: { prompt: number; typed: number }) => r.prompt >= 0 && r.typed >= r.prompt;
+  check(after(plain) && after(split) && after(banner), 'a start command is typed after the prompt (a title cut in two, a profile still loading after a line)', JSON.stringify({ plain, split, banner }));
+  check(never >= 14500 && never < 16000, 'output that never pauses still gets the command by the 15 s limit', `${never}ms`);
 }
 
 rmSync(base, { recursive: true, force: true });

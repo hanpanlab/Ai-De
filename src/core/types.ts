@@ -193,6 +193,10 @@ export interface TaskInfo {
   diffStat?: string;
   /** A command of the task's own running now (its folder's setup, the check before a merge, the merge itself). */
   stage?: TaskStage;
+  /** A merge waiting for the one before it (and its after-merge command): what it waits for. */
+  waiting?: string;
+  /** Being discarded: its folder is about to go. */
+  discarding?: boolean;
   /** The last run of the check command in the task folder. */
   check?: TaskCheck;
   /** Tasks made together for the same work by different agents share this; the user keeps one of them. */

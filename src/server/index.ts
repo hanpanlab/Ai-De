@@ -221,6 +221,9 @@ const updater = new Updater(appRoot, (update) => broadcast({ type: 'update', upd
 const fullState = () => ({ ...app.state(), update: updater.info, buildId });
 
 async function applyUpdate(): Promise<{ restarting: boolean }> {
+  // Stopping the project mid-merge or mid-command would leave it half done (a merge with its folder gone, a command
+  // nobody can stop).
+  if (app.busy()) throw new Error('에이전트가 응답 중이거나 병렬 작업·명령이 돌고 있어요. 끝나거나 중단한 뒤에 업데이트해 주세요.');
   let agentsStopped = false;
   let r: Awaited<ReturnType<Updater['apply']>>;
   try {

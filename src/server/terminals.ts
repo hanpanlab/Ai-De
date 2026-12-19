@@ -35,16 +35,28 @@ interface Term {
   size: number;
   pending: string;
   timer?: NodeJS.Timeout;
-  /** Typed in once the shell shows its prompt: visible text, then a moment of quiet. */
+  /** Typed in once the shell shows its prompt: visible text that ends like a prompt, then a moment of quiet. */
   typeLater?: string;
+  /** The quiet wait, restarted by each output; typeMax is the limit from the start, which output never moves. */
   typeTimer?: NodeJS.Timeout;
-  /** Visible text seen: a pseudo console's first output is only control codes, sent before the shell is up. */
-  shown?: boolean;
+  typeMax?: NodeJS.Timeout;
+  /** The visible end of the output so far (a pseudo console's first output is only control codes, sent before the shell is up). */
+  tail?: string;
+  /** A control code cut off at the end of the last output, read together with the next. */
+  carry?: string;
 }
 
-/** Waits for the prompt this long after the last output, and types anyway after TYPE_MAX. */
+/**
+ * After output that ends like a prompt ("PS C:\x> ", "C:\x>", "$ "), types after TYPE_QUIET of quiet; after other text
+ * (a profile still loading) only after TYPE_SLOW; and in any case after TYPE_MAX.
+ */
 const TYPE_QUIET = 250;
+const TYPE_SLOW = 2500;
 const TYPE_MAX = 15000;
+/** Complete control codes (ESC [ ... letter, ESC ] ... BEL or ST, ESC and one letter), and one cut off at the end. */
+const CONTROL = /\x1b\][^\x07\x1b]*(\x07|\x1b\\)|\x1b\[[0-9;?]*[ -\/]*[@-~]|\x1b[@-_]/g;
+const CUT_CONTROL = /\x1b(\][^\x07\x1b]*|\[[0-9;?]*[ -\/]*)?$/;
+const PROMPT_END = /[>$#%]$/;
 
 const SCROLLBACK = 256 * 1024;
 const MAX_TERMS = 8;
@@ -119,7 +131,7 @@ export class Terminals {
     const lines = (opts.command ?? '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
     const t: Term = { info, proc, decoder: new StringDecoder('utf8'), chunks: [], size: 0, pending: '', typeLater: lines.length ? lines.map((l) => l + '\r').join('') : undefined };
     this.terms.set(id, t);
-    if (t.typeLater) t.typeTimer = setTimeout(() => this.typeNow(t), TYPE_MAX);
+    if (t.typeLater) t.typeMax = setTimeout(() => this.typeNow(t), TYPE_MAX);
     proc.stdout.on('data', (d: Buffer) => this.out(t, t.decoder.write(d)));
     let err = '';
     proc.stderr.on('data', (d: Buffer) => (err += d.toString('utf8')));
@@ -127,6 +139,7 @@ export class Terminals {
     proc.on('error', (e) => this.out(t, `\r\n[터미널을 시작하지 못했어요: ${e.message}]\r\n`));
     proc.on('close', (code) => {
       clearTimeout(t.typeTimer);
+      clearTimeout(t.typeMax);
       t.typeLater = undefined;
       this.out(t, t.decoder.end() + (err.trim() ? `\r\n${err.trim().replace(/\n/g, '\r\n')}` : ''));
       this.flush(t);
@@ -142,11 +155,17 @@ export class Terminals {
   private out(t: Term, s: string): void {
     if (!s) return;
     if (t.typeLater) {
-      // Control codes (ESC [ ... letter, ESC ] ... BEL) don't count: the prompt is text.
-      t.shown ||= /[^\s]/.test(s.replace(/\x1b\][^\x07\x1b]*(\x07|\x1b\\)|\x1b\[[0-9;?]*[ -\/]*[@-~]|\x1b[@-_]/g, ''));
-      if (t.shown) {
+      // Control codes don't count: the prompt is text. One cut in two by the pipe waits for its other half.
+      const raw = (t.carry ?? '') + s;
+      const cut = raw.match(CUT_CONTROL);
+      // A title that never ends is not waited for.
+      t.carry = cut && cut[0].length < 1024 ? cut[0] : undefined;
+      const text = (cut ? raw.slice(0, raw.length - cut[0].length) : raw).replace(CONTROL, '');
+      t.tail = ((t.tail ?? '') + text).slice(-300);
+      const line = (t.tail.split(/[\r\n]/).pop() ?? '').trimEnd();
+      if (/[^\s]/.test(t.tail)) {
         clearTimeout(t.typeTimer);
-        t.typeTimer = setTimeout(() => this.typeNow(t), TYPE_QUIET);
+        t.typeTimer = setTimeout(() => this.typeNow(t), PROMPT_END.test(line) ? TYPE_QUIET : TYPE_SLOW);
       }
     }
     t.pending += s;
@@ -155,6 +174,8 @@ export class Terminals {
 
   private typeNow(t: Term): void {
     clearTimeout(t.typeTimer);
+    clearTimeout(t.typeMax);
+    t.tail = t.carry = undefined;
     const c = t.typeLater;
     t.typeLater = undefined;
     if (c && t.info.alive) this.input(t.info.id, c);

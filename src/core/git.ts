@@ -38,32 +38,81 @@ export async function createWorktree(repo: string, wtPath: string, branch: strin
   if (r.code !== 0) throw new Error(`worktree 생성 실패: ${r.stderr.trim() || r.stdout.trim()}`);
 }
 
+/** Git commands that read or hash every file of a task (thousands of them after an npm install) get minutes, not one. */
+const LONG_MS = 300000;
+
+/**
+ * What a failed git command said, for a message: without the line-ending warnings that come first and hide the cause,
+ * and saying so when it was stopped at its time limit.
+ */
+export function gitError(r: { code?: number; stdout: string; stderr: string; killed?: boolean }, ms: number): string {
+  const text = (r.stderr || r.stdout)
+    .split(/\r?\n/)
+    .filter((l) => l.trim() && !/^warning: /i.test(l))
+    .join('\n')
+    .trim();
+  if (r.killed) return `${Math.round(ms / 1000)}초 안에 끝나지 않아서 멈췄어요` + (text ? `: ${text.slice(-400)}` : '');
+  return text.slice(-800) || `종료 코드 ${r.code ?? '?'}`;
+}
+
+/** A git command stopped at its time limit leaves its index.lock, which would block every later commit in that folder. */
+async function dropLeftLock(dir: string): Promise<void> {
+  const r = await git(dir, ['rev-parse', '--git-path', 'index.lock']);
+  if (r.code === 0 && r.stdout.trim()) await fsp.rm(path.resolve(dir, r.stdout.trim()), { force: true }).catch(() => undefined);
+}
+
+async function gitLong(dir: string, args: string[], what: string): Promise<void> {
+  const r = await git(dir, args, LONG_MS);
+  if (r.code === 0) return;
+  if (r.killed) await dropLeftLock(dir);
+  throw new Error(`${what}: ${gitError(r, LONG_MS)}`);
+}
+
 /**
  * Stage and commit everything in a worktree. Returns false when there was nothing to commit.
  * `keep`: files the task's setup made or copied (see fingerprints); those still as setup left them stay out of the commit.
+ * They are never added at all: adding thousands of setup files only to take them out again could take minutes.
  */
 export async function commitAll(wt: string, message: string, agentName: string, keep?: Map<string, string>): Promise<{ committed: boolean; held: number }> {
   // A failed add (a nested repository without a commit, a file held open) would commit nothing, as if the agent changed
   // nothing: the task fails instead, its folder kept.
-  const add = await git(wt, ['add', '-A']);
-  if (add.code !== 0) throw new Error(`커밋 실패 (git add): ${(add.stderr || add.stdout).trim().slice(0, 800)}`);
   let held = 0;
   if (keep?.size) {
-    const now = await fingerprints(wt, [...keep.keys()]);
-    const same = [...keep].filter(([p, h]) => now.get(p) === h).map(([p]) => p);
-    // "sub/" (a folder, or a nested repository git keeps as one entry) is reset as "sub".
-    for (const batch of batches(same.map((p) => p.replace(/\/$/, '')))) {
-      const r = await git(wt, ['--literal-pathspecs', 'reset', '-q', '--', ...batch]);
-      // Committing now would take in the files setup made (a copied .env): stop instead.
-      if (r.code !== 0) throw new Error(`준비로 생긴 파일을 커밋에서 빼지 못해서 커밋하지 않았어요: ${(r.stderr || r.stdout).trim().slice(0, 500)}`);
+    const entries = await statusEntries(wt);
+    const kept = entries.filter((e) => keep.has(e.path));
+    const now = await fingerprints(wt, kept.map((e) => e.path));
+    const same = new Set(kept.filter((e) => now.get(e.path) === keep.get(e.path)).map((e) => e.path));
+    held = same.size;
+    // "sub/" (a folder, or a nested repository git keeps as one entry) is named as "sub".
+    const name = (p: string) => p.replace(/\/$/, '');
+    for (const batch of batches(entries.filter((e) => !same.has(e.path)).map((e) => name(e.path)))) {
+      await gitLong(wt, ['--literal-pathspecs', 'add', '-A', '--', ...batch], '커밋 실패 (git add)');
     }
-    held = same.length;
-  }
-  const staged = await git(wt, ['diff', '--cached', '--quiet']);
+    // The agent may have staged setup's files itself (its own `git add -A`): those come out again.
+    const stagedByAgent = kept.filter((e) => same.has(e.path) && e.xy[0] !== ' ' && e.xy[0] !== '?').map((e) => name(e.path));
+    for (const batch of batches(stagedByAgent)) {
+      const r = await git(wt, ['--literal-pathspecs', 'reset', '-q', '--', ...batch], LONG_MS);
+      // Committing now would take in the files setup made (a copied .env): stop instead.
+      if (r.code !== 0) {
+        if (r.killed) await dropLeftLock(wt);
+        throw new Error(`준비로 생긴 파일을 커밋에서 빼지 못해서 커밋하지 않았어요: ${gitError(r, LONG_MS).slice(0, 500)}`);
+      }
+    }
+  } else await gitLong(wt, ['add', '-A'], '커밋 실패 (git add)');
+  const staged = await git(wt, ['diff', '--cached', '--quiet'], LONG_MS);
   if (staged.code === 0) return { committed: false, held };
-  const r = await git(wt, [...(await identityArgs(wt, agentName)), 'commit', '-m', message, '--no-verify']);
-  if (r.code !== 0) throw new Error(`커밋 실패: ${r.stderr.trim() || r.stdout.trim()}`);
+  await gitLong(wt, [...(await identityArgs(wt, agentName)), 'commit', '-m', message, '--no-verify'], '커밋 실패');
   return { committed: true, held };
+}
+
+/** Each path git would commit now with its two status letters; throws when git can't tell (a commit must not guess). */
+async function statusEntries(dir: string): Promise<{ xy: string; path: string }[]> {
+  const r = await git(dir, ['--no-optional-locks', 'status', '--porcelain=v1', '-z', '--untracked-files=all', '--no-renames'], LONG_MS);
+  if (r.code !== 0) throw new Error(`커밋 실패 (git status): ${gitError(r, LONG_MS)}`);
+  return r.stdout
+    .split('\0')
+    .filter((e) => e.length > 3)
+    .map((e) => ({ xy: e.slice(0, 2), path: e.slice(3) }));
 }
 
 /** Paths in groups short enough for one command line. */
@@ -86,7 +135,7 @@ function batches(paths: string[], max = 12000): string[][] {
 
 /** Paths git would commit in a working tree now: new, changed or deleted, relative with forward slashes. */
 export async function changedPaths(dir: string): Promise<string[]> {
-  const r = await git(dir, ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--no-renames']);
+  const r = await git(dir, ['--no-optional-locks', 'status', '--porcelain=v1', '-z', '--untracked-files=all', '--no-renames'], LONG_MS);
   if (r.code !== 0) return [];
   return r.stdout
     .split('\0')
@@ -122,6 +171,45 @@ async function fingerprint(file: string): Promise<string> {
     // Held open by another program: its size and time still tell a change apart.
     return `?${st.size}:${st.mtimeMs}`;
   }
+}
+
+/**
+ * Everything a task folder holds against the commit it started from: its commits and edits not committed, then new
+ * files git doesn't know yet (`skip`: those its setup made). For a task that stopped before its commit, whose branch
+ * shows nothing.
+ */
+export async function folderDiff(dir: string, base: string, skip?: { has(p: string): boolean }): Promise<string> {
+  const d = await git(dir, ['--no-optional-locks', 'diff', base], LONG_MS);
+  let out = d.code === 0 ? d.stdout : `(변경 내용을 읽지 못했어요: ${gitError(d, LONG_MS)})\n`;
+  const o = await git(dir, ['--no-optional-locks', 'ls-files', '--others', '--exclude-standard', '-z'], LONG_MS);
+  const files = o.code === 0 ? o.stdout.split('\0').filter((p) => p && !skip?.has(p)) : [];
+  const MAX_FILES = 100;
+  let budget = 2_000_000;
+  for (const rel of files.slice(0, MAX_FILES)) {
+    const part = await newFileDiff(dir, rel, budget);
+    budget -= part.length;
+    out += part;
+    if (budget <= 0) break;
+  }
+  if (files.length > MAX_FILES) out += `\n(새 파일 ${files.length}개 중 ${MAX_FILES}개만 보여요)\n`;
+  return out;
+}
+
+/** A new file as git would show it, text only; a binary or too big file gets one line. */
+async function newFileDiff(dir: string, rel: string, budget: number): Promise<string> {
+  const head = `diff --git a/${rel} b/${rel}\nnew file\n`;
+  let buf: Buffer;
+  try {
+    const st = await fsp.lstat(path.join(dir, rel));
+    if (!st.isFile()) return head;
+    if (st.size > Math.min(512 * 1024, budget)) return head + `(${Math.round(st.size / 1024)} KB, 너무 커서 내용은 안 보여요)\n`;
+    buf = await fsp.readFile(path.join(dir, rel));
+  } catch {
+    return head + '(읽지 못했어요)\n';
+  }
+  if (buf.includes(0)) return head + `Binary files /dev/null and b/${rel} differ\n`;
+  const lines = buf.toString('utf8').replace(/\r?\n$/, '').split(/\r?\n/);
+  return head + `--- /dev/null\n+++ b/${rel}\n@@ -0,0 +1,${lines.length} @@\n` + lines.map((l) => '+' + l).join('\n') + '\n';
 }
 
 /** True when the working tree has edits or untracked files that are not committed. */

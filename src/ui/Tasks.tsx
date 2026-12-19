@@ -122,7 +122,7 @@ function TaskCard({ t, diff, onDiff }: { t: TaskInfo; diff: string | null; onDif
       if (/^https:\/\//.test(url)) window.open(url, '_blank', 'noopener');
     }
   };
-  const busy = !!t.stage;
+  const busy = !!t.stage || !!t.discarding;
   const finished = t.status === 'done' || t.status === 'failed' || t.status === 'cancelled';
   // The folder is there from the start of the run until a merge or discard (a restart cancels a running task, keeps it).
   const hasFolder = t.status === 'running' || finished;
@@ -131,13 +131,21 @@ function TaskCard({ t, diff, onDiff }: { t: TaskInfo; diff: string | null; onDif
     <div className="task">
       <div className="t-head">
         <span className={`st ${t.status}`}>{ST_LABEL[t.status]}</span>
-        {t.stage && <span className="st running">{STAGE_LABEL[t.stage]}</span>}
+        {t.discarding ? <span className="st running">폐기 중</span> : t.stage && <span className="st running">{t.waiting ? '병합 대기' : STAGE_LABEL[t.stage]}</span>}
         <span className="t-title" title={t.description}>
           #{t.id} @{t.agentId} · {t.title}
         </span>
         <span className="hint">{timeText(t.createdAt)}</span>
       </div>
       <div className="hint">브랜치 {t.branch}</div>
+      {t.waiting && !t.discarding && (
+        <div className="row hint" style={{ gap: 8 }}>
+          <span>{t.waiting}</span>
+          <button className="btn small ghost" onClick={() => act('task.cancel', { id: t.id })} title="이 작업의 병합을 줄에서 빼요. 작업은 그대로예요">
+            대기 취소
+          </button>
+        </div>
+      )}
       {t.diffStat && <pre>{t.diffStat}</pre>}
       {t.error && <pre style={{ color: 'var(--err)' }}>{t.error}</pre>}
       {t.prUrl && (
@@ -182,12 +190,12 @@ function TaskCard({ t, diff, onDiff }: { t: TaskInfo; diff: string | null; onDif
             확인 실행
           </button>
         )}
-        {(t.status === 'running' || t.status === 'queued') && (
+        {(t.status === 'running' || t.status === 'queued') && !t.discarding && (
           <button className="btn small danger" onClick={() => act('task.cancel', { id: t.id })}>
             중단
           </button>
         )}
-        {(t.stage === 'check' || t.stage === 'postMerge') && (
+        {(t.stage === 'check' || t.stage === 'postMerge') && !t.discarding && (
           <button className="btn small danger" onClick={() => act('task.cancel', { id: t.id })}>
             명령 중지
           </button>
@@ -195,7 +203,7 @@ function TaskCard({ t, diff, onDiff }: { t: TaskInfo; diff: string | null; onDif
         {t.status !== 'merged' && t.status !== 'discarded' && (
           <button
             className="btn small ghost"
-            disabled={t.stage === 'merge' || t.stage === 'postMerge' || t.stage === 'pr'}
+            disabled={!!t.discarding || (t.stage === 'merge' && !t.waiting) || t.stage === 'postMerge' || t.stage === 'pr'}
             onClick={async () => {
               const body = `작업 #${t.id}의 worktree와 브랜치를 지울까요? 되돌릴 수 없어요.` + (t.prUrl ? '\nGitHub의 PR과 원격 브랜치는 그대로 남아요.' : '');
               if (await confirm({ title: '작업 폐기', body, ok: '폐기', danger: true })) act('task.discard', { id: t.id });
@@ -205,7 +213,7 @@ function TaskCard({ t, diff, onDiff }: { t: TaskInfo; diff: string | null; onDif
           </button>
         )}
       </div>
-      {hasFolder && (
+      {hasFolder && !t.discarding && (
         <div className="t-actions t-folder">
           <span className="hint">작업 폴더</span>
           <button className="btn small ghost" onClick={() => terminal()} title="이 작업 폴더에서 터미널을 열어요">

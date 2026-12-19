@@ -2,7 +2,7 @@
 // a writable data folder, the app window) and the open project's git state. Run on a button press, never on its own.
 // Agents are checked separately by the window (agents.check), one row each, since they can take a while.
 import { execFile } from 'node:child_process';
-import { lstatSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import * as G from '../core/git';
@@ -205,13 +205,35 @@ const RISKY = [
   /(^|\/)node_modules\//i,
   /(^|\/)\.?venv\//i,
   /(^|\/)\.env($|\.)/i,
-  /\.(pem|key|pfx|p12|ppk|jks|keystore)$/i,
+  /\.(pfx|p12|ppk|jks|keystore)$/i,
   /(^|\/)id_(rsa|dsa|ecdsa|ed25519)$/i,
-  /(^|\/)(\.npmrc|\.netrc|_netrc|\.pypirc|\.git-credentials|\.htpasswd)$/i,
+  /(^|\/)(\.git-credentials|\.htpasswd)$/i,
   /(^|\/)\.(aws|ssh)\//i,
   /(^|\/)secrets?\.json$/i,
   /(^|\/)credentials?\.json$/i,
 ];
+/** Examples of an env file, meant to be committed. */
+const ENV_EXAMPLE = /(^|\/)\.env\.(example|sample|template|dist|defaults)$/i;
+/** Files that are risky only by what they hold: a key file that is public, a config without a password, is fine. */
+const BY_CONTENT: [RegExp, (text: string) => boolean][] = [
+  // A public key or a certificate is PEM text, or an OpenSSH public key line, without a private key; anything else
+  // (a raw secret, another format) counts as a key.
+  [/\.(pem|key)$/i, (t) => /PRIVATE KEY/.test(t) || !(/-----BEGIN /.test(t) || /^(ssh-(rsa|dss|ed25519)|ecdsa-sha2-\S+|sk-\S+) AAAA/m.test(t))],
+  [/(^|\/)(\.npmrc|\.pypirc)$/i, (t) => /(_authToken|_auth|_password)\s*=|^\s*(password|token)\s*[=:]/im.test(t)],
+  [/(^|\/)(\.netrc|_netrc)$/i, (t) => /\b(password|account)\s+\S/.test(t)],
+];
+
+function risky(dir: string, rel: string): boolean {
+  if (ENV_EXAMPLE.test(rel)) return false;
+  if (RISKY.some((re) => re.test(rel))) return true;
+  const check = BY_CONTENT.find(([re]) => re.test(rel))?.[1];
+  if (!check) return false;
+  try {
+    return check(readFileSync(path.join(dir, rel)).subarray(0, 256 * 1024).toString('latin1'));
+  } catch {
+    return true;
+  }
+}
 
 /** Folders the listed files sit under that are links or junctions: git on Windows goes into them, out of the project. */
 function linkedFolders(dir: string, paths: string[]): string[] {
@@ -260,14 +282,16 @@ export async function initRepo(dir: string): Promise<{ initialized: boolean; com
     if (initialized) return { initialized, committed: false, files: 0, risky: [] };
     throw new Error('이미 커밋이 있는 저장소예요');
   }
-  const paths = await G.changedPaths(dir);
-  const risky = [
+  const paths = (await G.changedPaths(dir)).map((p) => p.replace(/\\/g, '/'));
+  const found = [
     ...new Set([
       ...linkedFolders(dir, paths),
-      ...paths.filter((p) => RISKY.some((re) => re.test(p.replace(/\\/g, '/')))).map((p) => p.replace(/\\/g, '/').replace(/(^|\/)(node_modules|\.?venv|\.aws|\.ssh)\/.*$/i, '$1$2/')),
+      // Another repository inside (git lists it as "sub/"): only a pointer to its commit would go in, none of its files.
+      ...paths.filter((p) => p.endsWith('/')).map((p) => `${p} (안쪽 git 저장소)`),
+      ...paths.filter((p) => !p.endsWith('/') && risky(dir, p)).map((p) => p.replace(/(^|\/)(node_modules|\.?venv|\.aws|\.ssh)\/.*$/i, '$1$2/')),
     ]),
   ].slice(0, 10);
-  if (risky.length || !paths.length) return { initialized, committed: false, files: paths.length, risky };
+  if (found.length || !paths.length) return { initialized, committed: false, files: paths.length, risky: found };
   const add = await G.git(dir, ['add', '-A'], 300000);
   if (add.code !== 0) throw new Error(`파일을 담지 못했어요: ${(add.stderr || add.stdout).trim()}`);
   const ident: string[] = [];

@@ -180,6 +180,13 @@ export class Room {
   private discarding = new Set<string>();
   /** Merges (and the commands after them) one at a time: two `git merge` in one project would trip over each other. */
   private mergeChain: Promise<unknown> = Promise.resolve();
+  /** Steps in the chain not finished yet, and what runs now (shown on a merge that waits). */
+  private mergeDepth = 0;
+  private mergeNow?: string;
+  /** Merges waiting their turn, each with how to take it out of the line (a cancel or a discard). */
+  private mergeWaits = new Map<string, () => void>();
+  /** Each task's merge under way, so a discard can wait until it has let go of the task. */
+  private merging = new Map<string, Promise<void>>();
   private cursor = new Map<string, number>();
   private introduced = new Set<string>();
   /** Instructions each agent's session last received, to re-send them after an edit. */
@@ -223,7 +230,7 @@ export class Room {
     this.settings = { ...DEFAULT_SETTINGS, ...(opts.settings ?? {}) };
     this.messages = (opts.messages ?? []).map((m) => ({ ...m, streaming: false }));
     this.tasks = (opts.tasks ?? []).map((t) => {
-      const x = { ...t, stage: undefined };
+      const x = { ...t, stage: undefined, waiting: undefined, discarding: undefined };
       return t.status === 'running' || t.status === 'queued' ? { ...x, status: 'cancelled', error: '앱이 다시 시작돼서 중단됐어요' } : x;
     });
     // Fresh agent sessions after a restart get the recent context once, marked as already answered.
@@ -680,7 +687,8 @@ export class Room {
 
   /** True while a turn runs, turns are queued or a task is running. */
   isBusy(): boolean {
-    return this.turnRunning() || this.discarding.size > 0 || this.tasks.some((t) => t.status === 'running' || t.status === 'queued' || !!t.stage);
+    // mergeDepth: an after-merge command still waiting its turn has no stage on its (merged) task yet.
+    return this.turnRunning() || this.discarding.size > 0 || this.mergeDepth > 0 || this.tasks.some((t) => t.status === 'running' || t.status === 'queued' || !!t.stage);
   }
 
   /** A main-room turn runs or waits (parallel tasks work in their own folders and don't count). */
@@ -1415,6 +1423,8 @@ export class Room {
       this.setupKeep.delete(task.id);
       // Judge by the branch, not by this commit: the agent may have committed its work itself.
       task.diffStat = await G.diffStat(this.projectDir, task.baseCommit, task.branch);
+      // Stopped or discarded while the commit ran: no "done", no review of a task that is going away.
+      if (taskEnded(task) || this.discarding.has(task.id)) return;
       const committed = !!task.diffStat;
       task.summary = msg.text.trim().slice(-800);
       task.status = 'done';
@@ -1428,7 +1438,7 @@ export class Room {
       // A group is compared by the user; a review of each would cost one more turn per agent.
       if (committed && this.settings.autoReview && !task.group) this.reviewTask(task);
     } catch (e: any) {
-      if (!taskEnded(task)) {
+      if (!taskEnded(task) && !this.discarding.has(task.id)) {
         task.status = 'failed';
         task.error = String(e?.message ?? e);
         this.system(`작업 #${task.id} 실패: ${task.error}`, true, task.id);
@@ -1438,7 +1448,9 @@ export class Room {
       msg.doneTs = Date.now();
       if (!msg.text.trim()) msg.text = '(응답 없음)';
       this.emitMessage(msg, true);
-      this.setupKeep.delete(task.id);
+      // A task stopped before its commit keeps the list: its diff leaves setup's files out.
+      const st = task.status as TaskInfo['status'];
+      if (st !== 'failed' && st !== 'cancelled') this.setupKeep.delete(task.id);
       const d = this.taskDrivers.get(task.id);
       this.taskDrivers.delete(task.id);
       await d?.dispose();
@@ -1578,6 +1590,7 @@ export class Room {
 
   /** Deletes a task's folder and branch; what still holds the folder is let go of first. */
   private async removeTaskFolder(t: TaskInfo): Promise<string | undefined> {
+    this.setupKeep.delete(t.id);
     await this.opts.releaseFolder?.(t.worktree).catch(() => undefined);
     return G.removeWorktree(this.projectDir, t.worktree, t.branch);
   }
@@ -1586,11 +1599,60 @@ export class Room {
     if (this.discarding.has(t.id)) throw new Error(`작업 #${t.id}을 폐기하는 중이에요`);
   }
 
-  /** Runs after the merges (and after-merge commands) already waiting. */
-  private inMergeOrder<T>(fn: () => Promise<T>): Promise<T> {
-    const run = this.mergeChain.then(fn, fn);
+  /**
+   * Runs after the merges (and after-merge commands) already waiting. A task's merge that has to wait shows what it
+   * waits for, and a cancel or discard takes it out of the line at once. Nothing more runs once the room is disposed.
+   */
+  private inMergeOrder<T>(label: string, fn: () => Promise<T>, t?: TaskInfo): Promise<T> {
+    let gaveUp = false;
+    let mine: (() => void) | undefined;
+    const step = async (): Promise<T> => {
+      // A step given up stays out of the way: the task may be waiting again with a new merge by now.
+      if (gaveUp) throw new Error('병합 대기를 취소했어요');
+      if (t && mine && this.mergeWaits.get(t.id) === mine) {
+        this.mergeWaits.delete(t.id);
+        t.waiting = undefined;
+        this.emitTasks();
+      }
+      if (this.disposed) throw new Error('프로젝트를 닫아서 하지 않았어요');
+      this.mergeNow = label;
+      // Merges still waiting now wait for this one.
+      for (const id of this.mergeWaits.keys()) {
+        const w = this.tasks.find((x) => x.id === id);
+        if (w) w.waiting = `${label}이 끝나기를 기다려요`;
+      }
+      if (this.mergeWaits.size) this.emitTasks();
+      try {
+        return await fn();
+      } finally {
+        this.mergeNow = undefined;
+      }
+    };
+    const waits = this.mergeDepth > 0;
+    this.mergeDepth++;
+    const run = this.mergeChain.then(step, step).finally(() => this.mergeDepth--);
     this.mergeChain = run.catch(() => undefined);
-    return run;
+    if (!t || !waits) return run;
+    let cancel!: () => void;
+    const cancelled = new Promise<never>((_, reject) => (cancel = () => reject(new Error('병합 대기를 취소했어요'))));
+    t.waiting = `${this.mergeNow ?? '앞의 병합'}이 끝나기를 기다려요`;
+    mine = () => {
+      gaveUp = true;
+      t.waiting = undefined;
+      cancel();
+    };
+    this.mergeWaits.set(t.id, mine);
+    this.emitTasks();
+    return Promise.race([run, cancelled]);
+  }
+
+  /** Takes a waiting merge out of the line; false when the task has none waiting. */
+  private cancelMergeWait(id: string): boolean {
+    const c = this.mergeWaits.get(id);
+    if (!c) return false;
+    this.mergeWaits.delete(id);
+    c();
+    return true;
   }
 
   taskInfo(id: string): TaskInfo {
@@ -1605,6 +1667,10 @@ export class Room {
 
   async cancelTask(id: string): Promise<void> {
     const t = this.findTask(id);
+    if (this.cancelMergeWait(id)) {
+      this.system(`작업 #${id}의 병합 대기를 취소했어요. 작업은 그대로예요.`);
+      return;
+    }
     if (t.status !== 'running' && t.status !== 'queued') {
       // A finished task's own command (the check, after-merge): stop just that.
       if (t.stage && t.stage !== 'merge') await this.stopTaskHook(id);
@@ -1630,10 +1696,20 @@ export class Room {
     if (t.status !== 'done') throw new Error('완료된 작업만 병합할 수 있어요');
     this.notDiscarding(t);
     if (t.stage) throw new Error(`작업 #${t.id}에서 ${STAGE_LABEL[t.stage]}이 진행 중이에요`);
-    const hooks = this.settings.hooks;
     // The stage is the lock: a second merge click or a discard waits for this one.
     t.stage = 'merge';
     this.emitTasks();
+    const run = this.mergeNowOrLater(t, opts);
+    this.merging.set(t.id, run);
+    try {
+      await run;
+    } finally {
+      if (this.merging.get(t.id) === run) this.merging.delete(t.id);
+    }
+  }
+
+  private async mergeNowOrLater(t: TaskInfo, opts: { skipCheck?: boolean }): Promise<void> {
+    const hooks = this.settings.hooks;
     let after = '';
     try {
       if (hooks?.check && !opts.skipCheck) {
@@ -1648,7 +1724,7 @@ export class Room {
           throw new Error(`병합 전 확인 실패 (${failText(c)})`);
         }
       }
-      await this.inMergeOrder(async () => {
+      await this.inMergeOrder(`작업 #${t.id} 병합`, async () => {
         this.notDiscarding(t);
         const r = await G.mergeBranch(this.projectDir, t.branch, `Agent 아이-데: 작업 #${t.id} 병합 (${t.agentId}): ${t.title}`);
         if (!r.ok) {
@@ -1660,14 +1736,14 @@ export class Room {
         t.status = 'merged';
         this.system(`작업 #${t.id}을 병합했어요 (@${t.agentId}): ${t.title}`, true, t.id);
         this.noteLeftover(t, left);
-      });
+      }, t);
       after = hooks?.postMerge ?? '';
     } finally {
       t.stage = undefined;
       this.emitTasks();
     }
     // Next merges wait for it: one would change the project under the command (an npm install) as it runs.
-    if (after) void this.inMergeOrder(() => this.runPostMerge(t, after));
+    if (after) void this.inMergeOrder(`작업 #${t.id}의 병합 후 명령`, () => this.runPostMerge(t, after)).catch(() => undefined);
   }
 
   /** Merges one task of a group and discards the others; one that can't be discarded is kept and named. */
@@ -1724,9 +1800,13 @@ export class Room {
     const t = this.findTask(id);
     this.notDiscarding(t);
     if (t.status === 'merged' || t.status === 'discarded') throw new Error(`작업 #${t.id}은 이미 ${t.status === 'merged' ? '병합' : '폐기'}했어요`);
+    // A merge still waiting its turn leaves the line, and lets go of the task.
+    if (this.cancelMergeWait(id)) await this.merging.get(id)?.catch(() => undefined);
     if ((t.stage === 'merge' || t.stage === 'pr') && !this.taskHooks.has(id)) throw new Error(`작업 #${t.id}에서 ${STAGE_LABEL[t.stage]}이 진행 중이에요`);
-    // From here a merge in its check gives up, and a new merge, PR or check is refused.
+    // From here a merge in its check gives up, and a new merge, PR or check is refused; windows show it.
     this.discarding.add(id);
+    t.discarding = true;
+    this.emitTasks();
     try {
       if (t.status === 'running' || t.status === 'queued') await this.cancelTask(id);
       await this.stopTaskHook(id);
@@ -1744,6 +1824,10 @@ export class Room {
       this.noteLeftover(t, left);
     } finally {
       this.discarding.delete(id);
+      if (t.discarding) {
+        t.discarding = undefined;
+        this.emitTasks();
+      }
     }
   }
 
@@ -1751,6 +1835,8 @@ export class Room {
     const t = this.findTask(id);
     if (t.status === 'running') return (await G.workingDiff(t.worktree)).diff;
     if (t.status === 'merged' || t.status === 'discarded') return '';
+    // Stopped or failed before its commit (a commit that failed, a restart): the work is only in the folder.
+    if ((t.status === 'failed' || t.status === 'cancelled') && existsSync(t.worktree)) return G.folderDiff(t.worktree, t.baseCommit, this.setupKeep.get(t.id));
     return G.diffRange(this.projectDir, t.baseCommit, t.branch);
   }
 

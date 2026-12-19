@@ -372,14 +372,20 @@ export class App {
     const s = proj.data.setups?.find((x) => x.id === id);
     if (!s) throw new Error('없는 시작 구성이에요');
     if (room.isBusy()) throw new Error('에이전트가 응답 중이거나 병렬 작업이 돌고 있어요. 끝나거나 중단한 뒤에 적용해 주세요.');
-    if (s.agents?.length) {
-      const on = new Set(s.agents);
+    const failed: string[] = [];
+    // Agents removed since the setup was saved are skipped; with none of its agents left, the agents stay as they are
+    // (all off would reach every project, as the agent list is shared).
+    const known = new Set(this.config.profiles.map((p) => p.id));
+    const on = new Set((s.agents ?? []).filter((x) => known.has(x)));
+    if (s.agents?.length && !on.size) failed.push('에이전트: 저장된 에이전트가 이제 없어서 에이전트는 그대로 뒀어요');
+    else if (on.size) {
+      const gone = s.agents!.filter((x) => !known.has(x));
+      if (gone.length) failed.push(`에이전트: 이제 없는 ${gone.join(', ')}은 빼고 적용했어요`);
       if (this.config.profiles.some((p) => p.enabled !== on.has(p.id))) await this.saveProfiles(this.config.profiles.map((p) => ({ ...p, enabled: on.has(p.id) })));
     }
     if (s.settings && Object.keys(s.settings).length) room.updateSettings(s.settings);
     let opened = 0;
     let kept = 0;
-    const failed: string[] = [];
     // Windows paths: the same folder may come back in another case.
     const here = path.resolve(room.projectDir).toLowerCase();
     const running = this.ptys.list().map((t) => t.info).filter((t) => t.alive && !t.taskId && path.resolve(t.cwd).toLowerCase() === here);
@@ -1136,6 +1142,8 @@ export class App {
   private taskFolder(id: string): TaskInfo {
     const t = this.requireRoom().taskInfo(id);
     if (t.status === 'queued' || t.status === 'merged' || t.status === 'discarded' || !existsSync(t.worktree)) throw new Error(`작업 #${t.id}의 작업 폴더가 없어요`);
+    // A terminal opened now would hold the folder the discard is removing.
+    if (t.discarding) throw new Error(`작업 #${t.id}을 폐기하는 중이에요`);
     return t;
   }
 
@@ -1452,6 +1460,11 @@ export class App {
   killCommand(id: string): void {
     const c = this.terms.get(id);
     if (c) void killTree(c.pid);
+  }
+
+  /** A turn, a task, a task's command or a merge is under way. */
+  busy(): boolean {
+    return !!this.room?.isBusy();
   }
 
   async shutdown(): Promise<void> {

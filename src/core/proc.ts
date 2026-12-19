@@ -135,10 +135,16 @@ export function killTree(pid: number | undefined): Promise<void> {
   });
 }
 
-export function run(file: string, args: string[], cwd: string, timeoutMs = 60000): Promise<{ code: number; stdout: string; stderr: string }> {
+/** `killed`: stopped at the time limit (its exit code then says nothing). */
+export function run(file: string, args: string[], cwd: string, timeoutMs = 60000): Promise<{ code: number; stdout: string; stderr: string; killed?: boolean }> {
   return new Promise((resolve) => {
     execFile(file, args, { cwd, windowsHide: true, timeout: timeoutMs, maxBuffer: 32 * 1024 * 1024, encoding: 'utf8' }, (err: any, stdout, stderr) => {
-      resolve({ code: err ? (typeof err.code === 'number' ? err.code : 1) : 0, stdout: String(stdout ?? ''), stderr: String(stderr ?? (err?.message ?? '')) });
+      resolve({
+        code: err ? (typeof err.code === 'number' ? err.code : 1) : 0,
+        stdout: String(stdout ?? ''),
+        stderr: String(stderr ?? (err?.message ?? '')),
+        ...(err?.killed ? { killed: true } : {}),
+      });
     });
   });
 }

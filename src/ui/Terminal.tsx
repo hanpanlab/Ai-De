@@ -153,6 +153,8 @@ export function TerminalPanel({ fallback }: { fallback: React.ReactNode }) {
   const [list, setList] = useState<TermInfo[]>(lastList);
   const [current, setCurrent] = useState<string | null>(null);
   const [opening, setOpening] = useState(false);
+  // Until the server's list (with each terminal's earlier output) is in, no terminal is made empty from a list event.
+  const [ready, setReady] = useState(false);
 
   useEffect(() => {
     const l = (x: TermInfo[]) => setList([...x]);
@@ -169,6 +171,7 @@ export function TerminalPanel({ fallback }: { fallback: React.ReactNode }) {
           }
         lastList = r.terms.map((t) => t.info);
         setList(lastList);
+        setReady(true);
       })
       .catch(() => setAvailable(false));
     return () => {
@@ -178,6 +181,7 @@ export function TerminalPanel({ fallback }: { fallback: React.ReactNode }) {
 
   // Forget terminals the server closed; show ones opened elsewhere (a task card's terminal).
   useEffect(() => {
+    if (!ready) return;
     let added: string | undefined;
     for (const t of list) {
       // makeLive takes in what came early itself.
@@ -195,7 +199,7 @@ export function TerminalPanel({ fallback }: { fallback: React.ReactNode }) {
       }
     if (added) setCurrent(added);
     else if (!current || !list.some((t) => t.id === current)) setCurrent(list.at(-1)?.id ?? null);
-  }, [list]);
+  }, [list, ready]);
 
   const open = async () => {
     setOpening(true);
