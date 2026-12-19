@@ -29,7 +29,7 @@ git clone https://github.com/heekwankim0401-collab/agent-ide.git
 앱이 여는 창은 다른 창 뒤가 아니라 맨 앞에 떠. 앱 창, 설치·업데이트 진행 창, 설치·제거 확인 창, 앱이 연 탐색기 창이 그래. 앱이 직접 그리는 창(앱 창, 설치·제거·오류 안내 창, 진행 창, 폴더 고르기)은 앱과 같은 어두운 테마야. 폴더 고르기는 Windows 폴더 창 대신 앱 안의 창이야. 주소를 붙여 넣거나, 홈·바탕 화면·문서·다운로드·최근 프로젝트·드라이브에서 찾아가고, `＋ 새 폴더`로 폴더를 만들 수 있어. 탐색기, 기본 브라우저, VS Code, Edge 대체 창은 다른 프로그램이라 Windows 테마를 따라가.
 
 - Claude: 앱에 든 Claude Code를 써. 처음엔 에이전트 설정 창의 `로그인`에서 Claude 계정이나 Anthropic Console로 로그인해(아래 「에이전트 로그인」). 이미 `claude`로 로그인해 둔 컴퓨터면 그 로그인을 그대로 써.
-- Gemini: 앱에 든 Gemini CLI를 써. 처음엔 `로그인`에서 구글 계정으로 로그인해. Antigravity CLI(`agy`)를 쓰고 싶으면 `Gemini (Antigravity)` 에이전트를 켜(따로 설치·로그인 필요). 0.5.0 이전부터 쓰던 `Gemini` 에이전트는 설정에 저장된 그대로 agy를 써.
+- Gemini: 앱에 든 Gemini CLI를 써. 처음엔 `로그인`에서 구글 계정으로 로그인해. Antigravity CLI(`agy`)를 쓰고 싶으면 `Gemini (Antigravity)` 에이전트를 켜(따로 설치·로그인 필요). 0.5.0까지 쓰던 `Gemini` 에이전트는 설정에 저장된 그대로 agy를 써.
 - API 에이전트(GPT, Gemini API, Claude API, Ollama): 에이전트 설정 창에서 켜고 키를 넣어 (Windows DPAPI로 암호화해 저장)
 
 ### 처음 설정 안내
