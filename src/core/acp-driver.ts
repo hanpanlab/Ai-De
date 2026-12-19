@@ -49,6 +49,30 @@ export class AcpDriver implements AgentDriver {
     return this.prompting;
   }
 
+  private agentInfo = '';
+
+  /** What the started session offers: models and modes to pick from, and whether it takes images. */
+  describe(): { agent: string; models: { id: string; name: string }[]; currentModel?: string; modes: string[]; images: boolean } {
+    const s = this.session ?? {};
+    let models: { id: string; name: string }[] = (s.models?.availableModels ?? []).map((m: any) => ({ id: String(m.modelId), name: String(m.name ?? m.modelId) }));
+    let currentModel: string | undefined = s.models?.currentModelId;
+    const opt = (s.configOptions ?? []).find((o: any) => o?.id === 'model');
+    if (!models.length && opt) {
+      models = (opt.options ?? []).map((o: any) => ({ id: String(o.value), name: String(o.name ?? o.value) }));
+      currentModel = opt.currentValue ?? currentModel;
+    }
+    return {
+      agent: this.agentInfo,
+      models,
+      currentModel: this.liveModel ?? currentModel,
+      modes: ((s.modes?.availableModes ?? []) as any[]).map((m) => String(m?.id)).filter(Boolean),
+      images: this.imageOk,
+    };
+  }
+
+  /** The model set on the running session, when it changed after the start. */
+  private liveModel?: string;
+
   sessionKey(): string {
     return `${this.instance}:${this.epoch}`;
   }
@@ -110,7 +134,8 @@ export class AcpDriver implements AgentDriver {
       }, 90000),
       exited,
     ]);
-    this.log(`연결됨: ${init?.agentInfo?.name ?? '?'} ${init?.agentInfo?.version ?? ''}`);
+    this.agentInfo = `${init?.agentInfo?.name ?? '?'} ${init?.agentInfo?.version ?? ''}`.trim();
+    this.log(`연결됨: ${this.agentInfo}`);
     this.imageOk = !!init?.agentCapabilities?.promptCapabilities?.image;
     let mcp: any[] = [];
     try {
@@ -152,12 +177,14 @@ export class AcpDriver implements AgentDriver {
       const models: any[] = this.session?.models?.availableModels ?? [];
       if (models.some((m) => m.modelId === want)) {
         await this.rpc.request('session/set_model', { sessionId: this.sessionId, modelId: want }, 30000);
+        this.liveModel = want;
         this.log(`모델: ${want}`);
         return;
       }
       const opt = (this.session?.configOptions ?? []).find((o: any) => o.id === 'model');
       if (opt && (opt.options ?? []).some((o: any) => o.value === want)) {
         await this.rpc.request('session/set_config_option', { sessionId: this.sessionId, configId: 'model', value: want }, 30000);
+        this.liveModel = want;
         this.log(`모델: ${want}`);
         return;
       }

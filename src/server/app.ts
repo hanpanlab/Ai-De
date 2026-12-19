@@ -2,9 +2,10 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, promises as fsp, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { AcpDriver } from '../core/acp-driver';
-import { ApiDriver } from '../core/api-driver';
+import { ApiDriver, listApiModels } from '../core/api-driver';
 import { Checkpoints } from '../core/checkpoints';
 import * as G from '../core/git';
 import { leaves, within } from '../core/paths';
@@ -16,6 +17,8 @@ import { acpMcpServers, EXAMPLE_MANIFEST, expandCommand, loadPlugins, MANIFEST, 
 import { readJsonFile, writeFileAtomic } from './files';
 import { SecretStore } from './secrets';
 
+/** How long a connection check may take (Claude's first start can be slow). */
+const CHECK_LIMIT_MS = 90_000;
 const ATTACHMENT_RE = /^[0-9a-f-]{36}\.(png|jpg|gif|webp)$/;
 const MAX_ATTACHMENT = 3_600_000;
 const MIME_OF_EXT: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp' };
@@ -37,6 +40,8 @@ export interface AppConfig {
   instructions?: string;
   /** Plugin on/off by key ("global:id" or "project:<hash>:id"). Missing: global on, project off. */
   plugins?: Record<string, boolean>;
+  /** Models each agent offered when it last started or was checked, for the model picker. */
+  modelLists?: Record<string, { id: string; name: string }[]>;
 }
 
 export interface SessionMeta {
@@ -729,6 +734,68 @@ export class App {
     this.config.profiles = profiles;
     this.saveConfig();
     await this.room?.updateProfiles(profiles);
+    this.broadcast({ type: 'state', state: this.state() });
+  }
+
+  private checks = new Map<string, (e: Error) => void>();
+
+  /**
+   * Checks that an agent can start, from the editor's (maybe unsaved) settings: an ACP agent is started in a scratch
+   * folder up to its session (no prompt, so no usage) and stopped; an API agent's model list is read.
+   */
+  async checkAgent(raw: any, apiKey: string, checkId: string): Promise<{ agent: string; models: { id: string; name: string }[]; currentModel?: string; modes: string[]; images: boolean; modelFound?: boolean; ms: number }> {
+    if (!raw || typeof raw !== 'object' || (raw.driver !== 'acp' && raw.driver !== 'api')) throw new Error('에이전트 설정이 이상해요');
+    const profile = raw as AgentProfile;
+    const started = Date.now();
+    let fail: (e: Error) => void = () => undefined;
+    const stopped = new Promise<never>((_, reject) => (fail = reject));
+    stopped.catch(() => undefined);
+    if (checkId) this.checks.set(checkId, fail);
+    const limit = setTimeout(() => fail(new Error(`${CHECK_LIMIT_MS / 1000}초 안에 시작하지 못했어요`)), CHECK_LIMIT_MS);
+    const want = profile.model?.trim();
+    try {
+      if (profile.driver === 'api') {
+        const ac = new AbortController();
+        stopped.catch(() => ac.abort());
+        const ref = profile.apiKeyRef?.trim();
+        const key = apiKey || (ref ? (ref.startsWith('env:') ? process.env[ref.slice(4)] : await this.secrets.get(ref)) : undefined);
+        const ids = await Promise.race([listApiModels(profile, key, ac.signal), stopped]);
+        const models = ids.map((id) => ({ id, name: id }));
+        this.rememberModels(profile.id, models);
+        return { agent: profile.apiFormat === 'anthropic' ? 'Anthropic API' : 'OpenAI 호환 API', models, modes: [], images: profile.sendImages ?? profile.apiFormat === 'anthropic', modelFound: want ? ids.includes(want) : undefined, ms: Date.now() - started };
+      }
+      const dir = path.join(os.tmpdir(), 'agentide-check');
+      mkdirSync(dir, { recursive: true });
+      const lines: string[] = [];
+      const driver = new AcpDriver(profile, dir, (l) => lines.push(l));
+      try {
+        await Promise.race([driver.start(), stopped]);
+        const info = driver.describe();
+        this.rememberModels(profile.id, info.models);
+        return { ...info, modelFound: want && info.models.length ? info.models.some((m) => m.id === want) : undefined, ms: Date.now() - started };
+      } catch (e: any) {
+        const tail = lines.filter((l) => !/^연결됨/.test(l)).slice(-6);
+        throw new Error(String(e?.message ?? e) + (tail.length ? `\n\n최근 로그:\n${tail.join('\n')}` : ''));
+      } finally {
+        await driver.dispose();
+      }
+    } finally {
+      clearTimeout(limit);
+      if (checkId) this.checks.delete(checkId);
+    }
+  }
+
+  cancelCheck(checkId: string): void {
+    this.checks.get(checkId)?.(new Error('확인을 멈췄어요'));
+  }
+
+  /** Keeps an agent's model list for the picker. */
+  rememberModels(id: string, models: { id: string; name: string }[]): void {
+    if (!id || !models.length) return;
+    const prev = this.config.modelLists?.[id];
+    if (prev && JSON.stringify(prev) === JSON.stringify(models)) return;
+    this.config.modelLists = { ...(this.config.modelLists ?? {}), [id]: models.slice(0, 300) };
+    this.saveConfig();
     this.broadcast({ type: 'state', state: this.state() });
   }
 

@@ -7,6 +7,7 @@ export interface AppConfig {
   lastProject?: string;
   recentProjects: string[];
   instructions?: string;
+  modelLists?: Record<string, { id: string; name: string }[]>;
 }
 
 export interface SessionMeta {

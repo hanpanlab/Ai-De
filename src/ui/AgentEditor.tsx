@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { DEFAULT_PROFILES } from '../core/presets';
 import type { AgentProfile, Role } from '../core/types';
+import { call } from './api';
 import { useApp } from './util';
 
 const BLANK_ACP: AgentProfile = { id: '', name: '', color: '#c792ea', enabled: true, driver: 'acp', command: '', args: [], modes: {}, model: '' };
@@ -76,6 +77,28 @@ export function AgentEditor({ id, onClose }: { id: string; onClose: () => void }
   };
 
   const keySaved = !!p.apiKeyRef && state.secretNames.includes(p.apiKeyRef);
+
+  type Check = { agent: string; models: { id: string; name: string }[]; currentModel?: string; modes: string[]; images: boolean; modelFound?: boolean; ms: number };
+  const [check, setCheck] = useState<{ id: string; result?: Check; error?: string } | null>(null);
+  const checking = !!check && !check.result && !check.error;
+  const runCheck = async () => {
+    const next: AgentProfile = { ...p, id: p.id.trim().toLowerCase() };
+    if (next.driver === 'acp') {
+      next.args = linesToArgs(argsText);
+      next.env = textToEnv(envText);
+    }
+    const checkId = Math.random().toString(36).slice(2);
+    setCheck({ id: checkId });
+    try {
+      const result = await call<Check>('agents.check', { profile: next, apiKey, checkId });
+      setCheck((c) => (c?.id === checkId ? { id: checkId, result } : c));
+    } catch (e: any) {
+      setCheck((c) => (c?.id === checkId ? { id: checkId, error: String(e?.message ?? e) } : c));
+    }
+  };
+  const stopCheck = () => {
+    if (check) void act('agents.checkCancel', { checkId: check.id });
+  };
 
   return (
     <div className="modal-back" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
@@ -188,6 +211,31 @@ export function AgentEditor({ id, onClose }: { id: string; onClose: () => void }
           <label>메모</label>
           <input className="inp" value={p.note ?? ''} onChange={(e) => set('note', e.target.value)} placeholder="화면에만 보여요. 에이전트에게는 안 보내요." />
         </div>
+        {check && (
+          <div className={`check-result ${check.error ? 'bad' : check.result ? 'good' : ''}`}>
+            {checking && <>확인 중이에요… 에이전트를 띄워서 세션을 만들어 보고 바로 끌게요. 메시지는 보내지 않아요.</>}
+            {check.error && (
+              <>
+                <b>연결하지 못했어요</b>
+                <pre>{check.error}</pre>
+              </>
+            )}
+            {check.result && (
+              <>
+                <b>연결됐어요</b> · {check.result.agent} · {(check.result.ms / 1000).toFixed(1)}초
+                {check.result.models.length > 0 && (
+                  <div>
+                    모델 {check.result.models.length}개
+                    {check.result.currentModel ? ` (지금 ${check.result.currentModel})` : ''}
+                    {check.result.modelFound === false && <span className="warn-text"> · 설정한 모델 "{p.model}"은 목록에 없어요</span>}
+                  </div>
+                )}
+                {check.result.modes.length > 0 && <div>모드: {check.result.modes.join(', ')}</div>}
+                {p.driver === 'acp' && <div>이미지: {check.result.images ? '받아요' : '안 받아요 (파일 경로만 전해요)'}</div>}
+              </>
+            )}
+          </div>
+        )}
         <div className="modal-foot">
           <button className="btn primary" disabled={saving || !p.id} onClick={save}>
             저장
@@ -195,6 +243,15 @@ export function AgentEditor({ id, onClose }: { id: string; onClose: () => void }
           <button className="btn" onClick={onClose}>
             취소
           </button>
+          {checking ? (
+            <button className="btn" onClick={stopCheck}>
+              확인 멈추기
+            </button>
+          ) : (
+            <button className="btn" title="저장하기 전에 이 설정으로 에이전트가 뜨는지 확인해요. 메시지는 보내지 않아서 사용량이 들지 않아요." onClick={runCheck}>
+              연결 확인
+            </button>
+          )}
           <div className="spacer" />
           {existing ? (
             <button className="btn danger" onClick={remove}>

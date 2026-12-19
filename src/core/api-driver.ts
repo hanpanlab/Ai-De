@@ -236,3 +236,35 @@ export class ApiDriver implements AgentDriver {
     await this.cancel();
   }
 }
+
+/** The models an API offers, as a connection check: lists models, runs no completion (no usage). */
+export async function listApiModels(profile: AgentProfile, key: string | undefined, signal?: AbortSignal): Promise<string[]> {
+  if (profile.apiFormat === 'anthropic') {
+    const client = new Anthropic({ apiKey: key ?? null, baseURL: profile.baseUrl?.trim() || undefined });
+    const out: string[] = [];
+    try {
+      for await (const m of client.models.list({ limit: 100 }, { signal })) {
+        out.push(m.id);
+        if (out.length >= 300) break;
+      }
+    } catch (e) {
+      if (e instanceof Anthropic.AuthenticationError) throw new Error('API 키가 없거나 틀렸어요');
+      if (e instanceof Anthropic.APIError) throw new Error(`API 오류 ${e.status ?? ''} ${e.message}`);
+      throw e;
+    }
+    return out;
+  }
+  const base = (profile.baseUrl ?? '').replace(/\/+$/, '');
+  if (!base) throw new Error('API 주소(baseUrl)가 비어 있어요');
+  const headers: Record<string, string> = {};
+  if (key) headers.Authorization = `Bearer ${key}`;
+  const res = await fetch(`${base}/models`, { headers, signal }).catch((e: any) => {
+    if (signal?.aborted) throw e;
+    throw new Error(`API 주소에 연결하지 못했어요 (${e?.cause?.code ?? e?.message ?? e})`);
+  });
+  if (res.status === 401 || res.status === 403) throw new Error(`API 키가 없거나 틀렸어요 (${res.status})`);
+  if (!res.ok) throw new Error(`API 오류 ${res.status}: ${(await res.text()).slice(0, 300)}`);
+  const data: any = await res.json();
+  const list: any[] = Array.isArray(data?.data) ? data.data : Array.isArray(data?.models) ? data.models : [];
+  return list.map((m) => String(m?.id ?? m?.name ?? '')).filter(Boolean).map((id) => id.replace(/^models\//, ''));
+}

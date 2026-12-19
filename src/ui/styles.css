@@ -290,3 +290,9 @@ img.lightbox { max-width: 92vw; max-height: 90vh; border-radius: 8px; box-shadow
 .task-tag.review { color: #9ec5ff; border-color: #2f4a6e; }
 .task-tag.ask { color: #c7a6ff; border-color: #4b3a6e; }
 .asked { font-size: 12px; color: var(--text-3); margin: 2px 0 4px; white-space: pre-wrap; }
+
+.check-result { margin: 10px 0 0; padding: 8px 10px; border-radius: 7px; border: 1px solid var(--line-2); background: var(--bg); font-size: 12.5px; color: var(--text-2); }
+.check-result.good { border-color: #2c6b4c; }
+.check-result.bad { border-color: #7a3438; }
+.check-result pre { margin: 6px 0 0; white-space: pre-wrap; font: 12px/1.45 var(--mono); color: #f5c2c5; max-height: 180px; overflow: auto; }
+.warn-text { color: var(--warn); }
