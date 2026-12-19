@@ -2086,9 +2086,17 @@ export class Room {
     if (t.status === 'queued' && f && !this.taskRuns.has(id)) {
       t.followUp = undefined;
       t.status = f.from;
+      // A sync waiting for its agent left a merge with conflicts in the folder: take it back, the task locked till then.
+      if (f.sync) t.stage = 'sync';
       this.emitTasks();
-      // A sync waiting for its agent left a merge with conflicts in the folder: take it back.
-      if (f.sync && existsSync(t.worktree) && (await G.merging(t.worktree))) await G.git(t.worktree, ['merge', '--abort']).catch(() => undefined);
+      if (f.sync) {
+        try {
+          if (existsSync(t.worktree) && (await G.merging(t.worktree))) await G.git(t.worktree, ['merge', '--abort']).catch(() => undefined);
+        } finally {
+          t.stage = undefined;
+          this.emitTasks();
+        }
+      }
       this.system(f.sync ? `작업 #${id}의 최신 반영을 취소했어요. 작업은 그 전 그대로예요.` : `작업 #${id}의 후속 지시를 취소했어요. 작업은 그대로예요.`);
       this.scheduleOverlaps();
       return;
