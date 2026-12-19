@@ -1,10 +1,10 @@
-import { memo, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import type { AgentProfile, Attachment, ChatMessage, PermissionRequestInfo, ToolDetail, ToolEvent } from '../core/types';
 import { token } from './api';
 import { FilesChip, UserRestore } from './Checkpoints';
-import { Avatar, DiffView, leaderOf, timeText, useApp } from './util';
+import { Avatar, clearWantedMessage, DiffView, leaderOf, onFocusMessage, onUiCommand, takeWantedMessage, timeText, useApp } from './util';
 
 const KIND_LABEL: Record<string, string> = { edit: '파일 수정', execute: '명령 실행', delete: '삭제', move: '이동', read: '읽기', search: '검색', fetch: '웹', switch_mode: '모드 전환' };
 
@@ -25,9 +25,27 @@ export function Chat() {
   }, [room.messages, room.permissions]);
 
   const byId = useMemo(() => new Map(profiles.map((p) => [p.id, p])), [profiles]);
+  const [finding, setFinding] = useState(false);
+  useEffect(() => onUiCommand((c) => c === 'find' && setFinding(true)), []);
+
+  // A search result: scroll to the message once it is in the list and flash it.
+  const [wanted, setWanted] = useState<string | null>(takeWantedMessage());
+  useEffect(() => onFocusMessage(setWanted), []);
+  useEffect(() => {
+    if (!wanted) return;
+    const el = listRef.current?.querySelector<HTMLElement>(`[data-mid="${CSS.escape(wanted)}"]`);
+    if (!el) return;
+    stick.current = false;
+    el.scrollIntoView({ block: 'center' });
+    el.classList.add('flash');
+    window.setTimeout(() => el.classList.remove('flash'), 1800);
+    clearWantedMessage();
+    setWanted(null);
+  }, [wanted, room.messages]);
 
   return (
     <section className="chat">
+      {finding && <FindBar listRef={listRef} onClose={() => setFinding(false)} />}
       <div className="messages" ref={listRef} onScroll={onScroll}>
         {room.messages.length === 0 && <EmptyHint />}
         {room.messages.map((m) => (
@@ -43,6 +61,95 @@ export function Chat() {
       )}
       <Composer profiles={profiles.filter((p) => p.enabled)} />
     </section>
+  );
+}
+
+/** Find in the conversation (Ctrl+F): highlights every match in the shown messages and steps through them. */
+function FindBar({ listRef, onClose }: { listRef: React.RefObject<HTMLDivElement | null>; onClose: () => void }) {
+  const { state } = useApp();
+  const [q, setQ] = useState('');
+  const [idx, setIdx] = useState(0);
+  const [count, setCount] = useState(0);
+  const ranges = useRef<Range[]>([]);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const hl = (globalThis as any).CSS?.highlights as Map<string, unknown> | undefined;
+  const Highlight = (globalThis as any).Highlight;
+  useEffect(() => {
+    inputRef.current?.focus();
+    return () => {
+      hl?.delete('find');
+      hl?.delete('find-current');
+    };
+  }, []);
+  useEffect(() => onUiCommand((c) => c === 'find' && inputRef.current?.select()), []);
+  useEffect(() => {
+    const root = listRef.current;
+    const needle = q.toLowerCase();
+    const found: Range[] = [];
+    if (root && needle) {
+      const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+      for (let n = walk.nextNode(); n && found.length < 2000; n = walk.nextNode()) {
+        const text = (n.nodeValue ?? '').toLowerCase();
+        for (let at = text.indexOf(needle); at >= 0; at = text.indexOf(needle, at + needle.length)) {
+          const r = document.createRange();
+          r.setStart(n, at);
+          r.setEnd(n, at + needle.length);
+          found.push(r);
+        }
+      }
+    }
+    ranges.current = found;
+    setCount(found.length);
+    setIdx((i) => (found.length ? Math.min(i, found.length - 1) : 0));
+    if (hl && Highlight) {
+      if (found.length) hl.set('find', new Highlight(...found));
+      else hl.delete('find');
+    }
+  }, [q, state.room?.messages]);
+  useEffect(() => {
+    const r = ranges.current[idx];
+    if (!r) {
+      hl?.delete('find-current');
+      return;
+    }
+    if (hl && Highlight) hl.set('find-current', new Highlight(r));
+    (r.startContainer.parentElement as HTMLElement | null)?.scrollIntoView({ block: 'center' });
+  }, [idx, count]);
+  const step = (d: number) => count && setIdx((i) => (i + d + count) % count);
+  return (
+    <div className="find-bar">
+      <input
+        ref={inputRef}
+        className="inp"
+        placeholder="대화에서 찾기"
+        value={q}
+        onChange={(e) => {
+          setQ(e.target.value);
+          setIdx(0);
+        }}
+        onKeyDown={(e) => {
+          if (e.nativeEvent.isComposing) return;
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            step(e.shiftKey ? -1 : 1);
+          }
+          if (e.key === 'Escape') {
+            e.stopPropagation();
+            onClose();
+          }
+        }}
+      />
+      <span className="hint">{q ? (count ? `${idx + 1}/${count}` : '없음') : ''}</span>
+      <button className="icon-btn" title="이전 (Shift+Enter)" onClick={() => step(-1)}>
+        ↑
+      </button>
+      <button className="icon-btn" title="다음 (Enter)" onClick={() => step(1)}>
+        ↓
+      </button>
+      <button className="icon-btn" title="닫기 (Esc)" onClick={onClose}>
+        ✕
+      </button>
+    </div>
   );
 }
 
@@ -85,7 +192,7 @@ function EmptyHint() {
 const Message = memo(function Message({ m, profile }: { m: ChatMessage; profile?: AgentProfile }) {
   if (m.kind === 'system') {
     return (
-      <div className={`sys ${m.share ? 'share' : ''}`}>
+      <div className={`sys ${m.share ? 'share' : ''}`} data-mid={m.id}>
         <span>{m.text}</span>
         {m.files && <FilesChip m={m} />}
       </div>
@@ -95,7 +202,7 @@ const Message = memo(function Message({ m, profile }: { m: ChatMessage; profile?
   const name = isUser ? '나' : (profile?.name ?? m.author);
   const color = isUser ? '#3a4257' : (profile?.color ?? '#888');
   return (
-    <div className={`msg ${isUser ? 'user' : ''} ${m.kind === 'error' ? 'error' : ''}`}>
+    <div className={`msg ${isUser ? 'user' : ''} ${m.kind === 'error' ? 'error' : ''}`} data-mid={m.id}>
       <Avatar name={name} color={color} size={32} />
       <div className="body">
         <div className="head">

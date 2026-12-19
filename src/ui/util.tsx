@@ -117,3 +117,36 @@ export function timeText(ts: number): string {
 }
 
 export const ROLE_LABEL: Record<Role, string> = { leader: '리더', advisor: '자문', worker: '작업자' };
+
+// A search result asks the chat to show one message; the chat scrolls to it once it is there (maybe after a switch).
+let wantedMessage: string | null = null;
+const focusListeners = new Set<(id: string | null) => void>();
+export function focusMessage(id: string): void {
+  wantedMessage = id;
+  for (const l of focusListeners) l(id);
+}
+export function takeWantedMessage(): string | null {
+  return wantedMessage;
+}
+export function clearWantedMessage(): void {
+  wantedMessage = null;
+}
+export function onFocusMessage(l: (id: string | null) => void): () => void {
+  focusListeners.add(l);
+  return () => {
+    focusListeners.delete(l);
+  };
+}
+
+// Commands the keyboard shortcuts send to parts of the window.
+type UiCommand = 'find' | 'focus-composer' | 'quick-open';
+const commandListeners = new Set<(c: UiCommand) => void>();
+export function sendUiCommand(c: UiCommand): void {
+  for (const l of commandListeners) l(c);
+}
+export function onUiCommand(l: (c: UiCommand) => void): () => void {
+  commandListeners.add(l);
+  return () => {
+    commandListeners.delete(l);
+  };
+}

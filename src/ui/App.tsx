@@ -12,7 +12,7 @@ import { Sidebar } from './Sidebar';
 import { useNotifications } from './notify';
 import { initialState, reducer } from './store';
 import type { GitStatus } from '../server/gitops';
-import { AppCtx, leaderOf, profileOf, useApp, useGitVersion, type Ctx, type DialogOpts, type Panel, type RightTab } from './util';
+import { AppCtx, leaderOf, profileOf, sendUiCommand, useApp, useGitVersion, type Ctx, type DialogOpts, type Panel, type RightTab } from './util';
 
 interface DialogState extends DialogOpts {
   input?: { value: string; placeholder?: string };
@@ -57,6 +57,19 @@ export function App() {
       ),
     [],
   );
+
+  // Window-wide keys. In the Edge fallback window the browser may keep some of them for itself.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const mod = e.ctrlKey && !e.altKey && !e.metaKey;
+      if (mod && !e.shiftKey && e.key.toLowerCase() === 'f' && state.room) {
+        e.preventDefault();
+        sendUiCommand('find');
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [!!state.room]);
 
   const toast = useCallback((text: string, kind: 'error' | 'info' = 'error') => {
     setToastMsg({ text, kind });
@@ -228,6 +241,11 @@ export function App() {
           >
             {bell.active ? '🔔' : '🔕'}
           </button>
+          {room && (
+            <button className="icon-btn" title="대화에서 찾기 (Ctrl+F)" onClick={() => sendUiCommand('find')}>
+              🔍
+            </button>
+          )}
           <button className="btn ghost" onClick={() => setPanel('instructions')} title="에이전트가 따를 지침 (전체, 프로젝트, 에이전트별)">
             지침
           </button>

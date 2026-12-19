@@ -310,6 +310,7 @@ const actions: Record<string, Handler> = {
   'session.switch': (b) => app.switchSession(String(b.id ?? '')),
   'session.rename': (b) => app.renameSession(String(b.id ?? ''), String(b.title ?? '')),
   'session.delete': (b) => app.deleteSession(String(b.id ?? '')),
+  'session.search': (b) => app.searchSessions(String(b.query ?? '')),
   'instructions.get': () => app.getInstructions(),
   'instructions.save': (b) => app.saveInstructions({ global: b.global, project: b.project }),
   'plugins.reload': () => app.refreshPlugins(),

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { AgentProfile } from '../core/types';
-import { Avatar, bumpFs, ROLE_LABEL, roleOf, useApp, useFsVersion } from './util';
+import { Avatar, bumpFs, focusMessage, ROLE_LABEL, roleOf, timeText, useApp, useFsVersion } from './util';
 
 export function Sidebar({ selectedFile }: { selectedFile: string | null }) {
   const { state, act, openAgent, openFile, promptText } = useApp();
@@ -180,12 +180,37 @@ function ago(ts: number): string {
   return new Date(ts).toLocaleDateString('ko-KR');
 }
 
+type Hit = { sessionId: string; title: string; messageId: string; author: string; ts: number; snippet: string };
+
 function Sessions() {
-  const { state, act, confirm, promptText } = useApp();
+  const { state, act, confirm, promptText, toast } = useApp();
   const sessions = state.sessions;
   const room = state.room;
   const busy = !!room?.activeAgentId || (room?.queue.length ?? 0) > 0;
+  const [query, setQuery] = useState('');
+  const [hits, setHits] = useState<Hit[] | null>(null);
+  useEffect(() => {
+    const q = query.trim();
+    if (!q) {
+      setHits(null);
+      return;
+    }
+    const t = window.setTimeout(() => void act<Hit[]>('session.search', { query: q }).then((r) => setHits(r ?? [])), 250);
+    return () => window.clearTimeout(t);
+  }, [query]);
   if (!sessions) return null;
+
+  const open = async (h: Hit) => {
+    if (h.sessionId !== sessions.activeId) {
+      if (busy) {
+        toast('에이전트가 답하는 중에는 다른 대화로 옮길 수 없어요');
+        return;
+      }
+      if ((await act('session.switch', { id: h.sessionId })) === undefined) return;
+    }
+    if (h.messageId) focusMessage(h.messageId);
+  };
+  const nameOf = (author: string) => (author === 'user' ? '나' : author === 'system' ? '알림' : (state.config?.profiles.find((p) => p.id === author)?.name ?? author));
 
   const rename = async (id: string, title: string) => {
     const t = await promptText({ title: '대화 이름 바꾸기', value: title, ok: '바꾸기' });
@@ -204,7 +229,29 @@ function Sessions() {
           ＋
         </button>
       </div>
-      <div className="session-list">
+      <div className="session-search">
+        <input className="inp" placeholder="대화 검색" value={query} onChange={(e) => setQuery(e.target.value)} onKeyDown={(e) => e.key === 'Escape' && setQuery('')} />
+      </div>
+      {hits && (
+        <div className="search-hits">
+          {hits.length === 0 && <div className="hint">찾은 게 없어요</div>}
+          {hits.map((h, i) => (
+            <button key={`${h.sessionId}:${h.messageId}:${i}`} className="hit" onClick={() => open(h)} title={h.title}>
+              <span className="h-top">
+                <b>{h.title}</b>
+                {h.messageId && (
+                  <span className="hint">
+                    {' '}
+                    · {nameOf(h.author)} · {timeText(h.ts)}
+                  </span>
+                )}
+              </span>
+              {h.snippet && <span className="h-snip">{h.snippet}</span>}
+            </button>
+          ))}
+        </div>
+      )}
+      <div className="session-list" style={hits ? { display: 'none' } : undefined}>
         {sessions.list.map((x) => (
           <div
             key={x.id}

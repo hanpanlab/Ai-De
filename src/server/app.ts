@@ -473,6 +473,33 @@ export class App {
     await this.switchTo(this.addSession().id);
   }
 
+  /** Messages of this project's conversations that contain the words, newest conversation first. */
+  searchSessions(query: string): { sessionId: string; title: string; messageId: string; author: string; ts: number; snippet: string }[] {
+    const proj = this.project;
+    const q = query.trim().toLowerCase();
+    if (!proj || !q) return [];
+    const out: { sessionId: string; title: string; messageId: string; author: string; ts: number; snippet: string }[] = [];
+    const sessions = [...proj.data.sessions].sort((a, b) => b.updatedAt - a.updatedAt);
+    for (const meta of sessions) {
+      const messages =
+        meta.id === proj.data.activeSession && this.room
+          ? this.room.snapshot().messages
+          : (readJsonFile<{ messages: ChatMessage[] }>(this.sessionFile(meta.id), (d) => !!d && Array.isArray(d.messages)).value?.messages ?? []);
+      if (meta.title.toLowerCase().includes(q) && !messages.some((m) => m.text.toLowerCase().includes(q))) {
+        out.push({ sessionId: meta.id, title: meta.title, messageId: '', author: '', ts: meta.updatedAt, snippet: '' });
+      }
+      for (const m of messages) {
+        const at = m.text.toLowerCase().indexOf(q);
+        if (at < 0) continue;
+        const from = Math.max(0, at - 40);
+        const snippet = (from > 0 ? '…' : '') + m.text.slice(from, at + q.length + 80).replace(/\s+/g, ' ') + (at + q.length + 80 < m.text.length ? '…' : '');
+        out.push({ sessionId: meta.id, title: meta.title, messageId: m.id, author: m.author, ts: m.ts, snippet });
+        if (out.length >= 80) return out;
+      }
+    }
+    return out;
+  }
+
   async switchSession(id: string): Promise<void> {
     const proj = this.project;
     if (!proj) throw new Error('먼저 프로젝트 폴더를 열어 주세요');
