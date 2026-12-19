@@ -3,7 +3,7 @@ import type { ChildProcess } from 'node:child_process';
 import { JsonRpcPeer } from './jsonrpc';
 import { killTree, resolveCommand, spawnResolved } from './proc';
 import { acpToolUpdate, formatRawInput } from './tooldetail';
-import { NotSentError, type AgentDriver, type AgentProfile, type DriverEvents, type PromptResult, type Role, type ToolDetail, type ToolEvent } from './types';
+import { NotSentError, type AgentDriver, type AgentProfile, type DriverEvents, type PromptExtra, type PromptResult, type Role, type ToolDetail, type ToolEvent } from './types';
 
 export { formatRawInput };
 
@@ -34,6 +34,8 @@ export class AcpDriver implements AgentDriver {
   private readonly instance = ++instances;
   /** Counts agent sessions; a new one remembers nothing of the old. */
   private epoch = 0;
+  /** The agent takes image blocks in prompts (promptCapabilities.image). */
+  private imageOk = false;
 
   constructor(
     public readonly profile: AgentProfile,
@@ -109,6 +111,7 @@ export class AcpDriver implements AgentDriver {
       exited,
     ]);
     this.log(`연결됨: ${init?.agentInfo?.name ?? '?'} ${init?.agentInfo?.version ?? ''}`);
+    this.imageOk = !!init?.agentCapabilities?.promptCapabilities?.image;
     let mcp: any[] = [];
     try {
       mcp = this.mcpServers?.(!!init?.agentCapabilities?.mcpCapabilities?.http) ?? [];
@@ -203,7 +206,7 @@ export class AcpDriver implements AgentDriver {
     );
   }
 
-  async prompt(text: string, ev: DriverEvents): Promise<PromptResult> {
+  async prompt(text: string, ev: DriverEvents, extra?: PromptExtra): Promise<PromptResult> {
     if (this.prompting) throw new NotSentError(`${this.profile.name}은(는) 이미 다른 요청을 처리하는 중이에요`);
     this.prompting = true;
     this.cancelled = false;
@@ -225,7 +228,10 @@ export class AcpDriver implements AgentDriver {
       this.tools.clear();
       this.details.clear();
       try {
-        const r: any = await this.rpc.request('session/prompt', { sessionId: this.sessionId, prompt: [{ type: 'text', text }] });
+        const prompt: any[] = [{ type: 'text', text }];
+        // Agents that can't take images still get each file's path in the text.
+        if (this.imageOk) for (const img of extra?.images ?? []) prompt.push({ type: 'image', mimeType: img.mime, data: img.data });
+        const r: any = await this.rpc.request('session/prompt', { sessionId: this.sessionId, prompt });
         return { stopReason: r?.stopReason ?? 'end_turn' };
       } catch (e) {
         // Killed after ignoring the cancel: that is a stop, not an error.

@@ -11,10 +11,23 @@ import { leaves, within } from '../core/paths';
 import { DEFAULT_PROFILES, refreshDefaultNote } from '../core/presets';
 import { killTree, nodeRuntime, which } from '../core/proc';
 import { BRIDGE_SERVER, Room } from '../core/room';
-import type { AgentProfile, ChatMessage, RoomEvent, RoomSettings, TaskInfo, ToolDetail } from '../core/types';
+import type { AgentProfile, Attachment, ChatMessage, RoomEvent, RoomSettings, TaskInfo, ToolDetail } from '../core/types';
 import { acpMcpServers, EXAMPLE_MANIFEST, expandCommand, loadPlugins, MANIFEST, pluginInfo, type LoadedPlugin } from './plugins';
 import { readJsonFile, writeFileAtomic } from './files';
 import { SecretStore } from './secrets';
+
+const ATTACHMENT_RE = /^[0-9a-f-]{36}\.(png|jpg|gif|webp)$/;
+const MAX_ATTACHMENT = 3_600_000;
+const MIME_OF_EXT: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp' };
+
+/** The image type, judged by the file's first bytes. */
+function imageKind(b: Buffer): { ext: string; mime: string } | undefined {
+  if (b.length > 8 && b[0] === 0x89 && b.toString('latin1', 1, 4) === 'PNG') return { ext: 'png', mime: 'image/png' };
+  if (b.length > 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return { ext: 'jpg', mime: 'image/jpeg' };
+  if (b.length > 6 && b.toString('latin1', 0, 4) === 'GIF8') return { ext: 'gif', mime: 'image/gif' };
+  if (b.length > 12 && b.toString('latin1', 0, 4) === 'RIFF' && b.toString('latin1', 8, 12) === 'WEBP') return { ext: 'webp', mime: 'image/webp' };
+  return undefined;
+}
 
 export interface AppConfig {
   profiles: AgentProfile[];
@@ -191,6 +204,47 @@ export class App {
     return path.join(this.projectDataDir(hash), 'sessions', `${id}.json`);
   }
 
+  /** Images users attached to messages in this project. */
+  private attachmentsDir(hash = this.project!.hash): string {
+    return path.join(this.projectDataDir(hash), 'attachments');
+  }
+
+  /** Saves an image the user is about to send. The server names the file; the type comes from the bytes. */
+  addAttachment(name: string, data: string): Attachment {
+    const proj = this.project;
+    if (!proj) throw new Error('먼저 프로젝트 폴더를 열어 주세요');
+    const buf = Buffer.from(data, 'base64');
+    if (!buf.length) throw new Error('이미지가 비어 있어요');
+    if (buf.length > MAX_ATTACHMENT) throw new Error(`이미지가 너무 커요 (최대 ${Math.round(MAX_ATTACHMENT / 1e6)}MB)`);
+    const kind = imageKind(buf);
+    if (!kind) throw new Error('PNG, JPEG, GIF, WebP 이미지만 첨부할 수 있어요');
+    const dir = this.attachmentsDir(proj.hash);
+    mkdirSync(dir, { recursive: true });
+    const id = `${randomUUID()}.${kind.ext}`;
+    writeFileSync(path.join(dir, id), buf);
+    return { id, name: String(name || `image.${kind.ext}`).slice(0, 120), mime: kind.mime, size: buf.length };
+  }
+
+  /** An attachment taken off before sending. */
+  removeAttachment(id: string): void {
+    if (!this.project || !ATTACHMENT_RE.test(id)) return;
+    // Only images no message holds: sent ones belong to the conversation.
+    if (this.room?.snapshot().messages.some((m) => m.attachments?.some((a) => a.id === id))) return;
+    try {
+      unlinkSync(path.join(this.attachmentsDir(), id));
+    } catch {
+      /* already gone */
+    }
+  }
+
+  /** The file behind /att/<id>, for the window. */
+  attachmentFile(id: string): { file: string; mime: string } | undefined {
+    if (!this.project || !ATTACHMENT_RE.test(id)) return undefined;
+    const file = path.join(this.attachmentsDir(), id);
+    if (!existsSync(file)) return undefined;
+    return { file, mime: MIME_OF_EXT[id.slice(id.lastIndexOf('.') + 1)] ?? 'application/octet-stream' };
+  }
+
   /** Tool inputs and outputs of a conversation, one line per finished message. */
   private toolsFile(id: string, hash = this.project!.hash): string {
     return path.join(this.projectDataDir(hash), 'sessions', `${id}.tools.jsonl`);
@@ -337,6 +391,7 @@ export class App {
         appendFileSync(this.toolsFile(sessionId, proj.hash), JSON.stringify({ m: msgId, d: details }) + '\n');
       },
       loadToolDetail: (msgId, toolId) => this.readToolDetail(this.toolsFile(sessionId, proj.hash), msgId, toolId),
+      attachmentPath: (id) => (ATTACHMENT_RE.test(id) ? path.join(this.attachmentsDir(proj.hash), id) : undefined),
     });
     await room.init();
     this.room = room;
@@ -444,6 +499,15 @@ export class App {
       this.room = undefined;
     }
     proj.data.sessions.splice(idx, 1);
+    const atts = readJsonFile<{ messages: ChatMessage[] }>(this.sessionFile(id), (d) => !!d && Array.isArray(d.messages)).value?.messages.flatMap((m) => m.attachments ?? []) ?? [];
+    for (const a of atts) {
+      if (!ATTACHMENT_RE.test(a.id)) continue;
+      try {
+        unlinkSync(path.join(this.attachmentsDir(), a.id));
+      } catch {
+        /* gone */
+      }
+    }
     for (const f of [this.sessionFile(id), this.toolsFile(id)]) {
       try {
         unlinkSync(f);
@@ -602,10 +666,18 @@ export class App {
   }
 
   /** Posts a user message, expanding a plugin command like "/review src" first. */
-  post(text: string): void {
+  post(text: string, ids: string[] = []): void {
     const room = this.requireRoom();
+    const atts: Attachment[] = [];
+    for (const raw of ids.slice(0, 20)) {
+      const a = raw && typeof raw === 'object' ? (raw as any) : { id: raw };
+      const id = String(a.id ?? '');
+      const f = this.attachmentFile(id);
+      if (!f) throw new Error('첨부한 이미지를 찾지 못했어요. 다시 첨부해 주세요.');
+      atts.push({ id, name: String(a.name ?? id).slice(0, 120), mime: f.mime, size: statSync(f.file).size });
+    }
     const ex = expandCommand(text, this.plugins, room.projectDir);
-    room.postUser(ex ? `[/${ex.command}] ${ex.text}` : text);
+    room.postUser(ex ? `[/${ex.command}] ${ex.text}` : text, atts);
   }
 
   saveInstructions(patch: { global?: string; project?: string }): void {

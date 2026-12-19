@@ -175,6 +175,11 @@ export function AgentEditor({ id, onClose }: { id: string; onClose: () => void }
                   </select>
                 </>
               )}
+              <label>이미지</label>
+              <label className="check">
+                <input type="checkbox" checked={p.sendImages ?? p.apiFormat === 'anthropic'} onChange={(e) => set('sendImages', e.target.checked)} />
+                첨부한 이미지를 모델에 보내요 (이미지를 받는 모델만 켜 주세요)
+              </label>
               <div className="full hint">API 에이전트에는 Agent 아이-데의 도구(파일 목록·읽기·검색·쓰기·수정·명령 실행)가 붙어요. 쓰기와 실행은 역할과 승인 규칙을 따라요.</div>
             </>
           )}

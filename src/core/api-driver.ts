@@ -2,7 +2,7 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { describeCall, runTool, TOOL_DEFS, type ToolCtx } from './api-tools';
 import { cap, formatRawInput, MAX_INPUT, MAX_OUTPUT } from './tooldetail';
-import { NotSentError, type AgentDriver, type AgentProfile, type DriverEvents, type PromptResult, type Role } from './types';
+import { NotSentError, type AgentDriver, type AgentProfile, type DriverEvents, type PromptExtra, type PromptImage, type PromptResult, type Role } from './types';
 
 const MAX_STEPS = 30;
 
@@ -74,13 +74,21 @@ export class ApiDriver implements AgentDriver {
     };
   }
 
-  async prompt(text: string, ev: DriverEvents): Promise<PromptResult> {
+  /** Whether attached images go to the model: the model must take images, which OpenAI-compatible local models often don't. */
+  private imagesOn(): boolean {
+    return this.profile.sendImages ?? this.profile.apiFormat === 'anthropic';
+  }
+
+  async prompt(text: string, ev: DriverEvents, extra?: PromptExtra): Promise<PromptResult> {
     if (this.busy) throw new NotSentError(`${this.profile.name}은(는) 이미 다른 요청을 처리하는 중이에요`);
     this.busy = true;
     this.abort = new AbortController();
+    const images = this.imagesOn() ? (extra?.images ?? []) : [];
     try {
       await this.start();
-      return this.profile.apiFormat === 'anthropic' ? await this.runAnthropic(text, ev, this.abort.signal) : await this.runOpenAI(text, ev, this.abort.signal);
+      return this.profile.apiFormat === 'anthropic'
+        ? await this.runAnthropic(text, ev, this.abort.signal, images)
+        : await this.runOpenAI(text, ev, this.abort.signal, images);
     } catch (e: any) {
       if (this.abort.signal.aborted) return { stopReason: 'cancelled' };
       throw e;
@@ -92,14 +100,17 @@ export class ApiDriver implements AgentDriver {
 
   // ------------------------------------------------------------ OpenAI-compatible (chat completions)
 
-  private async runOpenAI(text: string, ev: DriverEvents, signal: AbortSignal): Promise<{ stopReason: string }> {
+  private async runOpenAI(text: string, ev: DriverEvents, signal: AbortSignal, images: PromptImage[] = []): Promise<{ stopReason: string }> {
     const base = (this.profile.baseUrl ?? '').replace(/\/+$/, '');
     if (!base) throw new Error(`${this.profile.name}: API 주소(baseUrl)가 비어 있어요`);
     const key = await this.apiKey();
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
     if (key) headers.Authorization = `Bearer ${key}`;
     const tools = TOOL_DEFS.map((d) => ({ type: 'function', function: { name: d.name, description: d.description, parameters: d.parameters } }));
-    this.openaiHistory.push({ role: 'user', content: text });
+    this.openaiHistory.push({
+      role: 'user',
+      content: images.length ? [{ type: 'text', text }, ...images.map((i) => ({ type: 'image_url', image_url: { url: `data:${i.mime};base64,${i.data}` } }))] : text,
+    });
     const ctx = this.toolCtx(ev, signal);
     for (let step = 0; step < MAX_STEPS; step++) {
       const body: any = { model: this.profile.model, messages: [{ role: 'system', content: systemPrompt(this.cwd) }, ...this.openaiHistory], tools };
@@ -140,7 +151,7 @@ export class ApiDriver implements AgentDriver {
 
   // ------------------------------------------------------------ Anthropic Messages API (official SDK)
 
-  private async runAnthropic(text: string, ev: DriverEvents, signal: AbortSignal): Promise<{ stopReason: string }> {
+  private async runAnthropic(text: string, ev: DriverEvents, signal: AbortSignal, images: PromptImage[] = []): Promise<{ stopReason: string }> {
     const key = await this.apiKey();
     if (!this.client) {
       this.client = new Anthropic({
@@ -150,7 +161,15 @@ export class ApiDriver implements AgentDriver {
     }
     const model = this.profile.model!.trim();
     const tools: Anthropic.Beta.BetaTool[] = TOOL_DEFS.map((d) => ({ name: d.name, description: d.description, input_schema: d.parameters as Anthropic.Beta.BetaTool.InputSchema }));
-    this.anthropicHistory.push({ role: 'user', content: text });
+    this.anthropicHistory.push({
+      role: 'user',
+      content: images.length
+        ? [
+            { type: 'text', text },
+            ...images.map((i) => ({ type: 'image' as const, source: { type: 'base64' as const, media_type: i.mime as 'image/png' | 'image/jpeg' | 'image/gif' | 'image/webp', data: i.data } })),
+          ]
+        : text,
+    });
     const ctx = this.toolCtx(ev, signal);
     for (let step = 0; step < MAX_STEPS; step++) {
       const params: Anthropic.Beta.MessageCreateParamsNonStreaming = {

@@ -1,7 +1,8 @@
 import { memo, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import type { AgentProfile, ChatMessage, PermissionRequestInfo, ToolDetail, ToolEvent } from '../core/types';
+import type { AgentProfile, Attachment, ChatMessage, PermissionRequestInfo, ToolDetail, ToolEvent } from '../core/types';
+import { token } from './api';
 import { FilesChip, UserRestore } from './Checkpoints';
 import { Avatar, DiffView, leaderOf, timeText, useApp } from './util';
 
@@ -115,6 +116,7 @@ const Message = memo(function Message({ m, profile }: { m: ChatMessage; profile?
           </details>
         )}
         {!!m.tools?.length && <ToolList m={m} />}
+        {!!m.attachments?.length && <Thumbs list={m.attachments} />}
         <div className="md">
           {isUser ? (
             <p style={{ whiteSpace: 'pre-wrap' }}>{m.text}</p>
@@ -130,6 +132,59 @@ const Message = memo(function Message({ m, profile }: { m: ChatMessage; profile?
     </div>
   );
 });
+
+export const attUrl = (id: string) => `/att/${encodeURIComponent(id)}?t=${encodeURIComponent(token)}`;
+
+/** Attached images as thumbnails; a click shows one large. */
+function Thumbs({ list, onRemove }: { list: (Attachment & { pending?: boolean })[]; onRemove?: (id: string) => void }) {
+  const [big, setBig] = useState<Attachment | null>(null);
+  return (
+    <div className="thumbs">
+      {list.map((a) => (
+        <div key={a.id} className={`thumb ${a.pending ? 'pending' : ''}`} title={`${a.name} · ${Math.max(1, Math.round(a.size / 1024))}KB`}>
+          {a.pending ? <span className="hint">올리는 중…</span> : <img src={attUrl(a.id)} alt={a.name} onClick={() => setBig(a)} />}
+          {onRemove && !a.pending && (
+            <button className="x" title="첨부 빼기" onClick={() => onRemove(a.id)}>
+              ✕
+            </button>
+          )}
+        </div>
+      ))}
+      {big && (
+        <div className="modal-back" onMouseDown={() => setBig(null)} onKeyDown={(e) => e.key === 'Escape' && setBig(null)} tabIndex={-1} ref={(el) => el?.focus()}>
+          <img className="lightbox" src={attUrl(big.id)} alt={big.name} />
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Reads a picked, pasted or dropped image, scaled down so a screenshot stays small enough to send. Returns base64. */
+async function prepareImage(file: File): Promise<{ name: string; data: string }> {
+  const MAX_SIDE = 1600;
+  const toBase64 = (b: Blob) =>
+    new Promise<string>((resolve, reject) => {
+      const r = new FileReader();
+      r.onload = () => resolve(String(r.result).replace(/^data:[^,]*,/, ''));
+      r.onerror = () => reject(new Error('이미지를 읽지 못했어요'));
+      r.readAsDataURL(b);
+    });
+  const name = file.name || 'image.png';
+  const bmp = await createImageBitmap(file).catch(() => null);
+  if (!bmp) throw new Error(`${name}: 이미지로 읽을 수 없는 파일이에요`);
+  const scale = Math.min(1, MAX_SIDE / Math.max(bmp.width, bmp.height));
+  if (scale === 1 && file.size <= 1_500_000 && /^image\/(png|jpeg|gif|webp)$/.test(file.type)) return { name, data: await toBase64(file) };
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.round(bmp.width * scale);
+  canvas.height = Math.round(bmp.height * scale);
+  canvas.getContext('2d')!.drawImage(bmp, 0, 0, canvas.width, canvas.height);
+  const blob = (type: string, q?: number) => new Promise<Blob | null>((r) => canvas.toBlob(r, type, q));
+  // PNG keeps screenshots' text sharp; photos that come out big go as JPEG.
+  let out = await blob('image/png');
+  if (!out || out.size > 2_000_000) out = await blob('image/jpeg', 0.85);
+  if (!out) throw new Error(`${name}: 이미지를 줄이지 못했어요`);
+  return { name, data: await toBase64(out) };
+}
 
 const STATUS_LABEL: Record<string, string> = { pending: '대기', in_progress: '실행 중', completed: '완료', failed: '실패' };
 /** Tools shown while an answer streams and the list is closed: the latest few. */
@@ -279,8 +334,32 @@ function Permission({ p, profile }: { p: PermissionRequestInfo; profile?: AgentP
 }
 
 function Composer({ profiles }: { profiles: AgentProfile[] }) {
-  const { act, state } = useApp();
+  const { act, state, toast } = useApp();
   const [text, setText] = useState('');
+  const [atts, setAtts] = useState<(Attachment & { pending?: boolean })[]>([]);
+  const [dragging, setDragging] = useState(false);
+  const fileRef = useRef<HTMLInputElement>(null);
+
+  const attach = async (files: File[]) => {
+    const images = files.filter((f) => f.type.startsWith('image/'));
+    if (files.length && !images.length) toast('이미지 파일만 첨부할 수 있어요');
+    for (const f of images.slice(0, 10)) {
+      const tmp = `pending-${Math.random()}`;
+      setAtts((a) => [...a, { id: tmp, name: f.name || 'image', mime: f.type, size: f.size, pending: true }]);
+      try {
+        const img = await prepareImage(f);
+        const saved = await act<Attachment>('attach.add', img);
+        setAtts((a) => (saved ? a.map((x) => (x.id === tmp ? saved : x)) : a.filter((x) => x.id !== tmp)));
+      } catch (e: any) {
+        setAtts((a) => a.filter((x) => x.id !== tmp));
+        toast(e?.message ?? String(e));
+      }
+    }
+  };
+  const removeAtt = (id: string) => {
+    setAtts((a) => a.filter((x) => x.id !== id));
+    void act('attach.remove', { id });
+  };
   const [pop, setPop] = useState<{ kind: '@' | '/'; query: string; index: number } | null>(null);
   const ref = useRef<HTMLTextAreaElement>(null);
 
@@ -326,12 +405,15 @@ function Composer({ profiles }: { profiles: AgentProfile[] }) {
     });
   };
 
+  const ready = atts.filter((a) => !a.pending);
+  const uploading = atts.length > ready.length;
   const send = async () => {
     const t = text.trim();
-    if (!t) return;
+    if ((!t && !ready.length) || uploading) return;
     setText('');
     setPop(null);
-    await act('room.post', { text: t });
+    setAtts([]);
+    await act('room.post', { text: t, attachments: ready.map((a) => ({ id: a.id, name: a.name })) });
   };
 
   return (
@@ -347,12 +429,33 @@ function Composer({ profiles }: { profiles: AgentProfile[] }) {
           ))}
         </div>
       )}
-      <div className="composer-box">
+      <div
+        className={`composer-box ${dragging ? 'drop' : ''}`}
+        onDragOver={(e) => {
+          if (![...e.dataTransfer.types].includes('Files')) return;
+          e.preventDefault();
+          setDragging(true);
+        }}
+        onDragLeave={() => setDragging(false)}
+        onDrop={(e) => {
+          setDragging(false);
+          if (!e.dataTransfer.files.length) return;
+          e.preventDefault();
+          void attach([...e.dataTransfer.files]);
+        }}
+      >
+        {atts.length > 0 && <Thumbs list={atts} onRemove={removeAtt} />}
         <textarea
           ref={ref}
           value={text}
           rows={2}
           placeholder="메시지를 입력하세요. @이름으로 특정 에이전트를 부르고, /로 명령을 고를 수 있어요."
+          onPaste={(e) => {
+            const files = [...e.clipboardData.files].filter((f) => f.type.startsWith('image/'));
+            if (!files.length) return;
+            e.preventDefault();
+            void attach(files);
+          }}
           onChange={(e) => {
             setText(e.target.value);
             updatePop(e.target.value, e.target.selectionStart);
@@ -385,9 +488,23 @@ function Composer({ profiles }: { profiles: AgentProfile[] }) {
           }}
         />
         <div className="composer-foot">
+          <button className="icon-btn" title="이미지 첨부 (붙여넣기·끌어 놓기도 돼요)" onClick={() => fileRef.current?.click()}>
+            📎
+          </button>
+          <input
+            ref={fileRef}
+            type="file"
+            accept="image/png,image/jpeg,image/gif,image/webp"
+            multiple
+            hidden
+            onChange={(e) => {
+              void attach([...(e.target.files ?? [])]);
+              e.target.value = '';
+            }}
+          />
           <span>Enter 보내기 · Shift+Enter 줄바꿈 · /task @이름 할 일 → 병렬 작업</span>
           <div className="spacer" />
-          <button className="btn primary small" disabled={!text.trim()} onClick={send}>
+          <button className="btn primary small" disabled={(!text.trim() && !ready.length) || uploading} onClick={send}>
             보내기
           </button>
         </div>

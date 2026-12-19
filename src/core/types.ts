@@ -28,6 +28,8 @@ export interface AgentProfile {
   maxTokens?: number;
   /** Anthropic API only: output_config.effort. */
   effort?: 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+  /** API only: send attached images to the model (the model must take images). Default: on for Anthropic, off for OpenAI-compatible. */
+  sendImages?: boolean;
   /** Free-form note shown in the UI (e.g. "미검증"). Not sent to the agent. */
   note?: string;
   /** Instructions sent to this agent only. */
@@ -96,6 +98,31 @@ export interface TurnFiles {
   removed?: number;
 }
 
+/** An image the user attached to a message; the file lives in the project's data folder (attachments/<id>). */
+export interface Attachment {
+  /** File name in the attachments folder: a UUID and the image type's extension. */
+  id: string;
+  /** The name the user's file had. */
+  name: string;
+  mime: string;
+  size: number;
+}
+
+/** An attached image as a driver sends it. */
+export interface PromptImage {
+  name: string;
+  mime: string;
+  /** Base64. */
+  data: string;
+  /** Where the file is on disk, for agents that read files themselves. */
+  path: string;
+}
+
+export interface PromptExtra {
+  /** Images of the user messages this prompt carries as new. */
+  images?: PromptImage[];
+}
+
 export type MessageKind = 'text' | 'system' | 'error';
 
 export interface ChatMessage {
@@ -111,6 +138,8 @@ export interface ChatMessage {
   taskId?: string;
   /** System messages are hidden from agents unless shared (e.g. task results). */
   share?: boolean;
+  /** User message: images attached to it. */
+  attachments?: Attachment[];
   /** User message: checkpoint of the files before the agents acted on it. */
   checkpoint?: string;
   /** Agent message: files the turn changed. System message after a restore: what the restore changed. */
@@ -238,7 +267,7 @@ export interface AgentDriver {
   start(): Promise<void>;
   setRole(role: Role): Promise<void>;
   /** One at a time: a second call while one runs is rejected. */
-  prompt(text: string, ev: DriverEvents): Promise<PromptResult>;
+  prompt(text: string, ev: DriverEvents, extra?: PromptExtra): Promise<PromptResult>;
   /** Stops the running prompt; a cancel during its start keeps the prompt from going out. */
   cancel(): Promise<void>;
   dispose(): Promise<void>;

@@ -2,7 +2,7 @@
 // Usage: node dist/server.js [--no-open] [--keep-alive] [--port N] [--project DIR]
 import { spawn } from 'node:child_process';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
-import { existsSync, readFileSync, statSync, unlinkSync, writeFileSync, mkdirSync } from 'node:fs';
+import { createReadStream, existsSync, readFileSync, statSync, unlinkSync, writeFileSync, mkdirSync } from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import type { AddressInfo } from 'node:net';
@@ -301,7 +301,9 @@ const actions: Record<string, Handler> = {
   'update.apply': () => applyUpdate(),
   'project.open': (b) => app.openProject(String(b.dir ?? '')),
   'project.pick': () => app.pickFolder(),
-  'room.post': (b) => app.post(String(b.text ?? '')),
+  'room.post': (b) => app.post(String(b.text ?? ''), Array.isArray(b.attachments) ? b.attachments : []),
+  'attach.add': (b) => app.addAttachment(String(b.name ?? ''), String(b.data ?? '')),
+  'attach.remove': (b) => app.removeAttachment(String(b.id ?? '')),
   'room.stop': () => app.requireRoom().stop(),
   'room.clear': () => app.requireRoom().clear(),
   'session.new': () => app.newSession(),
@@ -451,6 +453,18 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
     } catch (e: any) {
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' }).end(JSON.stringify({ ok: false, error: String(e?.message ?? e), code: typeof e?.code === 'string' ? e.code : undefined }));
     }
+    return;
+  }
+
+  // Attached images, for the window's <img> tags (the token comes in the query, like the event stream's).
+  if (url.pathname.startsWith('/att/')) {
+    const f = req.method === 'GET' && tokenOk(url.searchParams.get('t')) ? app.attachmentFile(decodeURIComponent(url.pathname.slice(5))) : undefined;
+    if (!f) {
+      res.writeHead(404).end();
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': f.mime, 'Cache-Control': 'private, max-age=86400', 'X-Content-Type-Options': 'nosniff' });
+    createReadStream(f.file).pipe(res);
     return;
   }
 

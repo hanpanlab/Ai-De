@@ -1,6 +1,6 @@
 // The Room: shared transcript, routing between agents, roles, permissions and worktree tasks.
 import { randomUUID } from 'node:crypto';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import type { Checkpoints } from './checkpoints';
 import * as G from './git';
@@ -8,11 +8,13 @@ import {
   DEFAULT_SETTINGS,
   type AgentDriver,
   type AgentProfile,
+  type Attachment,
   type ChatMessage,
   type FileChange,
   type KeptFile,
   type PermissionAsk,
   type PermissionRequestInfo,
+  type PromptImage,
   type Role,
   type RoomEvent,
   type RoomSettings,
@@ -45,6 +47,8 @@ export interface RoomOptions {
   saveToolDetails?(msgId: string, details: Record<string, ToolDetail>): void;
   /** Reads back details saved by saveToolDetails. */
   loadToolDetail?(msgId: string, toolId: string): ToolDetail | undefined;
+  /** Where an attached image's file is. */
+  attachmentPath?(id: string): string | undefined;
 }
 
 interface ReviewRequest {
@@ -66,6 +70,9 @@ interface QueueItem {
 }
 
 const RECENT_CONTEXT = 20;
+/** Images one prompt carries at most (the newest), and their total size. */
+const MAX_PROMPT_IMAGES = 8;
+const MAX_PROMPT_IMAGE_BYTES = 20_000_000;
 /** Tool details held in memory (the rest are on disk through saveToolDetails). */
 const MAX_DETAILS = 3000;
 const MAX_KEEP = 1000;
@@ -455,10 +462,11 @@ export class Room {
     return out;
   }
 
-  postUser(text: string): void {
-    const trimmed = text.trim();
-    if (!trimmed) return;
-    this.roundUser = this.addMessage({ author: 'user', kind: 'text', text: trimmed });
+  postUser(text: string, attachments?: Attachment[]): void {
+    let trimmed = text.trim();
+    if (!trimmed && !attachments?.length) return;
+    if (!trimmed) trimmed = '(이미지)';
+    this.roundUser = this.addMessage({ author: 'user', kind: 'text', text: trimmed, attachments: attachments?.length ? attachments : undefined });
     this.reviewsLeft = MAX_REVIEWS;
 
     const tasks = this.parseTasks(trimmed);
@@ -626,7 +634,28 @@ export class Room {
       : m.review
         ? ` [자동 리뷰. @${m.review.authorId}는 필요하면 고치기만 하고, 리뷰어에게 @로 따로 답하지 않아도 돼]`
         : '';
-    return `${who}${tag}: ${m.text}\n\n`;
+    const files = (m.attachments ?? []).map((a) => `\n[첨부 이미지 ${a.name}: ${this.opts.attachmentPath?.(a.id) ?? a.id}]`).join('');
+    return `${who}${tag}: ${m.text}${files}\n\n`;
+  }
+
+  /** The images of the messages a prompt carries as new, newest last, within the limits. */
+  private imagesOf(messages: ChatMessage[]): PromptImage[] {
+    const out: PromptImage[] = [];
+    let bytes = 0;
+    const all = messages.flatMap((m) => m.attachments ?? []).slice(-MAX_PROMPT_IMAGES);
+    for (const a of all) {
+      const file = this.opts.attachmentPath?.(a.id);
+      if (!file) continue;
+      try {
+        const buf = readFileSync(file);
+        if (bytes + buf.length > MAX_PROMPT_IMAGE_BYTES) break;
+        bytes += buf.length;
+        out.push({ name: a.name, mime: a.mime, data: buf.toString('base64'), path: file });
+      } catch {
+        /* deleted: the text still names it */
+      }
+    }
+    return out;
   }
 
   private roleText(role: Role, profile: AgentProfile): string {
@@ -750,6 +779,8 @@ export class Room {
     const prompt = item.review
       ? this.buildPrompt(profile, role, { history: [], fresh: delta.fresh.slice(-8) }, extra, true)
       : this.buildPrompt(profile, role, delta, extra);
+    // Images go with the messages they came in; history and reference-only messages carry just the file path.
+    const images = item.review ? [] : this.imagesOf(delta.fresh);
     const msg = this.addMessage({
       author: profile.id,
       kind: 'text',
@@ -776,7 +807,7 @@ export class Room {
           this.emitMessage(msg);
         },
         onPermission: (ask) => this.decidePermission(profile, role, ask),
-      });
+      }, images.length ? { images } : undefined);
       notSent = !!r.notSent;
     } catch (e: any) {
       failed = true;
