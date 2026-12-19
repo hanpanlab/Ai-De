@@ -244,10 +244,13 @@ function linkedFolders(dir: string, paths: string[]): string[] {
 export async function initRepo(dir: string): Promise<{ initialized: boolean; committed: boolean; files: number; risky: string[] }> {
   let initialized = false;
   if (await G.isGitRepo(dir)) {
-    // A folder inside another repository: "add -A" would take in the whole of that one.
-    const top = (await G.git(dir, ['rev-parse', '--show-toplevel'])).stdout.trim();
-    if (top && path.resolve(top).toLowerCase() !== path.resolve(dir).toLowerCase())
-      throw new Error(`이 폴더는 상위 폴더의 git 저장소(${path.resolve(top)}) 안에 있어서, 여기서 첫 커밋을 만들지 않아요.`);
+    // A folder inside another repository: "add -A" would take in the whole of that one. The prefix is empty at the top
+    // (no path comparison, which a subst drive or an 8.3 name would fool).
+    const prefix = await G.git(dir, ['rev-parse', '--show-prefix']);
+    if (prefix.code === 0 && prefix.stdout.trim()) {
+      const top = (await G.git(dir, ['rev-parse', '--show-toplevel'])).stdout.trim();
+      throw new Error(`이 폴더는 상위 폴더의 git 저장소(${top ? path.resolve(top) : '?'}) 안에 있어서, 여기서 첫 커밋을 만들지 않아요.`);
+    }
   } else {
     const r = await G.git(dir, ['init']);
     if (r.code !== 0) throw new Error(`git init을 하지 못했어요: ${(r.stderr || r.stdout).trim()}`);
