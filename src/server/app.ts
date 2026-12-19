@@ -12,6 +12,7 @@ import { leaves, within } from '../core/paths';
 import { DEFAULT_PROFILES, refreshDefaultNote } from '../core/presets';
 import { killTree, nodeRuntime, run, which } from '../core/proc';
 import { BRIDGE_SERVER, Room } from '../core/room';
+import { envCheck, initRepo, setGitIdentity, type EnvItem, type WindowInfo } from './envcheck';
 import type { AgentProfile, Attachment, ChatMessage, RoomEvent, RoomSettings, StartSetup, TaskInfo, ToolDetail } from '../core/types';
 import { acpMcpServers, EXAMPLE_MANIFEST, expandCommand, loadPlugins, MANIFEST, pluginInfo, type LoadedPlugin } from './plugins';
 import { readJsonFile, writeFileAtomic } from './files';
@@ -149,6 +150,42 @@ export class App {
     const command = dev ? room.snapshot().settings.hooks?.dev : undefined;
     if (dev && !command) throw new Error('개발 서버 명령이 없어요. 작업 탭의 「작업 준비·병합 설정」에 적어 주세요.');
     return this.ptys.open(t.worktree, shell, cols, rows, { label: `작업 #${t.id}${dev ? ' 개발 서버' : ''}`, command, taskId: t.id });
+  }
+
+  /** How this run's window was opened; set by the server's start-up. */
+  windowInfo: () => WindowInfo = () => ({ host: false });
+
+  // ---------------------------------------------------------------- environment check
+
+  envCheck(inAppWindow: boolean): Promise<EnvItem[]> {
+    return envCheck({
+      dataDir: this.dataDir,
+      projectDir: this.room?.projectDir,
+      terminalHost: () => this.ptys.hostExe(),
+      shells: this.ptys.shells().map((x) => x.name),
+      window: this.windowInfo(),
+      inAppWindow,
+    });
+  }
+
+  envGitIdentity(name: string, email: string): Promise<void> {
+    return setGitIdentity(name, email);
+  }
+
+  async envGitInit(): Promise<{ initialized: boolean; committed: boolean; files: number; risky: string[] }> {
+    const room = this.requireRoom();
+    if (room.isBusy()) throw new Error('에이전트가 응답 중이거나 작업이 돌고 있어요. 끝난 뒤에 해 주세요.');
+    const r = await initRepo(room.projectDir);
+    await room.recheckGit();
+    this.broadcast({ type: 'state', state: this.state() });
+    return r;
+  }
+
+  /** A terminal in the project folder that starts gh's own login; the person answers its questions there. */
+  async envGhLogin() {
+    const room = this.requireRoom();
+    if (!which('gh')) throw new Error('GitHub CLI(gh)가 없어요. 먼저 설치해 주세요: winget install --id GitHub.cli');
+    return this.ptys.open(room.projectDir, 'powershell', 80, 24, { label: 'GitHub 로그인', command: 'gh auth login' });
   }
 
   async terminalInfo() {

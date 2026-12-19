@@ -41,9 +41,13 @@ const task = (id: string, status: string, worktree: string) => ({ id, agentId: '
 mkdirSync(path.join(data, 'rooms', projHash), { recursive: true });
 writeFileSync(path.join(data, 'rooms', projHash, 'project.json'), JSON.stringify({ projectDir: proj, sessions: [], tasks: [task('t1', 'done', wt), task('t2', 'merged', path.join(base, 'wt', 't2'))] }));
 
+// git's global settings go to a scratch file, so the environment check's name/email fix never touches the real ones.
+const gitGlobal = path.join(base, 'gitconfig');
+writeFileSync(gitGlobal, '');
+
 const child = spawn(process.execPath, ['dist/server.js', '--no-open', '--keep-alive', '--port', '0', '--project', proj], {
   cwd: path.resolve(import.meta.dirname, '..'),
-  env: { ...process.env, AGENTIDE_DATA_DIR: data },
+  env: { ...process.env, AGENTIDE_DATA_DIR: data, GIT_CONFIG_GLOBAL: gitGlobal },
   stdio: ['ignore', 'pipe', 'pipe'],
 });
 let log = '';
@@ -187,6 +191,40 @@ try {
   }
   const del = await api('setups.delete', { id: sv.id });
   check(del.ok && (await api('setups.list', {})).result.list.length === 0 && !(await api('setups.list', {})).result.autoId, 'a setup can be deleted, and stops applying on open');
+
+  // 9. Environment check (agents are checked by the window, one by one, so none starts here) and its safe fixes.
+  const env1 = await api('env.check', { inAppWindow: false });
+  const item = (r: any, id: string) => (r.result as any[]).find((x) => x.id === id);
+  const ids9 = env1.ok ? (env1.result as any[]).map((x) => `${x.id}:${x.status}`).join(' ') : env1.error;
+  check(
+    env1.ok && item(env1, 'git')?.status === 'ok' && item(env1, 'git-user')?.fix === 'git-identity' && item(env1, 'data')?.status === 'ok' && item(env1, 'powershell')?.status === 'ok' && item(env1, 'project-git')?.fix === 'git-init',
+    'the check finds git, no git user, a writable data folder, PowerShell, and a project that is not a repository',
+    ids9,
+  );
+  const badMail = await api('env.gitIdentity', { name: '테스트', email: 'not-an-email' });
+  const okMail = await api('env.gitIdentity', { name: '테스트 사용자', email: 'test@example.test' });
+  const env2 = await api('env.check', { inAppWindow: true });
+  check(
+    !badMail.ok && okMail.ok && /테스트 사용자/.test(readFileSync(gitGlobal, 'utf8')) && item(env2, 'git-user')?.status === 'ok' && item(env2, 'window')?.status === 'ok',
+    'the git name and email fix checks its input and writes the global git settings',
+    `${badMail.error} / ${item(env2, 'git-user')?.detail}`,
+  );
+  writeFileSync(path.join(proj, '.env'), 'TOKEN=made-up\n');
+  const init1 = await api('env.gitInit', {});
+  check(init1.ok && init1.result.initialized && !init1.result.committed && init1.result.risky.includes('.env'), 'git init: no first commit while .env would go in', JSON.stringify(init1.result ?? init1.error));
+  writeFileSync(path.join(proj, '.gitignore'), '.env\n');
+  const init2 = await api('env.gitInit', {});
+  const head = execFileSync('git', ['log', '--format=%an|%s', '--name-only'], { cwd: proj, encoding: 'utf8', env: { ...process.env, GIT_CONFIG_GLOBAL: gitGlobal } });
+  const roomGit = (await api('state', {})).result.room.isGitRepo;
+  check(
+    init2.ok && init2.result.committed && /^테스트 사용자\|첫 커밋/.test(head) && !/\.env\b(?!\.)/.test(head.replace('.gitignore', '')) && roomGit === true,
+    'git init: once ignored, the first commit has the files but not .env, and the room knows it is a repository',
+    JSON.stringify(init2.result ?? init2.error) + ' ' + head.replace(/\n/g, ' '),
+  );
+  const init3 = await api('env.gitInit', {});
+  check(!init3.ok, 'git init: refused once there are commits', init3.error);
+  const env3 = await api('env.check', { inAppWindow: false });
+  check(item(env3, 'project-git')?.status === 'ok' && item(env3, 'project-remote')?.status === 'info', 'the project then checks as a repository without a remote', `${item(env3, 'project-git')?.detail} / ${item(env3, 'project-remote')?.detail}`);
 
   // 6. Release updates check the download against the release's SHA256.
   const hex = 'ab'.repeat(32);

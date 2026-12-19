@@ -88,12 +88,17 @@ function windowHost(): string | undefined {
  * Opens the UI in the app's own WebView2 window, or in an Edge app window where there is none or it can't start
  * (no WebView2 Runtime). Resolves once the window has stayed up for a while or the Edge window has been started.
  */
+/** How this run opened its window, for the environment check. */
+let windowOpened: 'app' | 'edge' | 'none' = 'none';
+
 function openWindow(url: string): Promise<void> {
   const host = windowHost();
   if (!host) {
+    windowOpened = 'edge';
     openEdge(url);
     return Promise.resolve();
   }
+  windowOpened = 'app';
   return new Promise((resolve) => {
     let done = false;
     const finish = (fallback: boolean) => {
@@ -101,6 +106,7 @@ function openWindow(url: string): Promise<void> {
       done = true;
       clearTimeout(timer);
       if (fallback) {
+        windowOpened = 'edge';
         console.log('앱 창을 열지 못해서 Edge 창으로 열어요');
         openEdge(url);
       }
@@ -206,6 +212,7 @@ function broadcast(ev: Record<string, unknown>): void {
 }
 
 const app = new App(dataDir, broadcast);
+app.windowInfo = () => ({ host: !!windowHost(), opened: windowOpened });
 const updater = new Updater(appRoot, (update) => broadcast({ type: 'update', update }));
 const fullState = () => ({ ...app.state(), update: updater.info, buildId });
 
@@ -363,6 +370,10 @@ const actions: Record<string, Handler> = {
   'fs.list': (b) => app.listDir(String(b.rel ?? '')),
   'fs.files': () => app.listFiles(),
   'pty.info': () => app.terminalInfo(),
+  'env.check': (b) => app.envCheck(b.inAppWindow === true),
+  'env.gitIdentity': (b) => app.envGitIdentity(String(b.name ?? ''), String(b.email ?? '')),
+  'env.gitInit': () => app.envGitInit(),
+  'env.ghLogin': () => app.envGhLogin(),
   'pty.open': (b) => app.openTerminal(String(b.shell ?? ''), Number(b.cols), Number(b.rows), b.taskId ? String(b.taskId) : undefined, b.dev === true),
   'pty.input': (b) => app.ptys.input(String(b.id ?? ''), String(b.data ?? '')),
   'pty.resize': (b) => app.ptys.resize(String(b.id ?? ''), Number(b.cols), Number(b.rows)),

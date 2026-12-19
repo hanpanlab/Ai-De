@@ -11,6 +11,7 @@ import { FolderPicker } from './FolderPicker';
 import { editorGuard } from './FileEditor';
 import { RightPanel } from './RightPanel';
 import { SetupsPanel } from './SetupsPanel';
+import { EnvPanel } from './EnvPanel';
 import { Sidebar } from './Sidebar';
 import { useNotifications } from './notify';
 import { initialState, reducer } from './store';
@@ -308,6 +309,9 @@ export function App() {
               🔍
             </button>
           )}
+          <button className="icon-btn" title="환경 점검: git, GitHub CLI, Node.js, 에이전트, 터미널이 제대로 준비됐는지 확인해요" onClick={() => setPanel('env')}>
+            🩺
+          </button>
           <button className="btn ghost" onClick={() => setPanel('instructions')} title="에이전트가 따를 지침 (전체, 프로젝트, 에이전트별)">
             지침
           </button>
@@ -338,6 +342,7 @@ export function App() {
         {panel === 'instructions' && <InstructionsPanel onClose={() => setPanel(null)} />}
         {panel === 'plugins' && <PluginsPanel onClose={() => setPanel(null)} />}
         {panel === 'setups' && room && <SetupsPanel onClose={() => setPanel(null)} />}
+        {panel === 'env' && <EnvPanel onClose={() => setPanel(null)} />}
         {quickOpen && room && <QuickOpen onClose={() => setQuickOpen(false)} />}
         {keysHelp && <KeysHelp onClose={() => setKeysHelp(false)} />}
         {picker && (

@@ -1300,6 +1300,11 @@ export class Room {
     return out;
   }
 
+  /** Looks again whether the project is a git repository (after the window made it one). */
+  async recheckGit(): Promise<void> {
+    this.gitRepo = await G.isGitRepo(this.projectDir).catch(() => false);
+  }
+
   async createTask(agentId: string, description: string, createdBy: string, group?: string): Promise<TaskInfo | undefined> {
     const profile = this.profile(agentId);
     if (!profile || !profile.enabled) {

@@ -421,3 +421,22 @@ details.t-check pre { max-height: 220px; }
 .setup-edit { display: flex; flex-direction: column; gap: 12px; }
 .setup-edit .field { display: flex; flex-direction: column; gap: 4px; font-size: 12.5px; color: var(--text-2); }
 .setup-edit .chk { display: inline-flex; align-items: center; gap: 4px; font-size: 12.5px; color: var(--text-2); }
+
+/* Environment check */
+.env-group { margin-bottom: 12px; }
+.env-head { font-size: 11.5px; font-weight: 600; color: var(--text-3); text-transform: uppercase; letter-spacing: .04em; margin-bottom: 4px; }
+.env-row { display: grid; grid-template-columns: 18px 150px 1fr auto; gap: 8px; align-items: baseline; padding: 6px 8px; border: 1px solid var(--line); border-radius: 7px; background: var(--bg); margin-bottom: 4px; font-size: 12.5px; }
+.env-row .env-mark { font-weight: 700; text-align: center; }
+.env-row.ok .env-mark { color: var(--ok); }
+.env-row.warn .env-mark { color: var(--warn); }
+.env-row.err .env-mark { color: var(--err); }
+.env-row.info .env-mark, .env-row.run .env-mark { color: var(--text-3); }
+.env-row.err { border-color: color-mix(in srgb, var(--err) 45%, var(--line)); }
+.env-row.warn { border-color: color-mix(in srgb, var(--warn) 35%, var(--line)); }
+.env-row.run { color: var(--text-3); }
+.env-row .env-label { color: var(--text); font-weight: 600; }
+.env-row .env-detail { color: var(--text-2); white-space: pre-wrap; overflow-wrap: anywhere; }
+.env-fix { grid-column: 2 / -1; display: flex; gap: 6px; margin-top: 4px; }
+.env-fix .inp { flex: 1; }
+.modal.env { max-height: 88vh; display: flex; flex-direction: column; }
+.modal.env .env-body { overflow: auto; min-height: 0; flex: 1; }
