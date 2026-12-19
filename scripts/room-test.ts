@@ -1462,6 +1462,37 @@ if (process.platform === 'win32') {
   await t.room.dispose();
 }
 
+// 29. A worker hears of the other tasks not merged yet, with the files the finished ones changed; not of tasks doing
+// the same work (its group), nor of merged ones.
+{
+  const seen: Record<string, string> = {};
+  const t = await makeRoom('others', { mode: 'parallel', leaderId: 'a', maxConcurrentTasks: 3 }, {
+    b: async (p, _r, _n, { cwd }) => {
+      const key = /\[작업 #\w+\] \(요청: .*\)\n(.+)/.exec(p)?.[1] ?? '?';
+      seen[key] = p;
+      writeFileSync(path.join(cwd, `${key.replace(/\W/g, '') || 'x'}.ts`), 'x\n');
+      return '했어요';
+    },
+    a: async (_p, _r, _n, { cwd }) => {
+      writeFileSync(path.join(cwd, 'grp.ts'), 'g\n');
+      return '했어요';
+    },
+  }, { git: true });
+  const first = (await t.room.createTask('b', 'first job', 'user'))!;
+  await until(() => first.status === 'done', 'first done', 30000);
+  const merged = (await t.room.createTask('b', 'merged job', 'user'))!;
+  await until(() => merged.status === 'done', 'merged done', 30000);
+  await t.room.mergeTask(merged.id);
+  const grp = await t.room.createTasks(['a', 'b'], 'group job', 'user');
+  await until(() => grp.every((x) => x.status === 'done'), 'group done', 30000);
+  const p = seen['group job'] ?? '';
+  check(p.includes('[같은 프로젝트의 다른 작업]') && p.includes(`#${first.id}`) && p.includes('firstjob.ts') && !p.includes(`#${merged.id}`) && !p.includes(`#${grp[0].id}`), 'a worker hears of unmerged tasks and their files, not of merged ones or its own group', p.slice(p.indexOf('[같은 프로젝트'), p.indexOf('[같은 프로젝트') + 300));
+  await t.room.followUpTask(first.id, '한 번 더');
+  await until(() => first.status === 'done' && !first.followUp, 'follow-up done', 30000);
+  check((seen['first job'] ?? '').includes(`#${grp[0].id}`), 'a follow-up hears of the others too');
+  await t.room.dispose();
+}
+
 rmSync(base, { recursive: true, force: true });
 console.log(failures ? `\n${failures}개 실패` : '\n모두 통과');
 process.exit(failures ? 1 : 0);

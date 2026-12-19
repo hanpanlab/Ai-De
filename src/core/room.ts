@@ -168,6 +168,15 @@ function cleanComments(raw: unknown): DiffComment[] {
   return out;
 }
 
+/** The file names in `git diff --stat` output. */
+function statFiles(stat?: string): string[] {
+  return (stat ?? '')
+    .split(/\r?\n/)
+    .filter((l) => l.includes('|'))
+    .map((l) => l.split('|')[0].trim())
+    .filter(Boolean);
+}
+
 function firstLine(text: string, max = 80): string {
   return (text.split(/\r?\n/).find((l) => l.trim()) ?? '').trim().slice(0, max);
 }
@@ -1465,6 +1474,7 @@ export class Room {
         ? this.followUpPrompt(profile, task, f)
         : this.preamble(profile, 'worker', task.worktree, this.instructionsFor(profile)) +
           `[작업 #${task.id}] (요청: ${this.label(task.createdBy)})\n${task.description}\n\n` +
+          this.otherTasksNote(task) +
           `이 작업 폴더(${task.worktree})에서만 작업해. 끝나면 바꾼 내용을 3줄 이내로 요약해. git 커밋은 Agent 아이-데가 대신 하니 하지 않아도 돼.`;
       await driver.prompt(prompt, {
         onText: (c) => {
@@ -1565,8 +1575,28 @@ export class Room {
             .map((c) => `- ${c.path}${c.line ? `:${c.line}` : ''}${c.side === 'old' ? ' (지운 줄)' : ''}${c.code?.trim() ? ` \`${c.code.trim().slice(0, 160)}\`` : ''}: ${c.text}`)
             .join('\n'),
       );
+    const others = this.otherTasksNote(t).trim();
+    if (others) parts.push(others);
     parts.push('이 작업 폴더에서만 작업해. 끝나면 이번에 바꾼 내용을 3줄 이내로 요약해. git 커밋은 Agent 아이-데가 대신 하니 하지 않아도 돼.');
     return parts.join('\n\n');
+  }
+
+  /**
+   * For a worker: the other tasks of the project not merged yet, with the files the finished ones changed, so it stays off
+   * them (the merges would conflict) or says when it can't. Tasks doing the same work as this one (its group) are left out.
+   */
+  private otherTasksNote(self: TaskInfo): string {
+    const label: Partial<Record<TaskInfo['status'], string>> = { queued: '대기', running: '진행 중', done: '완료, 병합 전' };
+    const others = this.tasks.filter((x) => x !== self && !!label[x.status] && (!self.group || x.group !== self.group)).slice(-8);
+    if (!others.length) return '';
+    const lines = others.map((x) => {
+      const files = statFiles(x.diffStat).slice(0, 10);
+      return `- #${x.id} @${x.agentId} (${label[x.status]}): ${x.title}${files.length ? ` · 바꾼 파일: ${files.join(', ')}` : ''}`;
+    });
+    return (
+      `[같은 프로젝트의 다른 작업]\n${lines.join('\n')}\n` +
+      '이 작업들도 나중에 같은 프로젝트에 병합돼. 네 일에 꼭 필요하지 않으면 그 작업들이 바꾸는 파일은 건드리지 마. 같은 파일을 고쳐야 하면 요약에 그렇다고 적어.\n\n'
+    );
   }
 
   /** A follow-up on a done task that failed or was stopped: the task is done again, its branch as before. */
