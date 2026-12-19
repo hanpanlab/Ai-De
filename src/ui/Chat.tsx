@@ -551,6 +551,12 @@ function ToolRow({ msgId, t }: { msgId: string; t: ToolEvent }) {
                   <pre>{detail.output}</pre>
                 </>
               )}
+              {!!detail.images?.length && (
+                <>
+                  <div className="lbl">이미지</div>
+                  <Thumbs list={detail.images.map((i, k) => ({ id: i.id, mime: i.mime, name: `${t.title} ${k + 1}`, size: 0 }))} />
+                </>
+              )}
             </>
           )}
         </div>

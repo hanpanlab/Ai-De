@@ -68,6 +68,8 @@ function textOfOutput(raw: unknown): string {
   if (Array.isArray(raw)) return raw.map(textOfOutput).filter(Boolean).join('\n');
   if (typeof raw === 'object') {
     const o = raw as any;
+    // Its picture is kept apart (imagesOf); here it is only named.
+    if (o.type === 'image') return '[이미지]';
     if (typeof o.text === 'string') return o.text;
     if (typeof o.output === 'string') return o.output;
     if (typeof o.stdout === 'string') return [o.stdout, typeof o.stderr === 'string' ? o.stderr : ''].filter(Boolean).join('\n');
@@ -94,6 +96,28 @@ function briefOf(rawInput: any, paths: string[]): string | undefined {
   return first.length > 160 ? first.slice(0, 160) + '…' : first + (s.includes('\n') ? ' …' : '');
 }
 
+/** The pictures in a block: ACP's and MCP's {type: image, data}, and the Anthropic API's {type: image, source: {data}}. */
+function imageData(o: any): string | undefined {
+  if (!o || typeof o !== 'object' || o.type !== 'image') return undefined;
+  const d = typeof o.data === 'string' ? o.data : o.source?.type === 'base64' && typeof o.source.data === 'string' ? o.source.data : undefined;
+  return d && d.length > 32 ? d : undefined;
+}
+
+/** Base64 images in an ACP tool update: in its content, and in its raw output (an MCP tool's result as the agent passed it). */
+export function imagesOf(u: any): string[] {
+  const out: string[] = [];
+  const add = (d?: string) => d && !out.includes(d) && out.push(d);
+  for (const c of Array.isArray(u?.content) ? u.content : []) if (c?.type === 'content') add(imageData(c.content));
+  const walk = (v: any, depth: number) => {
+    if (!v || typeof v !== 'object' || depth > 4 || out.length >= 8) return;
+    const d = imageData(v);
+    if (d) return add(d);
+    for (const x of Array.isArray(v) ? v.slice(0, 50) : Object.values(v).slice(0, 50)) walk(x, depth + 1);
+  };
+  walk(u?.rawOutput, 0);
+  return out.slice(0, 8);
+}
+
 /**
  * Folds an ACP tool_call / tool_call_update into what the room keeps. Updates carry only what changed, so the
  * previous event and detail fill the gaps.
@@ -110,7 +134,7 @@ export function acpToolUpdate(u: any, prev?: ToolEvent, prevDetail?: ToolDetail)
     const counts: { path: string; added: number; removed: number }[] = [];
     for (const c of u.content) {
       if (c?.type === 'content') {
-        const t = c.content?.type === 'text' ? String(c.content.text ?? '') : c.content?.type ? `[${c.content.type}]` : '';
+        const t = c.content?.type === 'text' ? String(c.content.text ?? '') : c.content?.type === 'image' ? '[이미지]' : c.content?.type ? `[${c.content.type}]` : '';
         if (t) texts.push(t);
       } else if (c?.type === 'diff' && typeof c.path === 'string') {
         const oldText = typeof c.oldText === 'string' ? c.oldText : '';
@@ -134,6 +158,6 @@ export function acpToolUpdate(u: any, prev?: ToolEvent, prevDetail?: ToolDetail)
   const brief = briefOf(raw, paths) ?? prev?.brief;
   if (brief) event.brief = brief;
   if (edits?.length) event.edits = edits;
-  if (detail.input || detail.output || detail.diffs?.length) event.hasDetail = true;
+  if (detail.input || detail.output || detail.diffs?.length || detail.images?.length) event.hasDetail = true;
   return { event, detail };
 }

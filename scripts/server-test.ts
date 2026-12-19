@@ -221,6 +221,16 @@ try {
   const addTemp = await api('agents.save', { profiles: [...profiles0, { ...profiles0[0], id: 'tempbot', name: 'Temp', enabled: false }] });
   const goneSetup = await api('setups.save', { setup: { name: '임시', agents: ['tempbot'], terminals: [] } });
   await api('agents.save', { profiles: profiles0 });
+  const browser = await api('plugins.browser', {});
+  const bp = (await api('state', {})).result.plugins.find((x: any) => x.id === 'browser-check');
+  const again = await api('plugins.browser', {});
+  const mcp = bp?.mcpServers?.[0]?.target ?? '';
+  check(
+    browser.ok && bp?.enabled && bp.scope === 'global' && /^npx -y @playwright\/mcp@latest --browser msedge --headless --isolated --output-dir \$\{pluginDir\}\/output$/.test(mcp) && bp.commands.some((c: any) => c.name === 'browser-check') && !again.ok,
+    'the browser-check plugin is made once, on, with Playwright MCP on Edge and its /browser-check command',
+    `${mcp} | ${again.error ?? ''}`,
+  );
+  check(existsSync(path.join(data, 'plugins', 'browser-check', 'output')), 'its output folder is there');
   const reg = await api('agents.registry', {});
   check(reg.ok && reg.result.length === 1 && reg.result[0].run?.package === 'fake-acp@1.0.0', 'the ACP registry is read (here from a local file)', JSON.stringify(reg).slice(0, 200));
   const before = profiles0.map((p: any) => `${p.id}:${p.enabled}`).join();

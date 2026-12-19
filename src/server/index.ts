@@ -344,6 +344,7 @@ const actions: Record<string, Handler> = {
   },
   'plugins.remove': (b) => app.removePlugin(String(b.key ?? '')),
   'plugins.example': () => app.createExamplePlugin(),
+  'plugins.browser': () => app.createBrowserPlugin(),
   'plugins.openDir': (b) => app.openPluginDir(b.scope === 'project' ? 'project' : 'global'),
   'room.settings': (b) => app.updateSettings(b.patch ?? {}),
   'perm.answer': (b) => app.requireRoom().answerPermission(String(b.id), b.optionId ?? null),

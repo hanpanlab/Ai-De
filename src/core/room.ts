@@ -56,6 +56,8 @@ export interface RoomOptions {
   canAsk?(profile: AgentProfile): boolean;
   /** Keeps the tool details of a finished message (they stay out of the message itself). */
   saveToolDetails?(msgId: string, details: Record<string, ToolDetail>): void;
+  /** Keeps an image from a tool's result (base64) as a file; undefined when it isn't one to keep. */
+  saveImage?(data: string): { id: string; mime: string } | undefined;
   /** Reads back details saved by saveToolDetails. */
   loadToolDetail?(msgId: string, toolId: string): ToolDetail | undefined;
   /** A driver's session is up (each turn): what it offers can be remembered. */
@@ -742,8 +744,15 @@ export class Room {
   }
 
   /** Plan and usage reports of a streaming agent message. */
-  private progressEvents(msg: ChatMessage): Pick<DriverEvents, 'onPlan' | 'onUsage'> {
+  private progressEvents(msg: ChatMessage): Pick<DriverEvents, 'onPlan' | 'onUsage' | 'onImage'> {
     return {
+      onImage: (data) => {
+        try {
+          return this.opts.saveImage?.(data);
+        } catch {
+          return undefined;
+        }
+      },
       onPlan: (entries) => {
         msg.plan = entries.length ? entries : undefined;
         this.emitMessage(msg);

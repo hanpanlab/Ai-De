@@ -174,6 +174,7 @@ export function acpMcpServers(plugins: LoadedPlugin[], projectDir: string | unde
       }
       const args = (s.args ?? []).map((a) => pluginVars(String(a), p, projectDir));
       let command: string;
+      let bare: string | undefined;
       if (s.command === '$node') {
         const rt = nodeRuntime();
         command = rt.file;
@@ -182,10 +183,15 @@ export function acpMcpServers(plugins: LoadedPlugin[], projectDir: string | unde
         const raw = pluginVars(s.command!, p, projectDir);
         const local = path.isAbsolute(raw) ? raw : existsSync(path.join(p.dir, raw)) ? path.join(p.dir, raw) : raw;
         command = which(local) ?? local;
+        if (local === raw && !/[\\/]/.test(raw)) bare = raw;
       }
-      // npx and friends are .cmd files: agents spawn without a shell, so go through cmd.exe.
+      // npx and friends are .cmd files: agents spawn without a shell, so go through cmd.exe. The agent quotes a path with
+      // a space ("C:\Program Files\nodejs\npx.cmd") and cmd's /s then takes the quotes off and stops at the space: a bare
+      // name (cmd finds it on PATH) or `call` in front keeps the line from starting with a quote.
       if (/\.(cmd|bat)$/i.test(command)) {
-        args.unshift('/d', '/s', '/c', command);
+        if (bare) args.unshift('/d', '/s', '/c', bare);
+        else if (/\s/.test(command)) args.unshift('/d', '/s', '/c', 'call', command);
+        else args.unshift('/d', '/s', '/c', command);
         command = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'cmd.exe');
       }
       out.push({ name, command, args, env });
@@ -243,6 +249,29 @@ export function expandCommand(text: string, plugins: LoadedPlugin[], projectDir:
   }
   return null;
 }
+
+/**
+ * Browser checks: Playwright's MCP server (microsoft/playwright-mcp) on the Edge every Windows has, so nothing else is
+ * downloaded but the npm package; headless, a fresh profile each time, files it writes kept in the plugin's folder.
+ */
+export const BROWSER_MANIFEST: PluginManifest = {
+  id: 'browser-check',
+  name: '브라우저 검증 (Playwright)',
+  version: '1.0.0',
+  description:
+    '에이전트가 Microsoft Edge를 화면 없이 띄워 페이지를 열고, 눌러 보고, 스크린샷을 찍어요. Playwright MCP 서버(@playwright/mcp)를 npx로 받아 실행해요. 스크린샷은 도구 상세에 보이고, 파일은 이 플러그인 폴더의 output에 남아요.',
+  instructions:
+    '웹 화면이나 프론트엔드를 바꿨으면 끝내기 전에 playwright 도구로 직접 확인해: browser_navigate로 개발 서버 주소를 열고, browser_snapshot으로 화면 구조를 보고, 바꾼 부분을 browser_take_screenshot으로 찍어. 개발 서버가 안 떠 있으면 먼저 띄우거나 주소를 물어. 요약에 무엇을 열어 어떻게 확인했는지 적어.',
+  commands: [
+    {
+      name: 'browser-check',
+      description: '브라우저로 화면 확인하고 스크린샷',
+      prompt: '브라우저(playwright 도구)로 다음을 열어 확인하고, 확인한 화면을 browser_take_screenshot으로 찍어 줘. 이상한 점이 있으면 먼저 말해. {{args}}',
+    },
+  ],
+  agents: [],
+  mcpServers: [{ name: 'playwright', command: 'npx', args: ['-y', '@playwright/mcp@latest', '--browser', 'msedge', '--headless', '--isolated', '--output-dir', '${pluginDir}/output'] }],
+};
 
 export const EXAMPLE_MANIFEST: PluginManifest = {
   id: 'example',

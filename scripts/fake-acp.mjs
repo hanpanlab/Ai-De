@@ -8,6 +8,8 @@
 //   rich      like ok, plus what newer agents send (shapes from the ACP schema): tool calls with input, output and a
 //             diff, a plan, usage, a model list, image support. Each prompt also appends two lines to notes.txt in
 //             the working folder and answers with how many images it got.
+//   image     like ok, plus a browser-like tool that sends a screenshot in its content, the same one again in its
+//             raw output (an MCP result) and a second one there
 import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
@@ -55,6 +57,20 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     update(`prompt ${prompts} received`);
     if (mode === 'hang') return;
     if (mode === 'rich') return void rich(m);
+    if (mode === 'image') {
+      // A 1x1 PNG and a 1x1 GIF, base64.
+      const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+      const gif = 'R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
+      raw({ sessionUpdate: 'tool_call', toolCallId: 'shot', title: 'browser_take_screenshot', kind: 'other', status: 'in_progress', rawInput: { type: 'png' } });
+      raw({ sessionUpdate: 'tool_call_update', toolCallId: 'shot', status: 'in_progress', content: [{ type: 'content', content: { type: 'image', mimeType: 'image/png', data: png } }] });
+      raw({
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 'shot',
+        status: 'completed',
+        content: [{ type: 'content', content: { type: 'image', mimeType: 'image/png', data: png } }],
+        rawOutput: { content: [{ type: 'text', text: 'Took the screenshot' }, { type: 'image', mimeType: 'image/png', data: png }, { type: 'image', source: { type: 'base64', media_type: 'image/gif', data: gif } }] },
+      });
+    }
     timer = setTimeout(() => {
       update(' done');
       send({ jsonrpc: '2.0', id: pending, result: { stopReason: 'end_turn' } });

@@ -1,7 +1,7 @@
 // Room logic with scripted fake agents (no AI calls): turn checkpoints, restore, automatic review, ask_agent rules,
 // plus restore's safety rules (.gitignore changes, junctions, locked files), task merges, stop and session handling.
 // Usage: npx tsx scripts/room-test.ts   (needs git on PATH; Windows for the locked-file case)
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -12,6 +12,7 @@ import { runTool } from '../src/core/api-tools';
 import { leaves, within } from '../src/core/paths';
 import { DEFAULT_PROFILES } from '../src/core/presets';
 import { prForBranch, prStatus } from '../src/server/gitops';
+import { acpMcpServers, BROWSER_MANIFEST } from '../src/server/plugins';
 import { summarizePr } from '../src/core/prstatus';
 import { parseRegistry, profileFromEntry } from '../src/core/acp-registry';
 import { resolveCommand } from '../src/core/proc';
@@ -1704,6 +1705,34 @@ const registryFixture = {
   } catch (e: any) {
     check(/형식이 아니에요/.test(e.message), 'a file that is not a registry is refused', e.message);
   }
+}
+
+// 34. The browser-check plugin's server as an agent gets it: npx through cmd.exe (agents start programs without a shell),
+// the output folder inside the plugin's own folder. Nothing is run here.
+if (process.platform === 'win32') {
+  const dir = path.join(base, 'plugins', 'browser-check');
+  const [srv] = acpMcpServers([{ key: 'global:browser-check', scope: 'global', dir, manifest: BROWSER_MANIFEST, instructions: '', enabled: true }], undefined, false);
+  check(
+    /cmd\.exe$/i.test(srv.command) && srv.args.slice(0, 6).join(' ') === '/d /s /c npx -y @playwright/mcp@latest' && srv.args.at(-1) === `${dir}/output`,
+    'the Playwright server runs npx through cmd.exe and writes into the plugin folder',
+    JSON.stringify(srv),
+  );
+  // As an agent starts it (no shell; the program quotes what has a space): npx answers, from a path with a space too.
+  const spaced = path.join(base, 'plugins', 'dir with space');
+  mkdirSync(spaced, { recursive: true });
+  writeFileSync(path.join(spaced, 'say.cmd'), '@echo said %*\r\n');
+  const servers = acpMcpServers(
+    [
+      { key: 'global:a', scope: 'global', dir, manifest: { id: 'a', mcpServers: [{ name: 'n', command: 'npx', args: ['--version'] }] }, instructions: '', enabled: true },
+      { key: 'global:b', scope: 'global', dir: spaced, manifest: { id: 'b', mcpServers: [{ name: 's', command: 'say.cmd', args: ['one', 'two words'] }] }, instructions: '', enabled: true },
+    ],
+    undefined,
+    false,
+  );
+  const run = (x: any) => spawnSync(x.command, x.args, { encoding: 'utf8' });
+  const npx = run(servers[0]);
+  const say = run(servers[1]);
+  check(/^\d+\.\d+/.test(npx.stdout.trim()) && say.stdout.trim() === 'said one "two words"', 'a .cmd server starts through cmd.exe as an agent would start it, also from a folder with a space', JSON.stringify([npx.stdout.trim(), npx.stderr.trim().slice(0, 80), say.stdout.trim(), servers[1].args]));
 }
 
 rmSync(base, { recursive: true, force: true });

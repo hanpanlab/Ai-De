@@ -91,6 +91,26 @@ export function PluginsPanel({ onClose }: { onClose: () => void }) {
               예제 만들기
             </button>
           )}
+          {!global.some((p) => p.id === 'browser-check') && (
+            <button
+              className="btn"
+              title="Playwright MCP 서버로 에이전트가 Edge를 화면 없이 띄워 페이지를 열고 스크린샷을 찍게 해요. 처음 쓸 때 npx가 @playwright/mcp를 받아요."
+              onClick={() =>
+                act<{ restarted: boolean | null }>('plugins.browser').then(
+                  (r) =>
+                    r &&
+                    toast(
+                      r.restarted === false
+                        ? '브라우저 검증 플러그인을 추가했어요. 에이전트가 일하는 중이라, 지금 턴이 끝나고 새 대화를 시작하거나 플러그인을 껐다 켜면 playwright 도구가 생겨요.'
+                        : '브라우저 검증 플러그인을 추가했어요. 에이전트의 다음 세션부터 playwright 도구와 /browser-check 명령을 쓸 수 있어요.',
+                      'info',
+                    ),
+                )
+              }
+            >
+              브라우저 검증 추가
+            </button>
+          )}
           <button className="btn ghost" onClick={() => act('plugins.reload')}>
             ↻ 다시 읽기
           </button>

@@ -6,7 +6,7 @@ import http from 'node:http';
 import path from 'node:path';
 import { AcpDriver, CANCEL_GRACE_MS } from '../src/core/acp-driver';
 import { DEFAULT_PROFILES } from '../src/core/presets';
-import type { AgentProfile, DriverEvents, Role } from '../src/core/types';
+import type { AgentProfile, DriverEvents, Role, ToolDetail } from '../src/core/types';
 
 const root = path.resolve(import.meta.dirname, '..');
 const FAKE = path.join(root, 'scripts', 'fake-acp.mjs');
@@ -26,6 +26,27 @@ function make(mode: string, role: Role = 'leader') {
   const ev: DriverEvents = { onText: (c) => (text += c), onTool: () => undefined, onPermission: async () => null };
   const ready = d.setRole(role);
   return { d, logs, ev, text: () => text, ready };
+}
+
+// A tool's picture (a browser's screenshot) is kept once, even when updates send it again, in content or raw output;
+// the text shows where it was, never the picture's data.
+{
+  const t = make('image');
+  await t.ready;
+  const kept: string[] = [];
+  let last: ToolDetail | undefined;
+  const ev: DriverEvents = {
+    ...t.ev,
+    onTool: (_e, d) => (last = d),
+    onImage: (data) => {
+      kept.push(data);
+      return { id: `img${kept.length}`, mime: data.startsWith('R0lG') ? 'image/gif' : 'image/png' };
+    },
+  };
+  await t.d.prompt('take a screenshot', ev);
+  check(kept.length === 2 && last?.images?.map((i) => i.id).join() === 'img1,img2', 'two different pictures kept once each', JSON.stringify(last?.images));
+  check(!!last?.output?.includes('[이미지]') && !last.output.includes('iVBOR') && !last.input?.includes('iVBOR'), 'the output names the picture without its data', last?.output);
+  await t.d.dispose();
 }
 
 // Stop pressed while the agent process is still starting: the prompt never goes out.

@@ -69,6 +69,8 @@ export interface ToolDetail {
   output?: string;
   /** A short diff per edited file (changed lines with a little context). */
   diffs?: { path: string; text: string }[];
+  /** Images the tool gave back (a browser's screenshot), saved as the project's attachments. */
+  images?: { id: string; mime: string }[];
 }
 
 /** A file that differs between two checkpoints. status: A added, M modified, D deleted. */
@@ -404,6 +406,8 @@ export interface DriverEvents {
   onThought?(chunk: string): void;
   /** detail: the tool's input/output so far, when the driver has them. */
   onTool(ev: ToolEvent, detail?: ToolDetail): void;
+  /** An image in a tool's result (base64): kept as a file, the id goes in the tool's details. */
+  onImage?(data: string): { id: string; mime: string } | undefined;
   /** Resolve with the chosen optionId, or null to cancel. */
   onPermission(req: PermissionAsk): Promise<string | null>;
 }

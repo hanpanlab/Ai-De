@@ -14,7 +14,7 @@ import { killTree, nodeRuntime, run, which } from '../core/proc';
 import { BRIDGE_SERVER, Room } from '../core/room';
 import { envCheck, initRepo, setGitIdentity, type EnvItem, type WindowInfo } from './envcheck';
 import type { AgentProfile, Attachment, ChatMessage, PrStatus, RoomEvent, RoomSettings, StartSetup, TaskInfo, ToolDetail } from '../core/types';
-import { acpMcpServers, EXAMPLE_MANIFEST, expandCommand, loadPlugins, MANIFEST, pluginInfo, type LoadedPlugin } from './plugins';
+import { acpMcpServers, BROWSER_MANIFEST, EXAMPLE_MANIFEST, expandCommand, loadPlugins, MANIFEST, pluginInfo, type LoadedPlugin } from './plugins';
 import { readJsonFile, writeFileAtomic } from './files';
 import { listFolders, warmFolders, type FolderListing } from './folders';
 import { parseRegistry, REGISTRY_URL, type RegistryEntry } from '../core/acp-registry';
@@ -448,6 +448,19 @@ export class App {
     return { id, name: String(name || `image.${kind.ext}`).slice(0, 120), mime: kind.mime, size: buf.length };
   }
 
+  /** An image a tool gave back (a browser's screenshot): kept beside the attachments, named by the server. */
+  private saveToolImage(hash: string, data: string): { id: string; mime: string } | undefined {
+    if (data.length > MAX_ATTACHMENT * 1.4) return undefined;
+    const buf = Buffer.from(data, 'base64');
+    const kind = buf.length && buf.length <= MAX_ATTACHMENT ? imageKind(buf) : undefined;
+    if (!kind) return undefined;
+    const dir = this.attachmentsDir(hash);
+    mkdirSync(dir, { recursive: true });
+    const id = `${randomUUID()}.${kind.ext}`;
+    writeFileSync(path.join(dir, id), buf);
+    return { id, mime: kind.mime };
+  }
+
   /** An attachment taken off before sending. */
   removeAttachment(id: string): void {
     if (!this.project || !ATTACHMENT_RE.test(id)) return;
@@ -466,6 +479,26 @@ export class App {
     const file = path.join(this.attachmentsDir(), id);
     if (!existsSync(file)) return undefined;
     return { file, mime: MIME_OF_EXT[id.slice(id.lastIndexOf('.') + 1)] ?? 'application/octet-stream' };
+  }
+
+  /** The images tools gave back in a conversation (they go with it). */
+  private toolImages(file: string): { id: string }[] {
+    let text = '';
+    try {
+      text = readFileSync(file, 'utf8');
+    } catch {
+      return [];
+    }
+    const out: { id: string }[] = [];
+    for (const line of text.split('\n')) {
+      if (!line.includes('"images"')) continue;
+      try {
+        for (const d of Object.values(JSON.parse(line).d ?? {}) as ToolDetail[]) for (const i of d.images ?? []) out.push({ id: i.id });
+      } catch {
+        /* a broken line */
+      }
+    }
+    return out;
   }
 
   /** Tool inputs and outputs of a conversation, one line per finished message. */
@@ -620,6 +653,7 @@ export class App {
       },
       loadToolDetail: (msgId, toolId) => this.readToolDetail(this.toolsFile(sessionId, proj.hash), msgId, toolId),
       attachmentPath: (id) => (ATTACHMENT_RE.test(id) ? path.join(this.attachmentsDir(proj.hash), id) : undefined),
+      saveImage: (data) => this.saveToolImage(proj.hash, data),
     });
     await room.init();
     this.room = room;
@@ -823,7 +857,8 @@ export class App {
       this.room = undefined;
     }
     proj.data.sessions.splice(idx, 1);
-    const atts = readJsonFile<{ messages: ChatMessage[] }>(this.sessionFile(id), (d) => !!d && Array.isArray(d.messages)).value?.messages.flatMap((m) => m.attachments ?? []) ?? [];
+    const atts: { id: string }[] = readJsonFile<{ messages: ChatMessage[] }>(this.sessionFile(id), (d) => !!d && Array.isArray(d.messages)).value?.messages.flatMap((m) => m.attachments ?? []) ?? [];
+    atts.push(...this.toolImages(this.toolsFile(id)));
     for (const a of atts) {
       if (!ATTACHMENT_RE.test(a.id)) continue;
       try {
@@ -968,6 +1003,19 @@ export class App {
     this.reloadPlugins();
     if (p.enabled && p.manifest?.mcpServers?.length) await this.room?.restartAgents();
     this.broadcast({ type: 'state', state: this.state() });
+  }
+
+  /** The browser-check plugin (Playwright's MCP server), made in the global plugin folder. */
+  async createBrowserPlugin(): Promise<{ dir: string; restarted: boolean | null }> {
+    const dir = path.join(this.pluginDir, BROWSER_MANIFEST.id);
+    if (existsSync(dir)) throw new Error('브라우저 검증 플러그인이 이미 있어요');
+    mkdirSync(path.join(dir, 'output'), { recursive: true });
+    writeFileSync(path.join(dir, MANIFEST), JSON.stringify(BROWSER_MANIFEST, null, 2), 'utf8');
+    this.reloadPlugins();
+    // Agents get MCP servers when their session starts: idle ones start again now.
+    const restarted = this.room ? await this.room.restartAgents() : null;
+    this.broadcast({ type: 'state', state: this.state() });
+    return { dir, restarted };
   }
 
   createExamplePlugin(): { dir: string } {

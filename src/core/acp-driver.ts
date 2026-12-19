@@ -1,8 +1,9 @@
 // Generic ACP (Agent Client Protocol) client driver: agy acp, Claude ACP adapter, codex-acp, gemini CLI, ...
 import type { ChildProcess } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { JsonRpcPeer } from './jsonrpc';
 import { killTree, resolveCommand, spawnResolved } from './proc';
-import { acpToolUpdate, formatRawInput } from './tooldetail';
+import { acpToolUpdate, formatRawInput, imagesOf } from './tooldetail';
 import { NotSentError, type AgentDriver, type AgentProfile, type DriverEvents, type PlanEntry, type PromptExtra, type PromptResult, type Role, type ToolDetail, type ToolEvent } from './types';
 
 export { formatRawInput };
@@ -30,6 +31,8 @@ export class AcpDriver implements AgentDriver {
   private events?: DriverEvents;
   private tools = new Map<string, ToolEvent>();
   private details = new Map<string, ToolDetail>();
+  /** Images already kept, per tool of this turn. */
+  private imagesSeen = new Map<string, Set<string>>();
   private disposed = false;
   private readonly instance = ++instances;
   /** Counts agent sessions; a new one remembers nothing of the old. */
@@ -282,6 +285,7 @@ export class AcpDriver implements AgentDriver {
       this.events = ev;
       this.tools.clear();
       this.details.clear();
+      this.imagesSeen.clear();
       try {
         const prompt: any[] = [{ type: 'text', text }];
         // Agents that can't take images still get each file's path in the text.
@@ -380,6 +384,20 @@ export class AcpDriver implements AgentDriver {
         const id = String(u.toolCallId ?? '');
         const prev = this.tools.get(id);
         const { event, detail } = acpToolUpdate(u, prev, this.details.get(id));
+        // Pictures (a browser's screenshot) are kept as files; an update that sends one again doesn't keep it twice.
+        const imgs = ev?.onImage ? imagesOf(u) : [];
+        if (imgs.length) {
+          const seen = this.imagesSeen.get(id) ?? new Set<string>();
+          this.imagesSeen.set(id, seen);
+          for (const data of imgs) {
+            const key = createHash('sha1').update(data).digest('hex');
+            if (seen.has(key) || (detail.images?.length ?? 0) >= 8) continue;
+            seen.add(key);
+            const saved = ev!.onImage!(data);
+            if (saved) detail.images = [...(detail.images ?? []), saved];
+          }
+          if (detail.images?.length) event.hasDetail = true;
+        }
         const next: ToolEvent = {
           ...prev,
           ...event,
