@@ -118,8 +118,8 @@ export const AGY_INSTALL_URL = 'https://antigravity.google/docs/getting-started/
 const isAgy = (file: string) => path.basename(file).toLowerCase() === 'agy.exe';
 
 /**
- * A plain message when an agent's program is a full path that is not on this PC, before spawning it would only say
- * ENOENT; undefined when it is there, or when the command is a bare name found on PATH or not at all.
+ * A plain message when an agent's program is not on this PC, before spawning it would only say ENOENT: a full path
+ * that isn't there, or on Windows a bare name not found on PATH. Undefined when it is there, or for a relative path.
  */
 export function missingProgram(name: string, rc: ResolvedCommand): string | undefined {
   const file = rc.plain?.file ?? rc.file;
