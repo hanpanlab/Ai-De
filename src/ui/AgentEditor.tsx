@@ -171,7 +171,7 @@ export function AgentEditor({ id, onClose }: { id: string; onClose: () => void }
                 </option>
                 {presets.map((d) => (
                   <option key={d.id} value={d.id}>
-                    {d.name} ({d.driver === 'acp' ? 'CLI' : 'API'})
+                    {d.name.endsWith('(API)') ? d.name : `${d.name} (${d.driver === 'acp' ? 'CLI' : 'API'})`}
                   </option>
                 ))}
                 {pluginPresets.map((x) => (
@@ -206,7 +206,7 @@ export function AgentEditor({ id, onClose }: { id: string; onClose: () => void }
             <button className="btn small ghost" onClick={() => setAdvanced((x) => !x)}>
               {advanced ? '고급 설정 접기 ▾' : '고급 설정 ▸'}
             </button>
-            {!advanced && <span className="hint"> 호출 이름, 색, 실행 방법, 모드, 환경 변수, 메모</span>}
+            {!advanced && <span className="hint"> {p.driver === 'api' ? '호출 이름, 색, API 형식·주소, 키 이름, 최대 토큰, 이미지, 메모' : '호출 이름, 색, 실행 명령, 인자, 모드 이름, 환경 변수, 메모'}</span>}
           </div>
           {advanced && (
             <>
