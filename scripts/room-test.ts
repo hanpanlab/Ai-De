@@ -2006,6 +2006,9 @@ if (process.platform === 'win32') {
     check(!!noAgy && noAgy.includes('Antigravity CLI(agy)') && noAgy.includes(AGY_INSTALL_URL), 'a missing agy says to install it, with where', noAgy);
     const noExe = missingProgram('X', resolveCommand('C:\\nowhere\\x.exe'));
     check(!!noExe && noExe.includes('C:\\nowhere\\x.exe'), 'another missing program names its path', noExe);
+    // Not on PATH by name: never left to Windows, which would look in the project folder first.
+    const bare = missingProgram('Y', resolveCommand('no-such-agent-cli', ['--acp']));
+    check(process.platform !== 'win32' || (!!bare && bare.includes('no-such-agent-cli')), 'a command name not found on PATH is reported, not started', bare);
     process.env.PATH = fakeBin;
     const onPath = resolveCommand('C:\\nowhere\\agy\\bin\\agy.exe', ['acp']);
     check(onPath.file === path.join(fakeBin, 'agy.exe') && !missingProgram('Gemini', onPath), 'agy installed elsewhere is found on PATH', onPath.file);

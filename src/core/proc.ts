@@ -37,30 +37,6 @@ export function addBundledTools(): string[] {
   return add;
 }
 
-// NoDefaultCurrentDirectoryInExePath as the user had it before guardProgramSearch set it (undefined: not set).
-let userNoCwdSearch: string | undefined;
-let guarded = false;
-
-/**
- * Stops Windows from looking in the working folder first for a program started by name: a project holding its own
- * git.exe would otherwise have it run as soon as the project opens (and agents, hooks and task commands working in the
- * project are covered too, as they inherit this). The user's own terminal shells get their setting back (userShellEnv).
- */
-export function guardProgramSearch(): void {
-  if (process.platform !== 'win32' || guarded) return;
-  guarded = true;
-  userNoCwdSearch = process.env.NoDefaultCurrentDirectoryInExePath;
-  process.env.NoDefaultCurrentDirectoryInExePath = '1';
-}
-
-/** The environment for a terminal shell the user types into: their own program search, as without the app. */
-export function userShellEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  if (!guarded) return env;
-  for (const k of Object.keys(env)) if (k.toLowerCase() === 'nodefaultcurrentdirectoryinexepath') delete env[k];
-  if (userNoCwdSearch !== undefined) env.NoDefaultCurrentDirectoryInExePath = userNoCwdSearch;
-  return env;
-}
-
 // Windows' own programs, under the Windows folder.
 const SYSTEM_PROGRAMS: Record<string, string[]> = {
   powershell: ['System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'],
@@ -72,9 +48,11 @@ const programCache = new Map<string, string>();
 
 /**
  * The full path of a program the app starts by name ("git", "powershell.exe"). Started by name, Windows looks in the
- * working folder first, so a project's own git.exe or powershell.exe would run instead. Windows' programs come from the
- * Windows folder, others (git, gh) from PATH only, as .exe or .com like Windows would. Not found: the name unchanged,
- * which guardProgramSearch keeps from being looked up in the working folder.
+ * working folder first, so a project's own git.exe or powershell.exe would run instead (as soon as the project opens).
+ * Windows' programs come from the Windows folder, others (git, gh) from PATH only, as .exe or .com like Windows would.
+ * Not found: a path that isn't there, so starting it fails as for a missing program instead of finding the project's.
+ * (The working folder search itself is left alone: agents and commands run in the project may rely on it, as
+ * "cmd /c gradlew build" does.)
  */
 export function programPath(name: string): string {
   if (process.platform !== 'win32' || name.includes('/') || name.includes('\\')) return name;
@@ -91,7 +69,7 @@ export function programPath(name: string): string {
   } else {
     file = onPath(name);
   }
-  if (!file) return name;
+  if (!file) return path.join(process.env.SystemRoot || process.env.windir || 'C:\\Windows', '(PATH에 없음)', `${base}.exe`);
   programCache.set(key, file);
   return file;
 }
@@ -145,7 +123,10 @@ const isAgy = (file: string) => path.basename(file).toLowerCase() === 'agy.exe';
  */
 export function missingProgram(name: string, rc: ResolvedCommand): string | undefined {
   const file = rc.plain?.file ?? rc.file;
-  if (!path.isAbsolute(file) || existsSync(file)) return undefined;
+  // A bare name not found on PATH: Windows would look in the agent's working folder (the project) first, and run a
+  // program of the project's own by that name. A relative path is the user's own choice of folder.
+  const bare = !/[\\/]/.test(file);
+  if (path.isAbsolute(file) ? existsSync(file) : !bare || process.platform !== 'win32') return undefined;
   if (isAgy(file)) {
     return `${name}: Antigravity CLI(agy)가 이 PC에 설치돼 있지 않아요. ${AGY_INSTALL_URL} 에서 설치한 뒤 다시 확인해 주세요.`;
   }

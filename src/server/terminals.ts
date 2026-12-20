@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { leaves } from '../core/paths';
-import { cleanEnv, getAppRoot, killTree, programPath, run, userShellEnv, which } from '../core/proc';
+import { cleanEnv, getAppRoot, killTree, programPath, run, which } from '../core/proc';
 
 export interface ShellInfo {
   id: string;
@@ -125,7 +125,7 @@ export class Terminals {
       cwd,
       windowsHide: true,
       // The shell inherits the host's environment.
-      env: userShellEnv({ ...cleanEnv(), ...opts.env }),
+      env: { ...cleanEnv(), ...opts.env },
     }) as ChildProcessWithoutNullStreams;
     const info: TermInfo = { id, shell: shell.id, title: `${shell.name} ${++this.count}${opts.label ? ` · ${opts.label}` : ''}`, cwd, alive: true, taskId: opts.taskId, command: opts.command?.trim() || undefined };
     const lines = (opts.command ?? '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);

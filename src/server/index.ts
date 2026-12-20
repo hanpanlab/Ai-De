@@ -8,7 +8,7 @@ import os from 'node:os';
 import type { AddressInfo } from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { addBundledTools, guardProgramSearch, programPath, setAppRoot } from '../core/proc';
+import { addBundledTools, programPath, setAppRoot } from '../core/proc';
 import { App } from './app';
 import { makeFolder } from './folders';
 import { writeFileAtomic } from './files';
@@ -35,7 +35,6 @@ function findUp(start: string, file: string): string | undefined {
 const appRoot = findUp(here, 'package.json') ?? process.cwd();
 setAppRoot(appRoot);
 addBundledTools();
-guardProgramSearch();
 const uiDir = [path.join(here, 'ui'), path.join(appRoot, 'dist', 'ui')].find((d) => existsSync(path.join(d, 'index.html')));
 
 const dataDir = process.env.AGENTIDE_DATA_DIR ?? path.join(process.env.APPDATA ?? path.join(process.env.USERPROFILE ?? '.', 'AppData', 'Roaming'), 'agent-ide');
