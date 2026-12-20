@@ -8,13 +8,13 @@ import { AcpDriver } from '../core/acp-driver';
 import { ApiDriver, listApiModels } from '../core/api-driver';
 import { Checkpoints } from '../core/checkpoints';
 import * as G from '../core/git';
-import { leaves, within } from '../core/paths';
+import { isGitName, leaves, realInside, within } from '../core/paths';
 import { DEFAULT_PROFILES, PROFILE_UPGRADES, upgradeSavedProfiles } from '../core/presets';
-import { killTree, nodeRuntime, run, which } from '../core/proc';
+import { killTree, nodeRuntime, programPath, run, which } from '../core/proc';
 import { BRIDGE_SERVER, Room } from '../core/room';
 import { envCheck, gitIdentity, initRepo, setGitIdentity, type EnvItem, type WindowInfo } from './envcheck';
 import type { AgentProfile, Attachment, ChatMessage, PrStatus, RoomEvent, RoomSettings, StartSetup, TaskInfo, ToolDetail } from '../core/types';
-import { acpMcpServers, BROWSER_MANIFEST, EXAMPLE_MANIFEST, expandCommand, loadPlugins, MANIFEST, pluginInfo, type LoadedPlugin } from './plugins';
+import { acpMcpServers, BROWSER_MANIFEST, EXAMPLE_MANIFEST, expandCommand, loadPlugins, MANIFEST, pluginFingerprint, pluginInfo, type LoadedPlugin } from './plugins';
 import { readJsonFile, writeFileAtomic } from './files';
 import { listFolders, warmFolders, type FolderListing } from './folders';
 import { parseRegistry, REGISTRY_URL, type RegistryEntry } from '../core/acp-registry';
@@ -54,6 +54,8 @@ export interface AppConfig {
   instructions?: string;
   /** Plugin on/off by key ("global:id" or "project:<hash>:id"). Missing: global on, project off. */
   plugins?: Record<string, boolean>;
+  /** Project plugin key → its files' fingerprint when it was turned on; a plugin whose files changed is off again. */
+  pluginApprovals?: Record<string, string>;
   /** Models each agent offered when it last started or was checked, for the model picker. */
   modelLists?: Record<string, { id: string; name: string }[]>;
   /** One-time profile changes this config has had (PROFILE_UPGRADES), so each runs once. */
@@ -662,11 +664,15 @@ export class App {
       createDriver: (profile, cwd, log, ctx) =>
         profile.driver === 'api'
           ? new ApiDriver(profile, cwd, (name) => this.secrets.get(name), log)
-          : new AcpDriver(profile, cwd, log, (httpOk) => [
-              ...acpMcpServers(this.plugins, this.project?.dir, httpOk),
-              // Parallel tasks run beside the room's turns, so only main-room sessions can ask other agents.
-              ...(ctx?.taskId ? [] : this.bridgeServers(profile)),
-            ]),
+          : new AcpDriver(profile, cwd, log, (httpOk) => {
+              // Each session starts the plugins' MCP servers from their folders as they are now.
+              this.recheckProjectPlugins();
+              return [
+                ...acpMcpServers(this.plugins, this.project?.dir, httpOk),
+                // Parallel tasks run beside the room's turns, so only main-room sessions can ask other agents.
+                ...(ctx?.taskId ? [] : this.bridgeServers(profile)),
+              ];
+            }),
       checkpoints: proj.checkpoints,
       canAsk: (profile) => profile.driver !== 'api' && !!this.bridge,
       onEvent: (ev: RoomEvent) => {
@@ -964,7 +970,7 @@ export class App {
 
   reloadPlugins(): void {
     try {
-      this.plugins = loadPlugins({ globalDir: this.pluginDir, projectDir: this.project?.dir, projectHash: this.project?.hash, enabledMap: this.config.plugins ?? {} });
+      this.plugins = loadPlugins({ globalDir: this.pluginDir, projectDir: this.project?.dir, projectHash: this.project?.hash, enabledMap: this.config.plugins ?? {}, approvals: this.config.pluginApprovals });
     } catch {
       this.plugins = [];
     }
@@ -973,6 +979,15 @@ export class App {
   refreshPlugins(): void {
     this.reloadPlugins();
     this.broadcast({ type: 'state', state: this.state() });
+  }
+
+  /**
+   * A project plugin's files can change while the project is open (a pull, a branch switch): looked at again before an
+   * agent session starts its MCP servers, so what runs is what the user turned on. A change turns the plugin off.
+   */
+  recheckProjectPlugins(): void {
+    const approvals = this.config.pluginApprovals ?? {};
+    if (this.plugins.some((p) => p.scope === 'project' && p.enabled && pluginFingerprint(p.dir) !== approvals[p.key])) this.refreshPlugins();
   }
 
   private findPlugin(key: string): LoadedPlugin {
@@ -985,7 +1000,15 @@ export class App {
   async togglePlugin(key: string, enabled: boolean): Promise<{ restarted: boolean | null }> {
     const p = this.findPlugin(key);
     if (enabled && !p.manifest) throw new Error(`이 플러그인은 켤 수 없어요: ${p.error}`);
+    if (enabled && p.scope === 'project' && !p.fingerprint) throw new Error('플러그인 폴더에 파일이 너무 많아서(2만 개 넘음) 바뀐 곳을 확인할 수 없어요. 그래서 켜지 않아요.');
     this.config.plugins = { ...(this.config.plugins ?? {}), [key]: enabled };
+    // A project plugin is on for these files only: ones changed later (a pull, a branch switch) ask again.
+    if (p.scope === 'project') {
+      const approvals = { ...(this.config.pluginApprovals ?? {}) };
+      if (enabled && p.fingerprint) approvals[key] = p.fingerprint;
+      else delete approvals[key];
+      this.config.pluginApprovals = approvals;
+    }
     this.saveConfig();
     this.reloadPlugins();
     let restarted: boolean | null = null;
@@ -1028,6 +1051,7 @@ export class App {
     if (p.scope !== 'global') throw new Error('프로젝트 플러그인은 프로젝트 폴더의 .agentide/plugins 에서 지워 주세요. 여기서는 끌 수만 있어요.');
     await this.recycle(p.dir);
     if (this.config.plugins) delete this.config.plugins[key];
+    if (this.config.pluginApprovals) delete this.config.pluginApprovals[key];
     this.saveConfig();
     this.reloadPlugins();
     if (p.enabled && p.manifest?.mcpServers?.length) await this.room?.restartAgents();
@@ -1063,7 +1087,7 @@ export class App {
       dir = path.join(this.project.dir, '.agentide', 'plugins');
       mkdirSync(dir, { recursive: true });
     }
-    spawn('explorer.exe', [dir], { detached: true, stdio: 'ignore' }).unref();
+    spawn(programPath('explorer.exe'), [dir], { detached: true, stdio: 'ignore' }).unref();
   }
 
   /** Posts a user message, expanding a plugin command like "/review src" first. */
@@ -1342,8 +1366,8 @@ export class App {
 
   taskReveal(id: string, rel: string): void {
     const { abs, root } = this.taskPath(id, rel);
-    if (abs === root) spawn('explorer.exe', [abs], { detached: true, stdio: 'ignore' }).unref();
-    else spawn('explorer.exe', [`/select,"${abs}"`], { detached: true, stdio: 'ignore', windowsVerbatimArguments: true }).unref();
+    if (abs === root) spawn(programPath('explorer.exe'), [abs], { detached: true, stdio: 'ignore' }).unref();
+    else spawn(programPath('explorer.exe'), [`/select,"${abs}"`], { detached: true, stdio: 'ignore', windowsVerbatimArguments: true }).unref();
   }
 
   private projectPath(rel: string | undefined): string {
@@ -1351,6 +1375,8 @@ export class App {
     const abs = path.resolve(room.projectDir, rel || '.');
     const r = path.relative(room.projectDir, abs);
     if (leaves(r)) throw new Error('프로젝트 밖 경로예요');
+    // On disk too: a link or junction in the project must not open, change or delete files elsewhere.
+    realInside(room.projectDir, abs);
     return abs;
   }
 
@@ -1433,9 +1459,12 @@ export class App {
   /** A project path the user may change: not the project root, nothing inside .git. */
   private editablePath(rel: string): string {
     const abs = this.projectPath(rel);
-    const r = path.relative(this.requireRoom().projectDir, abs);
+    const root = this.requireRoom().projectDir;
+    const r = path.relative(root, abs);
     if (!r) throw new Error('프로젝트 폴더 자체는 바꿀 수 없어요');
-    if (r.split(/[\\/]/).some((seg) => seg.toLowerCase() === '.git')) throw new Error('.git 폴더 안은 바꿀 수 없어요');
+    // By its real name too: GIT~1 (the 8.3 name), ".git." and ".git::$INDEX_ALLOCATION" all open .git.
+    const realRel = path.relative(realInside(root, root), realInside(root, abs));
+    if ([...r.split(/[\\/]/), ...realRel.split(/[\\/]/)].some(isGitName)) throw new Error('.git 폴더 안은 바꿀 수 없어요');
     return abs;
   }
 
@@ -1502,7 +1531,7 @@ export class App {
       '$p = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($env:AGENTIDE_DEL)); ' +
       `[Microsoft.VisualBasic.FileIO.FileSystem]::${fn}($p, 'OnlyErrorDialogs', 'SendToRecycleBin')`;
     await new Promise<void>((resolve, reject) => {
-      const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
+      const child = spawn(programPath('powershell.exe'), ['-NoProfile', '-NonInteractive', '-Command', script], {
         windowsHide: true,
         env: { ...process.env, AGENTIDE_DEL: Buffer.from(abs, 'utf8').toString('base64') },
       });
@@ -1517,7 +1546,7 @@ export class App {
     const abs = this.projectPath(rel);
     // Explorer reads /select,"path" only with the quotes after the comma: Node would quote the whole argument when the
     // path has a space, and Explorer then opens Documents instead.
-    spawn('explorer.exe', [`/select,"${abs}"`], { detached: true, stdio: 'ignore', windowsVerbatimArguments: true }).unref();
+    spawn(programPath('explorer.exe'), [`/select,"${abs}"`], { detached: true, stdio: 'ignore', windowsVerbatimArguments: true }).unref();
   }
 
   openInCode(rel: string): boolean {
@@ -1622,7 +1651,7 @@ export class App {
   runCommand(command: string): string {
     const room = this.requireRoom();
     const id = randomUUID().slice(0, 8);
-    const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `[Console]::OutputEncoding=[Text.Encoding]::UTF8; ${command}`], {
+    const child = spawn(programPath('powershell.exe'), ['-NoProfile', '-NonInteractive', '-Command', `[Console]::OutputEncoding=[Text.Encoding]::UTF8; ${command}`], {
       cwd: room.projectDir,
       windowsHide: true,
     });

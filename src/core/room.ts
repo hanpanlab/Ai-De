@@ -344,6 +344,12 @@ export class Room {
     this.projectDir = opts.projectDir;
     this.profiles = opts.profiles;
     this.settings = { ...DEFAULT_SETTINGS, ...(opts.settings ?? {}) };
+    // A project opened for the first time: in group chat nobody edits until chosen, so a first request to change
+    // something would get opinions only. The first agent that is on edits.
+    if (!opts.settings) {
+      const first = opts.profiles.find((p) => p.enabled);
+      this.settings.executorIds = first ? [first.id] : [];
+    }
     this.messages = (opts.messages ?? []).map((m) => ({ ...m, streaming: false }));
     this.tasks = (opts.tasks ?? []).map((t): TaskInfo => {
       const x: TaskInfo = { ...t, stage: undefined, waiting: undefined, discarding: undefined, followUp: undefined };
@@ -2117,12 +2123,29 @@ export class Room {
     if (f?.from !== 'done') this.system(`작업 #${id}을 중단했어요. 작업 탭에서 폐기하면 worktree가 지워져요.`);
   }
 
-  async mergeTask(id: string, opts: { skipCheck?: boolean } = {}): Promise<void> {
+  async mergeTask(id: string, opts: { skipCheck?: boolean; dropUncommitted?: boolean } = {}): Promise<void> {
     const t = this.findTask(id);
-    if (t.status !== 'done') throw new Error('완료된 작업만 병합할 수 있어요');
-    this.notDiscarding(t);
-    this.noOpenTodos(t);
-    if (t.stage) throw new Error(`작업 #${t.id}에서 ${STAGE_LABEL[t.stage]}이 진행 중이에요`);
+    const ready = () => {
+      if (t.status !== 'done') throw new Error('완료된 작업만 병합할 수 있어요');
+      this.notDiscarding(t);
+      this.noOpenTodos(t);
+      if (t.stage) throw new Error(`작업 #${t.id}에서 ${STAGE_LABEL[t.stage]}이 진행 중이에요`);
+    };
+    ready();
+    // The merge takes the branch's commits and then removes the folder: changes never committed there (a follow-up that
+    // failed halfway, edits made in its terminal) would go with it, so they are asked about first. Looked at before the
+    // merge is marked, so a merge marked as running is always one a cancel can take out of the line.
+    const left = opts.dropUncommitted || !existsSync(t.worktree) ? [] : await G.uncommittedPaths(t.worktree, this.keepOf(t)).catch(() => []);
+    // Another click, a discard or a follow-up may have come in meanwhile.
+    ready();
+    if (left.length) {
+      const e: Error & { code?: string } = new Error(
+        `작업 #${t.id}의 작업 폴더에 커밋하지 않은 수정이 ${left.length}개 있어요: ${left.slice(0, 8).join(', ')}${left.length > 8 ? ' …' : ''}\n` +
+          '병합은 커밋된 내용만 가져가고 작업 폴더를 지우므로, 이 수정은 사라져요. 남기려면 후속 지시로 마무리하게 하거나 작업 폴더에서 직접 커밋해 주세요.',
+      );
+      e.code = 'UNCOMMITTED';
+      throw e;
+    }
     // The stage is the lock: a second merge click or a discard waits for this one.
     t.stage = 'merge';
     this.emitTasks();
@@ -2322,7 +2345,7 @@ export class Room {
   }
 
   /** Merges one task of a group and discards the others; one that can't be discarded is kept and named. */
-  async pickTask(id: string, opts: { skipCheck?: boolean } = {}): Promise<{ discarded: string[]; kept: string[] }> {
+  async pickTask(id: string, opts: { skipCheck?: boolean; dropUncommitted?: boolean } = {}): Promise<{ discarded: string[]; kept: string[] }> {
     const t = this.findTask(id);
     if (!t.group) throw new Error(`작업 #${t.id}은 묶음 작업이 아니에요`);
     this.noOpenTodos(t);

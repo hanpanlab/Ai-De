@@ -74,8 +74,10 @@ static class Launcher
         psi.CreateNoWindow = true;
         psi.UseShellExecute = false;
         psi.WorkingDirectory = Path.GetTempPath();
-        Process.Start(psi);
+        // The message first: while it is open this exe still runs from the folder, so a delete started before it would
+        // leave AgentIDE.exe and the folder behind (and the uninstall entry is already gone).
         if (!silent) Ui.Ask(Common.AppName + "를 제거했어요.", Common.AppName, Ui.Kind.Info, false);
+        Process.Start(psi);
         return 0;
     }
 }

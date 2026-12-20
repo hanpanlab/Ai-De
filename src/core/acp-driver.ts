@@ -239,6 +239,9 @@ export class AcpDriver implements AgentDriver {
     if (missing) throw new Error(missing);
     const child = spawnResolved(rc, this.cwd);
     this.child = child;
+    // An agent that dies while a message is still being written breaks the pipe. Its exit is reported below; unhandled,
+    // the broken pipe would stop the whole app, every conversation and task with it.
+    child.stdin?.on('error', (e) => this.log(`입력 연결이 끊겼어요: ${e.message}`));
     const rpc = new JsonRpcPeer(
       (line) => {
         if (child.stdin && !child.stdin.destroyed) child.stdin.write(line + '\n');

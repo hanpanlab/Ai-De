@@ -128,6 +128,21 @@ const noop = () => undefined;
   check('anthropic: 두 번째 요청에 assistant 블록 원본 + tool_result', second?.messages?.[1]?.content?.[1]?.type === 'tool_use' && second?.messages?.[2]?.content?.[0]?.type === 'tool_result');
 }
 
+// 5. Anthropic: a key changed in settings is used from the next turn, without restarting the agent.
+{
+  const p: AgentProfile = { id: 'claude-api', name: 'Claude API', color: '#000', enabled: true, driver: 'api', apiFormat: 'anthropic', baseUrl: `http://127.0.0.1:${port}`, model: 'claude-opus-5-5', apiKeyRef: 'anthropic' };
+  let key = 'old-key';
+  const d = new ApiDriver(p, dir, async () => key, noop);
+  await d.setRole('leader');
+  const sent = (i: number) => String(seen.anthropic[i]?.headers['authorization'] ?? seen.anthropic[i]?.headers['x-api-key'] ?? '');
+  const from = seen.anthropic.length;
+  await d.prompt('목록 보여 줘', events([]));
+  const mid = seen.anthropic.length;
+  key = 'new-key';
+  await d.prompt('목록 보여 줘', events([]));
+  check('anthropic: 바뀐 키를 다음 턴부터 씀', sent(from).includes('old-key') && sent(mid).includes('new-key'), `${sent(from)} → ${sent(mid)}`);
+}
+
 server.close();
 console.log(failures ? `\n${failures}개 실패` : '\n모두 통과 (가짜 서버 기준)');
 process.exit(failures ? 1 : 0);

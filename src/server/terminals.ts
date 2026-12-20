@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { leaves } from '../core/paths';
-import { cleanEnv, getAppRoot, killTree, run, which } from '../core/proc';
+import { cleanEnv, getAppRoot, killTree, programPath, run, userShellEnv, which } from '../core/proc';
 
 export interface ShellInfo {
   id: string;
@@ -125,7 +125,7 @@ export class Terminals {
       cwd,
       windowsHide: true,
       // The shell inherits the host's environment.
-      env: { ...cleanEnv(), ...opts.env },
+      env: userShellEnv({ ...cleanEnv(), ...opts.env }),
     }) as ChildProcessWithoutNullStreams;
     const info: TermInfo = { id, shell: shell.id, title: `${shell.name} ${++this.count}${opts.label ? ` · ${opts.label}` : ''}`, cwd, alive: true, taskId: opts.taskId, command: opts.command?.trim() || undefined };
     const lines = (opts.command ?? '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
@@ -281,7 +281,9 @@ export function psCall(file: string, args: string[]): string {
 
 function commandLine(shell: string): string {
   if (shell === 'pwsh') return `${q(which('pwsh')!)} -NoLogo`;
-  if (shell === 'cmd') return 'cmd.exe';
+  // Full paths: the host starts the shell by this line from the project folder, where a cmd.exe or powershell.exe of the
+  // project's own would otherwise come first.
+  if (shell === 'cmd') return q(programPath('cmd.exe'));
   if (shell === 'bash') return `${q(gitBash()!)} --login -i`;
-  return 'powershell.exe -NoLogo';
+  return `${q(programPath('powershell.exe'))} -NoLogo`;
 }

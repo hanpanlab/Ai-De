@@ -8,7 +8,7 @@ import os from 'node:os';
 import type { AddressInfo } from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { addBundledTools, setAppRoot } from '../core/proc';
+import { addBundledTools, guardProgramSearch, programPath, setAppRoot } from '../core/proc';
 import { App } from './app';
 import { makeFolder } from './folders';
 import { writeFileAtomic } from './files';
@@ -35,6 +35,7 @@ function findUp(start: string, file: string): string | undefined {
 const appRoot = findUp(here, 'package.json') ?? process.cwd();
 setAppRoot(appRoot);
 addBundledTools();
+guardProgramSearch();
 const uiDir = [path.join(here, 'ui'), path.join(appRoot, 'dist', 'ui')].find((d) => existsSync(path.join(d, 'index.html')));
 
 const dataDir = process.env.AGENTIDE_DATA_DIR ?? path.join(process.env.APPDATA ?? path.join(process.env.USERPROFILE ?? '.', 'AppData', 'Roaming'), 'agent-ide');
@@ -136,7 +137,7 @@ function openEdge(url: string): void {
       stdio: 'ignore',
     }).unref();
   } else {
-    spawn('cmd.exe', ['/c', 'start', '""', url], { cwd, detached: true, stdio: 'ignore', windowsHide: true }).unref();
+    spawn(programPath('cmd.exe'), ['/c', 'start', '""', url], { cwd, detached: true, stdio: 'ignore', windowsHide: true }).unref();
   }
 }
 
@@ -238,6 +239,12 @@ async function applyUpdate(): Promise<{ restarting: boolean }> {
     throw e;
   }
   if (r.kind === 'installer') {
+    // The download takes minutes: a turn, task or merge started meanwhile would be cut off by the restart.
+    if (app.busy()) {
+      const why = '설치 파일을 받는 사이에 에이전트가 응답을 시작했거나 작업·명령이 돌기 시작해서 설치하지 않았어요. 끝나거나 중단한 뒤에 다시 업데이트해 주세요.';
+      updater.installHeldBack(why);
+      throw new Error(why);
+    }
     const file = r.file;
     setTimeout(() => runInstaller(file), 300);
   } else setTimeout(restartServer, 300);
@@ -365,13 +372,13 @@ const actions: Record<string, Handler> = {
   },
   'task.create': (b) =>
     app.requireRoom().createTasks(Array.isArray(b.agentIds) ? b.agentIds.map(String) : [String(b.agentId ?? '')], String(b.description ?? ''), 'user'),
-  'task.pick': (b) => app.requireRoom().pickTask(String(b.id), { skipCheck: b.skipCheck === true }),
+  'task.pick': (b) => app.requireRoom().pickTask(String(b.id), { skipCheck: b.skipCheck === true, dropUncommitted: b.dropUncommitted === true }),
   'task.pr': (b) => app.taskPr(String(b.id), b.draft === true),
   'task.files': (b) => app.taskList(String(b.id), String(b.rel ?? '')),
   'task.read': (b) => app.taskRead(String(b.id), String(b.rel ?? '')),
   'task.reveal': (b) => app.taskReveal(String(b.id), String(b.rel ?? '')),
   'task.cancel': (b) => app.requireRoom().cancelTask(String(b.id)),
-  'task.merge': (b) => app.requireRoom().mergeTask(String(b.id), { skipCheck: b.skipCheck === true }),
+  'task.merge': (b) => app.requireRoom().mergeTask(String(b.id), { skipCheck: b.skipCheck === true, dropUncommitted: b.dropUncommitted === true }),
   'task.check': (b) => app.requireRoom().checkTask(String(b.id)),
   'task.discard': (b) => app.requireRoom().discardTask(String(b.id)),
   'task.diff': async (b) => ({ diff: await app.requireRoom().taskDiff(String(b.id)) }),
@@ -531,7 +538,10 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
       return;
     }
     res.writeHead(200, { 'Content-Type': f.mime, 'Cache-Control': 'private, max-age=86400', 'X-Content-Type-Options': 'nosniff' });
-    createReadStream(f.file).pipe(res);
+    // A file deleted or held since the check ends this reply, not the app.
+    createReadStream(f.file)
+      .on('error', () => res.destroy())
+      .pipe(res);
     return;
   }
 

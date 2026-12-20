@@ -27,6 +27,8 @@ export class ApiDriver implements AgentDriver {
   private openaiHistory: any[] = [];
   private anthropicHistory: Anthropic.Beta.BetaMessageParam[] = [];
   private client?: Anthropic;
+  /** The key and address the client was made with: a key saved or changed later makes a new one. */
+  private clientFor?: string;
 
   constructor(
     public profile: AgentProfile,
@@ -162,11 +164,12 @@ export class ApiDriver implements AgentDriver {
     let turnIn = 0;
     let turnOut = 0;
     const key = await this.apiKey();
-    if (!this.client) {
-      this.client = new Anthropic({
-        apiKey: key ?? null,
-        baseURL: this.profile.baseUrl?.trim() || undefined,
-      });
+    const baseURL = this.profile.baseUrl?.trim() || undefined;
+    // The key is read every turn (the OpenAI path does the same): one entered after a failed first turn is used now.
+    const clientFor = JSON.stringify([key ?? null, baseURL ?? null]);
+    if (!this.client || this.clientFor !== clientFor) {
+      this.client = new Anthropic({ apiKey: key ?? null, baseURL });
+      this.clientFor = clientFor;
     }
     const model = this.profile.model!.trim();
     const tools: Anthropic.Beta.BetaTool[] = TOOL_DEFS.map((d) => ({ name: d.name, description: d.description, input_schema: d.parameters as Anthropic.Beta.BetaTool.InputSchema }));

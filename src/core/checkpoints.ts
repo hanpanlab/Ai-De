@@ -5,6 +5,7 @@
 import { spawn } from 'node:child_process';
 import { appendFileSync, existsSync, lstatSync, mkdirSync, promises as fsp, readdirSync, readFileSync, rmdirSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { programPath } from './proc';
 import type { FileChange, KeptFile } from './types';
 
 export interface Snapshot {
@@ -90,7 +91,7 @@ export class Checkpoints {
       ...args,
     ];
     return new Promise((resolve) => {
-      const child = spawn('git', full, {
+      const child = spawn(programPath('git'), full, {
         cwd: opts.cwd ?? this.workTree,
         env: { ...process.env, GIT_TERMINAL_PROMPT: '0', ...IDENTITY, ...(opts.env ?? {}) },
         windowsHide: true,
@@ -113,6 +114,9 @@ export class Checkpoints {
         clearTimeout(timer);
         resolve({ code: code ?? -1, stdout: Buffer.concat(out).toString('utf8'), stderr: Buffer.concat(err).toString('utf8'), timedOut });
       });
+      // git may end before reading all of the input; its exit code says what happened, and an unhandled broken pipe
+      // would stop the whole app.
+      child.stdin.on('error', () => undefined);
       if (opts.input !== undefined) child.stdin.end(opts.input);
       else child.stdin.end();
     });

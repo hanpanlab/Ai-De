@@ -763,6 +763,42 @@ if (process.platform === 'win32') {
   check(!within('D:\\work\\my-plugin', 'C:\\Users\\x\\plugins') && within('C:\\data', 'C:\\data\\plugins'), 'within() treats another drive as outside');
 }
 
+// 20b. API tools: a multi-line edit in a CRLF file (the model writes \n), and links or junctions that lead out of the
+// folder (reads need no permission, so a junction to the user's folders would hand them over).
+{
+  const dir = path.join(base, 'apilinks');
+  const outside = path.join(base, 'apilinks-outside');
+  mkdirSync(path.join(dir, 'sub'), { recursive: true });
+  mkdirSync(outside, { recursive: true });
+  writeFileSync(path.join(outside, 'secret.txt'), 'outside needle\n');
+  writeFileSync(path.join(dir, 'sub', 'in.txt'), 'inside needle\n');
+  writeFileSync(path.join(dir, 'crlf.ts'), 'const a = 1;\r\nconst b = 2;\r\nconst c = 3;\r\n');
+  const ctx = { cwd: dir, canWrite: true, ask: async () => true };
+  const ed = await runTool('edit_file', { path: 'crlf.ts', old_text: 'const a = 1;\nconst b = 2;', new_text: 'const a = 10;\nconst b = 20;' }, ctx);
+  check(ed.ok && readFileSync(path.join(dir, 'crlf.ts'), 'utf8') === 'const a = 10;\r\nconst b = 20;\r\nconst c = 3;\r\n', 'a multi-line edit in a CRLF file matches, and keeps CRLF', ed.output);
+  const dollars = await runTool('edit_file', { path: 'crlf.ts', old_text: 'const c = 3;', new_text: "const c = '$&$1';" }, ctx);
+  check(dollars.ok && readFileSync(path.join(dir, 'crlf.ts'), 'utf8').includes("const c = '$&$1';"), '$ in the new text is written as it is', dollars.output);
+  if (process.platform === 'win32') {
+    const junction = (at: string, to: string) => execFileSync('cmd.exe', ['/d', '/c', 'mklink', '/J', at, to], { stdio: 'ignore' });
+    junction(path.join(dir, 'out'), outside);
+    junction(path.join(dir, 'in'), path.join(dir, 'sub'));
+    junction(path.join(dir, 'dang'), path.join(base, 'apilinks-nowhere'));
+    const read = await runTool('read_file', { path: 'out/secret.txt' }, ctx);
+    const list = await runTool('list_files', { path: 'out' }, ctx);
+    const search = await runTool('search_text', { pattern: 'needle', path: 'out' }, ctx);
+    check(!read.ok && !list.ok && !search.ok && /링크/.test(read.output), 'read_file, list_files and search_text refuse a junction that leads out', [read.output, list.output, search.output].join(' / '));
+    const all = await runTool('search_text', { pattern: 'needle' }, ctx);
+    check(all.ok && all.output.includes('sub/in.txt') && !all.output.includes('outside needle'), 'a search of the whole folder does not go through junctions', all.output);
+    const tree = await runTool('list_files', { path: '.' }, ctx);
+    check(tree.ok && /out \(링크\)/.test(tree.output) && !tree.output.includes('secret.txt'), 'list_files shows a junction without listing what is behind it', tree.output);
+    const inside = await runTool('read_file', { path: 'in/in.txt' }, ctx);
+    check(inside.ok && inside.output.includes('inside needle'), 'a junction that stays inside still reads', inside.output);
+    const w1 = await runTool('write_file', { path: 'out/new.txt', content: 'x' }, ctx);
+    const w2 = await runTool('write_file', { path: 'dang/new.txt', content: 'x' }, ctx);
+    check(!w1.ok && !w2.ok && !existsSync(path.join(outside, 'new.txt')) && !existsSync(path.join(base, 'apilinks-nowhere')), 'write_file refuses a junction that leads out, and one that points nowhere', `${w1.output} / ${w2.output}`);
+  }
+}
+
 // 21. Checkpoints record a rename that only changes case; a task folder another program sits in is reported, not hidden.
 {
   const dir = path.join(base, 'recase', 'proj');
@@ -838,8 +874,16 @@ if (process.platform === 'win32') {
     () => check(false, 'a failing check stops the merge'),
     (e) => check(/확인 실패/.test(e.message) && task.status === 'done' && task.check?.ok === false && !existsSync(path.join(t.dir, 'feature.ts')), 'a failing check stops the merge and is kept on the task', e.message),
   );
+  // A file left uncommitted in the task's folder (here the flag the check reads) would go with the folder: the merge
+  // stops and names it, and only an explicit go-ahead drops it. What setup put there (copied, made) doesn't count.
   writeFileSync(path.join(task.worktree, 'pass.flag'), '');
-  await t.room.mergeTask(task.id);
+  const refused: any = await t.room.mergeTask(task.id).then(() => null, (e) => e);
+  check(
+    refused?.code === 'UNCOMMITTED' && /pass\.flag/.test(refused.message) && !/\.env|local\.json|other\.json|setup-made/.test(refused.message) && task.status === 'done' && !task.stage,
+    "a file never committed in the task's folder stops the merge; setup's own files don't",
+    refused?.message?.slice(0, 160),
+  );
+  await t.room.mergeTask(task.id, { dropUncommitted: true });
   await until(() => !task.stage, 'after-merge command ends', 30000);
   check(task.status === 'merged' && existsSync(path.join(t.dir, 'feature.ts')), 'a passing check lets the merge through');
   check(existsSync(path.join(t.dir, 'post.txt')) && readFileSync(path.join(t.dir, 'post.txt'), 'utf8') === task.id, 'the after-merge command runs in the project with the task in its environment');
@@ -1085,14 +1129,15 @@ if (process.platform === 'win32') {
   await until(() => ta.stage === 'postMerge', "a's after-merge command runs");
   let t0 = Date.now();
   const mb = t.room.mergeTask(tb.id).then(() => 'merged', (e) => String(e.message));
-  await sleep(300);
+  // It first looks for uncommitted files in the task's folder, then joins the line.
+  await until(() => !!tb.waiting, 'b joins the merge line', 10000);
   check(tb.stage === 'merge' && /병합 후 명령이 끝나기를 기다려요/.test(tb.waiting ?? '') && t.room.isBusy(), 'a merge waiting its turn says what it waits for', `${tb.stage} ${tb.waiting}`);
   await t.room.cancelTask(tb.id);
   const rb = await mb;
   check(/병합 대기를 취소/.test(rb) && !tb.stage && !tb.waiting && tb.status === 'done' && Date.now() - t0 < 2500, 'a cancel takes a waiting merge out of the line at once', `${rb} after ${Date.now() - t0}ms`);
   t0 = Date.now();
   const mc = t.room.mergeTask(tc.id).then(() => 'merged', (e) => String(e.message));
-  await sleep(300);
+  await until(() => !!tc.waiting, 'c joins the merge line', 10000);
   await t.room.discardTask(tc.id);
   const rc = await mc;
   check(tc.status === 'discarded' && !existsSync(tc.worktree) && /취소/.test(rc) && Date.now() - t0 < 3500, 'a discard takes a waiting merge out of the line and discards at once', `${tc.status} ${rc} after ${Date.now() - t0}ms`);
@@ -1101,7 +1146,7 @@ if (process.platform === 'win32') {
   check(tb.status === 'merged' && existsSync(path.join(t.dir, 'b1.ts')), 'a merge taken out of the line can be merged later');
   await until(() => tb.stage === 'postMerge', "b's after-merge command runs");
   const md = t.room.mergeTask(td.id).then(() => 'merged', (e) => String(e.message));
-  await sleep(300);
+  await until(() => !!td.waiting, 'd joins the merge line', 10000);
   await t.room.dispose();
   const rd = await md;
   await sleep(500);
@@ -1339,8 +1384,11 @@ if (process.platform === 'win32') {
   await r2.followUpTask(task.id, '실패할 일');
   await until(() => t2.status === 'done' && !t2.followUp && /실패했어요/.test(t2.note ?? ''), 'failed follow-up back to done', 30000);
   check(git(t.dir, 'rev-parse', task.branch).trim() === before && t2.note!.includes('에이전트가 죽었어요'), 'a failed follow-up leaves the task done too, saying why', t2.note);
-  await r2.mergeTask(task.id);
-  check(t2.status === 'merged' && existsSync(path.join(t.dir, 'later.ts')) && !existsSync(path.join(t.dir, 'half.ts')), 'the task still merges as its last commit has it');
+  // What the stopped follow-up left half done would go with the folder: the merge names it first.
+  const kept: any = await r2.mergeTask(task.id).then(() => null, (e) => e);
+  check(kept?.code === 'UNCOMMITTED' && /half\.ts/.test(kept.message) && t2.status === 'done' && existsSync(path.join(t2.worktree, 'half.ts')), 'a merge names what a stopped follow-up left uncommitted, and stops', kept?.message?.slice(0, 120));
+  await r2.mergeTask(task.id, { dropUncommitted: true });
+  check(t2.status === 'merged' && existsSync(path.join(t.dir, 'later.ts')) && !existsSync(path.join(t.dir, 'half.ts')), 'told to go ahead, the task merges as its last commit has it');
   await r2.dispose();
 }
 
@@ -1985,6 +2033,24 @@ if (process.platform === 'win32') {
   const made = await t.room.runScheduleNow(s.id);
   check(made.length === 0 && t.systemMsgs().some((m) => m.includes('옛 에이전트') && m.includes('건너뛰었어요')), 'a schedule for a removed agent is skipped, saying so', t.systemMsgs().slice(-1)[0]);
   await t.room.dispose();
+}
+
+// A project opened for the first time (no saved settings): the first agent that is on edits in group chat, so a first
+// request to change something isn't answered with opinions only. Saved settings are left as they are.
+{
+  const dir = path.join(base, 'fresh', 'proj');
+  mkdirSync(dir, { recursive: true });
+  const mk = (ps: AgentProfile[], settings?: Partial<RoomSettings>) =>
+    new Room({ projectDir: dir, profiles: ps, settings, worktreeRoot: path.join(base, 'fresh', 'wt'), createDriver: () => { throw new Error('no'); }, onEvent: () => undefined });
+  const fresh = mk(profiles).snapshot().settings;
+  const firstOff = mk([{ ...profiles[0], enabled: false }, profiles[1]]).snapshot().settings;
+  const saved = mk(profiles, { mode: 'chat', executorIds: [] }).snapshot().settings;
+  const none = mk(profiles.map((p) => ({ ...p, enabled: false }))).snapshot().settings;
+  check(
+    fresh.executorIds.join() === 'a' && firstOff.executorIds.join() === 'b' && saved.executorIds.length === 0 && none.executorIds.length === 0,
+    'a new project: the first agent that is on edits; saved settings are kept',
+    JSON.stringify([fresh.executorIds, firstOff.executorIds, saved.executorIds, none.executorIds]),
+  );
 }
 
 rmSync(base, { recursive: true, force: true });

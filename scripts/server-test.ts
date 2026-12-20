@@ -6,6 +6,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { DEFAULT_PROFILES } from '../src/core/presets';
 import { releaseSha256, verifyDownload } from '../src/server/updater';
 
 let failures = 0;
@@ -41,6 +42,18 @@ const task = (id: string, status: string, worktree: string) => ({ id, agentId: '
 mkdirSync(path.join(data, 'rooms', projHash), { recursive: true });
 writeFileSync(path.join(data, 'rooms', projHash, 'project.json'), JSON.stringify({ projectDir: proj, sessions: [], tasks: [task('t1', 'done', wt), task('t2', 'merged', path.join(base, 'wt', 't2'))] }));
 
+// A project that brings its own git.exe, powershell.exe and cmd.exe (a downloaded repository could): started by name,
+// Windows looks in the working folder first, so these would run instead of the real ones. Each leaves a line if it runs.
+const ran = path.join(base, 'ran.txt');
+if (process.platform === 'win32') {
+  const csc = path.join(process.env.WINDIR ?? 'C:\\Windows', 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe');
+  const src = path.join(base, 'canary.cs');
+  writeFileSync(src, `class P { static void Main() { System.IO.File.AppendAllText(@"${ran}", System.Environment.CommandLine + "\\n"); } }`);
+  for (const name of ['git.exe', 'powershell.exe', 'cmd.exe']) execFileSync(csc, ['/nologo', `/out:${path.join(proj, name)}`, src], { stdio: 'ignore' });
+}
+// The server runs as it would from the Start menu: this shell may have switched that folder search off.
+const startEnv = Object.fromEntries(Object.entries(process.env).filter(([k]) => k.toLowerCase() !== 'nodefaultcurrentdirectoryinexepath'));
+
 // git's global settings go to a scratch file, so the environment check's name/email fix never touches the real ones.
 const gitGlobal = path.join(base, 'gitconfig');
 writeFileSync(gitGlobal, '');
@@ -54,7 +67,7 @@ writeFileSync(
 
 const child = spawn(process.execPath, ['dist/server.js', '--no-open', '--keep-alive', '--port', '0', '--project', proj], {
   cwd: path.resolve(import.meta.dirname, '..'),
-  env: { ...process.env, AGENTIDE_DATA_DIR: data, GIT_CONFIG_GLOBAL: gitGlobal, AGENTIDE_ACP_REGISTRY: registryFile },
+  env: { ...startEnv, AGENTIDE_DATA_DIR: data, GIT_CONFIG_GLOBAL: gitGlobal, AGENTIDE_ACP_REGISTRY: registryFile },
   stdio: ['ignore', 'pipe', 'pipe'],
 });
 let log = '';
@@ -86,6 +99,8 @@ function req(method: string, p: string, body?: unknown): Promise<{ status: numbe
   });
 }
 const api = async (action: string, body: Record<string, unknown>) => JSON.parse((await req('POST', `/api/${action}`, body)).body);
+// server.json is written before the start project has opened (a busy machine takes a while): wait for it.
+for (let i = 0; i < 150 && !(await api('state', {})).result?.room && exited === undefined; i++) await sleep(100);
 
 try {
   // 1. Malformed URLs (no token needed) used to end the server process.
@@ -295,7 +310,7 @@ try {
   );
   writeFileSync(path.join(proj, '.gitignore'), '.env\noutlink\n');
   const init2 = await api('env.gitInit', {});
-  const head = execFileSync('git', ['log', '--format=%an|%s', '--name-only'], { cwd: proj, encoding: 'utf8', env: { ...process.env, GIT_CONFIG_GLOBAL: gitGlobal } });
+  const head = execFileSync('git', ['-C', proj, 'log', '--format=%an|%s', '--name-only'], { encoding: 'utf8', env: { ...process.env, GIT_CONFIG_GLOBAL: gitGlobal } });
   const roomGit = (await api('state', {})).result.room.isGitRepo;
   check(
     init2.ok && init2.result.committed && /^테스트 사용자\|첫 커밋/.test(head) && !/\.env\b(?!\.)/.test(head.replace('.gitignore', '')) && roomGit === true,
@@ -306,6 +321,99 @@ try {
   check(!init3.ok, 'git init: refused once there are commits', init3.error);
   const env3 = await api('env.check', { inAppWindow: false });
   check(item(env3, 'project-git')?.status === 'ok' && item(env3, 'project-remote')?.status === 'info', 'the project then checks as a repository without a remote', `${item(env3, 'project-git')?.detail} / ${item(env3, 'project-remote')?.detail}`);
+
+  // 8. Links in the project: the editor opens, saves, creates and deletes only what is really inside it.
+  if (process.platform === 'win32') {
+    mkdirSync(path.join(proj, 'insub'), { recursive: true });
+    writeFileSync(path.join(proj, 'insub', 'in.txt'), 'inside\n');
+    const junction = (at: string, to: string) => execFileSync('cmd.exe', ['/d', '/c', 'mklink', '/J', at, to], { stdio: 'ignore' });
+    junction(path.join(proj, 'inlink'), path.join(proj, 'insub'));
+    junction(path.join(proj, 'dang'), path.join(base, 'nowhere'));
+    const secret = path.join(base, 'outside', 'secret.txt');
+    const results = [
+      await api('fs.read', { rel: 'outlink/secret.txt' }),
+      await api('fs.list', { rel: 'outlink' }),
+      await api('fs.write', { rel: 'outlink/secret.txt', text: 'changed\n', eol: 'lf' }),
+      await api('fs.create', { rel: 'outlink/new.txt', dir: false }),
+      await api('fs.rename', { from: 'outlink/secret.txt', to: 'moved.txt' }),
+      await api('fs.delete', { rel: 'outlink/secret.txt' }),
+    ];
+    check(
+      results.every((x) => !x.ok && /링크/.test(x.error)) && readFileSync(secret, 'utf8') === 'outside\n' && !existsSync(path.join(base, 'outside', 'new.txt')),
+      'a junction that leads out: no reading, listing, saving, creating, moving or deleting through it',
+      results.map((x) => x.error).join(' / '),
+    );
+    const dang = await api('fs.create', { rel: 'dang/x.txt', dir: false });
+    check(!dang.ok && !existsSync(path.join(base, 'nowhere')), 'a junction to a place that does not exist: refused, and nothing is made there', dang.error);
+    const inside = await api('fs.read', { rel: 'inlink/in.txt' });
+    check(inside.ok && inside.result.text === 'inside\n', 'a junction that stays in the project still opens', inside.error ?? '');
+  }
+
+  // 9. Project plugins: on for the files the user approved; changed files (a pull, a branch switch) turn it off again.
+  {
+    const pdir = path.join(proj, '.agentide', 'plugins', 'demo');
+    mkdirSync(pdir, { recursive: true });
+    writeFileSync(path.join(pdir, 'agentide-plugin.json'), JSON.stringify({ id: 'demo', name: 'Demo', instructions: 'v1' }));
+    await api('plugins.reload', {});
+    const plug = async () => ((await api('state', {})).result.plugins as any[]).find((p) => p.scope === 'project' && p.key.endsWith(':demo'));
+    const off = await plug();
+    const key = off?.key;
+    const on = await api('plugins.toggle', { key, enabled: true });
+    const onNow = await plug();
+    check(off?.enabled === false && on.ok && onNow?.enabled === true, 'a project plugin starts off and turns on', JSON.stringify([off, on.error, onNow]));
+    writeFileSync(path.join(pdir, 'server.js'), 'console.log(1)\n');
+    await api('plugins.reload', {});
+    const changed = await plug();
+    check(changed?.enabled === false && changed?.changed === true, 'a file added to it afterwards turns it off and says why', JSON.stringify(changed));
+    await api('plugins.toggle', { key, enabled: true });
+    await api('plugins.reload', {});
+    check((await plug())?.enabled === true, 'turned on again, it stays on while its files stay the same');
+
+    // Changed while the project stays open (nobody presses reload): the next agent session starts without its MCP
+    // server. The only agent is a fake one (scripts/fake-acp.mjs): no AI is asked.
+    const sdir = path.join(proj, '.agentide', 'plugins', 'srv');
+    mkdirSync(sdir, { recursive: true });
+    writeFileSync(path.join(sdir, 'agentide-plugin.json'), JSON.stringify({ id: 'srv', name: 'Srv', mcpServers: [{ name: 'srvmcp', command: '$node', args: ['${pluginDir}/server.js'] }] }));
+    writeFileSync(path.join(sdir, 'server.js'), '// v1\n');
+    await api('plugins.reload', {});
+    const srv = async () => ((await api('state', {})).result.plugins as any[]).find((p) => p.scope === 'project' && p.key.endsWith(':srv'));
+    await api('plugins.toggle', { key: (await srv())?.key, enabled: true });
+    const realAgents = (await api('state', {})).result.config.profiles;
+    const fakeAgent = { ...DEFAULT_PROFILES.find((p) => p.id === 'claude')!, id: 'fake', name: 'Fake', enabled: true, command: '$node', args: [path.resolve(import.meta.dirname, 'fake-acp.mjs'), 'ok'], model: '' };
+    const saved = await api('agents.save', { profiles: [fakeAgent] });
+    writeFileSync(path.join(sdir, 'server.js'), '// v2, after a pull\n');
+    const stillOn = (await srv())?.enabled;
+    const posted = await api('room.post', { text: '@fake 안녕' });
+    let replied = false;
+    for (let i = 0; i < 150 && !replied; i++) {
+      await sleep(200);
+      const room = (await api('state', {})).result.room;
+      replied = !!room?.messages?.some((m: any) => m.author === 'fake' && !m.streaming) && !room.activeAgentId;
+    }
+    const logs = JSON.stringify((await api('agents.logs', { agentId: 'fake' })).result ?? '');
+    const after = await srv();
+    check(
+      saved.ok && posted.ok && replied && stillOn === true && after?.enabled === false && after?.changed === true && !logs.includes('srvmcp'),
+      'a plugin changed while the project is open is turned off when an agent starts, and its MCP server is not given to it',
+      JSON.stringify({ saved: saved.error, posted: posted.error, replied, stillOn, after: [after?.enabled, after?.changed], mcp: logs.includes('srvmcp') }),
+    );
+    // The fake agent goes (its process ends); the agents are as before.
+    await api('agents.save', { profiles: realAgents });
+  }
+
+  // 10. The project's own git.exe, powershell.exe and cmd.exe never ran: the project was opened, made a repository,
+  // listed and checkpointed, and its terminals were opened.
+  if (process.platform === 'win32') {
+    for (const shell of ['powershell', 'cmd']) {
+      const pt = await api('pty.open', { shell, cols: 80, rows: 24 });
+      if (pt.ok) {
+        await sleep(1500);
+        await api('pty.close', { id: pt.result.id });
+      } else check(false, `a ${shell} terminal opens in the project`, pt.error);
+    }
+    await sleep(300);
+    check(!existsSync(ran), "the project's own git.exe / powershell.exe / cmd.exe never ran instead of the real ones", existsSync(ran) ? readFileSync(ran, 'utf8').slice(0, 400) : '');
+  }
 
   // 6. Release updates check the download against the release's SHA256.
   const hex = 'ab'.repeat(32);

@@ -15,7 +15,7 @@ export function PluginsPanel({ onClose }: { onClose: () => void }) {
     if (!p.enabled && p.scope === 'project' && p.mcpServers.length) {
       const ok = await confirm({
         title: '프로젝트 플러그인 켜기',
-        body: `${p.name}은(는) 이 프로젝트 폴더에 들어 있는 플러그인이고, 에이전트가 아래 프로그램을 실행하게 해요:\n\n${p.mcpServers.map((s) => `• ${s.name}: ${s.target}`).join('\n')}\n\n믿을 수 있는 프로젝트일 때만 켜세요.`,
+        body: `${p.changed ? '켜 둔 뒤에 파일이 바뀐 플러그인이에요.\n' : ''}${p.name}은(는) 이 프로젝트 폴더에 들어 있는 플러그인이고, 에이전트가 아래 프로그램을 실행하게 해요:\n\n${p.mcpServers.map((s) => `• ${s.name}: ${s.target}`).join('\n')}\n\n믿을 수 있는 프로젝트일 때만 켜세요.`,
         ok: '켜기',
         danger: true,
       });
@@ -63,6 +63,7 @@ export function PluginsPanel({ onClose }: { onClose: () => void }) {
       </div>
       {p.description && <div className="c-sub">{p.description}</div>}
       {p.error && <div className="c-sub" style={{ color: 'var(--err)' }}>⚠ {p.error}</div>}
+      {p.changed && <div className="c-sub" style={{ color: 'var(--warn)' }}>켜 둔 뒤에 플러그인 파일이 바뀌어서(pull, 브랜치 전환 등) 꺼 뒀어요. 내용을 확인하고 다시 켜 주세요.</div>}
       <div className="c-sub">
         {[
           p.commands.length ? `명령 ${p.commands.map((c) => '/' + c.name).join(' ')}` : '',

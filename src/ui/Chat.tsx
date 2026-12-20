@@ -597,6 +597,9 @@ function Permission({ p, profile }: { p: PermissionRequestInfo; profile?: AgentP
 function Composer({ profiles }: { profiles: AgentProfile[] }) {
   const { act, state, toast, confirm } = useApp();
   const [text, setText] = useState('');
+  // Group chat with no agent allowed to edit: every answer is an opinion, which a request to change files doesn't expect.
+  const rs = state.room?.settings;
+  const noEditor = rs?.mode === 'chat' && profiles.length > 0 && !profiles.some((p) => p.enabled && rs.executorIds.includes(p.id));
   const [atts, setAtts] = useState<(Attachment & { pending?: boolean })[]>([]);
   const [dragging, setDragging] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -728,6 +731,11 @@ function Composer({ profiles }: { profiles: AgentProfile[] }) {
         </div>
       ) : (
         <LongHint onSummarize={() => void summarize()} />
+      )}
+      {noEditor && (
+        <div className="long-hint">
+          <span>그룹 채팅에 「실행」으로 정한 에이전트가 없어서, 아무도 파일을 고치지 않고 의견만 내요. 왼쪽 에이전트 목록에서 고칠 에이전트의 「실행」을 체크해 주세요.</span>
+        </div>
       )}
       {pop && candidates.length > 0 && (
         <div className="mention-pop">

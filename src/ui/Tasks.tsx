@@ -371,7 +371,16 @@ function TaskCard({ t, diff, onDiff }: { t: TaskInfo; diff: string | null; onDif
         : `작업 #${t.id}의 브랜치를 현재 브랜치에 병합할까요?` + check;
     const ok = t.group ? (skipCheck ? '확인 없이 이걸로 병합' : '이걸로 병합') : skipCheck ? '확인 없이 병합' : '병합';
     if (!(await confirm({ title: t.group ? '이 결과로 병합' : '작업 병합', body, ok, danger: skipCheck || others.length > 0 }))) return;
-    const r = await act<{ discarded: string[] }>(t.group ? 'task.pick' : 'task.merge', { id: t.id, skipCheck });
+    const action = t.group ? 'task.pick' : 'task.merge';
+    let r: { discarded: string[] } | undefined;
+    try {
+      r = await call<{ discarded: string[] }>(action, { id: t.id, skipCheck });
+    } catch (e: any) {
+      // Changes in the task folder that no commit has: merging removes the folder with them.
+      if (e?.code !== 'UNCOMMITTED') return toast(e?.message ?? String(e));
+      if (!(await confirm({ title: '커밋 안 된 수정', body: e.message, ok: '버리고 병합', danger: true }))) return;
+      r = await act<{ discarded: string[] }>(action, { id: t.id, skipCheck, dropUncommitted: true });
+    }
     if (r !== undefined) toast(`작업 #${t.id}을 병합했어요` + (r?.discarded?.length ? ` (나머지 ${r.discarded.length}개 폐기)` : ''), 'info');
   };
   const pr = async () => {

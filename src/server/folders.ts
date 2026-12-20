@@ -5,6 +5,7 @@ import { spawn } from 'node:child_process';
 import { promises as fsp, mkdirSync, statSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { programPath } from '../core/proc';
 
 export interface Place {
   name: string;
@@ -33,7 +34,7 @@ function knownFolders(): Promise<{ desktop?: string; documents?: string; downloa
       '[Console]::OutputEncoding=[Text.Encoding]::UTF8; ' +
       "$d = (New-Object -ComObject Shell.Application).Namespace('shell:Downloads').Self.Path; " +
       "@{ desktop = [Environment]::GetFolderPath('Desktop'); documents = [Environment]::GetFolderPath('MyDocuments'); downloads = $d } | ConvertTo-Json -Compress";
-    const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { windowsHide: true });
+    const child = spawn(programPath('powershell.exe'), ['-NoProfile', '-NonInteractive', '-Command', script], { windowsHide: true });
     let out = '';
     child.stdout.on('data', (d) => (out += d.toString('utf8')));
     const done = () => {
@@ -75,7 +76,7 @@ async function subfolders(dir: string): Promise<string[]> {
   }
   return new Promise((resolve, reject) => {
     // /u: Unicode output, so Korean names come through whatever the console code page.
-    const child = spawn('cmd.exe', ['/d', '/u', '/c', `dir /a:d-h-s /b "${dir}"`], { windowsHide: true, windowsVerbatimArguments: true });
+    const child = spawn(programPath('cmd.exe'), ['/d', '/u', '/c', `dir /a:d-h-s /b "${dir}"`], { windowsHide: true, windowsVerbatimArguments: true });
     const chunks: Buffer[] = [];
     child.stdout.on('data', (d: Buffer) => chunks.push(d));
     child.on('error', reject);

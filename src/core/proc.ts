@@ -37,6 +37,82 @@ export function addBundledTools(): string[] {
   return add;
 }
 
+// NoDefaultCurrentDirectoryInExePath as the user had it before guardProgramSearch set it (undefined: not set).
+let userNoCwdSearch: string | undefined;
+let guarded = false;
+
+/**
+ * Stops Windows from looking in the working folder first for a program started by name: a project holding its own
+ * git.exe would otherwise have it run as soon as the project opens (and agents, hooks and task commands working in the
+ * project are covered too, as they inherit this). The user's own terminal shells get their setting back (userShellEnv).
+ */
+export function guardProgramSearch(): void {
+  if (process.platform !== 'win32' || guarded) return;
+  guarded = true;
+  userNoCwdSearch = process.env.NoDefaultCurrentDirectoryInExePath;
+  process.env.NoDefaultCurrentDirectoryInExePath = '1';
+}
+
+/** The environment for a terminal shell the user types into: their own program search, as without the app. */
+export function userShellEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  if (!guarded) return env;
+  for (const k of Object.keys(env)) if (k.toLowerCase() === 'nodefaultcurrentdirectoryinexepath') delete env[k];
+  if (userNoCwdSearch !== undefined) env.NoDefaultCurrentDirectoryInExePath = userNoCwdSearch;
+  return env;
+}
+
+// Windows' own programs, under the Windows folder.
+const SYSTEM_PROGRAMS: Record<string, string[]> = {
+  powershell: ['System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'],
+  cmd: ['System32', 'cmd.exe'],
+  explorer: ['explorer.exe'],
+  taskkill: ['System32', 'taskkill.exe'],
+};
+const programCache = new Map<string, string>();
+
+/**
+ * The full path of a program the app starts by name ("git", "powershell.exe"). Started by name, Windows looks in the
+ * working folder first, so a project's own git.exe or powershell.exe would run instead. Windows' programs come from the
+ * Windows folder, others (git, gh) from PATH only, as .exe or .com like Windows would. Not found: the name unchanged,
+ * which guardProgramSearch keeps from being looked up in the working folder.
+ */
+export function programPath(name: string): string {
+  if (process.platform !== 'win32' || name.includes('/') || name.includes('\\')) return name;
+  const base = name.toLowerCase().replace(/\.(exe|com)$/, '');
+  const sys = SYSTEM_PROGRAMS[base];
+  // One found on PATH is looked up again when PATH changes, as starting it by name would.
+  const key = sys ? base : `${base}\0${process.env.PATH ?? ''}`;
+  const hit = programCache.get(key);
+  if (hit && existsSync(hit)) return hit;
+  let file: string | undefined;
+  if (sys) {
+    const f = path.join(process.env.SystemRoot || process.env.windir || 'C:\\Windows', ...sys);
+    if (existsSync(f)) file = f;
+  } else {
+    file = onPath(name);
+  }
+  if (!file) return name;
+  programCache.set(key, file);
+  return file;
+}
+
+function onPath(name: string): string | undefined {
+  const names = /\.(exe|com)$/i.test(name) ? [name] : [`${name}.exe`, `${name}.com`];
+  for (const dir of (process.env.PATH ?? '').split(path.delimiter)) {
+    // A relative entry (".") would be the working folder again.
+    if (!dir || !path.isAbsolute(dir)) continue;
+    for (const n of names) {
+      const f = path.join(dir, n);
+      try {
+        if (statSync(f).isFile()) return f;
+      } catch {
+        /* not here */
+      }
+    }
+  }
+  return undefined;
+}
+
 /** The file is the installed app's own copy (under runtime\). */
 export function isBundled(file: string | undefined): boolean {
   const rt = runtimeDir();
@@ -174,7 +250,7 @@ export function killTree(pid: number | undefined): Promise<void> {
   if (!pid) return Promise.resolve();
   return new Promise((resolve) => {
     if (process.platform === 'win32') {
-      execFile('taskkill', ['/pid', String(pid), '/T', '/F'], { windowsHide: true }, () => resolve());
+      execFile(programPath('taskkill'), ['/pid', String(pid), '/T', '/F'], { windowsHide: true }, () => resolve());
     } else {
       try {
         process.kill(-pid, 'SIGTERM');
@@ -193,7 +269,7 @@ export function killTree(pid: number | undefined): Promise<void> {
 /** `killed`: stopped at the time limit (its exit code then says nothing). */
 export function run(file: string, args: string[], cwd: string, timeoutMs = 60000): Promise<{ code: number; stdout: string; stderr: string; killed?: boolean }> {
   return new Promise((resolve) => {
-    execFile(file, args, { cwd, windowsHide: true, timeout: timeoutMs, maxBuffer: 32 * 1024 * 1024, encoding: 'utf8' }, (err: any, stdout, stderr) => {
+    execFile(programPath(file), args, { cwd, windowsHide: true, timeout: timeoutMs, maxBuffer: 32 * 1024 * 1024, encoding: 'utf8' }, (err: any, stdout, stderr) => {
       resolve({
         code: err ? (typeof err.code === 'number' ? err.code : 1) : 0,
         stdout: String(stdout ?? ''),

@@ -1,7 +1,8 @@
 // Plugins: declarative folders that add instructions, chat commands, agent presets and MCP servers.
 // No plugin code runs inside AgentIDE. An MCP server is a program the agent starts, so project plugins
 // (which arrive with a cloned repo) stay off until the user turns them on.
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, readdirSync, readFileSync, readlinkSync, statSync, type Dirent } from 'node:fs';
 import path from 'node:path';
 import { leaves } from '../core/paths';
 import { expandVars, nodeRuntime, which } from '../core/proc';
@@ -45,6 +46,10 @@ export interface LoadedPlugin {
   instructions: string;
   error?: string;
   enabled: boolean;
+  /** A project plugin's files (pluginFingerprint): what turning it on approved. */
+  fingerprint?: string;
+  /** A project plugin that was on, off now because its files changed since it was turned on. */
+  changed?: boolean;
 }
 
 /** What the UI gets: no file contents beyond a short preview. */
@@ -57,6 +62,8 @@ export interface PluginInfo {
   version?: string;
   description?: string;
   enabled: boolean;
+  /** Was on, off now because its files changed since (a pull, a branch switch): it asks to be turned on again. */
+  changed?: boolean;
   error?: string;
   commands: { name: string; description?: string }[];
   agents: AgentProfile[];
@@ -142,14 +149,83 @@ export function loadPlugins(opts: {
   projectDir?: string;
   projectHash?: string;
   enabledMap: Record<string, boolean>;
+  /** Project plugin key → the fingerprint it had when the user turned it on. */
+  approvals?: Record<string, string>;
 }): LoadedPlugin[] {
   // Global plugins are ones the user installed: on unless turned off. Project plugins: off unless turned on.
   const isEnabled = (key: string, scope: PluginScope) => opts.enabledMap[key] ?? scope === 'global';
   const list = scan(opts.globalDir, 'global', 'global:', isEnabled);
   if (opts.projectDir && opts.projectHash) {
-    list.push(...scan(path.join(opts.projectDir, '.agentide', 'plugins'), 'project', `project:${opts.projectHash}:`, isEnabled));
+    for (const p of scan(path.join(opts.projectDir, '.agentide', 'plugins'), 'project', `project:${opts.projectHash}:`, isEnabled)) {
+      // The project's files can change under it (a pull, a branch switch): what was turned on is what runs, or nothing.
+      if (p.manifest) p.fingerprint = pluginFingerprint(p.dir);
+      if (p.enabled && (!p.fingerprint || opts.approvals?.[p.key] !== p.fingerprint)) {
+        p.enabled = false;
+        p.changed = true;
+      }
+      list.push(p);
+    }
   }
   return list;
+}
+
+// More entries than this and the folder is not checked (nor turned on): a change past a cap would go unseen.
+const FINGERPRINT_MAX_ENTRIES = 20000;
+
+/**
+ * What a plugin folder holds: every file's path and contents, links by where they point; past 4 MB a file (or past
+ * 64 MB in all) by its size and time, which a pull or checkout that rewrites it changes. Packages it installed count
+ * too (they are code it runs). Only git's own folder is left out. Turning a project plugin on approves this; any change
+ * to it turns it off again. Undefined: too many entries to check.
+ */
+export function pluginFingerprint(dir: string): string | undefined {
+  const h = createHash('sha256');
+  let entriesSeen = 0;
+  let budget = 64 * 1024 * 1024;
+  let tooMany = false;
+  const walk = (d: string, rel: string): void => {
+    let entries: Dirent[];
+    try {
+      entries = readdirSync(d, { withFileTypes: true });
+    } catch {
+      h.update(`unreadable:${rel}\0`);
+      return;
+    }
+    entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    for (const e of entries) {
+      if (tooMany || ++entriesSeen > FINGERPRINT_MAX_ENTRIES) {
+        tooMany = true;
+        return;
+      }
+      const r = rel ? `${rel}/${e.name}` : e.name;
+      const full = path.join(d, e.name);
+      if (e.isSymbolicLink()) {
+        let to = '';
+        try {
+          to = readlinkSync(full);
+        } catch {
+          /* unreadable link */
+        }
+        h.update(`link:${r}:${to}\0`);
+      } else if (e.isDirectory()) {
+        if (e.name.toLowerCase() !== '.git') walk(full, r);
+      } else if (e.isFile()) {
+        h.update(`file:${r}\0`);
+        try {
+          const st = statSync(full);
+          if (st.size <= 4 * 1024 * 1024 && st.size <= budget) {
+            budget -= st.size;
+            h.update(readFileSync(full));
+          } else h.update(`size:${st.size}:${st.mtimeMs}`);
+        } catch {
+          h.update('unreadable');
+        }
+        h.update('\0');
+      }
+    }
+  };
+  walk(dir, '');
+  return tooMany ? undefined : h.digest('hex').slice(0, 32);
 }
 
 function pluginVars(s: string, p: LoadedPlugin, projectDir?: string): string {
@@ -212,6 +288,7 @@ export function pluginInfo(p: LoadedPlugin): PluginInfo {
     version: m?.version,
     description: m?.description,
     enabled: p.enabled,
+    changed: p.changed,
     error: p.error,
     commands: (m?.commands ?? []).map((c) => ({ name: c.name, description: c.description })),
     agents: (m?.agents ?? []).filter((a) => a && typeof a.id === 'string').map((a) => pluginAgent(a, m!)),

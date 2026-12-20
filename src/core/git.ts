@@ -144,6 +144,18 @@ async function statusEntries(dir: string): Promise<{ xy: string; path: string }[
     .map((e) => ({ xy: e.slice(0, 2), path: e.slice(3) }));
 }
 
+/**
+ * What commitAll would take in now: the folder's changes, less the files its setup made that are still as setup left
+ * them. A task folder's other changes are in no commit, so removing the folder would lose them.
+ */
+export async function uncommittedPaths(wt: string, keep?: Map<string, string>): Promise<string[]> {
+  const entries = await statusEntries(wt);
+  if (!keep?.size) return entries.map((e) => e.path);
+  const kept = entries.filter((e) => keep.has(e.path));
+  const now = await fingerprints(wt, kept.map((e) => e.path));
+  return entries.filter((e) => !(keep.has(e.path) && now.get(e.path) === keep.get(e.path))).map((e) => e.path);
+}
+
 /** Paths in groups short enough for one command line. */
 function batches(paths: string[], max = 12000): string[][] {
   const out: string[][] = [];

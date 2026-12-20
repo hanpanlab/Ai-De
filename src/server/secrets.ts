@@ -1,5 +1,6 @@
 // API keys encrypted with Windows DPAPI (CurrentUser scope) through powershell.exe. Values never go on a command line.
 import { spawn } from 'node:child_process';
+import { programPath } from '../core/proc';
 import { readJsonFile, writeFileAtomic } from './files';
 
 const PS_PROTECT =
@@ -11,13 +12,15 @@ const PS_UNPROTECT =
 
 function ps(script: string, input: string): Promise<string> {
   return new Promise((resolve, reject) => {
-    const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { windowsHide: true });
+    const child = spawn(programPath('powershell.exe'), ['-NoProfile', '-NonInteractive', '-Command', script], { windowsHide: true });
     let out = '';
     let err = '';
     child.stdout.on('data', (d) => (out += d.toString('ascii')));
     child.stderr.on('data', (d) => (err += d.toString()));
     child.on('error', reject);
     child.on('close', (code) => (code === 0 ? resolve(out.trim()) : reject(new Error(`DPAPI 실패: ${err.trim().slice(0, 300)}`))));
+    // PowerShell that ends early (it failed to start the script) breaks the pipe: its exit code is the error, not this.
+    child.stdin.on('error', () => undefined);
     child.stdin.end(input);
   });
 }

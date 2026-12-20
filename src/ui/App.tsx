@@ -61,6 +61,31 @@ export function App() {
   const [dialog, setDialog] = useState<DialogState | null>(null);
   const [picker, setPicker] = useState<(FolderPickOpts & { resolve: (dir: string | null) => void }) | null>(null);
   const firstBuild = useRef<string | undefined>(undefined);
+  const fileRelRef = useRef<string | null>(null);
+  fileRelRef.current = fileRel;
+
+  /**
+   * Unsaved edits in the open file are asked about before they are dropped. True: none, or the user lets them go. The
+   * editor clears its own flag when it really drops them (another file, unmounted), so a switch that then fails leaves
+   * them guarded.
+   */
+  const dropEdits = useCallback(async (then: string): Promise<boolean> => {
+    if (!editorGuard.dirty) return true;
+    return new Promise<boolean>((resolve) =>
+      setDialog({ title: '저장 안 한 편집', body: `${fileRelRef.current ?? ''}\n저장하지 않은 편집을 버리고 ${then}?`, ok: '버리고 계속', danger: true, resolve: (v) => resolve(v === true) }),
+    );
+  }, []);
+
+  // The editor lives in the right panel: closing the panel drops it, so its unsaved edits are asked about first.
+  const toggleRight = useRef<() => Promise<void>>(async () => undefined);
+  toggleRight.current = async () => {
+    if (rightOpen && !(await dropEdits('오른쪽 패널을 닫을까요'))) return;
+    setRightOpen(!rightOpen);
+  };
+
+  // Another project: the open file was this project's (its edits were asked about before the switch).
+  const projectDir = state.room?.projectDir;
+  useEffect(() => setFileRel(null), [projectDir]);
 
   // After an update the server restarts with a new build; reload so the window runs the new UI too.
   useEffect(() => {
@@ -133,7 +158,7 @@ export function App() {
           else void act('session.new');
         });
       else if (!e.shiftKey && k === 'l' && st.room) hit(() => sendUiCommand('focus-composer'));
-      else if (!e.shiftKey && k === 'b') hit(() => setRightOpen((v) => !v));
+      else if (!e.shiftKey && k === 'b') hit(() => void toggleRight.current());
       else if (k === '/' || e.code === 'Slash') hit(() => setKeysHelp(true));
     };
     window.addEventListener('keydown', onKey);
@@ -148,6 +173,8 @@ export function App() {
 
   const act = useCallback(
     async <T,>(action: string, body: Record<string, unknown> = {}): Promise<T | undefined> => {
+      // Wherever a project switch starts, the open file's unsaved edits are asked about first.
+      if (action === 'project.open' && !(await dropEdits('다른 프로젝트를 열까요'))) return undefined;
       try {
         return await call<T>(action, body);
       } catch (e: any) {
@@ -155,7 +182,7 @@ export function App() {
         return undefined;
       }
     },
-    [toast],
+    [toast, dropEdits],
   );
 
   const ctx: Ctx = {
@@ -164,11 +191,7 @@ export function App() {
     act,
     toast,
     openFile: async (rel) => {
-      if (rel !== fileRel && editorGuard.dirty) {
-        const ok = await ctx.confirm({ title: '저장 안 한 편집', body: `${fileRel}\n저장하지 않은 편집을 버리고 다른 파일을 열까요?`, ok: '버리고 열기', danger: true });
-        if (!ok) return;
-        editorGuard.dirty = false;
-      }
+      if (rel !== fileRel && !(await dropEdits('다른 파일을 열까요'))) return;
       setFileRel(rel);
       if (rel) {
         setTab('file');
@@ -355,7 +378,7 @@ export function App() {
               ＋ 새 대화
             </button>
           )}
-          <button className="icon-btn" title="오른쪽 패널 (Ctrl+B)" onClick={() => setRightOpen((v) => !v)}>
+          <button className="icon-btn" title="오른쪽 패널 (Ctrl+B)" onClick={() => void toggleRight.current()}>
             {rightOpen ? '⇥' : '⇤'}
           </button>
         </header>

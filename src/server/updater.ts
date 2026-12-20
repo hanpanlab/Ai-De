@@ -12,6 +12,7 @@ import path from 'node:path';
 import { Readable } from 'node:stream';
 import { rm, rmdir } from 'node:fs/promises';
 import { pipeline } from 'node:stream/promises';
+import { programPath } from '../core/proc';
 
 export interface ReleaseInfo {
   version: string;
@@ -103,7 +104,7 @@ function gitEnv(): NodeJS.ProcessEnv {
 
 function exec(file: string, args: string[], cwd: string, timeoutMs: number, env: NodeJS.ProcessEnv = process.env): Promise<RunResult> {
   return new Promise((resolve) => {
-    execFile(file, args, { cwd, env, windowsHide: true, timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024, encoding: 'utf8' }, (err: any, stdout, stderr) => {
+    execFile(programPath(file), args, { cwd, env, windowsHide: true, timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024, encoding: 'utf8' }, (err: any, stdout, stderr) => {
       const out = `${stdout ?? ''}${stderr ?? ''}`.trim() || String(err?.message ?? '');
       resolve({ code: err ? (typeof err.code === 'number' ? err.code : 1) : 0, out });
     });
@@ -157,6 +158,12 @@ export class Updater {
 
   private say(line: string): void {
     this.set({ log: [...this.info.log, line].slice(-200) });
+  }
+
+  /** The installer was downloaded but not started (work began meanwhile): the log says so instead of "restarting". */
+  installHeldBack(reason: string): void {
+    this.say(reason);
+    this.set({ error: reason });
   }
 
   async check(): Promise<UpdateInfo> {

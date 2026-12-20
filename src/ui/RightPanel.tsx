@@ -36,15 +36,19 @@ export function RightPanel({ tab, setTab, fileRel }: { tab: RightTab; setTab: (t
       </div>
       <div className={`tab-body ${tab === 'preview' || tab === 'term' ? 'flush' : ''}`}>
         {state.room && previewFor === state.room.projectDir && <Preview key={previewFor} hidden={tab !== 'preview'} />}
+        {/* The editor stays behind other tabs too, so a look at the diff or the terminal keeps unsaved edits. */}
+        {state.room && (
+          <div style={{ display: tab === 'file' ? 'contents' : 'none' }}>
+            <FileEditor key={state.room.projectDir} rel={fileRel} />
+          </div>
+        )}
         {tab === 'preview' && state.room ? null : !state.room && tab !== 'logs' ? (
           <div className="hint">프로젝트를 열면 보여요.</div>
         ) : tab === 'diff' ? (
           <WorkingDiff />
         ) : tab === 'tasks' ? (
           <TasksPanel />
-        ) : tab === 'file' ? (
-          <FileEditor rel={fileRel} />
-        ) : tab === 'term' ? (
+        ) : tab === 'file' ? null : tab === 'term' ? (
           <TerminalPanel fallback={<div style={{ padding: '10px 12px', overflow: 'auto' }}><Terminal /></div>} />
         ) : (
           <Logs />

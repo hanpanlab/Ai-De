@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { leaves, within } from './paths';
-import { cleanEnv, killTree } from './proc';
+import { cleanEnv, killTree, programPath } from './proc';
 import type { TaskHooks } from './types';
 
 export const EMPTY_HOOKS: TaskHooks = { copy: [], setup: '', check: '', postMerge: '', dev: '' };
@@ -86,7 +86,7 @@ export function runHook(
     let timedOut = false;
     let stopped = false;
     let done = false;
-    const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', file], {
+    const child = spawn(programPath('powershell.exe'), ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', file], {
       cwd,
       windowsHide: true,
       stdio: ['ignore', 'pipe', 'pipe'],

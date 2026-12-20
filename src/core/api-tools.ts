@@ -3,8 +3,8 @@ import { spawn } from 'node:child_process';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { Worker } from 'node:worker_threads';
-import { leaves } from './paths';
-import { killTree } from './proc';
+import { isGitName, leaves } from './paths';
+import { killTree, programPath } from './proc';
 
 export interface ToolDef {
   name: string;
@@ -82,9 +82,17 @@ function safePath(cwd: string, p: unknown): string {
   return abs;
 }
 
-/** A name Windows opens as .git: any case, trailing dots/spaces dropped, an NTFS stream suffix (".git::$INDEX_ALLOCATION"). */
-function isGitName(seg: string): boolean {
-  return seg.split(':')[0].replace(/[. ]+$/, '').toLowerCase() === '.git';
+/**
+ * A path to read or list: inside the working folder by its letters and on disk, so a link or junction in the project
+ * can't hand an agent files from elsewhere (reads need no permission). One that isn't there fails when it is read.
+ */
+async function readablePath(cwd: string, p: unknown): Promise<string> {
+  const abs = safePath(cwd, p);
+  const real = await fs.realpath(abs).catch(() => null);
+  if (real === null) return abs;
+  const realCwd = await fs.realpath(cwd).catch(() => cwd);
+  if (leaves(path.relative(realCwd, real))) throw new Error(`작업 폴더 밖을 가리키는 링크라 읽을 수 없어: ${String(p)}`);
+  return abs;
 }
 
 /**
@@ -98,14 +106,18 @@ async function writablePath(cwd: string, p: unknown): Promise<string> {
   if (rel.split(/[\\/]+/).some(isGitName)) throw new Error('.git 폴더 안은 쓸 수 없어');
   let base = abs;
   const rest: string[] = [];
-  while (!(await fs.stat(base).then(() => true, () => false))) {
+  // lstat, not stat: a link to a place that doesn't exist yet is still there, and writing through it would create its
+  // target wherever it points (.git/hooks, outside the folder).
+  while (!(await fs.lstat(base).then(() => true, () => false))) {
     const up = path.dirname(base);
     if (up === base) break;
     rest.unshift(path.basename(base));
     base = up;
   }
   const realCwd = await fs.realpath(cwd).catch(() => cwd);
-  const real = path.join(await fs.realpath(base).catch(() => base), ...rest);
+  const realBase = await fs.realpath(base).catch(() => null);
+  if (realBase === null) throw new Error(`없는 곳을 가리키는 링크라 쓸 수 없어: ${String(p)}`);
+  const real = path.join(realBase, ...rest);
   const r = path.relative(realCwd, real);
   if (leaves(r)) throw new Error(`작업 폴더 밖으로 이어진 경로라 쓸 수 없어: ${String(p)}`);
   if (r.split(/[\\/]+/).some(isGitName)) throw new Error('.git 폴더 안은 쓸 수 없어');
@@ -126,6 +138,11 @@ async function walk(dir: string, depth: number, out: string[], base: string, lim
     if (SKIP.has(e.name)) continue;
     const full = path.join(dir, e.name);
     const rel = path.relative(base, full).replace(/\\/g, '/');
+    // A link or junction is shown, not followed: it may lead out of the folder.
+    if (e.isSymbolicLink()) {
+      out.push(rel + ' (링크)');
+      continue;
+    }
     if (e.isDirectory()) {
       out.push(rel + '/');
       if (depth > 1) await walk(full, depth - 1, out, base, limit);
@@ -151,6 +168,8 @@ function walk(dir) {
   for (const e of entries) {
     if (hits.length >= w.max) return;
     if (skip.has(e.name)) continue;
+    // Links and junctions are not followed: they may lead out of the folder.
+    if (e.isSymbolicLink()) continue;
     const full = path.join(dir, e.name);
     if (e.isDirectory()) { walk(full); continue; }
     let buf;
@@ -197,7 +216,7 @@ function searchText(dir: string, pattern: string, cwd: string, signal?: AbortSig
 
 function runPowerShell(command: string, cwd: string, timeoutMs: number, signal?: AbortSignal): Promise<ToolResult> {
   return new Promise((resolve) => {
-    const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `[Console]::OutputEncoding=[Text.Encoding]::UTF8; ${command}`], { cwd, windowsHide: true });
+    const child = spawn(programPath('powershell.exe'), ['-NoProfile', '-NonInteractive', '-Command', `[Console]::OutputEncoding=[Text.Encoding]::UTF8; ${command}`], { cwd, windowsHide: true });
     let out = '';
     const add = (d: Buffer) => {
       out += d.toString('utf8');
@@ -252,14 +271,14 @@ export async function runTool(name: string, args: any, ctx: ToolCtx): Promise<To
     }
     switch (name) {
       case 'list_files': {
-        const dir = safePath(ctx.cwd, args?.path);
+        const dir = await readablePath(ctx.cwd, args?.path);
         const depth = Math.min(4, Math.max(1, Number(args?.depth) || 2));
         const out: string[] = [];
         await walk(dir, depth, out, dir, 400);
         return { ok: true, output: out.join('\n') + (out.length >= 400 ? '\n…(400개에서 자름)' : '') || '(비어 있음)' };
       }
       case 'read_file': {
-        const file = safePath(ctx.cwd, args?.path);
+        const file = await readablePath(ctx.cwd, args?.path);
         const text = await fs.readFile(file, 'utf8');
         const lines = text.split(/\r?\n/);
         const start = Math.max(1, Number(args?.offset) || 1);
@@ -271,7 +290,7 @@ export async function runTool(name: string, args: any, ctx: ToolCtx): Promise<To
         return { ok: true, output: out };
       }
       case 'search_text': {
-        const dir = safePath(ctx.cwd, args?.path);
+        const dir = await readablePath(ctx.cwd, args?.path);
         const hits = await searchText(dir, String(args?.pattern ?? ''), ctx.cwd, ctx.signal, ctx.searchTimeoutMs);
         return { ok: true, output: hits.join('\n') || '(일치 없음)' };
       }
@@ -287,11 +306,26 @@ export async function runTool(name: string, args: any, ctx: ToolCtx): Promise<To
         const file = await writablePath(ctx.cwd, args?.path);
         const oldText = String(args?.old_text ?? '');
         const newText = String(args?.new_text ?? '');
-        const text = await fs.readFile(file, 'utf8');
-        const count = oldText ? text.split(oldText).length - 1 : 0;
-        if (count !== 1) return { ok: false, output: `old_text가 정확히 한 번 나와야 해 (지금 ${count}번)` };
+        // read_file shows lines without their \r, so in a CRLF file the model's lines come with LF: matched and written as
+        // CRLF, so the file keeps one kind of line break.
+        const locate = (text: string) => {
+          const asFile = (s: string) => (text.includes('\r\n') ? s.replace(/\r?\n/g, '\r\n') : s);
+          let find = oldText;
+          let count = find ? text.split(find).length - 1 : 0;
+          if (count === 0 && find.includes('\n') && asFile(find) !== find) {
+            find = asFile(find);
+            count = text.split(find).length - 1;
+          }
+          return { find, put: asFile(newText), count };
+        };
+        const before = locate(await fs.readFile(file, 'utf8'));
+        if (before.count !== 1) return { ok: false, output: `old_text가 정확히 한 번 나와야 해 (지금 ${before.count}번)` };
         if (!(await ctx.ask('edit', `수정 ${path.relative(ctx.cwd, file)}`, `- ${oldText.slice(0, 1500)}\n+ ${newText.slice(0, 1500)}`))) return { ok: false, output: '사용자가 거부했어' };
-        await fs.writeFile(file, text.replace(oldText, () => newText), 'utf8');
+        // Read again: the file may have changed while the user was deciding.
+        const text = await fs.readFile(file, 'utf8');
+        const at = locate(text);
+        if (at.count !== 1) return { ok: false, output: `기다리는 사이에 파일이 바뀌어서 old_text가 이제 ${at.count}번 나와. 다시 읽고 고쳐 줘.` };
+        await fs.writeFile(file, text.replace(at.find, () => at.put), 'utf8');
         return { ok: true, output: `수정했어: ${path.relative(ctx.cwd, file)}` };
       }
       case 'run_command': {

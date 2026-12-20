@@ -5,6 +5,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { git, operationInProgress } from '../core/git';
+import { programPath } from '../core/proc';
 import { summarizePr } from '../core/prstatus';
 import type { PrStatus } from '../core/types';
 
@@ -134,7 +135,7 @@ export async function createBranch(dir: string, name: string): Promise<void> {
 function exec(file: string, args: string[], cwd: string, timeoutMs: number): Promise<{ code: number; out: string }> {
   return new Promise((resolve) => {
     execFile(
-      file,
+      programPath(file),
       args,
       { cwd, windowsHide: true, timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024, encoding: 'utf8', env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GH_PROMPT_DISABLED: '1' } },
       (err: any, stdout, stderr) => resolve({ code: err ? (typeof err.code === 'number' ? err.code : 1) : 0, out: `${stdout ?? ''}${stderr ? '\n' + stderr : ''}${err && !stderr ? '\n' + (err.message ?? '') : ''}`.trim() }),
