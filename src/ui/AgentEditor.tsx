@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
-import { DEFAULT_PROFILES } from '../core/presets';
+import { ALL_PRESETS } from '../core/presets';
 import { profileFromEntry, type RegistryEntry } from '../core/acp-registry';
 import type { AgentProfile, Role } from '../core/types';
 import { call } from './api';
+import { InstallLink, LoginChoices } from './login';
 import { useApp } from './util';
 
 const BLANK_ACP: AgentProfile = { id: '', name: '', color: '#c792ea', enabled: true, driver: 'acp', command: '', args: [], modes: {}, model: '' };
@@ -29,8 +30,11 @@ export function AgentEditor({ id, onClose }: { id: string; onClose: () => void }
   const [envText, setEnvText] = useState(envToText(existing?.env));
   const [apiKey, setApiKey] = useState('');
   const [saving, setSaving] = useState(false);
+  // Call name, colour, command, mode names, environment and the like: open for a new agent or one with no command,
+  // and when a check fails; folded otherwise.
+  const [advanced, setAdvanced] = useState(!existing || (existing.driver === 'acp' && !existing.command));
 
-  const presets = useMemo(() => DEFAULT_PROFILES.filter((d) => !profiles.some((x) => x.id === d.id)), [profiles]);
+  const presets = useMemo(() => ALL_PRESETS.filter((d) => !profiles.some((x) => x.id === d.id)), [profiles]);
   const pluginPresets = useMemo(
     () => state.plugins.filter((x) => x.enabled).flatMap((x) => x.agents.map((a) => ({ value: `plugin:${x.key}:${a.id}`, label: `${a.name} (플러그인 ${x.name})`, profile: a }))),
     [state.plugins],
@@ -44,12 +48,13 @@ export function AgentEditor({ id, onClose }: { id: string; onClose: () => void }
         ? BLANK_ACP
         : value === 'blank-api'
           ? BLANK_API
-          : (pluginPresets.find((x) => x.value === value)?.profile ?? DEFAULT_PROFILES.find((d) => d.id === value));
+          : (pluginPresets.find((x) => x.value === value)?.profile ?? ALL_PRESETS.find((d) => d.id === value));
     if (!base) return;
     const copy = structuredClone({ ...base, enabled: true });
     setP(copy);
     setArgsText((copy.args ?? []).join('\n'));
     setEnvText(envToText(copy.env));
+    if (value === 'blank-acp' || value === 'blank-api') setAdvanced(true);
   };
 
   const save = async () => {
@@ -86,6 +91,7 @@ export function AgentEditor({ id, onClose }: { id: string; onClose: () => void }
     setArgsText((copy.args ?? []).join('\n'));
     setEnvText(envToText(copy.env));
     setRegistry(false);
+    setAdvanced(true);
   };
 
   type Check = { agent: string; models: { id: string; name: string }[]; currentModel?: string; modes: string[]; images: boolean; modelFound?: boolean; ms: number };
@@ -141,6 +147,7 @@ export function AgentEditor({ id, onClose }: { id: string; onClose: () => void }
       setCheck((c) => (c?.id === checkId ? { id: checkId, result } : c));
     } catch (e: any) {
       setCheck((c) => (c?.id === checkId ? { id: checkId, error: String(e?.message ?? e) } : c));
+      setAdvanced(true);
     }
   };
   const stopCheck = () => {
@@ -185,86 +192,93 @@ export function AgentEditor({ id, onClose }: { id: string; onClose: () => void }
           )}
           <label>이름</label>
           <input className="inp" value={p.name} onChange={(e) => set('name', e.target.value)} placeholder="Claude" />
-          <label>호출 이름</label>
-          <input className="inp" value={p.id} onChange={(e) => set('id', e.target.value)} placeholder="claude → 대화에서 @claude" />
-          <label>색</label>
-          <input type="color" value={p.color} onChange={(e) => set('color', e.target.value)} style={{ width: 60, height: 28, background: 'none', border: 0 }} />
-          <label>연결 방식</label>
-          <div className="seg" style={{ width: 'fit-content' }}>
-            <button className={p.driver === 'acp' ? 'on' : ''} onClick={() => set('driver', 'acp')}>
-              CLI (ACP, 구독)
-            </button>
-            <button className={p.driver === 'api' ? 'on' : ''} onClick={() => set('driver', 'api')}>
-              API 키
-            </button>
-          </div>
-
-          {p.driver === 'acp' ? (
+          <label>모델</label>
+          <input className="inp" value={p.model ?? ''} onChange={(e) => set('model', e.target.value)} placeholder={p.driver === 'acp' ? '비우면 에이전트 기본 모델' : '모델 이름'} />
+          {p.driver === 'api' && p.apiKeyRef && !p.apiKeyRef.startsWith('env:') && (
             <>
-              <label>실행 명령</label>
-              <input className="inp" value={p.command ?? ''} onChange={(e) => set('command', e.target.value)} placeholder="$claude-acp, $gemini-cli 또는 실행 파일 경로" />
-              <label>인자 (줄마다 하나)</label>
-              <textarea className="inp" value={argsText} onChange={(e) => setArgsText(e.target.value)} placeholder="acp" />
-              <label>모델</label>
-              <input className="inp" value={p.model ?? ''} onChange={(e) => set('model', e.target.value)} placeholder="비우면 에이전트 기본 모델" />
-              <label>자문 모드</label>
-              <input className="inp" value={p.modes?.advisor ?? ''} onChange={(e) => setMode('advisor', e.target.value)} placeholder="plan" />
-              <label>리더 모드</label>
-              <input className="inp" value={p.modes?.leader ?? ''} onChange={(e) => setMode('leader', e.target.value)} placeholder="default" />
-              <label>작업자 모드</label>
-              <input className="inp" value={p.modes?.worker ?? ''} onChange={(e) => setMode('worker', e.target.value)} placeholder="acceptEdits" />
-              <label>환경변수</label>
-              <textarea className="inp" value={envText} onChange={(e) => setEnvText(e.target.value)} placeholder="KEY=VALUE (줄마다 하나)" />
-              <div className="full hint">
-                $claude-acp 는 앱에 들어 있는 Claude ACP 어댑터, $gemini-cli 는 앱에 들어 있는 Gemini CLI예요(인자 --acp). 모드 이름은 에이전트마다 달라요. 틀리면 로그 탭에 쓸 수 있는 모드 목록이 나와요.
-              </div>
-            </>
-          ) : (
-            <>
-              <label>API 형식</label>
-              <select className="sel" value={p.apiFormat ?? 'openai'} onChange={(e) => set('apiFormat', e.target.value as any)}>
-                <option value="openai">OpenAI 호환 (OpenAI, Gemini API, Ollama, LM Studio)</option>
-                <option value="anthropic">Anthropic (Claude API)</option>
-              </select>
-              <label>API 주소</label>
-              <input className="inp" value={p.baseUrl ?? ''} onChange={(e) => set('baseUrl', e.target.value)} placeholder="https://api.openai.com/v1" />
-              <label>모델</label>
-              <input className="inp" value={p.model ?? ''} onChange={(e) => set('model', e.target.value)} placeholder="모델 이름" />
-              <label>키 이름</label>
-              <input className="inp" value={p.apiKeyRef ?? ''} onChange={(e) => set('apiKeyRef', e.target.value)} placeholder="openai (또는 env:OPENAI_API_KEY)" />
-              {p.apiKeyRef && !p.apiKeyRef.startsWith('env:') && (
-                <>
-                  <label>API 키</label>
-                  <input className="inp" type="password" value={apiKey} onChange={(e) => setApiKey(e.target.value)} placeholder={keySaved ? '저장된 키 있음 (바꾸려면 입력)' : '키 붙여넣기 (Windows DPAPI로 암호화해 저장)'} />
-                </>
-              )}
-              <label>최대 토큰</label>
-              <input className="inp" type="number" value={p.maxTokens ?? ''} onChange={(e) => set('maxTokens', e.target.value ? Number(e.target.value) : undefined)} placeholder="비우면 기본값" />
-              {p.apiFormat === 'anthropic' && (
-                <>
-                  <label>effort</label>
-                  <select className="sel" value={p.effort ?? ''} onChange={(e) => set('effort', (e.target.value || undefined) as any)}>
-                    <option value="">기본</option>
-                    {['low', 'medium', 'high', 'xhigh', 'max'].map((x) => (
-                      <option key={x} value={x}>
-                        {x}
-                      </option>
-                    ))}
-                  </select>
-                </>
-              )}
-              <label>이미지</label>
-              <label className="check">
-                <input type="checkbox" checked={p.sendImages ?? p.apiFormat === 'anthropic'} onChange={(e) => set('sendImages', e.target.checked)} />
-                첨부한 이미지를 모델에 보내요 (이미지를 받는 모델만 켜 주세요)
-              </label>
-              <div className="full hint">API 에이전트에는 Ai-De의 도구(파일 목록·읽기·검색·쓰기·수정·명령 실행)가 붙어요. 쓰기와 실행은 역할과 승인 규칙을 따라요.</div>
+              <label>API 키</label>
+              <input className="inp" type="password" value={apiKey} onChange={(e) => setApiKey(e.target.value)} placeholder={keySaved ? '저장된 키 있음 (바꾸려면 입력)' : '키 붙여넣기 (Windows DPAPI로 암호화해 저장)'} />
             </>
           )}
           <label>지침</label>
           <textarea className="inp" value={p.instructions ?? ''} onChange={(e) => set('instructions', e.target.value)} placeholder="이 에이전트에게만 주는 지침 (예: 리뷰할 때 보안 문제를 먼저 봐)" />
-          <label>메모</label>
-          <input className="inp" value={p.note ?? ''} onChange={(e) => set('note', e.target.value)} placeholder="화면에만 보여요. 에이전트에게는 안 보내요." />
+          <div className="full">
+            <button className="btn small ghost" onClick={() => setAdvanced((x) => !x)}>
+              {advanced ? '고급 설정 접기 ▾' : '고급 설정 ▸'}
+            </button>
+            {!advanced && <span className="hint"> 호출 이름, 색, 실행 방법, 모드, 환경 변수, 메모</span>}
+          </div>
+          {advanced && (
+            <>
+              <label>호출 이름</label>
+              <input className="inp" value={p.id} onChange={(e) => set('id', e.target.value)} placeholder="claude → 대화에서 @claude" />
+              <label>색</label>
+              <input type="color" value={p.color} onChange={(e) => set('color', e.target.value)} style={{ width: 60, height: 28, background: 'none', border: 0 }} />
+              <label>연결 방식</label>
+              <div className="seg" style={{ width: 'fit-content' }}>
+                <button className={p.driver === 'acp' ? 'on' : ''} onClick={() => set('driver', 'acp')}>
+                  CLI (ACP, 구독)
+                </button>
+                <button className={p.driver === 'api' ? 'on' : ''} onClick={() => set('driver', 'api')}>
+                  API 키
+                </button>
+              </div>
+              {p.driver === 'acp' ? (
+                <>
+                  <label>실행 명령</label>
+                  <input className="inp" value={p.command ?? ''} onChange={(e) => set('command', e.target.value)} placeholder="$claude-acp 또는 실행 파일 경로" />
+                  <label>인자 (줄마다 하나)</label>
+                  <textarea className="inp" value={argsText} onChange={(e) => setArgsText(e.target.value)} placeholder="acp" />
+                  <label>자문 모드</label>
+                  <input className="inp" value={p.modes?.advisor ?? ''} onChange={(e) => setMode('advisor', e.target.value)} placeholder="plan" />
+                  <label>리더 모드</label>
+                  <input className="inp" value={p.modes?.leader ?? ''} onChange={(e) => setMode('leader', e.target.value)} placeholder="default" />
+                  <label>작업자 모드</label>
+                  <input className="inp" value={p.modes?.worker ?? ''} onChange={(e) => setMode('worker', e.target.value)} placeholder="acceptEdits" />
+                  <label>환경변수</label>
+                  <textarea className="inp" value={envText} onChange={(e) => setEnvText(e.target.value)} placeholder="KEY=VALUE (줄마다 하나)" />
+                  <div className="full hint">
+                    $claude-acp 는 앱에 들어 있는 Claude ACP 어댑터예요. Gemini는 Antigravity CLI(%LOCALAPPDATA%\agy\bin\agy.exe, 인자 acp)를 써요. 모드 이름은 에이전트마다 달라요. 틀리면 로그 탭에 쓸 수 있는 모드 목록이 나와요.
+                  </div>
+                </>
+              ) : (
+                <>
+                  <label>API 형식</label>
+                  <select className="sel" value={p.apiFormat ?? 'openai'} onChange={(e) => set('apiFormat', e.target.value as any)}>
+                    <option value="openai">OpenAI 호환 (OpenAI, Gemini API, Ollama, LM Studio)</option>
+                    <option value="anthropic">Anthropic (Claude API)</option>
+                  </select>
+                  <label>API 주소</label>
+                  <input className="inp" value={p.baseUrl ?? ''} onChange={(e) => set('baseUrl', e.target.value)} placeholder="https://api.openai.com/v1" />
+                  <label>키 이름</label>
+                  <input className="inp" value={p.apiKeyRef ?? ''} onChange={(e) => set('apiKeyRef', e.target.value)} placeholder="openai (또는 env:OPENAI_API_KEY)" />
+                  <label>최대 토큰</label>
+                  <input className="inp" type="number" value={p.maxTokens ?? ''} onChange={(e) => set('maxTokens', e.target.value ? Number(e.target.value) : undefined)} placeholder="비우면 기본값" />
+                  {p.apiFormat === 'anthropic' && (
+                    <>
+                      <label>effort</label>
+                      <select className="sel" value={p.effort ?? ''} onChange={(e) => set('effort', (e.target.value || undefined) as any)}>
+                        <option value="">기본</option>
+                        {['low', 'medium', 'high', 'xhigh', 'max'].map((x) => (
+                          <option key={x} value={x}>
+                            {x}
+                          </option>
+                        ))}
+                      </select>
+                    </>
+                  )}
+                  <label>이미지</label>
+                  <label className="check">
+                    <input type="checkbox" checked={p.sendImages ?? p.apiFormat === 'anthropic'} onChange={(e) => set('sendImages', e.target.checked)} />
+                    첨부한 이미지를 모델에 보내요 (이미지를 받는 모델만 켜 주세요)
+                  </label>
+                  <div className="full hint">API 에이전트에는 Ai-De의 도구(파일 목록·읽기·검색·쓰기·수정·명령 실행)가 붙어요. 쓰기와 실행은 역할과 승인 규칙을 따라요.</div>
+                </>
+              )}
+              <label>메모</label>
+              <input className="inp" value={p.note ?? ''} onChange={(e) => set('note', e.target.value)} placeholder="화면에만 보여요. 에이전트에게는 안 보내요." />
+            </>
+          )}
         </div>
         {check && (
           <div className={`check-result ${check.error ? 'bad' : check.result ? 'good' : ''}`}>
@@ -273,6 +287,7 @@ export function AgentEditor({ id, onClose }: { id: string; onClose: () => void }
               <>
                 <b>연결하지 못했어요</b>
                 <pre>{check.error}</pre>
+                <InstallLink text={check.error} />
               </>
             )}
             {check.result && (
@@ -307,20 +322,9 @@ export function AgentEditor({ id, onClose }: { id: string; onClose: () => void }
                   <div>이 에이전트는 앱에서 로그인할 방법을 알려 주지 않아요. 에이전트의 CLI에서 직접 로그인해 주세요.</div>
                 ) : (
                   <>
-                    <div className="hint">아래는 {login.info.agent}이(가) 알려 준 방법이에요. 로그인은 에이전트가 직접 하고, 앱은 비밀번호나 토큰을 보지 않아요.</div>
+                    <div className="hint">로그인은 {login.info.agent}이(가) 직접 하고, 앱은 비밀번호나 토큰을 보지 않아요.</div>
                     <div className="login-methods">
-                      {login.info.methods.map((m) => (
-                        <button
-                          key={m.id}
-                          className="btn small"
-                          disabled={!!login.busy || (m.kind === 'terminal' && !room)}
-                          onClick={() => void runLogin(m)}
-                          title={m.kind === 'terminal' ? (room ? '터미널 탭에서 로그인 명령을 실행해요' : '터미널 로그인은 프로젝트 폴더를 연 뒤에 할 수 있어요') : '에이전트에게 로그인을 맡겨요. 브라우저가 열릴 수 있어요.'}
-                        >
-                          {login.busy === m.id ? '로그인하는 중…' : m.name}
-                          {m.description && <span className="hint"> · {m.description}</span>}
-                        </button>
-                      ))}
+                      <LoginChoices methods={login.info.methods} canTerminal={!!room} busy={login.busy} onRun={(m) => void runLogin(m)} />
                     </div>
                     {login.busy && <div className="hint">브라우저가 열리면 거기서 로그인을 마쳐 주세요. 4분 안에 끝나지 않으면 멈춰요.</div>}
                   </>
@@ -329,6 +333,7 @@ export function AgentEditor({ id, onClose }: { id: string; onClose: () => void }
             )}
             {login.done && <div>{login.done}</div>}
             {login.error && <pre>{login.error}</pre>}
+            <InstallLink text={login.error} />
           </div>
         )}
         <div className="modal-foot">
@@ -361,7 +366,7 @@ export function AgentEditor({ id, onClose }: { id: string; onClose: () => void }
             <button
               className="btn ghost"
               onClick={async () => {
-                if (await confirm({ title: '기본 목록 복원', body: '에이전트 목록을 기본값으로 되돌릴까요? 추가하거나 고친 에이전트는 사라져요.', ok: '복원', danger: true })) {
+                if (await confirm({ title: '기본 목록 복원', body: '에이전트 목록을 기본값(Claude, Gemini)으로 되돌릴까요? 추가하거나 고친 에이전트는 사라져요.', ok: '복원', danger: true })) {
                   await act('agents.reset');
                   onClose();
                 }

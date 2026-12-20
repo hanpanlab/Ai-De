@@ -7,6 +7,9 @@ export function Sidebar({ selectedFile }: { selectedFile: string | null }) {
   const profiles = state.config?.profiles ?? [];
   const room = state.room;
   const [treeKey, setTreeKey] = useState(0);
+  // Switched-off agents are folded under one line, so the list shows the agents that take part.
+  const [showOff, setShowOff] = useState(false);
+  const offCount = profiles.filter((p) => !p.enabled).length;
 
   const create = async (dir: boolean) => {
     const base = selectedFile?.includes('/') ? selectedFile.slice(0, selectedFile.lastIndexOf('/') + 1) : '';
@@ -51,7 +54,7 @@ export function Sidebar({ selectedFile }: { selectedFile: string | null }) {
           </button>
         </div>
         <div className="agent-list">
-          {profiles.map((p) => {
+          {[...profiles.filter((p) => p.enabled), ...(showOff ? profiles.filter((p) => !p.enabled) : [])].map((p) => {
             const role = room ? roleOf(profiles, room.settings, p.id) : undefined;
             const busy = room?.activeAgentId === p.id;
             const queued = room?.queue.includes(p.id);
@@ -84,6 +87,11 @@ export function Sidebar({ selectedFile }: { selectedFile: string | null }) {
               </div>
             );
           })}
+          {offCount > 0 && (
+            <button className="agent-off-toggle" onClick={() => setShowOff((x) => !x)} title="꺼 둔 에이전트예요. 펼쳐서 켜거나 설정할 수 있어요.">
+              {showOff ? '꺼진 에이전트 접기 ▴' : `꺼진 에이전트 ${offCount}개 ▾`}
+            </button>
+          )}
         </div>
       </div>
       <div className="side-section files">

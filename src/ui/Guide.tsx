@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { LoginMethod } from '../core/acp-driver';
 import type { AgentProfile, RoomMode } from '../core/types';
 import { call } from './api';
+import { InstallLink, LoginChoices } from './login';
 import { Mascot } from './Mascot';
 import { useApp, useEscClose } from './util';
 
@@ -176,18 +177,7 @@ export function Guide({ hidden, onClose, onAway }: { hidden: boolean; onClose: (
         {p.enabled && (r?.phase === 'login' || r?.phase === 'terminal') && (
           <div className="guide-methods">
             {(r.methods ?? []).length === 0 && <span className="hint">이 에이전트는 앱에서 로그인할 방법을 알려 주지 않아요. 에이전트의 CLI에서 직접 로그인해 주세요.</span>}
-            {(r.methods ?? []).map((m) => (
-              <button
-                key={m.id}
-                className="btn small"
-                disabled={!!r.busy || (m.kind === 'terminal' && !room)}
-                onClick={() => void runLogin(p, m)}
-                title={`${m.description ? m.description + '\n' : ''}${m.kind === 'terminal' ? (room ? '오른쪽 터미널 탭에서 로그인 명령을 실행해요' : '터미널 로그인은 폴더를 연 뒤에 할 수 있어요') : '에이전트에게 로그인을 맡겨요. 브라우저가 열릴 수 있어요.'}`}
-              >
-                {r.busy === m.id ? '로그인하는 중…' : m.name}
-                {m.kind === 'terminal' && <span className="hint"> · 터미널</span>}
-              </button>
-            ))}
+            <LoginChoices methods={r.methods ?? []} canTerminal={!!room} busy={r.busy} onRun={(m) => void runLogin(p, m)} />
             <button className="btn small ghost" disabled={!!r.busy} title="로그인을 마쳤으면 눌러서 다시 확인해요" onClick={() => void checkAgent(p)}>
               다시 확인
             </button>
@@ -198,6 +188,7 @@ export function Guide({ hidden, onClose, onAway }: { hidden: boolean; onClose: (
         {p.enabled && (r?.phase === 'err' || r?.phase === 'api') && (
           <div className="guide-methods">
             {r.phase === 'err' && <div className="guide-note bad">{r.text}</div>}
+            {r.phase === 'err' && <InstallLink text={r.text} />}
             <button className="btn small" onClick={() => openAgent(p.id)}>
               에이전트 설정
             </button>

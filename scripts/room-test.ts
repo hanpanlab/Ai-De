@@ -10,7 +10,7 @@ import * as G from '../src/core/git';
 import { mcpServerOf } from '../src/core/acp-driver';
 import { runTool } from '../src/core/api-tools';
 import { leaves, within } from '../src/core/paths';
-import { AGY_COMMAND, DEFAULT_PROFILES, migrateProfiles, upgradeSavedProfiles } from '../src/core/presets';
+import { AGY_COMMAND, ALL_PRESETS, DEFAULT_PROFILES, EXTRA_PRESETS, upgradeSavedProfiles } from '../src/core/presets';
 import { prForBranch, prStatus } from '../src/server/gitops';
 import { acpMcpServers, BROWSER_MANIFEST } from '../src/server/plugins';
 import { summarizePr } from '../src/core/prstatus';
@@ -1877,40 +1877,59 @@ if (process.platform === 'win32') {
   check(tasks().length === 2, 'a closed room starts nothing');
 }
 
-// 0.6.2: Gemini runs Antigravity CLI again. Saved 0.6.0/0.6.1 profiles move only where agy is installed; edits stay.
+// 0.6.3: the bundled Gemini CLI is gone and Gemini runs agy. Saved 0.6.x profiles move once; untouched duplicates go.
 {
   const OLD_CLI_NOTE = 'Gemini CLI가 앱에 들어 있어요. 처음 쓸 때 에이전트 설정의 「로그인」에서 구글 계정으로 로그인해 주세요.';
   const OLD_AGY_NOTE = 'Antigravity CLI(agy)를 따로 설치하고 구글 로그인을 해 두어야 해요.';
-  const claude = structuredClone(DEFAULT_PROFILES.find((p) => p.id === 'claude')!);
+  const preset = (id: string) => ALL_PRESETS.find((p) => p.id === id)!;
+  const claude = structuredClone(preset('claude'));
+  const codexOff = structuredClone(preset('codex'));
   const cli061: AgentProfile = { id: 'gemini', name: 'Gemini', color: '#4285f4', enabled: false, driver: 'acp', command: '$gemini-cli', args: ['--acp'], modes: { advisor: 'plan', leader: 'default', worker: 'autoEdit' }, model: '', note: OLD_CLI_NOTE };
   const agy061: AgentProfile = { id: 'antigravity', name: 'Gemini (Antigravity)', color: '#5c9bf8', enabled: false, driver: 'acp', command: AGY_COMMAND, args: ['acp'], modes: { advisor: 'plan', leader: 'default', worker: 'accept-edits' }, model: 'gemini-4-neon-high', note: OLD_AGY_NOTE };
-  const saved = [claude, cli061, agy061];
+  const cliPreset062: AgentProfile = { id: 'gemini-cli', name: 'Gemini CLI', color: '#5c9bf8', enabled: false, driver: 'acp', command: '$gemini-cli', args: ['--acp'], modes: { advisor: 'plan', leader: 'default', worker: 'autoEdit' }, model: '', note: OLD_CLI_NOTE };
   const byId = (l: AgentProfile[], id: string) => l.find((p) => p.id === id);
-  const preset = (id: string) => DEFAULT_PROFILES.find((p) => p.id === id)!;
-
+  const ids = (l: AgentProfile[]) => l.map((p) => p.id).join();
   const d = preset('gemini');
-  check(d.enabled && d.command === AGY_COMMAND && d.args?.join(' ') === 'acp' && !preset('gemini-cli').enabled && preset('gemini-cli').command === '$gemini-cli' && !byId(DEFAULT_PROFILES, 'antigravity'), 'the default Gemini runs agy; the bundled Gemini CLI is its own agent, off');
 
-  const moved = migrateProfiles(saved, true);
-  const g = byId(moved, 'gemini')!;
-  check(g.command === AGY_COMMAND && g.args?.join(' ') === 'acp' && g.model === 'gemini-4-neon-high' && g.modes?.worker === 'accept-edits' && g.note === d.note, 'a 0.6.1 Gemini on the bundled CLI moves to agy when agy is installed', JSON.stringify(g));
+  check(ids(DEFAULT_PROFILES) === 'claude,gemini' && DEFAULT_PROFILES.every((p) => p.enabled), 'a new config has Claude and Gemini, both on', ids(DEFAULT_PROFILES));
+  check(d.command === AGY_COMMAND && d.args?.join(' ') === 'acp' && d.model === 'gemini-4-neon-high', 'Gemini runs agy');
+  check(ids(EXTRA_PRESETS) === 'codex,gpt,gemini-api,claude-api,local' && ALL_PRESETS.length === 7 && !ALL_PRESETS.some((p) => p.command === '$gemini-cli' || p.id === 'antigravity'), 'the other agents are presets to add; none runs the Gemini CLI', ids(ALL_PRESETS));
+
+  // 0.6.1 → 0.6.3: nothing recorded yet.
+  const saved061 = [claude, cli061, agy061, codexOff];
+  const from061 = upgradeSavedProfiles(saved061, undefined);
+  const g = byId(from061.profiles, 'gemini')!;
+  check(g.command === AGY_COMMAND && g.args?.join(' ') === 'acp' && g.model === 'gemini-4-neon-high' && g.modes?.worker === 'accept-edits' && g.note === d.note, 'from 0.6.1, a Gemini on the bundled CLI runs agy', JSON.stringify(g));
   check(g.enabled === false && g.name === 'Gemini' && g.color === '#4285f4', 'it keeps its on/off, name and colour');
-  check(moved.length === 3 && moved.map((p) => p.id).join() === 'claude,gemini,gemini-cli' && JSON.stringify(byId(moved, 'gemini-cli')) === JSON.stringify(preset('gemini-cli')), 'the untouched, switched-off Antigravity profile becomes the Gemini CLI agent', moved.map((p) => p.id).join());
-  check(JSON.stringify(migrateProfiles(moved, true)) === JSON.stringify(moved) && JSON.stringify(migrateProfiles(moved, false)) === JSON.stringify(moved), 'migrating twice changes nothing');
-  check(saved[1].command === '$gemini-cli' && saved[2].id === 'antigravity', 'the saved list itself is not changed');
+  check(ids(from061.profiles) === 'claude,gemini,codex' && JSON.stringify(byId(from061.profiles, 'codex')) === JSON.stringify(codexOff), 'the untouched Antigravity duplicate goes; a switched-off Codex stays as saved', ids(from061.profiles));
+  check(from061.changed && from061.done.join() === 'gemini-agy,no-gemini-cli', 'both one-time upgrades are recorded', from061.done.join());
+  check(saved061[1].command === '$gemini-cli' && saved061.length === 4, 'the saved list itself is not changed');
 
-  const kept = migrateProfiles(saved, false);
-  check(byId(kept, 'gemini')!.command === '$gemini-cli' && byId(kept, 'antigravity')!.command === AGY_COMMAND && !byId(kept, 'gemini-cli'), 'without agy, the Gemini CLI profile and the Antigravity one stay as they were');
-  check(byId(kept, 'antigravity')!.note === d.note, "the Antigravity profile's 0.6.1 note gets today's wording");
+  // 0.6.2 → 0.6.3, a PC with agy: Gemini already agy, the Gemini CLI agent 0.6.2 added is there untouched.
+  const agyGemini = structuredClone(d);
+  const from062 = upgradeSavedProfiles([claude, { ...agyGemini, enabled: false }, cliPreset062], ['gemini-agy']);
+  check(ids(from062.profiles) === 'claude,gemini' && from062.changed && from062.done.join() === 'gemini-agy,no-gemini-cli', "from 0.6.2, the untouched Gemini CLI agent goes", ids(from062.profiles));
+  // 0.6.2 → 0.6.3, a PC that had no agy: Gemini still on the Gemini CLI, Antigravity still there.
+  const from062NoAgy = upgradeSavedProfiles([claude, cli061, agy061], ['gemini-agy']);
+  check(byId(from062NoAgy.profiles, 'gemini')!.command === AGY_COMMAND && !byId(from062NoAgy.profiles, 'antigravity'), 'from 0.6.2 without agy, Gemini moves to agy now and the duplicate goes');
 
-  const own = migrateProfiles([claude, { ...cli061, note: '내 메모', instructions: '짧게', env: { X: '1' }, enabled: true }, agy061], true);
-  const og = byId(own, 'gemini')!;
-  check(og.command === AGY_COMMAND && og.note === '내 메모' && og.instructions === '짧게' && og.env?.X === '1' && og.enabled, "the move keeps the user's note, instructions, environment and on/off");
+  // Only one pass, and only untouched duplicates go.
+  check(JSON.stringify(upgradeSavedProfiles(from061.profiles, from061.done)) === JSON.stringify({ profiles: from061.profiles, done: from061.done, changed: false }), 'a second start changes nothing');
+  const typedLater = upgradeSavedProfiles([{ ...cli061, enabled: true }], from061.done);
+  check(typedLater.profiles[0].command === '$gemini-cli' && !typedLater.changed, 'after the upgrade, nothing is rewritten again (a typed $gemini-cli then fails with its own message)');
+  let gone = '';
+  try {
+    resolveCommand('$gemini-cli', ['--acp']);
+  } catch (e: any) {
+    gone = e.message;
+  }
+  check(gone.includes('0.6.3') && gone.includes('agy.exe'), 'running $gemini-cli says it was removed and what to use', gone);
 
-  const picked = migrateProfiles([claude, { ...cli061, model: 'gemini-3-pro' }, agy061], true);
-  check(byId(picked, 'gemini')!.command === '$gemini-cli' && byId(picked, 'antigravity')!.command === AGY_COMMAND, 'a Gemini CLI profile with a model picked is the user\'s choice and stays, and so does Antigravity');
-  const otherArgs = migrateProfiles([{ ...cli061, args: ['--acp', '--debug'] }], true);
-  check(otherArgs[0].command === '$gemini-cli', 'so does one with other arguments');
+  const own = upgradeSavedProfiles([claude, { ...cli061, note: '내 메모', instructions: '짧게', env: { X: '1' }, enabled: true, model: 'gemini-3-pro', name: '구글' }, agy061], undefined);
+  const og = byId(own.profiles, 'gemini')!;
+  check(og.command === AGY_COMMAND && og.note === '내 메모' && og.instructions === '짧게' && og.env?.X === '1' && og.enabled && og.name === '구글' && og.model === 'gemini-4-neon-high', "a Gemini the user changed runs agy too, keeping their note, instructions, environment, name and on/off; the Gemini CLI model becomes agy's", JSON.stringify(og));
+  const usedCli = upgradeSavedProfiles([claude, structuredClone(agyGemini), { ...cliPreset062, enabled: true }], ['gemini-agy']);
+  check(byId(usedCli.profiles, 'gemini-cli')?.command === AGY_COMMAND && byId(usedCli.profiles, 'gemini-cli')?.enabled === true, 'a Gemini CLI agent the user switched on is kept, running agy');
 
   for (const [what, edit] of [
     ['switched on', { enabled: true }],
@@ -1919,23 +1938,15 @@ if (process.platform === 'win32') {
     ['with its own note', { note: '내 agy' }],
     ['with another model', { model: 'gemini-4-neon-low' }],
   ] as [string, Partial<AgentProfile>][]) {
-    const l = migrateProfiles([claude, cli061, { ...agy061, ...edit }], true);
-    check(!!byId(l, 'antigravity') && !byId(l, 'gemini-cli'), `an Antigravity profile ${what} stays`);
+    const l = upgradeSavedProfiles([claude, cli061, { ...agy061, ...edit }], undefined).profiles;
+    check(!!byId(l, 'antigravity'), `an Antigravity profile ${what} stays`);
   }
+  const noGeminiAgy = upgradeSavedProfiles([claude, { ...cli061, id: 'google' }, agy061], undefined).profiles;
+  check(!!byId(noGeminiAgy, 'antigravity'), 'with no gemini profile on agy, Antigravity stays even untouched');
 
   const old050: AgentProfile = { ...agy061, id: 'gemini', name: 'Gemini', color: '#4285f4', enabled: true, note: 'Antigravity CLI(agy) 구글 로그인을 써요.' };
-  const l050 = migrateProfiles([claude, old050], true);
+  const l050 = upgradeSavedProfiles([claude, old050], undefined).profiles;
   check(l050.length === 2 && byId(l050, 'gemini')!.command === AGY_COMMAND && byId(l050, 'gemini')!.note === d.note, 'a pre-0.6.0 Gemini that already runs agy stays agy, with the new note');
-
-  const first = upgradeSavedProfiles(saved, undefined, true);
-  check(first.changed && first.done.includes('gemini-agy') && byId(first.profiles, 'gemini')!.command === AGY_COMMAND, 'the first start of 0.6.2 moves Gemini and records it');
-  const back = first.profiles.map((p) => (p.id === 'gemini' ? { ...p, command: '$gemini-cli', args: ['--acp'], model: '' } : p));
-  const later = upgradeSavedProfiles(back, first.done, true);
-  check(!later.changed && byId(later.profiles, 'gemini')!.command === '$gemini-cli', 'a Gemini the user switched back to the Gemini CLI stays on later starts');
-  const noneThen = upgradeSavedProfiles(saved, undefined, false);
-  const installedLater = upgradeSavedProfiles(noneThen.profiles, noneThen.done, true);
-  check(noneThen.changed && !installedLater.changed && byId(installedLater.profiles, 'gemini')!.command === '$gemini-cli', 'installing agy after the update moves nothing');
-  check(upgradeSavedProfiles(saved, ['other'], true).done.join() === 'other,gemini-agy', 'other recorded upgrades are kept');
 
   const savedPath = process.env.PATH;
   const fakeBin = path.join(base, 'fake-agy-bin');
@@ -1954,6 +1965,26 @@ if (process.platform === 'win32') {
     process.env.PATH = savedPath;
   }
   check(!missingProgram('N', resolveCommand('$node', [])) && !missingProgram('C', resolveCommand('$claude-acp', [])), 'programs that are there are not flagged');
+}
+
+// A room whose saved settings name agents that are gone (0.6.3 drops untouched duplicates) still works.
+{
+  const t = await makeRoom('gone-ids', { mode: 'lead', leaderId: 'antigravity', autoReview: true, reviewerId: 'gemini-cli', executorIds: ['gemini-cli'], maxHops: 4 }, { a: () => '리더 답', b: () => '자문 답' });
+  let thrown = '';
+  try {
+    t.room.postUser('안녕');
+    await t.settled();
+    await sleep(100);
+    await t.settled();
+  } catch (e: any) {
+    thrown = e.message;
+  }
+  check(!thrown && (t.agentMsgs().length > 0 || t.systemMsgs().length > 0), 'a leader and reviewer id that no longer exist neither throw nor hang', `${thrown} ${t.agentMsgs().map((m) => m.author).join()} | ${t.systemMsgs().slice(-1)[0] ?? ''}`);
+  t.room.updateSettings({ schedules: [{ id: '', name: '옛 에이전트', time: '09:00', days: [1], agentIds: ['gemini-cli'], description: '점검', enabled: true } as any] });
+  const s = t.room.snapshot().settings.schedules![0];
+  const made = await t.room.runScheduleNow(s.id);
+  check(made.length === 0 && t.systemMsgs().some((m) => m.includes('옛 에이전트') && m.includes('건너뛰었어요')), 'a schedule for a removed agent is skipped, saying so', t.systemMsgs().slice(-1)[0]);
+  await t.room.dispose();
 }
 
 rmSync(base, { recursive: true, force: true });

@@ -1,15 +1,18 @@
 import type { AgentProfile } from './types';
 
 const CLAUDE_NOTE = 'Claude Code가 앱에 들어 있어요. 처음 쓸 때 에이전트 설정의 「로그인」에서 Claude 계정이나 Anthropic Console로 로그인해 주세요.';
-const GEMINI_CLI_NOTE = 'Gemini CLI가 앱에 들어 있어요. 처음 쓸 때 에이전트 설정의 「로그인」에서 구글 계정으로 로그인해 주세요.';
 const AGY_NOTE = 'Antigravity CLI(agy)를 따로 설치해야 해요. 처음 쓸 때 에이전트 설정의 「로그인」에서 구글 계정으로 로그인해 주세요.';
+/** The note 0.6.0 to 0.6.2 saved for the Gemini CLI that came with the app (removed in 0.6.3). */
+const GEMINI_CLI_NOTE = 'Gemini CLI가 앱에 들어 있어요. 처음 쓸 때 에이전트 설정의 「로그인」에서 구글 계정으로 로그인해 주세요.';
 /** The agy note 0.6.0 and 0.6.1 saved, before the app could log agy in. */
 const OLD_AGY_NOTE = 'Antigravity CLI(agy)를 따로 설치하고 구글 로그인을 해 두어야 해요.';
 export const AGY_COMMAND = '%LOCALAPPDATA%\\agy\\bin\\agy.exe';
 
-/** Default agent profiles. Claude Code comes with the app (through its ACP adapter). Gemini is Antigravity CLI (agy),
- * installed apart; the Gemini CLI that also ships with the app is an agent of its own, off by default. Each logs in
- * from the agent editor's 로그인, with the methods the agent itself lists. */
+/**
+ * The agents a new config starts with, and what 기본 목록 복원 brings back: Claude Code, which comes with the app
+ * (through its ACP adapter), and Gemini, which is Antigravity CLI (agy), installed apart. Each logs in from the agent
+ * editor's 로그인, with the methods the agent itself lists.
+ */
 export const DEFAULT_PROFILES: AgentProfile[] = [
   {
     id: 'claude',
@@ -35,20 +38,10 @@ export const DEFAULT_PROFILES: AgentProfile[] = [
     model: 'gemini-4-neon-high',
     note: AGY_NOTE,
   },
-  {
-    id: 'gemini-cli',
-    name: 'Gemini CLI',
-    color: '#5c9bf8',
-    enabled: false,
-    driver: 'acp',
-    command: '$gemini-cli',
-    args: ['--acp'],
-    // Gemini CLI has plan unless its settings turn plan mode off (general.plan.enabled: false); then an advisor turn is
-    // not sent, and the message says to pick another advisor mode.
-    modes: { advisor: 'plan', leader: 'default', worker: 'autoEdit' },
-    model: '',
-    note: GEMINI_CLI_NOTE,
-  },
+];
+
+/** More agents to pick from in 에이전트 추가. None is in a new config; earlier versions saved them, switched off. */
+export const EXTRA_PRESETS: AgentProfile[] = [
   {
     id: 'codex',
     name: 'Codex',
@@ -113,6 +106,9 @@ export const DEFAULT_PROFILES: AgentProfile[] = [
   },
 ];
 
+/** Every preset 에이전트 추가 offers. */
+export const ALL_PRESETS: AgentProfile[] = [...DEFAULT_PROFILES, ...EXTRA_PRESETS];
+
 /**
  * Default notes that earlier versions saved into config.json, by profile id, and what each becomes. A Gemini profile
  * saved before 0.6.0 still runs agy, so its old notes become the agy note. A note the user wrote stays.
@@ -134,45 +130,51 @@ export function refreshDefaultNote(p: AgentProfile): AgentProfile {
   return next ? { ...p, note: next } : p;
 }
 
-/** One-time changes to saved profiles, by name. A config records the ones it has had, so each runs once. */
-export const PROFILE_UPGRADES = ['gemini-agy'] as const;
+/**
+ * One-time changes to saved profiles, by name. A config records the ones it has had, so each runs once: gemini-agy
+ * (0.6.2, Gemini back on agy) and no-gemini-cli (0.6.3, the bundled Gemini CLI removed). One pass does both.
+ */
+export const PROFILE_UPGRADES = ['gemini-agy', 'no-gemini-cli'] as const;
 
 /**
- * Saved profiles as this version reads them. Note wording is refreshed every time; the Gemini move (migrateProfiles)
- * runs once per config, the first time 0.6.2 or later reads it, whether or not agy is there then: a later switch back to
- * the Gemini CLI stays, and installing agy later moves nothing. changed says the config should be written.
+ * Saved profiles as this version reads them. Note wording is refreshed every time; dropGeminiCli runs once per config,
+ * the first time 0.6.3 or later reads it, so a choice the user makes after that stays. changed says the config should
+ * be written.
  */
-export function upgradeSavedProfiles(list: AgentProfile[], done: string[] | undefined, agyInstalled: boolean): { profiles: AgentProfile[]; done: string[]; changed: boolean } {
+export function upgradeSavedProfiles(list: AgentProfile[], done: string[] | undefined): { profiles: AgentProfile[]; done: string[]; changed: boolean } {
   const had = done ?? [];
-  if (had.includes('gemini-agy')) return { profiles: list.map(refreshDefaultNote), done: had, changed: false };
-  return { profiles: migrateProfiles(list, agyInstalled), done: [...had, 'gemini-agy'], changed: true };
+  const missing = PROFILE_UPGRADES.filter((u) => !had.includes(u));
+  if (!missing.length) return { profiles: list.map(refreshDefaultNote), done: had, changed: false };
+  return { profiles: dropGeminiCli(list.map(refreshDefaultNote)), done: [...had, ...missing], changed: true };
 }
 
-const preset = (id: string) => structuredClone(DEFAULT_PROFILES.find((d) => d.id === id)!);
 const sameArgs = (a: string[] | undefined, b: string[]) => JSON.stringify(a ?? []) === JSON.stringify(b);
+const plain = (p: AgentProfile) => !p.instructions && (!p.env || !Object.keys(p.env).length);
+
+/** The Gemini CLI agent exactly as 0.6.2 added it, switched off: nothing of the user's is in it. */
+const untouchedGeminiCli = (p: AgentProfile) =>
+  p.id === 'gemini-cli' && !p.enabled && p.command === '$gemini-cli' && sameArgs(p.args, ['--acp']) && !p.model && p.name === 'Gemini CLI' && p.color === '#5c9bf8' && (p.note === undefined || p.note === GEMINI_CLI_NOTE) && plain(p);
+
+/** The Gemini (Antigravity) agent exactly as 0.6.0 and 0.6.1 added it, switched off. */
+const untouchedAntigravity = (p: AgentProfile) =>
+  p.id === 'antigravity' && !p.enabled && p.driver === 'acp' && p.command === AGY_COMMAND && sameArgs(p.args, ['acp']) && p.model === 'gemini-4-neon-high' && p.name === 'Gemini (Antigravity)' && p.color === '#5c9bf8' && (p.note === undefined || p.note === OLD_AGY_NOTE || p.note === AGY_NOTE) && plain(p);
 
 /**
- * Saved profiles as this version reads them: today's note wording, and the Gemini switch of 0.6.2. In 0.6.0 and 0.6.1
- * the Gemini agent ran the Gemini CLI that ships with the app and Antigravity CLI was a separate, switched-off agent.
- * Now Gemini is agy again. A Gemini profile still on that default (the bundled CLI with no model picked) moves to agy,
- * keeping its name, colour, on/off, instructions and environment, but only when agy is installed: a PC without it keeps
- * the Gemini CLI it had. Once Gemini runs agy, an untouched, switched-off Gemini (Antigravity) profile becomes the Gemini
- * CLI agent, so the list has each way once. Anything the user changed stays as it is. Nothing here writes: the next
- * save stores it. agyInstalled comes from the server (this file is in the UI bundle too, with no file system).
+ * The bundled Gemini CLI is gone (0.6.3), so no saved profile can run it. Every profile on $gemini-cli runs agy instead,
+ * keeping its name, colour, on/off, instructions, environment and any note the user wrote; its mode names and model
+ * become agy's, since the Gemini CLI ones mean nothing to agy. The Gemini CLI agent 0.6.2 added, untouched and off, is
+ * dropped rather than becoming a second agy; so is the old Gemini (Antigravity) agent, untouched and off, once Gemini
+ * runs agy. Anything else stays. This file is in the UI bundle too, so it reads no files.
  */
-export function migrateProfiles(list: AgentProfile[], agyInstalled: boolean): AgentProfile[] {
-  let out = list.map(refreshDefaultNote).map((p) => {
-    if (!agyInstalled || p.id !== 'gemini' || p.driver !== 'acp' || p.command !== '$gemini-cli' || !sameArgs(p.args, ['--acp']) || p.model) return p;
-    const agy = preset('gemini');
-    return { ...p, command: agy.command, args: agy.args, modes: agy.modes, model: agy.model, note: p.note === GEMINI_CLI_NOTE ? AGY_NOTE : p.note };
-  });
-  const geminiIsAgy = out.some((p) => p.id === 'gemini' && p.command === AGY_COMMAND);
-  if (geminiIsAgy && !out.some((p) => p.id === 'gemini-cli')) {
-    out = out.map((p) =>
-      p.id === 'antigravity' && !p.enabled && p.driver === 'acp' && p.command === AGY_COMMAND && sameArgs(p.args, ['acp']) && p.model === 'gemini-4-neon-high' && p.name === 'Gemini (Antigravity)' && p.color === '#5c9bf8' && (p.note === undefined || p.note === OLD_AGY_NOTE || p.note === AGY_NOTE) && !p.instructions && !p.env
-        ? preset('gemini-cli')
+export function dropGeminiCli(list: AgentProfile[]): AgentProfile[] {
+  const agy = DEFAULT_PROFILES.find((d) => d.id === 'gemini')!;
+  const out = list
+    .filter((p) => !untouchedGeminiCli(p))
+    .map((p) =>
+      p.driver === 'acp' && p.command === '$gemini-cli'
+        ? { ...p, command: agy.command, args: [...(agy.args ?? [])], modes: { ...agy.modes }, model: agy.model, note: p.note === GEMINI_CLI_NOTE ? AGY_NOTE : p.note }
         : p,
     );
-  }
-  return out;
+  const geminiIsAgy = out.some((p) => p.id === 'gemini' && p.command === AGY_COMMAND);
+  return geminiIsAgy ? out.filter((p) => !untouchedAntigravity(p)) : out;
 }

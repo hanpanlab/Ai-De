@@ -62,7 +62,7 @@
 ## 화면
 
 <p align="center">
-  <img src="docs/images/screen-guide.png" width="560" alt="처음 설정 안내의 로그인 단계: Claude와 Gemini의 로그인 상태와 로그인 방법 버튼">
+  <img src="docs/images/screen-guide.png" width="560" alt="처음 설정 안내의 로그인 단계: Claude와 Gemini의 로그인 상태와 추천 로그인 버튼">
 </p>
 
 **처음 설정 안내**: 처음 켜면 폴더, 에이전트 로그인, git 이름, 대화 방식을 차례로 정하는 안내가 떠요. 에이전트마다 로그인 상태를 보고 그 자리에서 로그인할 수 있어요.
@@ -86,7 +86,7 @@
 
 [최신 릴리스](https://github.com/heekwankim0401-collab/agent-ide/releases/latest)에서 `AgentIDE-Setup-<버전>.exe`를 받으세요.
 
-받은 exe를 실행하면 `%LOCALAPPDATA%\Programs\AgentIDE`에 설치하고 시작 메뉴와 바탕 화면에 바로 가기를 만들어요. 관리자 권한은 필요 없어요. Node 런타임과 npm·npx, git(MinGit), Claude Code(Claude ACP 어댑터), Gemini CLI가 들어 있어요. 기본 Gemini 에이전트가 쓰는 Antigravity CLI(`agy`)만 따로 설치하세요([설치 방법](https://antigravity.google/docs/getting-started/?tab=cli)). Windows 설치 스크립트는 `%LOCALAPPDATA%\agy\bin`에 깔고, 다른 곳에 깔았으면 앱이 PATH에서 찾아요. 이 컴퓨터에 git이나 Node.js가 따로 깔려 있으면 그쪽을 먼저 써요(앱 것은 PATH 맨 뒤에 붙어요).
+받은 exe를 실행하면 `%LOCALAPPDATA%\Programs\AgentIDE`에 설치하고 시작 메뉴와 바탕 화면에 바로 가기를 만들어요. 관리자 권한은 필요 없어요. Node 런타임과 npm·npx, git(MinGit), Claude Code(Claude ACP 어댑터)가 들어 있어요. Gemini 에이전트가 쓰는 Antigravity CLI(`agy`)만 따로 설치하세요([설치 방법](https://antigravity.google/docs/getting-started/?tab=cli)). Windows 설치 스크립트는 `%LOCALAPPDATA%\agy\bin`에 깔고, 다른 곳에 깔았으면 앱이 PATH에서 찾아요. 이 컴퓨터에 git이나 Node.js가 따로 깔려 있으면 그쪽을 먼저 써요(앱 것은 PATH 맨 뒤에 붙어요).
 
 - 서명하지 않은 exe라서 SmartScreen이 "Windows의 PC 보호" 창을 띄울 수 있어요. `추가 정보` → `실행`을 누르세요. 스마트 앱 컨트롤이 켜진 PC에서는 실행이 막혀요.
 - 제거: 설정 → 앱 → 설치된 앱 → Ai-De → 제거. 설정과 대화 기록(`%APPDATA%\agent-ide`)은 남겨 둬요.
@@ -107,8 +107,10 @@ git clone https://github.com/heekwankim0401-collab/agent-ide.git
 앱이 여는 창은 다른 창 뒤가 아니라 맨 앞에 떠요. 앱 창, 설치·업데이트 진행 창, 설치·제거 확인 창, 앱이 연 탐색기 창이 그래요. 앱이 직접 그리는 창(앱 창, 설치·제거·오류 안내 창, 진행 창, 폴더 고르기)은 앱과 같은 어두운 테마예요. 폴더 고르기는 Windows 폴더 창 대신 앱 안의 창이에요. 주소를 붙여 넣거나, 홈·바탕 화면·문서·다운로드·최근 프로젝트·드라이브에서 찾아가고, `＋ 새 폴더`로 폴더를 만들 수 있어요. 탐색기, 기본 브라우저, VS Code, Edge 대체 창은 다른 프로그램이라 Windows 테마를 따라가요.
 
 - Claude: 앱에 든 Claude Code를 써요. 처음엔 에이전트 설정 창의 `로그인`에서 Claude 계정이나 Anthropic Console로 로그인하세요(아래 「에이전트 로그인」). 이미 `claude`로 로그인해 둔 컴퓨터면 그 로그인을 그대로 써요.
-- Gemini: Antigravity CLI(`agy`)를 써요. [설치 방법](https://antigravity.google/docs/getting-started/?tab=cli)대로 따로 설치하고, 처음엔 `로그인`에서 구글 계정으로 로그인하세요. 앱에 든 Gemini CLI를 쓰고 싶으면 `Gemini CLI` 에이전트를 켜세요. 0.6.0·0.6.1에서 Gemini CLI로 쓰던 `Gemini` 에이전트는 agy가 설치돼 있으면 0.6.2로 업데이트할 때 agy로 바뀌어요. 켜고 끈 상태, 이름, 지침은 그대로고, 모델을 골라 두었거나 인자를 바꾼 설정은 바꾸지 않아요.
-- API 에이전트(GPT, Gemini API, Claude API, Ollama): 에이전트 설정 창에서 켜고 키를 넣으세요 (Windows DPAPI로 암호화해 저장)
+- Gemini: Antigravity CLI(`agy`)를 써요. [설치 방법](https://antigravity.google/docs/getting-started/?tab=cli)대로 따로 설치하고, 처음엔 `로그인`에서 구글 계정으로 로그인하세요. 0.6.0~0.6.2에 들어 있던 Gemini CLI는 0.6.3에서 뺐어요. 그걸로 쓰던 에이전트는 0.6.3으로 업데이트할 때 agy로 바뀌어요. 켜고 끈 상태, 이름, 색, 지침, 메모, 환경 변수는 그대로예요. 손대지 않은 채 꺼져 있던 중복 에이전트(`Gemini CLI`, `Gemini (Antigravity)`)는 목록에서 빠져요.
+- 그 밖의 에이전트(Codex, GPT, Gemini API, Claude API, Ollama): 사이드바 `에이전트`의 `＋`(에이전트 추가)에서 프리셋을 골라 넣어요. API 에이전트는 설정 창에서 키를 넣으세요 (Windows DPAPI로 암호화해 저장).
+- 사이드바에는 켜 둔 에이전트만 보여요. 꺼 둔 에이전트는 `꺼진 에이전트 N개`를 눌러 펼치면 보이고, 거기서 켜거나 설정할 수 있어요.
+- 에이전트 설정 창은 이름, 모델, 지침(API 에이전트는 키도)만 보여 줘요. 호출 이름, 색, 실행 명령, 인자, 모드 이름, 환경 변수, 메모 같은 나머지는 `고급 설정`에 접혀 있어요. 새 에이전트를 만들 때, 실행 명령이 비었을 때, `연결 확인`이 실패했을 때는 펼쳐져요.
 
 ### 처음 설정 안내
 
@@ -116,7 +118,7 @@ git clone https://github.com/heekwankim0401-collab/agent-ide.git
 
 1. **시작**: 앱 소개와 정할 세 가지.
 2. **폴더**: 프로젝트 폴더를 골라요. 터미널 로그인이 프로젝트 폴더에서 열려서 로그인보다 먼저예요.
-3. **로그인**: 켜진 에이전트(그리고 기본 에이전트인 Claude, Gemini, 여기서 끈 에이전트)마다 로그인 상태를 보여 줘요. 에이전트가 `auth/status`를 지원하면 그걸로 보고, 아니면 메시지 없이 세션만 열어 봐요. 로그인이 필요하면 에이전트가 알려 준 방법 버튼이 나와요(위 「에이전트 로그인」과 같아요). 터미널 로그인을 누르면 안내 창이 비켜 주고 왼쪽 아래에 `설정 안내로 돌아가기`가 떠요. 돌아오면 그 에이전트를 다시 확인하고, 그 뒤에 마쳤으면 `다시 확인`을 누르세요. 안 쓸 에이전트는 여기서 끄세요.
+3. **로그인**: 켜진 에이전트(그리고 기본 에이전트인 Claude, Gemini, 여기서 끈 에이전트)마다 로그인 상태를 보여 줘요. 에이전트가 `auth/status`를 지원하면 그걸로 보고, 아니면 메시지 없이 세션만 열어 봐요. 로그인이 필요하면 추천 로그인 버튼 하나가 나와요(위 「에이전트 로그인」과 같아요). 터미널 로그인을 누르면 안내 창이 비켜 주고 왼쪽 아래에 `설정 안내로 돌아가기`가 떠요. 돌아오면 그 에이전트를 다시 확인하고, 그 뒤에 마쳤으면 `다시 확인`을 누르세요. 안 쓸 에이전트는 여기서 끄세요.
 4. **git 이름**: 커밋 작성자 이름과 이메일(전역 git 설정, 읽는 것도 전역 설정). 건너뛰어도 돼요.
 5. **대화**: 세 가지 대화 방식을 보여 주고, 누르면 그 모드로 바꿔요.
 
@@ -265,7 +267,7 @@ CLI 에이전트(Claude, Gemini)는 자기 차례 도중에 `ask_agent` 도구�
 
 ### 에이전트 로그인
 
-CLI(ACP) 에이전트 설정 창의 `로그인`은 에이전트를 띄워 로그인 방법을 물어보고(세션은 만들지 않고 메시지도 안 보내요) 에이전트가 알려 준 방법을 그대로 보여 줘요. 로그인은 에이전트가 직접 하고, 앱은 비밀번호나 토큰을 보지도 저장하지도 않아요.
+CLI(ACP) 에이전트 설정 창의 `로그인`은 에이전트를 띄워 로그인 방법을 물어보고(세션은 만들지 않고 메시지도 안 보내요) 추천 방법 하나를 버튼으로 보여 줘요. Claude는 `Claude Subscription`, Gemini는 `Continue with Google`이 추천이에요. 에이전트가 알려 준 나머지 방법(API 키, 회사 계정 등)은 `다른 방법 N개`를 누르면 나와요. 폴더를 열지 않았으면 터미널이 필요 없는 방법을 먼저 골라 줘요. 로그인은 에이전트가 직접 하고, 앱은 비밀번호나 토큰을 보지도 저장하지도 않아요.
 
 - 터미널 방법(Claude의 `Claude Subscription`, `Anthropic Console`, Gemini의 `Log in from the terminal`): 프로젝트 터미널 탭에서 에이전트의 로그인 명령(Claude는 앱에 든 Claude Code의 `auth login`, Gemini는 `agy acp --login`)을 실행해요. 브라우저와 터미널에서 안내를 따라 하면 돼요. 터미널이 프로젝트 폴더에서 열려서 폴더를 연 뒤에만 돼요. 설정 창은 닫히지 않으니(저장 안 한 내용도 그대로) 닫고 터미널로 가면 돼요.
 - 에이전트 방법(Gemini의 `Continue with Google` 등): 앱이 에이전트에게 로그인을 맡기고, 에이전트가 브라우저를 열어요. 폴더 없이도 돼요. 4분 안에 끝나야 해요. API 키 방법은 그 에이전트의 환경 변수에 키가 있어야 해요.
@@ -354,4 +356,4 @@ npm run release      # out/release/AgentIDE-Setup-<버전>.exe 만들기 (--publ
 
 ## 라이선스
 
-MIT (`LICENSE`). 설치 파일에 같이 들어가는 프로그램은 각자의 라이선스를 따라요: Claude Code(`@anthropic-ai/claude-agent-sdk`)는 Anthropic 약관, Gemini CLI(`@google/gemini-cli`)는 Apache-2.0, MinGit(`runtime\git`, Git for Windows)은 GPLv2(소스 위치는 `runtime\git\SOURCE.txt`), npm은 Artistic-2.0, WebView2 DLL은 Microsoft 라이선스(`window\WebView2-LICENSE.txt`), Node.js 런타임은 Node.js 라이선스(`runtime\LICENSE-node.txt`), 나머지 npm 패키지는 각자의 라이선스.
+MIT (`LICENSE`). 설치 파일에 같이 들어가는 프로그램은 각자의 라이선스를 따라요: Claude Code(`@anthropic-ai/claude-agent-sdk`)는 Anthropic 약관, MinGit(`runtime\git`, Git for Windows)은 GPLv2(소스 위치는 `runtime\git\SOURCE.txt`), npm은 Artistic-2.0, WebView2 DLL은 Microsoft 라이선스(`window\WebView2-LICENSE.txt`), Node.js 런타임은 Node.js 라이선스(`runtime\LICENSE-node.txt`), 나머지 npm 패키지는 각자의 라이선스.

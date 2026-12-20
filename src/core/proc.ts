@@ -63,11 +63,6 @@ export const AGY_INSTALL_URL = 'https://antigravity.google/docs/getting-started/
 
 const isAgy = (file: string) => path.basename(file).toLowerCase() === 'agy.exe';
 
-/** Whether Antigravity CLI is installed: where its installer puts it, or anywhere on PATH. */
-export function agyInstalled(): boolean {
-  return existsSync(expandVars(AGY_COMMAND)) || !!which('agy');
-}
-
 /**
  * A plain message when an agent's program is a full path that is not on this PC, before spawning it would only say
  * ENOENT; undefined when it is there, or when the command is a bare name found on PATH or not at all.
@@ -154,12 +149,9 @@ export function resolveCommand(command: string, args: string[] = [], extraEnv?: 
     const rt = nodeRuntime();
     return { file: rt.file, args: [entry, ...expandedArgs], env: cleanEnv({ ...rt.env, ...extraEnv }), shell: false };
   }
-  if (command === '$gemini-cli') {
-    const entry = findPackageFile('@google/gemini-cli', 'bundle/gemini.js');
-    if (!entry) throw new Error('Gemini CLI(@google/gemini-cli)를 찾지 못했어요. npm install을 확인해 주세요.');
-    const rt = nodeRuntime();
-    return { file: rt.file, args: [entry, ...expandedArgs], env: cleanEnv({ ...rt.env, ...extraEnv }), shell: false };
-  }
+  // The Gemini CLI that came with the app was removed in 0.6.3; saved profiles were moved to agy then.
+  if (command === '$gemini-cli') throw new Error(`앱에 들어 있던 Gemini CLI는 0.6.3부터 빠졌어요. 실행 명령을 ${AGY_COMMAND}(인자 acp)로 바꾸거나 에이전트 추가에서 Gemini를 다시 추가해 주세요.`);
+  if (command.startsWith('$')) throw new Error(`${command}는 앱에 없는 내장 명령이에요. 내장 명령은 $claude-acp와 $node예요.`);
   const expanded = expandVars(command);
   // agy's installer puts it in %LOCALAPPDATA%\agy\bin; one installed some other way is found on PATH.
   const found = which(expanded) ?? (isAgy(expanded) ? which('agy') : undefined) ?? expanded;

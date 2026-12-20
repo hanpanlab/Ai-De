@@ -37,7 +37,7 @@ Node 로컬 서버 (src/server, 127.0.0.1 전용)
     └─ core (UI와 무관한 Node 모듈, 헤드리스 테스트 가능)
          ├─ Room: 공유 대화 기록, 라우팅, 역할, 루프 제한, 중단
          ├─ AgentDriver (공통 인터페이스)
-         │    ├─ AcpDriver: ACP 에이전트 (agy, Claude 어댑터, codex-acp, gemini CLI …)
+         │    ├─ AcpDriver: ACP 에이전트 (agy, Claude 어댑터, codex-acp …)
          │    └─ ApiDriver: OpenAI 호환(OpenAI, Gemini API, Ollama, LM Studio) / Anthropic
          │         └─ 자체 도구 루프: list_files, read_file, search_text, write_file, run_command
          ├─ Tasks: 병렬 작업 = git worktree + 브랜치, 병합·폐기
@@ -346,9 +346,10 @@ Node 로컬 서버 (src/server, 127.0.0.1 전용)
 ### 처음 설정 안내
 - `Guide.tsx`. 처음 사용자에게 필요한 설정(폴더, 에이전트 로그인, git 이름)을 단계마다 그 자리에서 하게 하고, 마지막에 대화 방식을 보여 줘. 구성과 문구는 Gemini와 상의했고, 단계별 그림 3장(폴더, 로그인, 이름표)은 Gemini 이미지 생성으로 그려 `src/ui/assets/guide`에 넣었어(배경은 마젠타 단색으로 그리게 해서 지움).
 - 저절로 여는 조건은 `config.guideSeen`이 없고 최근 프로젝트도 없을 때. 그래서 업데이트한 기존 사용자에게는 뜨지 않아. 닫으면 `guide.seen`으로 저장해. 서버 포트가 실행마다 바뀌어서 localStorage(출처별)에 두면 매번 처음이 되니까 설정 파일에 둬.
-- 로그인 상태: `agents.loginInfo`의 `auth/status`(Claude 어댑터)가 있으면 그걸 쓰고, 없으면(Gemini CLI) `agents.check`로 프롬프트 없이 세션을 열어 봐. Claude 어댑터는 로그아웃이어도 세션을 열어서 세션만으로는 알 수 없어.
+- 로그인 상태: `agents.loginInfo`의 `auth/status`(Claude 어댑터)가 있으면 그걸 쓰고, 없으면(agy) `agents.check`로 프롬프트 없이 세션을 열어 봐. Claude 어댑터는 로그아웃이어도 세션을 열어서 세션만으로는 알 수 없어.
 - 터미널 로그인 동안 안내 창은 닫지 않고 숨겨(상태 유지, `modal-back`이 아니라서 Esc도 안 받아) 왼쪽 아래 버튼으로 돌아와. 에이전트 설정·폴더 고르기·확인 창은 안내보다 뒤에 그려서 그 위에 떠.
 - 꺼 둔 에이전트는 확인하지 않아. 기본 에이전트(Claude, Gemini)는 꺼져 있어도 목록에 남겨서 다시 켤 수 있어.
+- 로그인 버튼은 추천 방법 하나만 보여 주고 나머지는 `다른 방법 N개`에 접어(`src/ui/login.tsx`의 `splitLogin`, 설정 창과 같은 부품).
 
 ### 내장 도구와 에이전트 로그인
 - 목표: 설치 파일 하나로 다른 프로그램 없이 돌게(사용자 결정, 2026-12-19). 계정 로그인이나 API 키만 사용자가 해.
@@ -357,9 +358,16 @@ Node 로컬 서버 (src/server, 127.0.0.1 전용)
 - (0.6.0·0.6.1) Gemini CLI(`@google/gemini-cli`, Apache-2.0)를 의존성으로 넣고 기본 `Gemini` 에이전트는 `$gemini-cli --acp`(앱의 Node로 실행)였어. agy는 `Gemini (Antigravity)` 프리셋으로 남겼고, 예전부터 저장된 `gemini` 프로필은 그대로 agy를 써(기본 메모만 agy 설명으로 바뀜).
 - 기본 Gemini를 다시 agy로 (2026-12-19, 사용자 결정, 0.6.2): 사용자 PC에서 Gemini CLI가 `session/new`에서 "Gemini API key is missing or not configured."로 실패했어. Gemini CLI는 로그인 방식을 `~/.gemini/settings.json`의 `security.auth.selectedType`에서 읽는데, 구글 로그인 자격 증명(`oauth_creds.json`)은 있는데 그 파일이 없어서 기본값인 API 키 방식으로 떨어졌어. 왜 저장되지 않았는지는 확인 못 했어.
   - 기본 `Gemini`는 `%LOCALAPPDATA%\agy\bin\agy.exe acp`(모델 gemini-4-neon-high, 작업자 모드 `accept-edits`)야. 앱에 든 Gemini CLI는 꺼진 `Gemini CLI` 프리셋(id `gemini-cli`)으로 남겼어.
-  - agy는 앱에 들어 있지 않아서 따로 설치해야 해(https://antigravity.google/docs/getting-started/?tab=cli, 빠른 시작의 CLI 탭). 공식 Windows 설치 스크립트(install.ps1, install.cmd)는 `%LOCALAPPDATA%\agy\bin`에 깔아. 거기 없으면 PATH의 `agy`를 써(`resolveCommand`, `agyInstalled`). 실행 파일이 없으면 실행하기 전에 설치 안내를 보여 줘(`missingProgram`, 다른 전체 경로 명령은 경로를 보여 줘). 그래서 "설치만 하면 바로"는 이제 Claude와 git까지만 맞아.
+  - agy는 앱에 들어 있지 않아서 따로 설치해야 해(https://antigravity.google/docs/getting-started/?tab=cli, 빠른 시작의 CLI 탭). 공식 Windows 설치 스크립트(install.ps1, install.cmd)는 `%LOCALAPPDATA%\agy\bin`에 깔아. 거기 없으면 PATH의 `agy`를 써(`resolveCommand`). 실행 파일이 없으면 실행하기 전에 설치 안내를 보여 줘(`missingProgram`, 다른 전체 경로 명령은 경로를 보여 줘). 그래서 "설치만 하면 바로"는 이제 Claude와 git까지만 맞아.
   - agy 1.6.1은 `Continue with Google`, `Gemini API key`, `Gemini Enterprise Agent Platform`, `Log in from the terminal`(`type: terminal`, 인자 `--login` → `agy acp --login`)을 알려 줘. 로그아웃이면 `session/new`가 -32000 "Authentication required"라서 안내의 로그인 단계로 가.
   - 옮기기(`migrateProfiles`)는 설정마다 한 번만 해(`upgradeSavedProfiles`, config.json의 `upgrades`에 `gemini-agy`를 남기고 바로 저장). 그래서 나중에 Gemini CLI로 되돌려도, agy를 나중에 깔아도 다시 바꾸지 않아. 새 설정은 처음부터 표시를 달고 시작해. 0.6.0·0.6.1 기본값 그대로인 `gemini`(`$gemini-cli`, 인자 `--acp`, 모델 비어 있음)는 agy가 설치돼 있을 때만 agy로 바꿔. 이름·색·켜짐·지침·환경 변수·직접 쓴 메모는 그대로야. agy가 없는 PC는 쓰던 Gemini CLI를 그대로 둬. 그렇게 바뀐 뒤에는, 손대지 않은(꺼짐, 기본 이름·색·모델·메모, 지침·환경 변수 없음) `antigravity`를 `gemini-cli` 프리셋으로 바꿔서 같은 agy가 두 번 나오지 않게 해. 세션 id는 저장하지 않아서(시작할 때마다 `session/new`) 옮긴 뒤에 옛 세션을 이어 쓸 일은 없어.
+- AI 연동 단순화 (2026-12-20, 사용자 결정, 0.6.3): 에이전트 연결을 최대한 단순하게.
+  - 앱에 든 Gemini CLI(`@google/gemini-cli`, 압축 해제 118MB)를 의존성에서 뺐어. Gemini는 agy 하나야. `$gemini-cli` 명령은 이제 "0.6.3부터 빠졌다, agy로 바꿔라"는 오류를 내.
+  - 새 설정의 기본 목록은 Claude와 Gemini 둘뿐이야(`DEFAULT_PROFILES`). Codex, GPT, Gemini API, Claude API, 로컬 모델은 에이전트 추가 창의 프리셋으로만 있어(`EXTRA_PRESETS`, 합친 게 `ALL_PRESETS`). `기본 목록 복원`도 둘만 남겨.
+  - 저장된 설정은 한 번만 옮겨(`upgradeSavedProfiles`, `upgrades`에 `no-gemini-cli`. 0.6.2의 `gemini-agy`가 없으면 같이 남겨). `$gemini-cli`로 도는 ACP 프로필은 모두 agy로 바꿔(명령·인자·모드 이름, 모델은 agy 기본값. Gemini CLI 모델 이름은 agy에 맞지 않아서). 이름·색·켜짐·지침·환경 변수·직접 쓴 메모는 그대로야. 0.6.2가 넣은 손대지 않은 꺼진 `gemini-cli`와, agy로 도는 `gemini`가 있을 때 손대지 않은 꺼진 `antigravity`는 지워(`dropGeminiCli`). 켰거나 고친 건 남겨. 이 둘의 id를 가리키던 방 설정(리더, 리뷰어, 예약)은 없는 에이전트로 쳐서 건너뛰어(방 테스트로 확인).
+  - 이미 갖고 있던 에이전트(꺼진 Codex·API 등)는 지우지 않고, 사이드바가 켜진 에이전트만 보여 주고 꺼진 건 `꺼진 에이전트 N개` 한 줄에 접어(사용자 결정).
+  - 에이전트 설정 창은 이름, 모델, API 키, 지침만 펼쳐 두고 나머지(호출 이름, 색, 연결 방식, 실행 명령, 인자, 모드 이름, 환경 변수, API 형식·주소·키 이름·토큰·effort·이미지, 메모)는 `고급 설정`에 접어. 새 에이전트, 실행 명령이 빈 ACP 에이전트, 빈 템플릿·레지스트리를 고를 때, `연결 확인`이 실패할 때는 펼쳐.
+  - 로그인은 추천 방법 하나(Claude `claude-ai-login`, Gemini `oauth-personal`, 모르는 에이전트는 첫 방법)를 버튼으로 보여 주고 나머지는 접어(`splitLogin`). 폴더가 없으면 터미널이 필요 없는 방법을 먼저 골라.
 - 로그인: initialize에 `clientCapabilities.auth.terminal = true`를 보내고 에이전트가 돌려준 `authMethods`를 걸러 내지 않고 그대로 보여 줘. `type: "terminal"`(또는 `_meta["terminal-auth"]`)은 에이전트 자신의 명령에 그 인자를 붙여 프로젝트 터미널에서 실행하고(Claude 어댑터: `--cli auth login --claudeai|--console` → 앱에 든 claude.exe의 로그인), 나머지는 `authenticate`를 보내 에이전트가 처리해(Gemini: 브라우저로 구글 로그인). 터미널 방법만 열린 프로젝트가 필요해. 터미널 명령은 PowerShell에 타이핑되니까 인자마다 작은따옴표로 감싸고 PowerShell이 작은따옴표로 읽는 `'` `‘` `’` `‚` `‛`를 모두 두 번 써(`psCall`). 줄바꿈 같은 제어 문자가 있으면 실행하지 않아. `.cmd` 에이전트는 cmd.exe용 따옴표를 붙이기 전 경로와 인자(`ResolvedCommand.plain`)를 써. 앱은 자격 증명을 보거나 저장하지 않아. Anthropic 안내는 다른 앱이 Claude.ai 로그인을 대신 제공하는 걸 막고 사용자가 고치지 않은 바이너리에 직접 로그인하는 건 허용한다고 읽었는데, 법률 판단은 아니야(추측).
 - ACP의 "인증 필요"는 -32000이지만 다른 실패에도 같은 코드를 쓰는 에이전트가 있어서 좁게 판단해. `session/new`는 MCP 서버와 함께 실패하면(MCP 서버 자신의 인증 오류일 수 있어) 먼저 MCP 없이 다시 열고, MCP 없이도 -32000이거나 오류가 로그인을 말할 때만 "에이전트 설정의 로그인에서 로그인해 달라"는 오류로 바꿔. `session/prompt`의 -32000은 오류가 로그인을 말하거나 `auth/status`가 로그아웃이라고 할 때만 바꾸고, 사용량 한도 같은 다른 오류는 원래 문구 그대로 보여 줘. 로그인 오류는 "안 보냄"(NotSentError)으로 쳐서 방이 그 메시지를 다음 차례에 다시 보내고, 프로세스는 바로 끝내서 다음 차례가 새 프로세스로 그 사이의 로그인을 읽어(로그인을 시작할 때 한 번만 읽는 에이전트가 있을 수 있어서. Claude가 그런지는 몰라). Claude 어댑터는 로그인이 없어도 세션은 만들어(확인함). 로그아웃 상태의 첫 질문에 어떤 오류가 오는지는 실제로 보내 보지 않아서 몰라.
 - 검증: 로그아웃 상태(빈 홈 폴더)로 두 에이전트의 initialize와 로그인 목록, Gemini의 인증 필요 오류를 확인했어. 실제 로그인(브라우저)은 사용자 계정 일이라 해 보지 않았어.
@@ -380,7 +388,7 @@ Node 로컬 서버 (src/server, 127.0.0.1 전용)
 - Claude 어댑터는 사용자의 Claude 설정(스킬, MCP 커넥터)을 그대로 불러와. 방 전용으로 제한하는 옵션은 후속 작업이야.
 - 플러그인의 MCP 서버는 사용자 권한으로 프로그램을 실행해. 그래서 프로젝트 플러그인은 기본으로 꺼 두고, 켤 때 확인 창을 띄워.
 - API 키 에이전트는 플러그인 MCP 서버를 못 써(자체 도구 루프만 있어).
-- Codex, Gemini CLI, 로컬 모델 프리셋은 설치·로그인 환경이 없어서 검증하지 못했어.
+- Codex, 로컬 모델 프리셋은 설치·로그인 환경이 없어서 검증하지 못했어.
 
 ## 5. 실행과 검증
 - 설치·빌드: `npm install`, `npm run build` (esbuild로 `dist/server.js`, `dist/ui/` 생성). 타입 검사: `npm run typecheck`.

@@ -1,4 +1,4 @@
-// Generic ACP (Agent Client Protocol) client driver: agy acp, Claude ACP adapter, codex-acp, gemini CLI, ...
+// Generic ACP (Agent Client Protocol) client driver: agy acp, Claude ACP adapter, codex-acp, ...
 import type { ChildProcess } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { JsonRpcPeer } from './jsonrpc';
@@ -172,7 +172,7 @@ export class AcpDriver implements AgentDriver {
     throw new Error(`${this.profile.name}: 이 로그인 방법은 터미널에서 하지 않아요`);
   }
 
-  /** Asks the agent to log in with one of its methods (Gemini CLI opens the browser itself). */
+  /** Asks the agent to log in with one of its methods (agy opens the browser itself for its Google login). */
   async authenticate(methodId: string, timeoutMs = 10 * 60000): Promise<void> {
     const { exited } = await this.connect();
     await Promise.race([this.rpc!.request('authenticate', { methodId }, timeoutMs), exited]);
