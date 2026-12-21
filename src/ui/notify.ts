@@ -81,7 +81,7 @@ export function useNotifications(state: UiState) {
     }
     if (was.busy && !busy) {
       const last = [...room.messages].reverse().find((m) => m.author !== 'user' && m.author !== 'system');
-      show(last ? `${name(last.author)} 답이 끝났어요` : '에이전트 답이 끝났어요', last?.text.replace(/\s+/g, ' ').trim() ?? '', 'ai-de-done');
+      show(last ? `${name(last.author)} 답이 끝났어요` : '에이전트 답이 끝났어요', (last?.text || last?.reacted?.join(' ') || '').replace(/\s+/g, ' ').trim(), 'ai-de-done');
     }
   }, [room?.activeAgentId, room?.queue.length, room?.asking, room?.permissions, room?.tasks, room?.projectDir]);
 

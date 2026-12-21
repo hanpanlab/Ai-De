@@ -132,9 +132,25 @@ export interface PromptExtra {
 
 export type MessageKind = 'text' | 'system' | 'error';
 
+/** An emoji on a message, and who put it there ("user" or agent ids). */
+export interface Reaction {
+  emoji: string;
+  by: string[];
+}
+
+/** The message another one answers, with the start of its text: the message itself may be gone from the room by then. */
+export interface ReplyTo {
+  id: string;
+  n?: number;
+  author: string;
+  text: string;
+}
+
 export interface ChatMessage {
   id: string;
   ts: number;
+  /** Its number in the room: how agents name a message ("m12") to react or reply to it. */
+  n?: number;
   /** "user", "system" or an agent id. */
   author: string;
   kind: MessageKind;
@@ -164,6 +180,10 @@ export interface ChatMessage {
   usage?: UsageInfo;
   /** Agent message: when it finished (ts is when it started). */
   doneTs?: number;
+  reactions?: Reaction[];
+  reply?: ReplyTo;
+  /** Agent message without text: the emoji it reacted with instead of answering. */
+  reacted?: string[];
   /** Agent message: the tasks it proposed with /task lines, waiting for the user (RoomSettings.taskApproval). */
   proposal?: TaskProposal;
 }

@@ -866,8 +866,10 @@ export class App {
       const tags = [m.taskId ? `작업 #${m.taskId}` : '', m.review ? `@${m.review.authorId}의 변경 리뷰` : '', m.askedBy ? `@${m.askedBy}의 질문에 답` : '', m.kind === 'error' ? '오류' : ''].filter(Boolean);
       lines.push(`### ${who(m.author)} · ${when(m.ts)}${tags.length ? ` · ${tags.join(' · ')}` : ''}`, '');
       if (m.question) lines.push(`> 질문: ${m.question.replace(/\n/g, ' ')}`, '');
+      if (m.reply) lines.push(`> ${who(m.reply.author)}에게 답장: ${m.reply.text.replace(/\s+/g, ' ')}`, '');
       if (m.plan?.length) lines.push(...m.plan.map((e) => `- [${e.status === 'completed' ? 'x' : ' '}] ${e.content}`), '');
-      lines.push(m.text, '');
+      lines.push(m.text || (m.reacted ? `${m.reacted.join(' ')} 로 반응했어요` : ''), '');
+      if (m.reactions?.length) lines.push(m.reactions.map((r) => `${r.emoji} ${r.by.map((x) => (x === 'user' ? '나' : (names.get(x) ?? x))).join(', ')}`).join(' · '), '');
       if (m.attachments?.length) lines.push(...m.attachments.map((a) => `*(첨부 이미지: ${a.name})*`), '');
       if (m.tools?.length) lines.push(`<details><summary>도구 ${m.tools.length}개</summary>`, '', ...m.tools.map((t) => `- ${t.title}${t.status === 'failed' ? ' (실패)' : ''}`), '', '</details>', '');
       if (m.files?.changes?.length) lines.push(`*바뀐 파일: ${m.files.changes.map((c) => `\`${c.path}\``).join(', ')}*`, '');
@@ -1174,7 +1176,7 @@ export class App {
   }
 
   /** Posts a user message, expanding a plugin command like "/review src" first. */
-  post(text: string, ids: string[] = []): void {
+  post(text: string, ids: string[] = [], replyTo?: string): void {
     const room = this.requireRoom();
     if (this.summarizing) throw new Error('대화를 요약하는 중이에요. 끝나거나 ■ 중단한 뒤에 보내 주세요.');
     const atts: Attachment[] = [];
@@ -1186,7 +1188,7 @@ export class App {
       atts.push({ id, name: String(a.name ?? id).slice(0, 120), mime: f.mime, size: statSync(f.file).size });
     }
     const ex = expandCommand(text, this.plugins, room.projectDir);
-    room.postUser(ex ? `[/${ex.command}] ${ex.text}` : text, atts);
+    room.postUser(ex ? `[/${ex.command}] ${ex.text}` : text, atts, replyTo);
   }
 
   saveInstructions(patch: { global?: string; project?: string }): void {

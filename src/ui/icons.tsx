@@ -51,6 +51,8 @@ const MARKUP = {
   home: '<path d="M2.75 8.25 L8 3 L13.25 8.25 M4.5 6.5 V11.75 Q4.5 12.75 5.5 12.75 H10.5 Q11.5 12.75 11.5 11.75 V6.5 M6.75 12.75 V9.25 H9.25 V12.75"/>',
   monitor: '<rect x="2.75" y="3.25" width="10.5" height="7.25" rx="1.25"/><path d="M8 10.5 V13 M5.5 13 H10.5"/>',
   drive: '<path d="M5 3.75 H11 L13.25 8.25 V11.25 Q13.25 12.25 12.25 12.25 H3.75 Q2.75 12.25 2.75 11.25 V8.25 Z M2.75 8.25 H13.25"/><circle cx="9" cy="10.25" r="0.75" fill="currentColor" stroke="none"/><circle cx="11.25" cy="10.25" r="0.75" fill="currentColor" stroke="none"/>',
+  smile: '<circle cx="8" cy="8" r="5.25"/><path d="M5.75 9.25 Q8 11.75 10.25 9.25"/><circle cx="6.25" cy="6.5" r="0.75" fill="currentColor" stroke="none"/><circle cx="9.75" cy="6.5" r="0.75" fill="currentColor" stroke="none"/>',
+  reply: '<path d="M12.75 12.25 V10.25 Q12.75 7.25 9.75 7.25 H3.25 M6.5 4 L3.25 7.25 L6.5 10.5"/>',
   comment: '<path d="M4 3.5 H12 Q13.25 3.5 13.25 4.75 V9.75 Q13.25 11 12 11 H11.75 V13 L8.75 11 H4 Q2.75 11 2.75 9.75 V4.75 Q2.75 3.5 4 3.5 Z M5.25 6.25 H10.75 M5.25 8.5 H9"/>',
   diff: '<path d="M3.75 2.75 H9.75 L13.25 6.25 V12.25 Q13.25 13.25 12.25 13.25 H3.75 Q2.75 13.25 2.75 12.25 V3.75 Q2.75 2.75 3.75 2.75 Z M9.75 2.75 V6.25 H13.25 M4.75 9.5 H6.75 M5.75 8.5 V10.5 M9.25 9.5 H11.25"/>',
   // For the AIs (aiIcon in util.tsx), with chat, search and monitor from above. Our own pictures, on purpose nothing like

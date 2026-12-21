@@ -6,6 +6,7 @@ import type { Checkpoints } from './checkpoints';
 import * as G from './git';
 import { cleanHooks, copyIntoTask, failText, runHook, type HookResult } from './hooks';
 import { realInside, within } from './paths';
+import { directives, emojiOf, MAX_GIVEN, MAX_REACTIONS } from './reactions';
 import { MAX_INPUT } from './tooldetail';
 import {
   DEFAULT_SETTINGS,
@@ -21,6 +22,7 @@ import {
   type PermissionOption,
   type PermissionRequestInfo,
   type PromptImage,
+  type ReplyTo,
   type Role,
   type RoomEvent,
   type RoomSettings,
@@ -162,6 +164,10 @@ const MAX_PROMPT_IMAGE_BYTES = 20_000_000;
 /** Tool details held in memory (the rest are on disk through saveToolDetails). */
 const MAX_DETAILS = 3000;
 const MAX_KEEP = 1000;
+/** Characters of a message that a reply to it carries along. */
+const MAX_QUOTE = 300;
+/** Reactions kept for an agent until its next prompt. */
+const MAX_REACT_NEWS = 20;
 /** Files listed on a message; the count stays exact. */
 const MAX_LISTED = 200;
 /** Automatic reviews per user message (each fix gets re-reviewed, up to this many). */
@@ -330,6 +336,10 @@ export class Room {
   private profiles: AgentProfile[];
   private settings: RoomSettings;
   private messages: ChatMessage[];
+  /** The number of the newest message. */
+  private lastN = 0;
+  /** Reactions each agent hasn't heard of yet: the ones to its own messages, and the user's to anybody's. */
+  private reactNews = new Map<string, { m: ChatMessage; by: string; emoji: string }[]>();
   private tasks: TaskInfo[];
   private drivers = new Map<string, AgentDriver>();
   private taskDrivers = new Map<string, AgentDriver>();
@@ -414,7 +424,8 @@ export class Room {
       const first = opts.profiles.find((p) => p.enabled);
       this.settings.executorIds = first ? [first.id] : [];
     }
-    this.messages = (opts.messages ?? []).map((m) => ({ ...m, streaming: false }));
+    // Conversations from before messages had numbers get them here.
+    this.messages = (opts.messages ?? []).map((m) => ({ ...m, streaming: false, n: (this.lastN = Math.max(this.lastN + 1, m.n ?? 0)) }));
     this.tasks = (opts.tasks ?? []).map((t): TaskInfo => {
       const x: TaskInfo = { ...t, stage: undefined, waiting: undefined, discarding: undefined, followUp: undefined };
       if (t.status !== 'running' && t.status !== 'queued') return x;
@@ -602,7 +613,7 @@ export class Room {
   }
 
   private addMessage(partial: Omit<ChatMessage, 'id' | 'ts'>): ChatMessage {
-    const m: ChatMessage = { id: randomUUID(), ts: Date.now(), ...partial };
+    const m: ChatMessage = { id: randomUUID(), ts: Date.now(), n: ++this.lastN, ...partial };
     this.messages.push(m);
     if (this.messages.length > MAX_KEEP + 200) {
       const drop = this.messages.length - MAX_KEEP;
@@ -617,6 +628,62 @@ export class Room {
 
   private system(text: string, share = false, taskId?: string): ChatMessage {
     return this.addMessage({ author: 'system', kind: 'system', text, share, taskId });
+  }
+
+  // ---------------------------------------------------------------- reactions & replies
+
+  /** The user's click on an emoji: puts it on the message, or takes it back. */
+  reactAsUser(msgId: string, emoji: string): void {
+    const m = this.messages.find((x) => x.id === msgId);
+    const e = emojiOf(emoji);
+    if (!m || m.kind === 'system') throw new Error('리액션을 남길 메시지를 찾지 못했어요');
+    if (!e) throw new Error('이모지 하나만 남길 수 있어요');
+    const on = !m.reactions?.some((r) => r.emoji === e && r.by.includes('user'));
+    if (!this.setReaction(m, 'user', e, on)) throw new Error('이 메시지에는 이모지를 더 붙일 수 없어요');
+  }
+
+  /** Reactions start nobody's turn: agents hear of them with their next prompt. */
+  private setReaction(m: ChatMessage, by: string, emoji: string, on: boolean): boolean {
+    const list = m.reactions ?? [];
+    const old = list.find((r) => r.emoji === emoji);
+    if (!!old?.by.includes(by) === on) return false;
+    if (on && !old && list.length >= MAX_REACTIONS) return false;
+    const next = old ? list.map((r) => (r === old ? { emoji, by: on ? [...r.by, by] : r.by.filter((x) => x !== by) } : r)) : [...list, { emoji, by: [by] }];
+    m.reactions = next.some((r) => r.by.length) ? next.filter((r) => r.by.length) : undefined;
+    for (const p of this.profiles) {
+      if (p.id === by || (by !== 'user' && m.author !== p.id)) continue;
+      const news = (this.reactNews.get(p.id) ?? []).filter((x) => !(x.m === m && x.by === by && x.emoji === emoji));
+      if (on) news.push({ m, by, emoji });
+      this.reactNews.set(p.id, news.slice(-MAX_REACT_NEWS));
+    }
+    this.emitMessage(m, true);
+    return true;
+  }
+
+  private replyTo(m: ChatMessage): ReplyTo {
+    return { id: m.id, n: m.n, author: m.author, text: m.text.length > MAX_QUOTE ? m.text.slice(0, MAX_QUOTE) + '…' : m.text };
+  }
+
+  /**
+   * Does what the "/react" and "/reply" lines of a finished answer say, and takes them out of it. `answered` is the
+   * message it answers, for a reaction that names none. Numbers of messages that aren't there are passed over.
+   */
+  private applyDirectives(msg: ChatMessage, answered?: ChatMessage): void {
+    const d = directives(msg.text);
+    if (!d.reacts.length && d.reply === undefined) return;
+    msg.text = d.text;
+    const find = (n?: number) => {
+      const m = n === undefined ? answered : this.messages.find((x) => x.n === n);
+      return m && m !== msg && m.kind !== 'system' ? m : undefined;
+    };
+    const target = d.reply === undefined ? undefined : find(d.reply);
+    if (target) msg.reply = this.replyTo(target);
+    const given = d.reacts.slice(0, MAX_GIVEN);
+    for (const r of given) {
+      const m = find(r.to);
+      if (m && m.author !== msg.author) this.setReaction(m, msg.author, r.emoji, true);
+    }
+    if (!msg.text.trim() && given.length) msg.reacted = [...new Set(given.map((r) => r.emoji))];
   }
 
   // ---------------------------------------------------------------- profiles & settings
@@ -756,11 +823,19 @@ export class Room {
     return out;
   }
 
-  postUser(text: string, attachments?: Attachment[]): void {
+  postUser(text: string, attachments?: Attachment[], replyTo?: string): void {
     let trimmed = text.trim();
     if (!trimmed && !attachments?.length) return;
     if (!trimmed) trimmed = '(이미지)';
-    this.roundUser = this.addMessage({ author: 'user', kind: 'text', text: trimmed, attachments: attachments?.length ? attachments : undefined });
+    const target = replyTo ? this.messages.find((m) => m.id === replyTo && m.kind !== 'system') : undefined;
+    if (replyTo && !target) throw new Error('답장할 메시지가 대화에 없어요. 답장을 취소하고 보내 주세요.');
+    this.roundUser = this.addMessage({
+      author: 'user',
+      kind: 'text',
+      text: trimmed,
+      attachments: attachments?.length ? attachments : undefined,
+      reply: target && this.replyTo(target),
+    });
     this.reviewsLeft = MAX_REVIEWS;
 
     const tasks = this.parseTasks(trimmed);
@@ -778,6 +853,8 @@ export class Room {
       return;
     }
     let recipients = this.parseMentions(withoutTasks, true);
+    // A reply to an agent's message is for that agent, whatever the mode.
+    if (!recipients.length && target && enabled.some((p) => p.id === target.author)) recipients = [target.author];
     if (!recipients.length) {
       if (this.settings.mode === 'chat') recipients = enabled.map((p) => p.id);
       else recipients = [this.leaderId()!];
@@ -843,7 +920,7 @@ export class Room {
         },
       );
       if (turn.stopped || r.stopReason === 'cancelled') throw new Error('중단했어요');
-      return out.trim();
+      return directives(out).text.trim();
     } finally {
       this.active = undefined;
       this.activeDriver = undefined;
@@ -858,8 +935,9 @@ export class Room {
     let out = '';
     for (let i = this.messages.length - 1; i >= 0; i--) {
       const m = this.messages[i];
-      if (m.streaming || (m.kind === 'system' && !m.share)) continue;
-      const l = this.line(m);
+      if (m.streaming || m.reacted || (m.kind === 'system' && !m.share)) continue;
+      // Its number means nothing outside this conversation.
+      const l = this.line(m).replace(/^\[m\d+\] /, '');
       if (out.length + l.length > maxChars) {
         out = `(앞부분 ${i + 1}개 메시지는 길이 때문에 뺐어)\n\n` + out;
         break;
@@ -939,6 +1017,7 @@ export class Room {
     for (const [, d] of this.drivers) await d.dispose();
     this.drivers.clear();
     this.messages = [];
+    this.reactNews.clear();
     this.sent.clear();
     this.allowed.clear();
     for (const p of this.profiles) this.resetSession(p.id, 0);
@@ -1006,7 +1085,7 @@ export class Room {
     const fresh: ChatMessage[] = [];
     for (let i = from; i < this.messages.length; i++) {
       const m = this.messages[i];
-      if (m.streaming || m.kind === 'error') continue;
+      if (m.streaming || m.kind === 'error' || m.reacted) continue;
       if (m.kind === 'system' && !m.share) continue;
       if (m.taskId && m.author !== 'user') continue; // task progress lives in its own worktree session
       if (i < end) history.push(m);
@@ -1026,17 +1105,37 @@ export class Room {
     return p ? `@${p.id} (${p.name})` : `@${author}`;
   }
 
-  /** One transcript line for a prompt, with what kind of message it is. */
+  /** One transcript line for a prompt, with its number and what kind of message it is. */
   private line(m: ChatMessage, self?: string): string {
-    const who = m.author === self ? `@${self} (너)` : this.label(m.author);
+    const who = `[m${m.n}] ${m.author === self ? `@${self} (너)` : this.label(m.author)}`;
     const q = m.question ? (m.question.length > 200 ? m.question.slice(0, 200) + '…' : m.question) : '';
     const tag = m.askedBy
       ? ` [@${m.askedBy}의 질문 "${q}"에 대한 답]`
       : m.review
         ? ` [자동 리뷰. @${m.review.authorId}는 필요하면 고치기만 하고, 리뷰어에게 @로 따로 답하지 않아도 돼]`
         : '';
+    const to = m.reply ? ` [${this.quoted(m.reply, self)}에 답장]` : '';
+    const emoji = m.reactions?.length ? `\n(리액션: ${m.reactions.map((r) => `${r.emoji} ${r.by.map((x) => '@' + x).join(', ')}`).join(' · ')})` : '';
     const files = (m.attachments ?? []).map((a) => `\n[첨부 이미지 ${a.name}: ${this.opts.attachmentPath?.(a.id) ?? a.id}]`).join('');
-    return `${who}${tag}: ${m.text}${files}\n\n`;
+    return `${who}${tag}${to}: ${m.text}${files}${emoji}\n\n`;
+  }
+
+  /** A message named within another one: its number, whose it is and how it begins. */
+  private quoted(m: { n?: number; author: string; text: string }, self?: string, max = MAX_QUOTE): string {
+    const t = m.text.replace(/\s+/g, ' ').trim();
+    return `m${m.n} ${m.author === self ? '네' : `@${m.author}의`} 메시지 "${t.length > max ? t.slice(0, max) + '…' : t}"`;
+  }
+
+  /** Reactions the agent hasn't heard of, to messages that aren't in this prompt (those show them themselves). */
+  private reactionNews(agentId: string, shown: ChatMessage[]): string {
+    const news = (this.reactNews.get(agentId) ?? []).filter((x) => !shown.includes(x.m) && x.m.reactions?.some((r) => r.emoji === x.emoji && r.by.includes(x.by)));
+    if (!news.length) return '';
+    const lines = new Map<string, string[]>();
+    for (const x of news) {
+      const at = `- ${this.label(x.by)}: ${this.quoted(x.m, agentId, 80)}에`;
+      lines.set(at, [...(lines.get(at) ?? []), x.emoji]);
+    }
+    return `[새 리액션] 참고만 해. 여기에 따로 답하지 않아도 돼.\n${[...lines].map(([at, e]) => `${at} ${e.join(' ')}\n`).join('')}`;
   }
 
   /** The images of the messages a prompt carries as new, newest last, within the limits. */
@@ -1098,6 +1197,12 @@ export class Room {
       ...(cwd === this.projectDir && this.opts.canAsk?.(profile) && this.enabledProfiles().length > 1
         ? ['- 작업하다가 다른 에이전트의 의견이 바로 필요하면 ai-de MCP 서버의 ask_agent 도구로 물어봐. 답이 도구 결과로 바로 와서 턴을 끝내지 않고 이어 갈 수 있어. 짧은 확인용이고, 긴 논의는 @이름 으로 해.']
         : []),
+      ...(cwd === this.projectDir
+        ? [
+            '- 메시지 앞의 [m12] 같은 표시는 메시지 번호야. 답에 `/react m12 👍` 한 줄을 따로 쓰면 그 메시지에 이모지로 반응하고, `/reply m12` 한 줄을 쓰면 네 답이 그 메시지에 대한 답장으로 보여. 이 줄은 방에 글로 나오지 않아.',
+            '- 리액션은 공감, 동의, 확인처럼 글로 쓸 것까지는 없을 때 가끔 써. 덧붙일 말이 없으면 리액션만 남겨도 돼. 질문이나 할 일에는 꼭 글로 답해. 리액션은 누구의 차례도 시작하지 않아.',
+          ]
+        : []),
       this.roleText(role, profile),
       '[안내 끝]',
       ...(instructions ? [instructions] : []),
@@ -1129,14 +1234,15 @@ export class Room {
     if (reference) {
       if (delta.length) {
         out += '[참고: 대화방 최근 메시지] 맥락용이야. 여기에 답하지 마. 네 차례가 오면 다시 전달될 수 있어.\n';
-        for (const m of delta) out += this.line(m);
+        for (const m of delta) out += this.line(m, profile.id);
         out += '[참고 끝]\n';
       }
     } else {
       out += '[대화방 새 메시지]\n';
       if (!delta.length) out += '(새 메시지 없음)\n';
-      for (const m of delta) out += this.line(m);
+      for (const m of delta) out += this.line(m, profile.id);
       out += '[끝]\n';
+      out += this.reactionNews(profile.id, [...history, ...delta]);
     }
     if (extra) out += extra;
     out += `(지금 네 역할: ${role === 'leader' ? '리더/실행 담당' : role === 'advisor' ? '자문 - 수정 금지' : '작업자'})`;
@@ -1184,6 +1290,7 @@ export class Room {
     const prompt = item.review
       ? this.buildPrompt(profile, role, { history: [], fresh: delta.fresh.slice(-8) }, extra, true)
       : this.buildPrompt(profile, roleNow(), delta, extra);
+    const told = item.review ? [] : (this.reactNews.get(profile.id) ?? []);
     // Images go with the messages they came in; history and reference-only messages carry just the file path.
     const images = item.review ? [] : this.imagesOf(delta.fresh);
     const msg = this.addMessage({
@@ -1226,8 +1333,9 @@ export class Room {
     } finally {
       msg.streaming = false;
       msg.doneTs = Date.now();
+      if (!failed) this.applyDirectives(msg, item.review ? undefined : (delta.fresh.findLast((m) => m.author === item.askedBy) ?? delta.fresh.at(-1)));
       // Cancelled without a stop: some agents end their turn when a request is refused.
-      if (!msg.text.trim()) msg.text = turn.stopped ? '(중단됨)' : ended === 'cancelled' ? '(요청이 거부돼서 여기서 멈췄어요. 대신 어떻게 할지 알려 주세요.)' : '(빈 응답)';
+      if (!msg.text.trim() && !msg.reacted) msg.text = turn.stopped ? '(중단됨)' : ended === 'cancelled' ? '(요청이 거부돼서 여기서 멈췄어요. 대신 어떻게 할지 알려 주세요.)' : '(빈 응답)';
       this.emitMessage(msg, true);
       if (notSent) {
         // The agent never got this prompt: its next one must still carry the introduction and these messages.
@@ -1238,6 +1346,7 @@ export class Room {
         // Where the message is now: the transcript may have been trimmed or cleared during the turn.
         const at = this.messages.indexOf(msg);
         if (at >= 0) this.cursor.set(profile.id, at + 1);
+        this.reactNews.set(profile.id, (this.reactNews.get(profile.id) ?? []).filter((x) => !told.includes(x)));
       }
     }
     // Nothing it asked outlives the turn: a card would have nobody to answer, a question would hold the other agent's session.
@@ -1487,7 +1596,8 @@ export class Room {
       msg.streaming = false;
       msg.doneTs = Date.now();
       const cancelled = ac.signal.aborted || !!turn?.stopped;
-      if (!msg.text.trim()) msg.text = cancelled ? '(중단됨)' : '(빈 응답)';
+      if (!error) this.applyDirectives(msg);
+      if (!msg.text.trim() && !msg.reacted) msg.text = cancelled ? '(중단됨)' : '(빈 응답)';
       this.emitMessage(msg, true);
       this.asking = undefined;
       this.askDriver = undefined;
@@ -1497,7 +1607,7 @@ export class Room {
     }
     if (ac.signal.aborted || turn?.stopped) throw new Error('질문이 취소됐어');
     if (error) throw new Error(`${target.name}이(가) 답하지 못했어: ${error}`);
-    return msg.text.trim();
+    return msg.text.trim() || (msg.reacted ?? []).join(' ');
   }
 
   /** Cancels a question the agent asked and waits until the asked agent has stopped. */

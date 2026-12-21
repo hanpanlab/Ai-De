@@ -1,18 +1,29 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import type { AgentProfile, Attachment, ChatMessage, PermissionRequestInfo, PlanEntry, ToolDetail, ToolEvent } from '../core/types';
+import { QUICK_EMOJI, shownSoFar } from '../core/reactions';
+import type { AgentProfile, Attachment, ChatMessage, PermissionRequestInfo, PlanEntry, ReplyTo, ToolDetail, ToolEvent } from '../core/types';
 import { token } from './api';
 import { FilesChip, UserRestore } from './Checkpoints';
 import { Chevron, Icon, type IconName } from './icons';
 import { Mascot, MascotFace } from './Mascot';
+import { PopButton } from './Menu';
 import { ApprovalControl, ModeControl } from './RoomControls';
-import { agentIcon, Avatar, clearWantedMessage, DiffView, exportConversation, leaderOf, onFocusMessage, onUiCommand, profileOf, takeWantedMessage, timeText, usageText, useApp, useDraft, useModalKeys, useOneAtATime } from './util';
+import { agentIcon, Avatar, clearWantedMessage, DiffView, exportConversation, leaderOf, onFocusMessage, onUiCommand, profileOf, sendUiCommand, takeWantedMessage, timeText, usageText, useApp, useDraft, useModalKeys, useOneAtATime } from './util';
 
 const KIND_LABEL: Record<string, string> = { edit: '파일 수정', execute: '명령 실행', delete: '삭제', move: '이동', read: '읽기', search: '검색', fetch: '웹', switch_mode: '모드 전환' };
 
+/** What can be done with a message. One object for all of them, the same until the agents change: messages redraw only when they change. */
+interface MessageActs {
+  react: (id: string, emoji: string) => void;
+  reply: (m: ChatMessage) => void;
+  goTo: (id: string) => void;
+  /** Who wrote it, for a reader: '나' or the agent's name. */
+  name: (author: string) => string;
+}
+
 export function Chat() {
-  const { state } = useApp();
+  const { state, act, toast } = useApp();
   const room = state.room!;
   const profiles = state.config?.profiles ?? [];
   const listRef = useRef<HTMLDivElement>(null);
@@ -31,7 +42,23 @@ export function Chat() {
   const [finding, setFinding] = useState(false);
   useEffect(() => onUiCommand((c) => c === 'find' && setFinding(true)), []);
 
-  // A search result: scroll to the message once it is in the list and flash it.
+  const [, setReply] = useReplyDraft();
+  const now = useRef({ act, setReply, messages: room.messages, toast });
+  now.current = { act, setReply, messages: room.messages, toast };
+  const acts = useMemo<MessageActs>(
+    () => ({
+      react: (id, emoji) => void now.current.act('msg.react', { id, emoji }),
+      reply: (m) => {
+        now.current.setReply({ id: m.id, n: m.n, author: m.author, text: m.text.slice(0, 300) });
+        sendUiCommand('focus-composer');
+      },
+      goTo: (id) => (now.current.messages.some((m) => m.id === id) ? setWanted(id) : now.current.toast('오래돼서 대화에 남아 있지 않은 메시지예요', 'info')),
+      name: (author) => (author === 'user' ? '나' : (byId.get(author)?.name ?? author)),
+    }),
+    [byId],
+  );
+
+  // A search result, or the message a reply answers: scroll to the message once it is in the list and flash it.
   const [wanted, setWanted] = useState<string | null>(takeWantedMessage());
   useEffect(() => onFocusMessage(setWanted), []);
   useEffect(() => {
@@ -52,7 +79,7 @@ export function Chat() {
       <div className="messages" ref={listRef} onScroll={onScroll}>
         {room.messages.length === 0 && <EmptyHint />}
         {room.messages.map((m) => (
-          <Message key={m.id} m={m} profile={byId.get(m.author)} />
+          <Message key={m.id} m={m} profile={byId.get(m.author)} acts={acts} />
         ))}
       </div>
       {room.permissions.length > 0 && (
@@ -272,7 +299,69 @@ function EmptyHint() {
   );
 }
 
-const Message = memo(function Message({ m, profile }: { m: ChatMessage; profile?: AgentProfile }) {
+const useReplyDraft = () => useDraft<ReplyTo | null>(`chat:${useApp().state.sessions?.activeId ?? ''}:reply`, null);
+
+/** React and reply, next to the message's small print. */
+function MessageTools({ m, acts }: { m: ChatMessage; acts: MessageActs }) {
+  return (
+    <span className="acts">
+      <PopButton button={<Icon name="smile" size={15} />} title="이모지로 반응하기" className="msg-act" popClass="emoji-pop" side="top">
+        {(close) =>
+          QUICK_EMOJI.map((e) => (
+            <button
+              key={e}
+              type="button"
+              className={m.reactions?.some((r) => r.emoji === e && r.by.includes('user')) ? 'on' : ''}
+              onClick={() => {
+                close();
+                acts.react(m.id, e);
+              }}
+            >
+              {e}
+            </button>
+          ))
+        }
+      </PopButton>
+      {!m.reacted && (
+        <button type="button" className="msg-act" title="이 메시지에 답장하기" aria-label="이 메시지에 답장하기" onClick={() => acts.reply(m)}>
+          <Icon name="reply" size={15} />
+        </button>
+      )}
+    </span>
+  );
+}
+
+/** The emoji on a message, with who put them there; a click adds the user's own or takes it back. */
+function Reactions({ m, acts }: { m: ChatMessage; acts: MessageActs }) {
+  if (!m.reactions?.length) return null;
+  return (
+    <div className="reacts">
+      {m.reactions.map((r) => {
+        const mine = r.by.includes('user');
+        const who = r.by.map(acts.name).join(', ');
+        return (
+          <button key={r.emoji} type="button" className={mine ? 'on' : ''} title={`${who} · 누르면 ${mine ? '내 리액션을 지워요' : '나도 반응해요'}`} aria-label={`${r.emoji} ${who}`} aria-pressed={mine} onClick={() => acts.react(m.id, r.emoji)}>
+            <span className="emoji">{r.emoji}</span>
+            <span>{r.by.length === 1 ? who : r.by.length}</span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+/** The message this one answers; a click goes there. */
+function Quote({ r, acts }: { r: ReplyTo; acts: MessageActs }) {
+  return (
+    <button type="button" className="quote" title="답장한 메시지로 가요" onClick={() => acts.goTo(r.id)}>
+      <Icon name="reply" size={13} />
+      <b>{acts.name(r.author)}</b>
+      <span>{r.text.replace(/\s+/g, ' ')}</span>
+    </button>
+  );
+}
+
+const Message = memo(function Message({ m, profile, acts }: { m: ChatMessage; profile?: AgentProfile; acts: MessageActs }) {
   if (m.kind === 'system') {
     return (
       <div className={`sys ${m.share ? 'share' : ''}`} data-mid={m.id}>
@@ -285,9 +374,12 @@ const Message = memo(function Message({ m, profile }: { m: ChatMessage; profile?
     return (
       <div className={`msg user${m.kind === 'error' ? ' error' : ''}`} data-mid={m.id}>
         <div className="body">
+          {m.reply && <Quote r={m.reply} acts={acts} />}
           {!!m.attachments?.length && <Thumbs list={m.attachments} />}
           {m.text && <div className="bubble">{m.text}</div>}
+          <Reactions m={m} acts={acts} />
           <div className="under">
+            <MessageTools m={m} acts={acts} />
             <UserRestore m={m} />
             <span className="time">{timeText(m.ts)}</span>
           </div>
@@ -316,7 +408,9 @@ const Message = memo(function Message({ m, profile }: { m: ChatMessage; profile?
               {m.usage && usageText(m.usage) && <span className="time">{usageText(m.usage)}</span>}
             </span>
           )}
+          {!m.streaming && <MessageTools m={m} acts={acts} />}
         </div>
+        {m.reply && <Quote r={m.reply} acts={acts} />}
         {m.askedBy && m.question && <div className="asked">{m.question.length > 300 ? m.question.slice(0, 300) + '…' : m.question}</div>}
         {m.thought && (
           <details className="thought">
@@ -327,14 +421,16 @@ const Message = memo(function Message({ m, profile }: { m: ChatMessage; profile?
         {!!m.plan?.length && <PlanView plan={m.plan} live={!!m.streaming} />}
         {!!m.tools?.length && <ToolList m={m} />}
         {!!m.attachments?.length && <Thumbs list={m.attachments} />}
+        {m.reacted && <div className="reacted">{m.reacted.join(' ')} 로 반응했어요</div>}
         <div className="md">
           <Markdown remarkPlugins={[remarkGfm]} components={{ a: ({ href, children }) => <a href={href} target="_blank" rel="noreferrer noopener">{children}</a> }}>
-            {m.text}
+            {m.streaming ? shownSoFar(m.text) : m.text}
           </Markdown>
           {m.streaming && <span className="cursor" />}
         </div>
         {m.files && <FilesChip m={m} />}
         {m.proposal && <ProposalCard m={m} />}
+        <Reactions m={m} acts={acts} />
       </div>
     </div>
   );
@@ -661,6 +757,7 @@ function Composer({ profiles }: { profiles: AgentProfile[] }) {
   const chat = state.sessions?.activeId ?? '';
   const [text, setText] = useDraft(`chat:${chat}:text`, '');
   const [atts, setAtts] = useDraft(`chat:${chat}:atts`, NO_ATTS);
+  const [reply, setReply] = useReplyDraft();
   const [sending, sendOnce] = useOneAtATime();
   // Group chat with no agent allowed to edit: every answer is an opinion, which a request to change files doesn't expect.
   const rs = state.room?.settings;
@@ -793,10 +890,11 @@ function Composer({ profiles }: { profiles: AgentProfile[] }) {
     }
     setPop(null);
     await sendOnce(async () => {
-      if ((await act('room.post', { text: t, attachments: ready.map((a) => ({ id: a.id, name: a.name })) })) === undefined) return;
+      if ((await act('room.post', { text: t, attachments: ready.map((a) => ({ id: a.id, name: a.name })), replyTo: reply?.id })) === undefined) return;
       // Sent: only now it leaves the box, and only what was sent, since typing may have gone on.
       setText((now) => (now.startsWith(text) ? now.slice(text.length).trimStart() : now));
       setAtts((now) => now.filter((a) => !ready.some((r) => r.id === a.id)));
+      setReply((now) => (now?.id === reply?.id ? null : now));
     });
   };
 
@@ -840,6 +938,16 @@ function Composer({ profiles }: { profiles: AgentProfile[] }) {
           void attach([...e.dataTransfer.files]);
         }}
       >
+        {reply && (
+          <div className="replying">
+            <Icon name="reply" size={14} />
+            <b>{reply.author === 'user' ? '내 메시지에' : `${state.config?.profiles.find((p) => p.id === reply.author)?.name ?? reply.author}에게`} 답장</b>
+            <span>{reply.text.replace(/\s+/g, ' ')}</span>
+            <button type="button" className="icon-btn" title="답장 취소 (Esc)" aria-label="답장 취소" onClick={() => (setReply(null), ref.current?.focus())}>
+              <Icon name="close" size={14} />
+            </button>
+          </div>
+        )}
         {atts.length > 0 && <Thumbs list={atts} onRemove={removeAtt} />}
         <textarea
           ref={ref}
@@ -876,6 +984,12 @@ function Composer({ profiles }: { profiles: AgentProfile[] }) {
                 setPop(null);
                 return;
               }
+            }
+            // Takes the reply back first; the next Esc stops the agents as always.
+            if (e.key === 'Escape' && reply) {
+              e.preventDefault();
+              setReply(null);
+              return;
             }
             if (e.key === 'Enter' && !e.shiftKey) {
               e.preventDefault();

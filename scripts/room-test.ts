@@ -19,6 +19,7 @@ import { AGY_INSTALL_URL, missingProgram, resolveCommand } from '../src/core/pro
 import { initRepo } from '../src/server/envcheck';
 import { Terminals } from '../src/server/terminals';
 import { copyIntoTask } from '../src/core/hooks';
+import { directives, emojiOf, QUICK_EMOJI, shownSoFar } from '../src/core/reactions';
 import { Room } from '../src/core/room';
 import { initialState, reducer, type UiState } from '../src/ui/store';
 import { NotSentError, type AgentDriver, type AgentProfile, type ChatMessage, type DriverEvents, type Role, type RoomEvent, type RoomSettings, type TaskInfo } from '../src/core/types';
@@ -2191,6 +2192,81 @@ if (mine()) {
     'a new project: the first agent that is on edits; saved settings are kept',
     JSON.stringify([fresh.executorIds, firstOff.executorIds, saved.executorIds, none.executorIds]),
   );
+}
+
+// Emoji and replies on messages: agents write "/react" and "/reply" lines, the user clicks. Nobody's turn starts by it;
+// who it concerns hears of it with the next prompt, once.
+if (mine()) {
+  const lines = directives('좋아.\n\n/react m12 👍🎉\r\n/reply [m7] 그건 맞아.\n```\n/react m1 👀\n```\n/react 는 명령이야');
+  check(
+    lines.text === '좋아.\n\n그건 맞아.\n```\n/react m1 👀\n```\n/react 는 명령이야' && lines.reply === 7 && JSON.stringify(lines.reacts) === '[{"to":12,"emoji":"👍"},{"to":12,"emoji":"🎉"}]',
+    'the lines are read and taken out; code and other text stay',
+    JSON.stringify(lines),
+  );
+  check(QUICK_EMOJI.every((e) => emojiOf(e) === e) && emojiOf('❤') === '❤️' && ['a', '12', '👍👍', '', '#'].every((x) => !emojiOf(x)), 'one emoji and nothing else counts as an emoji');
+  check(['답\n/', '답\n/rea', '답\n/react m1', '답\n/react m1 👍'].every((x) => shownSoFar(x).trim() === '답') && shownSoFar('답\n/review') === '답\n/review', 'a line being written is not shown');
+
+  const say: Record<string, string[]> = { a: ['여기 답이야.', '/reply m1\n\n다시 답할게.', '셋.', '넷.', '다섯.'], b: ['/react m2 👍', '/react 🎉\n좋아.', '/react m999 👍\n/react m2 엉뚱한 말', '왜냐면 그래.', '끝.'] };
+  const t = await makeRoom('reactions', { mode: 'chat', executorIds: [] }, { a: (_p, _r, n) => say.a[n - 1], b: (_p, _r, n) => say.b[n - 1] });
+  const msgs = () => t.room.snapshot().messages;
+  const marks = (m?: ChatMessage) => (m?.reactions ?? []).map((r) => `${r.emoji}${r.by.join('+')}`).join(' ');
+  await t.post('첫 질문');
+  const [q1, a1, b1] = msgs();
+  check(marks(a1) === '👍b' && b1.text === '' && b1.reacted?.join() === '👍' && t.drivers.a.prompts.length === 1, 'an agent answers with an emoji on another one\'s message, and that starts no turn', `${marks(a1)} "${b1.text}"`);
+  check(/\[m1\] @user/.test(t.drivers.a.prompts[0]) && /\[m2\] @a/.test(t.drivers.b.prompts[0]) && t.drivers.a.prompts[0].includes('/react m12'), 'prompts name messages by number and say how to react');
+  t.room.reactAsUser(a1.id, '❤');
+  t.room.reactAsUser(a1.id, '❤️');
+  t.room.reactAsUser(a1.id, '👍');
+  t.room.reactAsUser(a1.id, '🎉');
+  check(marks(msgs()[1]) === '👍b+user 🎉user', "the user's click adds an emoji, a second one takes it back", marks(msgs()[1]));
+  const bad = [() => t.room.reactAsUser(a1.id, 'abc'), () => t.room.reactAsUser('nope', '👍'), () => t.room.postUser('x', undefined, 'nope')].map((f) => {
+    try {
+      f();
+      return 'no error';
+    } catch (e: any) {
+      return String(e.message);
+    }
+  });
+  check(!bad.includes('no error') && msgs().length === 3, 'text, or a message that is gone, is refused', bad.join(' | '));
+  t.drivers.a.refuseNext = '잠깐 안 돼';
+  await t.post('둘째 질문');
+  check(!/새 리액션/.test(t.drivers.a.prompts.at(-1)!) && t.drivers.a.prompts.length === 1, 'a prompt that did not go out');
+  const pb = t.drivers.b.prompts[1];
+  check(pb.includes('@a의 메시지 "여기 답이야."에 👍 🎉') && !pb.includes('❤') && !/@b \(B\): m2/.test(pb), "another agent hears of the user's emoji, not of its own", /\[새 리액션\][^(]*/.exec(pb)?.[0]);
+  const q2 = msgs().find((m) => m.text === '둘째 질문')!;
+  check(marks(q2) === '🎉b' && msgs().at(-1)!.text === '좋아.', 'without a number it goes to the message being answered', marks(q2));
+  await t.post('셋째 질문');
+  const pa = t.drivers.a.prompts[1];
+  check(pa.includes('@b (B): m2 네 메시지 "여기 답이야."에 👍') && pa.includes('@user (사용자): m2 네 메시지 "여기 답이야."에 👍 🎉') && pa.includes('(리액션: 🎉 @b)') && !pa.includes('[m3]'), 'the author hears who reacted once its prompt goes out; an emoji alone is no message', pa.slice(0, 700));
+  const a3 = msgs().filter((m) => m.author === 'a').at(-1)!;
+  check(a3.reply?.id === q1.id && a3.reply.text === '첫 질문' && a3.text === '다시 답할게.', 'an agent replies to one message', JSON.stringify(a3.reply));
+  const b3 = msgs().at(-1)!;
+  check(b3.text === '/react m2 엉뚱한 말' && !b3.reacted, 'a number that is not there is passed over, a line without an emoji is text', b3.text);
+  await t.post('넷째 질문');
+  check(!t.drivers.a.prompts[2].includes('[새 리액션]'), 'nothing is told twice');
+
+  const before = [t.drivers.a.prompts.length, t.drivers.b.prompts.length];
+  t.room.postUser('왜?', undefined, b3.id);
+  await sleep(100);
+  await t.settled();
+  const last = t.drivers.b.prompts.at(-1)!;
+  check(t.drivers.a.prompts.length === before[0] && t.drivers.b.prompts.length === before[1] + 1 && last.includes('네 메시지 "/react m2 엉뚱한 말"에 답장]: 왜?'), "the user's reply to an agent's message goes to that agent", last.slice(-200));
+  await t.room.dispose();
+
+  // A question in a turn answered with an emoji; and a conversation from before messages had numbers.
+  let got = '';
+  const u = await makeRoom('reactAsk', { mode: 'lead', leaderId: 'a' }, { a: async () => ((got = await u.room.askAgent('a', 'b', '괜찮아?')), '고마워.'), b: () => '/react 👍' });
+  await u.post('물어봐');
+  check(got === '👍', 'a question answered with an emoji alone gives the asker the emoji', got);
+  await u.room.dispose();
+  const v = await makeRoom('reactLead', { mode: 'lead', leaderId: 'a' }, { a: (_p, _r, n) => (n === 1 ? '@b 이대로 할까?' : '그럼 할게.'), b: () => '/react 👍' });
+  await v.post('고쳐 줘');
+  check(fmt(v.agentMsgs()) === 'a → b → a' && v.drivers.a.prompts[1].includes('네 메시지 "@b 이대로 할까?"에 👍'), 'an advisor that only reacts still gives the leader its turn back', v.drivers.a.prompts[1]?.slice(0, 200));
+  await v.room.dispose();
+  const old = new Room({ projectDir: u.dir, profiles, worktreeRoot: path.join(base, 'reactAsk', 'wt'), createDriver: () => { throw new Error('no'); }, onEvent: () => undefined, messages: [{ id: 'x', ts: 1, author: 'user', kind: 'text', text: '옛날' }, { id: 'y', ts: 2, n: 9, author: 'a', kind: 'text', text: '답' }, { id: 'z', ts: 3, author: 'user', kind: 'text', text: '또' }] });
+  old.reactAsUser('x', '👍');
+  check(old.snapshot().messages.map((m) => m.n).join() === '1,9,10' && marks(old.snapshot().messages[0]) === '👍user', 'messages without a number get one', old.snapshot().messages.map((m) => m.n).join());
+  await old.dispose();
 }
 
 rmSync(base, { recursive: true, force: true });

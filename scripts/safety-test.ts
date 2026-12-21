@@ -36,7 +36,7 @@ process.env.GIT_CONFIG_GLOBAL = gitGlobal;
 
 const git = (dir: string, ...args: string[]) => execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8', stdio: 'pipe' }).trim();
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-async function until(cond: () => boolean, what: string, ms = 20000): Promise<void> {
+async function until(cond: () => boolean, what: string, ms = 60000): Promise<void> {
   const end = Date.now() + ms;
   while (!cond()) {
     if (Date.now() > end) throw new Error(`timed out waiting for: ${what}`);
@@ -681,6 +681,8 @@ async function slowMerge(): Promise<void> {
   };
   const cut = make('cut');
   git(cut, 'config', 'filter.slow.smudge', "sh -c 'sleep 12; cat'");
+  // Without this, a git whose filter is stopped a moment before itself may still finish the merge.
+  git(cut, 'config', 'filter.slow.required', 'true');
   // Another program has the lock open until some seconds after git was stopped, as a virus scanner may: Windows doesn't
   // delete it then.
   const lock = path.join(cut, '.git', 'index.lock');
@@ -688,11 +690,15 @@ async function slowMerge(): Promise<void> {
   const hold = `'ready'; while (-not (Test-Path '${go}')) { if (-not $f) { try { $f = [IO.File]::Open('${lock}', 'Open', 'Read', 'ReadWrite'); 'held' } catch { } }; Start-Sleep -Milliseconds 20 }`;
   const holder = spawn(programPath('powershell'), ['-NoProfile', '-Command', hold], { windowsHide: true });
   let said = '';
-  holder.stdout.on('data', (d) => (said += d));
-  await until(() => said.includes('ready'), 'the other program', 30_000);
   const limit = 6000;
-  setTimeout(() => writeFileSync(go, ''), limit + 3000);
+  holder.stdout.on('data', (d) => {
+    // Counted from when it has the lock: what comes before the merge takes several seconds on a busy computer.
+    if (!said.includes('held') && (said + d).includes('held')) setTimeout(() => writeFileSync(go, ''), limit + 1500);
+    said += d;
+  });
+  await until(() => said.includes('ready'), 'the other program', 30_000);
   const r1 = await G.mergeBranch(cut, 'ai-de/t', 'merge it', limit);
+  writeFileSync(go, '');
   check(!r1.ok && said.includes('held') && !existsSync(lock) && /초 안에/.test(r1.output), 'a merge stopped by the time limit leaves no lock, even one another program had open', `${JSON.stringify(r1).slice(0, 160)} ${said.replace(/\s+/g, ' ')}`);
   const late = make('late');
   const hook = path.join(late, '.git', 'hooks', 'post-merge');
