@@ -157,11 +157,13 @@ function keptNote(kept: KeptFile[]): string {
   const ignored = show('ignored');
   const link = show('link');
   const locked = show('locked');
+  const unsaved = show('unsaved');
   return (
     `\n그대로 둔 파일 ${kept.length}개:` +
     (ignored ? ` ${ignored} (되돌린 .gitignore에 있어서)` : '') +
     (link ? ` ${link} (프로젝트 밖으로 이어진 링크 폴더라서)` : '') +
-    (locked ? ` ${locked} (다른 프로그램이 쓰고 있어서 저장해 두지 못한 파일이라)` : '')
+    (locked ? ` ${locked} (다른 프로그램이 쓰고 있어서 저장해 두지 못한 파일이라)` : '') +
+    (unsaved ? ` ${unsaved} (20MB가 넘거나 .gitignore에 있어서 저장해 두지 못한 새 파일이라)` : '')
   );
 }
 
@@ -376,7 +378,8 @@ export class Room {
     }
     for (const id of this.unfinishedSyncs.splice(0)) {
       const t = this.tasks.find((x) => x.id === id);
-      if (t && existsSync(t.worktree) && (await G.merging(t.worktree))) await G.git(t.worktree, ['merge', '--abort']).catch(() => undefined);
+      const left = t && (await this.takeBackMerge(t));
+      if (left) t.note = `앱이 다시 시작돼서 최신 반영이 중단됐어요.${left}`;
     }
     this.scheduleOverlaps();
   }
@@ -606,6 +609,8 @@ export class Room {
       await d.dispose();
     }
     for (const p of profiles) if (!this.cursor.has(p.id)) this.resetSession(p.id, this.messages.length);
+    // Tasks still waiting for an agent that is gone now end here.
+    this.startQueuedTasks();
   }
 
   updateSettings(patch: Partial<RoomSettings>): RoomSettings {
@@ -1620,20 +1625,78 @@ export class Room {
     const running = this.tasks.filter((t) => t.status === 'running').length;
     let slots = this.settings.maxConcurrentTasks - running;
     for (const t of this.tasks) {
-      if (slots <= 0) break;
-      if (t.status === 'queued') {
-        slots--;
-        const run: Promise<void> = this.runTask(t).finally(() => {
-          if (this.taskRuns.get(t.id) === run) this.taskRuns.delete(t.id);
-        });
-        this.taskRuns.set(t.id, run);
+      if (t.status !== 'queued') continue;
+      if (!this.profile(t.agentId)) {
+        void this.endWithoutAgent(t);
+        continue;
       }
+      if (slots <= 0) continue;
+      slots--;
+      const run: Promise<void> = this.runTask(t).finally(() => {
+        if (this.taskRuns.get(t.id) === run) this.taskRuns.delete(t.id);
+      });
+      this.taskRuns.set(t.id, run);
     }
+  }
+
+  /** A waiting task whose agent was deleted: nobody can start it, and left waiting it would keep the app busy for ever. */
+  private async endWithoutAgent(t: TaskInfo): Promise<void> {
+    const why = `맡은 에이전트(@${t.agentId})가 목록에 없어서 시작하지 못했어요.`;
+    const f = t.followUp;
+    if (f) {
+      const left = await this.dropFollowUp(t, f);
+      t.note = `${f.sync ? '최신 반영' : '후속 지시'}: ${why} 작업은 그 전 그대로예요.${left}`;
+      this.emitTasks();
+      this.system(`작업 #${t.id} ${t.note}`, true, t.id);
+      return;
+    }
+    t.status = 'failed';
+    t.error = why;
+    this.emitTasks();
+    this.system(`작업 #${t.id} 실패: ${why}`, true, t.id);
+  }
+
+  /** A follow-up that never started: the task is as it was before it. Returns what takeBackMerge says. */
+  private async dropFollowUp(t: TaskInfo, f: TaskFollowUp): Promise<string> {
+    t.followUp = undefined;
+    t.status = f.from;
+    if (!f.sync) {
+      this.emitTasks();
+      return '';
+    }
+    // A sync waiting for its agent left a merge with conflicts in the folder: take it back, the task locked till then.
+    t.stage = 'sync';
+    this.emitTasks();
+    try {
+      return await this.takeBackMerge(t);
+    } finally {
+      t.stage = undefined;
+      this.emitTasks();
+      this.scheduleOverlaps();
+    }
+  }
+
+  /**
+   * Takes back a merge the app began in a task's folder. Returns '' when the folder is as it was, else a sentence for the
+   * user: the merge is still there, and `mergeLeft` has it tried again before the folder is used.
+   */
+  private async takeBackMerge(t: TaskInfo): Promise<string> {
+    const left = existsSync(t.worktree) ? await G.abortMerge(t.worktree).catch((e: any) => String(e?.message ?? e)) : undefined;
+    t.mergeLeft = left ? true : undefined;
+    if (!left) return '';
+    return ` ⚠ 작업 폴더에서 하던 병합을 취소하지 못해서 아직 남아 있어요 (${firstLine(left, 200)}). 그 폴더의 파일을 쓰는 프로그램을 닫아 주세요. 다음에 후속 지시나 최신 반영을 하면 먼저 다시 취소해 볼게요.`;
+  }
+
+  /** Before a task's folder is used again: a merge that could not be taken back earlier has to go first. */
+  private async clearMergeLeft(t: TaskInfo): Promise<void> {
+    if (!t.mergeLeft) return;
+    const left = await this.takeBackMerge(t);
+    if (left) throw new Error(left.trim());
   }
 
   private async runTask(task: TaskInfo): Promise<void> {
     const profile = this.profile(task.agentId);
-    if (!profile) return;
+    if (!profile) return this.endWithoutAgent(task);
     // A follow-up works again in the folder the task already has.
     const f = task.followUp;
     task.status = 'running';
@@ -1659,6 +1722,7 @@ export class Room {
         }
       } else {
         if (!existsSync(task.worktree)) throw new Error(`작업 폴더가 없어요: ${task.worktree}`);
+        await this.clearMergeLeft(task);
         // A done task from an earlier version has no list: what its commit left behind is what setup made.
         if (!this.keepOf(task)) {
           if (f.from !== 'done') throw new Error('준비로 생긴 파일 목록이 없어서 후속 지시를 할 수 없어요');
@@ -1803,10 +1867,10 @@ export class Room {
   /** A follow-up on a done task that failed or was stopped: the task is done again, its branch as before. */
   private async backToDone(t: TaskInfo, f: TaskFollowUp, failure?: string): Promise<void> {
     // A merge stopped halfway is taken back, so the folder is the branch's last commit again and a new sync can start.
-    if (f.sync && existsSync(t.worktree) && (await G.merging(t.worktree))) await G.git(t.worktree, ['merge', '--abort']).catch(() => undefined);
+    const left = f.sync ? await this.takeBackMerge(t) : '';
     t.status = 'done';
     t.note = f.sync
-      ? `${failure ? `최신 반영이 실패해서 취소했어요: ${failure}` : '최신 반영을 중단했어요.'} 작업은 그 전 그대로예요.`
+      ? `${failure ? `최신 반영이 실패해서 취소했어요: ${failure}` : '최신 반영을 중단했어요.'} 작업은 그 전 그대로예요.${left}`
       : `${failure ? `후속 지시가 실패했어요: ${failure}` : '후속 지시를 중단했어요.'} 마지막 커밋은 그대로이고, 이번에 바꾸다 만 내용은 작업 폴더에만 남아 있어요.`;
     this.system(`작업 #${t.id}: ${t.note}`, true, t.id);
   }
@@ -2090,20 +2154,8 @@ export class Room {
     const f = t.followUp;
     // A follow-up still waiting for a free slot: the task is as it was before it.
     if (t.status === 'queued' && f && !this.taskRuns.has(id)) {
-      t.followUp = undefined;
-      t.status = f.from;
-      // A sync waiting for its agent left a merge with conflicts in the folder: take it back, the task locked till then.
-      if (f.sync) t.stage = 'sync';
-      this.emitTasks();
-      if (f.sync) {
-        try {
-          if (existsSync(t.worktree) && (await G.merging(t.worktree))) await G.git(t.worktree, ['merge', '--abort']).catch(() => undefined);
-        } finally {
-          t.stage = undefined;
-          this.emitTasks();
-        }
-      }
-      this.system(f.sync ? `작업 #${id}의 최신 반영을 취소했어요. 작업은 그 전 그대로예요.` : `작업 #${id}의 후속 지시를 취소했어요. 작업은 그대로예요.`);
+      const left = await this.dropFollowUp(t, f);
+      this.system(f.sync ? `작업 #${id}의 최신 반영을 취소했어요. 작업은 그 전 그대로예요.${left}` : `작업 #${id}의 후속 지시를 취소했어요. 작업은 그대로예요.`);
       this.scheduleOverlaps();
       return;
     }
@@ -2186,7 +2238,9 @@ export class Room {
           if (!r.ok) {
             const what = r.aborted
               ? '충돌이 나서 병합을 취소했고, 프로젝트는 병합 전 그대로예요. 작업 탭의 「최신 반영」을 누르면 에이전트가 충돌을 풀어요.'
-              : '프로젝트는 건드리지 않았어요.';
+              : r.stuck
+                ? `⚠ 충돌이 나서 병합을 취소하려 했는데 취소하지 못했어요. 프로젝트가 병합 도중인 채로 남아 있어요. 프로젝트의 파일을 쓰는 프로그램을 닫고, 터미널에서 git merge --abort 를 실행해 주세요. 작업은 그대로 있어요.\n${r.stuck}`
+                : '프로젝트는 건드리지 않았어요.';
             this.system(`작업 #${t.id} 병합 실패. ${what}\n${r.output.slice(0, 1500)}`, false, t.id);
             throw new Error('병합 실패: ' + r.output.slice(0, 300));
           }
@@ -2217,9 +2271,9 @@ export class Room {
   private async latestBeforeCheck(t: TaskInfo): Promise<string> {
     const r = await this.takeLatest(t, `Ai-De: 작업 #${t.id}에 프로젝트 최신 커밋 반영 (병합 전 확인)`);
     if (!r.conflicts) return r.head;
-    await G.git(t.worktree, ['merge', '--abort']).catch(() => undefined);
+    const left = await this.takeBackMerge(t);
     this.system(
-      `작업 #${t.id}: 병합 전 확인을 하려고 프로젝트의 최신 커밋을 합쳐 보니 충돌이 났어요 (${r.conflicts.join(', ')}). 병합하지 않았어요. 작업 탭의 「최신 반영」을 누르면 에이전트가 충돌을 풀어요.`,
+      `작업 #${t.id}: 병합 전 확인을 하려고 프로젝트의 최신 커밋을 합쳐 보니 충돌이 났어요 (${r.conflicts.join(', ')}). 병합하지 않았어요. 작업 탭의 「최신 반영」을 누르면 에이전트가 충돌을 풀어요.${left}`,
       false,
       t.id,
     );
@@ -2234,6 +2288,7 @@ export class Room {
     const head = await G.headCommit(this.projectDir);
     if (!head) throw new Error('프로젝트에 커밋이 없어요');
     if (!existsSync(t.worktree)) throw new Error(`작업 폴더가 없어요: ${t.worktree}`);
+    await this.clearMergeLeft(t);
     if (await G.merging(t.worktree)) throw new Error('작업 폴더에 끝나지 않은 병합이 있어요');
     if (await G.isAncestor(t.worktree, head, 'HEAD')) return { head };
     // A done task from an earlier version has no list of setup's files. Make it now, while what the folder holds beyond
@@ -2266,8 +2321,8 @@ export class Room {
       const r = await this.takeLatest(t, `Ai-De: 작업 #${t.id}에 프로젝트 최신 커밋 반영`);
       if (r.conflicts) {
         if (!profile || !profile.enabled) {
-          await G.git(t.worktree, ['merge', '--abort']).catch(() => undefined);
-          throw new Error(`충돌이 났는데 @${t.agentId} 에이전트가 꺼져 있어서 취소했어요 (${r.conflicts.join(', ')})`);
+          const left = await this.takeBackMerge(t);
+          throw new Error(`충돌이 났는데 @${t.agentId} 에이전트가 꺼져 있어서 반영하지 않았어요 (${r.conflicts.join(', ')}).${left}`);
         }
         conflict = { head: r.head, files: r.conflicts };
       } else this.system(`작업 #${t.id}에 프로젝트의 최신 커밋을 반영했어요.` + (t.diffStat ? '' : ' 이제 이 작업만의 변경은 없어요.'), true, t.id);

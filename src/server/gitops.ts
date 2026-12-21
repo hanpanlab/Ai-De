@@ -143,17 +143,40 @@ function exec(file: string, args: string[], cwd: string, timeoutMs: number): Pro
   });
 }
 
-/** Pushes the current branch; one without an upstream goes to origin under its own name. Never forced. */
+/**
+ * Pushes the current branch, and only it: a bare `git push` may send every branch (push.default=matching). It goes where
+ * the user's git settings send it (its upstream, or their push remote for a fork); one without an upstream goes to origin
+ * under its own name. Never forced.
+ */
 export async function push(dir: string): Promise<string> {
   const st = await gitStatus(dir);
   if (!st.isRepo) throw new Error('git 저장소가 아니에요');
   if (st.detached || !st.branch) throw new Error('브랜치가 아닌 커밋에 있어요. 브랜치를 만든 뒤에 올려 주세요.');
   if (st.unborn) throw new Error('아직 커밋이 없어요');
   if (!st.hasRemote) throw new Error('원격 저장소(remote)가 없어요. 먼저 git remote add origin <주소> 로 연결해 주세요.');
-  const args = st.upstream ? ['push'] : ['push', '-u', 'origin', 'HEAD'];
+  const args = st.upstream ? ['push', ...(await pushTarget(dir, st.branch, st.upstream))] : ['push', '-u', 'origin', 'HEAD'];
   const r = await exec('git', args, dir, 180000);
   if (r.code !== 0) throw new Error(`올리지 못했어요 (git ${args.join(' ')}):\n${r.out.slice(-1500)}`);
   return r.out;
+}
+
+/** The remote and refspec of a branch that has an upstream, as the user's git settings have it. */
+async function pushTarget(dir: string, branch: string, upstream: string): Promise<string[]> {
+  const ref = `refs/heads/${branch}`;
+  const r = await git(dir, ['for-each-ref', '--format=%(push:remotename)%00%(push:remoteref)%00%(upstream:remotename)%00%(upstream:remoteref)', ref]);
+  const [pushRemote, to, upRemote, upTo] = r.stdout.replace(/\r?\n$/, '').split('\0');
+  // "." is this repository itself (a branch that follows a local one): sent to origin under its own name.
+  const remote = pushRemote && pushRemote !== '.' ? pushRemote : 'origin';
+  // `to`: a push refspec of the remote names the branch. Another remote than the upstream's: the user's fork.
+  if (to || remote !== upRemote || upTo === ref) return [remote, `${ref}:${to || ref}`];
+  // Its upstream has another name. git's own default refuses that too; push.default may say which one is meant.
+  const mode = (await git(dir, ['config', 'push.default'])).stdout.trim();
+  if (mode === 'upstream' || mode === 'tracking') return [remote, `${ref}:${upTo}`];
+  if (mode === 'current' || mode === 'matching') return [remote, `${ref}:${ref}`];
+  throw new Error(
+    `이 브랜치(${branch})는 이름이 다른 원격 브랜치(${upstream})와 이어져 있어서, 그대로 올리면 그 브랜치가 바뀌어요. 올리지 않았어요. ` +
+      `같은 이름으로 올리려면 터미널에서 git push -u ${remote} ${branch} 를 한 번 실행해 주세요.`,
+  );
 }
 
 /** Opens a pull request for the current branch with gh, from its commits (--fill). Returns the PR's address. */

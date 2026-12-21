@@ -228,10 +228,15 @@ async function applyUpdate(): Promise<{ restarting: boolean }> {
   let agentsStopped = false;
   let r: Awaited<ReturnType<Updater['apply']>>;
   try {
-    r = await updater.apply(async () => {
-      agentsStopped = true;
-      await app.shutdown();
-    });
+    r = await updater.apply(
+      async () => {
+        agentsStopped = true;
+        await app.shutdown();
+      },
+      () => {
+        if (app.busy()) throw new Error('새 버전을 받고 빌드하는 사이에 에이전트가 응답을 시작했거나 작업·명령이 돌기 시작해서 멈췄어요. 끝나거나 중단한 뒤에 「업데이트하고 다시 시작」을 다시 누르면 이어서 해요.');
+      },
+    );
     if (r.kind === 'none') return { restarting: false };
   } catch (e) {
     if (agentsStopped && app.config.lastProject) await app.openProject(app.config.lastProject).catch(() => undefined);

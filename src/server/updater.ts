@@ -319,8 +319,12 @@ export class Updater {
     return full;
   }
 
-  /** Brings the app up to date. `beforeInstall` lets the caller stop agent processes that hold files in node_modules. */
-  async apply(beforeInstall: () => Promise<void>): Promise<ApplyResult> {
+  /**
+   * Brings the app up to date. `beforeInstall` lets the caller stop agent processes that hold files in node_modules.
+   * `stillFree` throws when work began meanwhile that the install, the build or the restart would cut off (git mode; the
+   * caller asks by itself before it starts a downloaded installer).
+   */
+  async apply(beforeInstall: () => Promise<void>, stillFree: () => void): Promise<ApplyResult> {
     if (this.info.applying) throw new Error('이미 업데이트 중이에요');
     await this.check();
     if (this.info.mode === 'release') {
@@ -338,12 +342,12 @@ export class Updater {
         this.set({ applying: false });
       }
     }
-    return (await this.applyGit(beforeInstall)) ? { kind: 'restart' } : { kind: 'none' };
+    return (await this.applyGit(beforeInstall, stillFree)) ? { kind: 'restart' } : { kind: 'none' };
   }
 
   // ---------------------------------------------------------------- git mode
 
-  private async applyGit(beforeInstall: () => Promise<void>): Promise<boolean> {
+  private async applyGit(beforeInstall: () => Promise<void>, stillFree: () => void): Promise<boolean> {
     const i = this.info;
     if (!i.supported) throw new Error(i.reason ?? '자동 업데이트를 쓸 수 없어요');
     if (i.error) throw new Error(i.error);
@@ -367,6 +371,8 @@ export class Updater {
         writeFileSync(this.pendingFile, JSON.stringify({ install }), 'utf8');
       }
 
+      // Pulling took a while. Held back here, the new code waits in the folder (pendingFile) and nothing else changed.
+      stillFree();
       if (install) {
         this.say('의존성이 바뀌어서 다시 설치하는 중… (npm ci, 1~2분)');
         await beforeInstall();
@@ -380,15 +386,18 @@ export class Updater {
       this.say('빌드하는 중…');
       const b = await exec(process.execPath, ['scripts/build.mjs'], this.appRoot, 300000);
       if (b.code !== 0) throw new Error(`빌드 실패:\n${firstLines(b.out, 12)}`);
+      // Before pendingFile goes: held back here, applying again builds once more and restarts.
+      stillFree();
       try {
         unlinkSync(this.pendingFile);
       } catch {
         /* none */
       }
+      this.set({ unfinished: false });
       this.say('다시 시작하는 중…');
       return true;
     } catch (e: any) {
-      this.set({ error: String(e?.message ?? e) });
+      this.set({ error: String(e?.message ?? e), unfinished: !!this.readPending() });
       throw e;
     } finally {
       this.set({ applying: false });

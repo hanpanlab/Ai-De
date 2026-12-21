@@ -80,12 +80,14 @@ export interface FileChange {
 }
 
 /**
- * A file a restore leaves as it is: one the restored .gitignore ignores (it may predate the turn, like .env), or one
- * under a folder that is a link (junction/symlink) and so leads out of the project.
+ * A file a restore leaves as it is: one the restored .gitignore ignores (it may predate the turn, like .env), one under a
+ * folder that is a link (junction/symlink) and so leads out of the project, one that was locked when it was to be saved, or
+ * one that is there now but was never saved (a new file over 20MB, or one ignored now), so putting the old one over it
+ * could not be undone.
  */
 export interface KeptFile {
   path: string;
-  why: 'ignored' | 'link' | 'locked';
+  why: 'ignored' | 'link' | 'locked' | 'unsaved';
 }
 
 /** Files an agent turn (or a restore) changed, between two checkpoints of the project. */
@@ -226,6 +228,8 @@ export interface TaskInfo {
   overlap?: { tasks: { id: string; files: string[] }[]; project: string[] };
   /** Commits on the project's branch that the task's branch doesn't have yet. */
   behind?: number;
+  /** A merge the app began in its folder could not be taken back (a program held a file): tried again before the folder is used. */
+  mergeLeft?: boolean;
   /** Things a person has to do before the task is merged (try it, check a screen); a merge waits for all of them. */
   todos?: TaskTodo[];
   /** Its pull request on GitHub, as gh last said. */

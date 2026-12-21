@@ -1,6 +1,6 @@
 // Room logic with scripted fake agents (no AI calls): turn checkpoints, restore, automatic review, ask_agent rules,
 // plus restore's safety rules (.gitignore changes, junctions, locked files), task merges, stop and session handling.
-// Usage: npx tsx scripts/room-test.ts   (needs git on PATH; Windows for the locked-file case)
+// Usage: npx tsx scripts/room-test.ts [part/parts]   (needs git on PATH; Windows for the locked-file case)
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
@@ -104,7 +104,13 @@ function check(ok: boolean, what: string, detail = ''): void {
   if (!ok) failures++;
 }
 
-const base = path.join(os.tmpdir(), 'agentide-room-test');
+// "2/3" on the command line runs every third block from the second, so parts can run at once in processes of their own.
+const [part, parts] = (process.argv[2] ?? '1/1').split('/').map(Number);
+if (!(part >= 1 && part <= parts)) throw new Error('usage: room-test.ts [part/parts]');
+let block = 0;
+const mine = (): boolean => block++ % parts === part - 1;
+
+const base = path.join(os.tmpdir(), parts > 1 ? `agentide-room-test-${part}` : 'agentide-room-test');
 rmSync(base, { recursive: true, force: true });
 
 const profiles: AgentProfile[] = [
@@ -186,7 +192,7 @@ async function makeRoom(name: string, settings: Partial<RoomSettings>, scripts: 
 const fmt = (ms: ChatMessage[]) => ms.map((m) => `${m.author}${m.review ? '(review)' : ''}${m.askedBy ? `(ask:${m.askedBy})` : ''}`).join(' → ');
 
 // 1. A changes a file, B reviews and sends it back, A answers "@b" without changing files: no further exchange.
-{
+if (mine()) {
   const t = await makeRoom('review', { mode: 'lead', leaderId: 'a', autoReview: true, reviewerId: 'b', maxHops: 8 }, {
     a: (p, _r, n) => {
       if (n === 1) {
@@ -219,7 +225,7 @@ const fmt = (ms: ChatMessage[]) => ms.map((m) => `${m.author}${m.review ? '(revi
 }
 
 // 2. A fix gets re-reviewed; reviews per user message are limited.
-{
+if (mine()) {
   let fixes = 0;
   const t = await makeRoom('loop', { mode: 'lead', leaderId: 'a', autoReview: true, reviewerId: 'b', maxHops: 12 }, {
     a: () => {
@@ -235,7 +241,7 @@ const fmt = (ms: ChatMessage[]) => ms.map((m) => `${m.author}${m.review ? '(revi
 }
 
 // 3. ask_agent: only the active agent asks; the answer is returned and shown; the caller doesn't see it again.
-{
+if (mine()) {
   let answer = '';
   let notActive = '';
   let self = '';
@@ -279,7 +285,7 @@ const readdirSafe = (d: string) => {
 };
 
 // 4. A turn drops lines from .gitignore: undo must not delete the files those lines hid (.env existed before the turn).
-{
+if (mine()) {
   const dir = path.join(base, 'ignore', 'proj');
   mkdirSync(path.join(dir, 'secrets'), { recursive: true });
   writeFileSync(path.join(dir, '.gitignore'), '.env\nsecrets/\n');
@@ -306,7 +312,7 @@ const readdirSafe = (d: string) => {
 }
 
 // 5. A junction to a folder outside the project: its files are not saved, and a restore never writes through it.
-{
+if (mine()) {
   const root = path.join(base, 'junction');
   const dir = path.join(root, 'proj');
   const outside = path.join(root, 'outside');
@@ -342,7 +348,7 @@ const readdirSafe = (d: string) => {
 }
 
 // 6. Task merge: a merge the user has under way is left alone; a task merge that conflicts is taken back.
-{
+if (mine()) {
   const repo = path.join(base, 'merge', 'repo');
   mkdirSync(repo, { recursive: true });
   const g = (...args: string[]) => git(repo, ...args);
@@ -375,7 +381,7 @@ const readdirSafe = (d: string) => {
 }
 
 // 7. Stop, then a new message before the stopped turn has returned: what the stopped turn says must not start turns.
-{
+if (mine()) {
   const g = gate();
   const t = await makeRoom('stoprace', { mode: 'lead', leaderId: 'a', maxHops: 8 }, {
     a: async (_p, _r, n) => {
@@ -399,7 +405,7 @@ const readdirSafe = (d: string) => {
 }
 
 // 8. Automatic review is a turn of its own: the reviewer's waiting turn keeps its role and its unread messages.
-{
+if (mine()) {
   const t = await makeRoom('review2', { mode: 'chat', executorIds: ['a', 'b'], autoReview: true, reviewerId: 'b', maxHops: 8 }, {
     a: (_p, _r, n) => {
       if (n === 1) writeFileSync(path.join(base, 'review2', 'proj', 'a.ts'), 'export const a = 1;\n');
@@ -416,7 +422,7 @@ const readdirSafe = (d: string) => {
 }
 
 // 9. Changing an agent's run settings starts a new session: it gets the conversation again. Not while it answers.
-{
+if (mine()) {
   const g = gate();
   let holding = false;
   const t = await makeRoom('profiles', { mode: 'lead', leaderId: 'a' }, {
@@ -448,7 +454,7 @@ const readdirSafe = (d: string) => {
 }
 
 // 10. Stop while the agent is still starting: nothing goes out; a new agent session gets introduced again.
-{
+if (mine()) {
   const g = gate();
   const t = await makeRoom('coldstop', { mode: 'lead', leaderId: 'a' }, { a: (_p, _r, n) => `답 ${n}` }, {
     onDriver: (d) => {
@@ -473,7 +479,7 @@ const readdirSafe = (d: string) => {
 }
 
 // 11. A question still open when the asker's turn ends is cancelled before the asked agent's own turn runs.
-{
+if (mine()) {
   const ctx: { room?: Room } = {};
   let askError = '';
   const t = await makeRoom('askend', { mode: 'lead', leaderId: 'a', maxHops: 8 }, {
@@ -504,7 +510,7 @@ const readdirSafe = (d: string) => {
 }
 
 // 12. After dispose (project or conversation switch), a turn that ends late writes nothing and sends nothing.
-{
+if (mine()) {
   const g = gate();
   let saves = 0;
   let events = 0;
@@ -524,7 +530,7 @@ const readdirSafe = (d: string) => {
 }
 
 // 13. Tasks: uncommitted edits are flagged, a worker's own commit counts as a change, a cancel during setup stops it.
-{
+if (mine()) {
   const released: { dir: string; existed: boolean }[] = [];
   const t = await makeRoom('tasks', { mode: 'parallel', leaderId: 'a', maxConcurrentTasks: 2 }, {
     b: (_p, _r, _n, { cwd }) => {
@@ -551,7 +557,7 @@ const readdirSafe = (d: string) => {
 }
 
 // 14. A file another program holds open: the snapshot saves everything else, and restores leave that file alone.
-if (process.platform === 'win32') {
+if (mine() && process.platform === 'win32') {
   const lock = (file: string) =>
     new Promise<() => Promise<void>>((resolve, reject) => {
       const ps = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `$f=[IO.File]::Open('${file}','Open','ReadWrite','None'); 'locked'; [Console]::In.ReadLine() | Out-Null; $f.Close()`], { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true });
@@ -614,7 +620,7 @@ if (process.platform === 'win32') {
 }
 
 // 15. API agents can't write into .git (hooks would run code on the next git command); MCP server names are not taken from arguments.
-{
+if (mine()) {
   const dir = path.join(base, 'apitools');
   mkdirSync(dir, { recursive: true });
   git(dir, 'init', '-q');
@@ -632,7 +638,7 @@ if (process.platform === 'win32') {
 }
 
 // 16. Clearing the conversation while a turn runs: the stopped turn neither comes back nor hides the next message.
-{
+if (mine()) {
   const g = gate();
   const t = await makeRoom('clear', { mode: 'lead', leaderId: 'a' }, {
     a: async (_p, _r, n) => {
@@ -653,7 +659,7 @@ if (process.platform === 'win32') {
 }
 
 // 17. A prompt refused before it was sent (advisor mode not set): the agent's next turn still gets the introduction and the message.
-{
+if (mine()) {
   const t = await makeRoom('refused', { mode: 'lead', leaderId: 'a' }, { a: (_p, _r, n) => `답 ${n}` }, {
     onDriver: (d) => {
       if (d.profile.id === 'a') d.refuseNext = '자문용 모드로 바꾸지 못했어';
@@ -668,7 +674,7 @@ if (process.platform === 'win32') {
 }
 
 // 18. Lead mode, the user calls leader and advisor together: when the leader then asks the advisor, the answer comes back.
-{
+if (mine()) {
   const t = await makeRoom('advret', { mode: 'lead', leaderId: 'a', maxHops: 8 }, {
     a: (_p, _r, n) => (n === 1 ? '@b 이 설계에서 위험한 점을 알려 줘. 답을 받고 내가 고칠게.' : 'B 의견 반영해서 고쳤어'),
     b: () => '위험: 경쟁 조건이 있어',
@@ -685,7 +691,7 @@ if (process.platform === 'win32') {
 
 // 19. A long streamed answer: windows get only the added text, and rebuild exactly what the room holds (also one that
 // connects halfway through and starts from a snapshot).
-{
+if (mine()) {
   const events: RoomEvent[] = [];
   let late: UiState | undefined;
   let lateFrom = 0;
@@ -734,7 +740,7 @@ if (process.platform === 'win32') {
 }
 
 // 20. API tools: a catastrophic search pattern doesn't freeze the server; names starting with ".." are inside the folder.
-{
+if (mine()) {
   const dir = path.join(base, 'apisearch');
   mkdirSync(path.join(dir, 'src'), { recursive: true });
   writeFileSync(path.join(dir, 'src', 'a.ts'), 'const needle = 1;\n' + 'a'.repeat(40) + 'b\n');
@@ -765,7 +771,7 @@ if (process.platform === 'win32') {
 
 // 20b. API tools: a multi-line edit in a CRLF file (the model writes \n), and links or junctions that lead out of the
 // folder (reads need no permission, so a junction to the user's folders would hand them over).
-{
+if (mine()) {
   const dir = path.join(base, 'apilinks');
   const outside = path.join(base, 'apilinks-outside');
   mkdirSync(path.join(dir, 'sub'), { recursive: true });
@@ -800,7 +806,7 @@ if (process.platform === 'win32') {
 }
 
 // 21. Checkpoints record a rename that only changes case; a task folder another program sits in is reported, not hidden.
-{
+if (mine()) {
   const dir = path.join(base, 'recase', 'proj');
   mkdirSync(path.join(dir, 'Src'), { recursive: true });
   writeFileSync(path.join(dir, 'readme.md'), 'hello\n');
@@ -816,7 +822,7 @@ if (process.platform === 'win32') {
   const s3 = (await cp.snapshot('s3'))!;
   check(!(await cp.changes(s1, s3)).length, 'the next checkpoint matches the restored one');
 }
-if (process.platform === 'win32') {
+if (mine() && process.platform === 'win32') {
   const dir = path.join(base, 'wtleft', 'proj');
   mkdirSync(dir, { recursive: true });
   writeFileSync(path.join(dir, 'a.txt'), 'a\n');
@@ -836,7 +842,7 @@ if (process.platform === 'win32') {
 
 // 22. Task folder commands: files copied in, setup before the agent, its files kept out of the commit, the check before
 // a merge, the command after it; a failing setup line stops the rest; a discard stops a running check.
-{
+if (mine()) {
   const seen: Record<string, boolean> = {};
   const t = await makeRoom('hooks', { mode: 'parallel', leaderId: 'a', maxConcurrentTasks: 2 }, {
     b: (p, _r, _n, { cwd }) => {
@@ -910,7 +916,7 @@ if (process.platform === 'win32') {
 
 // 23. One job for several agents: "/task @a @b" makes a group, @all takes every enabled agent, a name that isn't an agent
 // stays in the description, a group skips the automatic review, and picking one merges it and discards the rest.
-{
+if (mine()) {
   const write = (who: string) => (_p: string, _r: Role, _n: number, { cwd }: { cwd: string }) => {
     writeFileSync(path.join(cwd, 'feature.ts'), `export const by = '${who}';\n`);
     return `${who} 완료`;
@@ -942,7 +948,7 @@ if (process.platform === 'win32') {
 
 // 24. A task branch becomes a pull request: pushed under its own name without checking it out, the task's base branch
 // asked for when origin has it, never with a missing origin. gh is a stand-in that records its arguments.
-if (process.platform === 'win32') {
+if (mine() && process.platform === 'win32') {
   const root = path.join(base, 'pr');
   const dir = path.join(root, 'proj');
   const remote = path.join(root, 'remote.git');
@@ -1015,7 +1021,7 @@ if (process.platform === 'win32') {
 // 25. From the Gemini review: merges one at a time, a discard waits for the agent to let go of the folder, a nested
 // repository made by setup doesn't let setup's other files into the commit, .git in other spellings and folders that are
 // links are never copied (nor listed), and a first commit is never made for a parent repository.
-{
+if (mine()) {
   const t = await makeRoom('order', { mode: 'parallel', leaderId: 'a', maxConcurrentTasks: 3 }, {
     b: (p, _r, _n, { cwd }) => {
       const name = /하나/.test(own(p)) ? 'one.ts' : /둘/.test(own(p)) ? 'two.ts' : 'three.ts';
@@ -1112,7 +1118,7 @@ if (process.platform === 'win32') {
 // the agent staged itself); a task stopped before its commit shows its folder as its diff; a stop or discard while the
 // commit runs says no "done" and asks no review; git's warnings don't hide its error; the first commit judges key and
 // config files by what they hold and names a repository inside; a terminal's start command waits for the prompt.
-{
+if (mine()) {
   const t = await makeRoom('wait', { mode: 'parallel', leaderId: 'a', maxConcurrentTasks: 4 }, {
     b: (p, _r, _n, { cwd }) => {
       const name = (p.match(/이름:(\w+)/) ?? [])[1] ?? 'x';
@@ -1294,7 +1300,7 @@ if (process.platform === 'win32') {
 // 27. Follow-ups: a done task goes back to its agent with a request and diff comments, in the same folder, as a new
 // commit; setup's files stay out (also after a restart, from the list kept with the folder); a follow-up that is stopped
 // or fails leaves the task done as before; one still waiting can be cancelled; a task with a PR or still running refuses.
-{
+if (mine()) {
   let mode = 'first';
   const prompts: string[] = [];
   let release: (() => void) | undefined;
@@ -1394,7 +1400,7 @@ if (process.platform === 'win32') {
 
 // 27b. A follow-up still waiting for a slot can be cancelled; a failed task (its setup failed) gets one too, without the
 // copied file; a restart during a follow-up leaves a done task done; a task with a PR or still running refuses.
-{
+if (mine()) {
   let gateOpen: (() => void) | undefined;
   let gated = false;
   const t = await makeRoom('follow2', { mode: 'parallel', leaderId: 'a', maxConcurrentTasks: 1 }, {
@@ -1453,7 +1459,7 @@ if (process.platform === 'win32') {
 // since a task began; 「최신 반영」 takes the project's latest commit into a task's branch, its agent resolving a conflict
 // (markers left behind mean no commit, the task as before); after it the task's own changes are measured from that
 // commit. A merge with a check checks the latest state, and checks again when another merge got in meanwhile.
-{
+if (mine()) {
   let resolve: 'fix' | 'leave' = 'fix';
   const t = await makeRoom('overlap', { mode: 'parallel', leaderId: 'a', maxConcurrentTasks: 3 }, {
     b: async (p, _r, _n, { cwd }) => {
@@ -1523,7 +1529,7 @@ if (process.platform === 'win32') {
 // 28b. A sync on a done task from an earlier version (no list of setup's files in its folder): after its agent resolves
 // a conflict, the merge commit still has the project's other, cleanly merged change. A sync still waiting for a free
 // slot, cancelled: the merge it left is taken back and the task is as before.
-{
+if (mine()) {
   const t = await makeRoom('sync2', { mode: 'parallel', leaderId: 'a', maxConcurrentTasks: 1 }, {
     b: (p, _r, _n, { cwd }) => {
       writeFileSync(path.join(cwd, 'shared.ts'), 'export const s = "e";\n');
@@ -1588,7 +1594,7 @@ if (process.platform === 'win32') {
 
 // 29. A worker hears of the other tasks not merged yet, with the files the finished ones changed; not of tasks doing
 // the same work (its group), nor of merged ones.
-{
+if (mine()) {
   const seen: Record<string, string> = {};
   const t = await makeRoom('others', { mode: 'parallel', leaderId: 'a', maxConcurrentTasks: 3 }, {
     b: async (p, _r, _n, { cwd }) => {
@@ -1619,7 +1625,7 @@ if (process.platform === 'win32') {
 
 // 30. Plan approval: with it on, the leader's /task lines wait on its message as a plan; the user's edits decide what
 // starts (agents that aren't on are left out), twice can't start them twice, and a dropped plan starts nothing.
-{
+if (mine()) {
   const t = await makeRoom('plan', { mode: 'parallel', leaderId: 'a', taskApproval: true, maxConcurrentTasks: 2 }, {
     a: (p) => (p.includes('계획 세워') ? '나눌게요\n/task @b 화면 만들기\n/task @a @b 테스트 쓰기' : p.includes('다시') ? '/task @b 버릴 일' : '네'),
     b: (_p, _r, _n, { cwd }) => {
@@ -1654,7 +1660,7 @@ if (process.platform === 'win32') {
 
 // 31. Before a merge: a person's to-dos on a task hold its merge (and a pick) until all are ticked; a pull request's state,
 // checks and review come from gh (the check list mixes CheckRun and StatusContext entries).
-{
+if (mine()) {
   const t = await makeRoom('todo', { mode: 'parallel', leaderId: 'a' }, {
     b: (_p, _r, _n, { cwd }) => {
       writeFileSync(path.join(cwd, 't.ts'), 't\n');
@@ -1689,7 +1695,7 @@ if (process.platform === 'win32') {
   }
   await t.room.dispose();
 }
-{
+if (mine()) {
   // Two entries as gh gave them for a public pull request, then the other shapes the list can hold.
   const json = {
     state: 'OPEN',
@@ -1756,7 +1762,7 @@ if (process.platform === 'win32') {
 
 // 32. What a task took: each run's time, the cost its agent reported at the end (a session's running total) and its
 // tokens, added up over the task's runs (a follow-up too).
-{
+if (mine()) {
   let run = 0;
   const t = await makeRoom('spent', { mode: 'parallel', leaderId: 'a' }, {
     b: async (_p, _r, _n, { cwd, ev }) => {
@@ -1779,7 +1785,7 @@ if (process.platform === 'win32') {
 
 // 33. The ACP registry: npx and uvx entries become turned-off profiles with the command shown; a Windows download is
 // shown, never fetched; anything that would put a shell character, an option or a variable on cmd.exe's line is refused.
-{
+if (mine()) {
 const registryFixture = {
     version: '1.0.0',
     agents: [
@@ -1829,7 +1835,7 @@ const registryFixture = {
 
 // 34. The browser-check plugin's server as an agent gets it: npx through cmd.exe (agents start programs without a shell),
 // the output folder inside the plugin's own folder. Nothing is run here.
-if (process.platform === 'win32') {
+if (mine() && process.platform === 'win32') {
   const dir = path.join(base, 'plugins', 'browser-check');
   const [srv] = acpMcpServers([{ key: 'global:browser-check', scope: 'global', dir, manifest: BROWSER_MANIFEST, instructions: '', enabled: true }], undefined, false);
   check(
@@ -1857,7 +1863,7 @@ if (process.platform === 'win32') {
 
 // 35. Schedules: tasks start at their time on their days, by the room's clock; one made after its time waits for the
 // next; a time missed by more than 10 minutes is skipped; a run whose last tasks still go is skipped; bad ones are refused.
-{
+if (mine()) {
   // Monday 2026-12-14, 08:00 local.
   let clock = new Date(2026, 11, 14, 8, 0).getTime();
   const at = (h: number, m: number, day = 14) => new Date(2026, 11, day, h, m).getTime();
@@ -1926,7 +1932,7 @@ if (process.platform === 'win32') {
 }
 
 // 0.6.3: the bundled Gemini CLI is gone and Gemini runs agy. Saved 0.6.x profiles move once; untouched duplicates go.
-{
+if (mine()) {
   const OLD_CLI_NOTE = 'Gemini CLI가 앱에 들어 있어요. 처음 쓸 때 에이전트 설정의 「로그인」에서 구글 계정으로 로그인해 주세요.';
   const OLD_AGY_NOTE = 'Antigravity CLI(agy)를 따로 설치하고 구글 로그인을 해 두어야 해요.';
   const preset = (id: string) => ALL_PRESETS.find((p) => p.id === id)!;
@@ -2019,7 +2025,7 @@ if (process.platform === 'win32') {
 }
 
 // A room whose saved settings name agents that are gone (0.6.3 drops untouched duplicates) still works.
-{
+if (mine()) {
   const t = await makeRoom('gone-ids', { mode: 'lead', leaderId: 'antigravity', autoReview: true, reviewerId: 'gemini-cli', executorIds: ['gemini-cli'], maxHops: 4 }, { a: () => '리더 답', b: () => '자문 답' });
   let thrown = '';
   try {
@@ -2040,7 +2046,7 @@ if (process.platform === 'win32') {
 
 // A project opened for the first time (no saved settings): the first agent that is on edits in group chat, so a first
 // request to change something isn't answered with opinions only. Saved settings are left as they are.
-{
+if (mine()) {
   const dir = path.join(base, 'fresh', 'proj');
   mkdirSync(dir, { recursive: true });
   const mk = (ps: AgentProfile[], settings?: Partial<RoomSettings>) =>

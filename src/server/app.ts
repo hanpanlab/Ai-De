@@ -31,6 +31,7 @@ function withTimeout<T>(p: Promise<T>, ms: number, msg: string): Promise<T> {
   const limit = new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new Error(msg)), ms)));
   return Promise.race([p, limit]).finally(() => clearTimeout(timer));
 }
+const SAVE_FAILED = '대화와 프로젝트 설정을 디스크에 저장하지 못했어요. 지금 앱을 닫으면 그 뒤의 내용이 사라질 수 있으니, 디스크에 남은 공간과 데이터 폴더의 권한을 확인해 주세요. 저장이 다시 되면 이 알림은 사라져요.';
 const ATTACHMENT_RE = /^[0-9a-f-]{36}\.(png|jpg|gif|webp)$/;
 const MAX_ATTACHMENT = 3_600_000;
 const MIME_OF_EXT: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp' };
@@ -154,6 +155,8 @@ export class App {
   private prAsks = new Map<string, Promise<PrStatus>>();
   /** Problems the user should know about (a broken settings file was set aside), shown until dismissed. */
   private warnings: string[] = [];
+  /** Project and conversation files whose last save failed. */
+  private unsaved = new Set<string>();
 
   constructor(dataDir: string, private broadcast: Broadcast) {
     this.dataDir = dataDir;
@@ -623,12 +626,26 @@ export class App {
   }
 
   private saveProjectData(): void {
-    if (!this.project) return;
+    if (this.project) this.saveRoomFile(path.join(this.projectDataDir(this.project.hash), 'project.json'), JSON.stringify(this.project.data, null, 2));
+  }
+
+  /**
+   * Writes a project's or a conversation's file. The app keeps running when it can't (disk full, file locked), but says
+   * so: once until saving works again (these files are written all the time), and the notice goes when it does.
+   */
+  private saveRoomFile(file: string, text: string): void {
     try {
-      writeFileAtomic(path.join(this.projectDataDir(this.project.hash), 'project.json'), JSON.stringify(this.project.data, null, 2));
-    } catch {
-      /* disk full or locked: keep running */
+      writeFileAtomic(file, text);
+    } catch (e: any) {
+      if (!this.unsaved.size) this.warn(SAVE_FAILED + ` (${path.basename(file)}: ${e?.code ?? e?.message ?? e})`);
+      this.unsaved.add(file);
+      return;
     }
+    if (!this.unsaved.delete(file) || this.unsaved.size) return;
+    const left = this.warnings.filter((w) => !w.startsWith(SAVE_FAILED));
+    if (left.length === this.warnings.length) return;
+    this.warnings = left;
+    this.broadcast({ type: 'state', state: this.state() });
   }
 
   private titleFrom(text: string): string {
@@ -646,6 +663,8 @@ export class App {
 
   private async startRoom(sessionId: string): Promise<void> {
     const proj = this.project!;
+    // Files of the room before this one are not written again.
+    this.unsaved.clear();
     const file = this.sessionFile(sessionId);
     const r = readJsonFile<{ messages: ChatMessage[] }>(file, (d) => !!d && typeof d === 'object' && Array.isArray(d.messages));
     const messages = r.value?.messages ?? [];
@@ -722,11 +741,7 @@ export class App {
   /** Saves a room's state into the project it was opened for, never into whichever project is open now. */
   private persistSession(proj: OpenProject, sessionId: string, d: { settings: RoomSettings; messages: ChatMessage[]; tasks: TaskInfo[] }): void {
     if (this.project !== proj) return;
-    try {
-      writeFileAtomic(this.sessionFile(sessionId, proj.hash), JSON.stringify({ messages: d.messages }));
-    } catch {
-      /* disk full or locked */
-    }
+    this.saveRoomFile(this.sessionFile(sessionId, proj.hash), JSON.stringify({ messages: d.messages }));
     proj.data.settings = d.settings;
     proj.data.tasks = d.tasks;
     const meta = proj.data.sessions.find((x) => x.id === sessionId);

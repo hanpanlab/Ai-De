@@ -338,9 +338,10 @@ export async function operationInProgress(repo: string): Promise<string | undefi
 /**
  * Merges a task branch. A merge that stops on conflicts is aborted, so the project is left as it was; a merge the user
  * already had under way is never touched (aborting it would throw away their conflict resolution).
- * `aborted` says whether a merge was started and then taken back.
+ * `aborted` says whether a merge was started and then taken back; `stuck`, that it could not be (the project is left in
+ * the middle of it), and why.
  */
-export async function mergeBranch(repo: string, branch: string, message: string): Promise<{ ok: boolean; output: string; aborted: boolean }> {
+export async function mergeBranch(repo: string, branch: string, message: string): Promise<{ ok: boolean; output: string; aborted: boolean; stuck?: string }> {
   const busy = await operationInProgress(repo);
   if (busy) return { ok: false, aborted: false, output: `프로젝트에서 진행 중인 git 작업(${busy})이 있어요. 그걸 끝내거나 취소한 뒤에 병합해 주세요.` };
   const r = await git(repo, [...(await identityArgs(repo, 'merge')), 'merge', '--no-ff', '--no-edit', '-m', message, branch]);
@@ -349,8 +350,26 @@ export async function mergeBranch(repo: string, branch: string, message: string)
   // MERGE_HEAD was not there before (checked above), so one now is this merge's own.
   const mh = await git(repo, ['rev-parse', '-q', '--verify', 'MERGE_HEAD']);
   if (mh.code !== 0) return { ok: false, aborted: false, output: out };
-  await git(repo, ['merge', '--abort']);
-  return { ok: false, aborted: true, output: out };
+  const stuck = await abortMerge(repo);
+  return { ok: false, aborted: !stuck, output: out, ...(stuck ? { stuck } : {}) };
+}
+
+/** Takes back a merge under way in a folder. Returns git's reason when the merge is still there (a program holds one of its files). */
+export async function abortMerge(dir: string): Promise<string | undefined> {
+  if (!(await merging(dir))) return undefined;
+  const abort = async () => {
+    // A file saved again with the same text counts as changed until the index is refreshed, and git refuses then.
+    await git(dir, ['update-index', '-q', '--refresh']);
+    return git(dir, ['merge', '--abort']);
+  };
+  let r = await abort();
+  // A virus scanner or editor may hold a file for a moment.
+  for (let i = 0; i < 2 && r.code !== 0 && (await merging(dir)); i++) {
+    await new Promise((done) => setTimeout(done, 400));
+    r = await abort();
+  }
+  if (!(await merging(dir))) return undefined;
+  return (r.stderr || r.stdout).trim().slice(0, 500) || `git merge --abort 실패 (코드 ${r.code})`;
 }
 
 /**

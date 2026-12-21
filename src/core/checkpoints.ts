@@ -443,9 +443,30 @@ export class Checkpoints {
   }
 
   /**
-   * The changes a restore from `now` to `target` makes, and the files it leaves alone: anything under a link folder, and
-   * files that exist now but that the target's .gitignore ignores. A turn that drops a line from .gitignore makes files
-   * like .env show up as new; deleting them on undo would destroy files that were there before the turn.
+   * Whether something the snapshot of now doesn't have stands where a restore would put a file back: the file itself (a
+   * new one over 20MB, or one ignored now), or a file in place of one of its folders. `goes`: the paths the restore
+   * deletes, in lower case; those are saved, and one of them may be this file under another spelling.
+   */
+  private inTheWay(rel: string, goes: Set<string>): boolean {
+    const parts = rel.split('/');
+    for (let i = 1; i <= parts.length; i++) {
+      const cur = parts.slice(0, i).join('/');
+      try {
+        // A folder where the file goes is looked at when the files are written.
+        if (lstatSync(path.join(this.workTree, cur)).isDirectory()) continue;
+      } catch {
+        return false;
+      }
+      return !goes.has(cur.toLowerCase());
+    }
+    return false;
+  }
+
+  /**
+   * The changes a restore from `now` to `target` makes, and the files it leaves alone: anything under a link folder, files
+   * that stand in the way without being saved, and files that exist now but that the target's .gitignore ignores. A turn
+   * that drops a line from .gitignore makes files like .env show up as new; deleting them on undo would destroy files that
+   * were there before the turn.
    */
   private async planRestore(now: string, target: string): Promise<{ changes: FileChange[]; kept: KeptFile[] }> {
     const all = await this.changesInner(now, target);
@@ -454,9 +475,12 @@ export class Checkpoints {
     const rest: FileChange[] = [];
     // Either side may hold an old copy of a locked file (or lack it): writing or deleting it would lose its real content.
     const locked = new Set([...(await this.skippedIn(now)), ...(await this.skippedIn(target))]);
+    const goes = new Set(all.filter((c) => c.status === 'D').map((c) => c.path.toLowerCase()));
     for (const c of all) {
       if (locked.has(c.path)) kept.push({ path: c.path, why: 'locked' });
       else if (this.linkOn(c.path, cache)) kept.push({ path: c.path, why: 'link' });
+      // "Now" doesn't have it, yet it is there: the backup made before the restore doesn't have it either.
+      else if (c.status === 'A' && this.inTheWay(c.path, goes)) kept.push({ path: c.path, why: 'unsaved' });
       else rest.push(c);
     }
     const ignored = await this.ignoredIn(target, rest.filter((c) => c.status === 'D').map((c) => c.path));
