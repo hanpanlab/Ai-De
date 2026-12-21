@@ -1,4 +1,4 @@
-// One set of line icons for the whole app (16 x 16, 1.5 stroke), drawn for it by GPT. Only the inner markup is kept
+// One set of line icons for the whole app (16 x 16, 1.5 stroke), drawn for it by GPT, the AIs' by Claude. Only the inner markup is kept
 // here; the .ic class sets the stroke, so an icon takes the colour of the text next to it.
 
 const MARKUP = {
@@ -53,6 +53,15 @@ const MARKUP = {
   drive: '<path d="M5 3.75 H11 L13.25 8.25 V11.25 Q13.25 12.25 12.25 12.25 H3.75 Q2.75 12.25 2.75 11.25 V8.25 Z M2.75 8.25 H13.25"/><circle cx="9" cy="10.25" r="0.75" fill="currentColor" stroke="none"/><circle cx="11.25" cy="10.25" r="0.75" fill="currentColor" stroke="none"/>',
   comment: '<path d="M4 3.5 H12 Q13.25 3.5 13.25 4.75 V9.75 Q13.25 11 12 11 H11.75 V13 L8.75 11 H4 Q2.75 11 2.75 9.75 V4.75 Q2.75 3.5 4 3.5 Z M5.25 6.25 H10.75 M5.25 8.5 H9"/>',
   diff: '<path d="M3.75 2.75 H9.75 L13.25 6.25 V12.25 Q13.25 13.25 12.25 13.25 H3.75 Q2.75 13.25 2.75 12.25 V3.75 Q2.75 2.75 3.75 2.75 Z M9.75 2.75 V6.25 H13.25 M4.75 9.5 H6.75 M5.75 8.5 V10.5 M9.25 9.5 H11.25"/>',
+  // For the AIs (aiIcon in util.tsx), with chat, search and monitor from above. Our own pictures, on purpose nothing like
+  // the companies' logos: most of them allow their logo only with permission.
+  quill: '<path d="M4.75 11.25 C3.75 6 7.5 2.75 13.25 2.75 C13.25 8.5 10 12.25 4.75 11.25 Z M2.75 13.25 L9 7 M11.25 8.75 H7.25"/>',
+  twins: '<path d="M3.75 3.25 Q8 5.5 12.25 3.25 M3.75 12.75 Q8 10.5 12.25 12.75 M6 4.25 V11.75 M10 4.25 V11.75"/>',
+  bolt: '<path d="M9.25 2.75 L3.75 9.25 H7.5 L6.75 13.25 L12.25 6.75 H8.5 Z"/>',
+  rocket: '<path d="M8 2.5 C10.5 4.25 11 6.75 10.25 10.25 H5.75 C5 6.75 5.5 4.25 8 2.5 Z M5.5 7.5 L3.5 9.5 V12 L5.75 10.25 M10.5 7.5 L12.5 9.5 V12 L10.25 10.25 M8 12 V13.5"/><circle cx="8" cy="6.5" r="0.75" fill="currentColor" stroke="none"/>',
+  wind: '<path d="M2.75 6 H8.5 A1.75 1.75 0 1 0 6.75 4.25 M2.75 8.5 H11.25 A2 2 0 1 1 9.25 10.5 M2.75 11 H6.5"/>',
+  question: '<path d="M5.25 5.75 C5.25 2.25 10.75 2.25 10.75 5.75 C10.75 7.75 8 7.75 8 10"/><circle cx="8" cy="12.5" r="0.9" fill="currentColor" stroke="none"/>',
+  signpost: '<path d="M8 2.5 V13.5 M8 3.5 H11.5 L13 5 L11.5 6.5 H8 M8 7.5 H4.5 L3 9 L4.5 10.5 H8"/>',
 } as const;
 
 export type IconName = keyof typeof MARKUP;

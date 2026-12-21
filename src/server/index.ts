@@ -9,6 +9,7 @@ import net, { type AddressInfo } from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { addBundledTools, programPath, setAppRoot } from '../core/proc';
+import type { ToolId } from '../core/providers';
 import { App } from './app';
 import { makeFolder } from './folders';
 import { writeFileAtomic } from './files';
@@ -410,13 +411,15 @@ const actions: Record<string, Handler> = {
   'room.settings': (b) => app.updateSettings(b.patch ?? {}),
   'perm.answer': (b) => app.requireRoom().answerPermission(String(b.id), b.optionId ?? null),
   'agents.save': (b) => app.saveProfiles(b.profiles, b.key && typeof b.key.name === 'string' && typeof b.key.value === 'string' && b.key.value ? { name: b.key.name, value: b.key.value } : undefined),
-  'agents.reset': () => app.resetProfiles(),
   'agents.registry': (b) => app.acpRegistry(b.force === true),
   'agents.setModel': (b) => app.setModel(String(b.id ?? ''), String(b.model ?? '')),
   'agents.check': (b) => app.checkAgent(b.profile, String(b.apiKey ?? ''), String(b.checkId ?? '')),
   'agents.checkCancel': (b) => app.cancelCheck(String(b.checkId ?? '')),
   'agents.loginInfo': (b) => app.agentLoginInfo(b.profile),
-  'agents.login': (b) => app.agentLogin(b.profile, String(b.methodId ?? '')),
+  'agents.login': (b) => app.agentLogin(b.profile, String(b.methodId ?? ''), String(b.loginId ?? '')),
+  'tools.install': (b) => app.tools.install(String(b.tool ?? '') as ToolId),
+  'tools.cancel': (b) => app.tools.cancel(String(b.tool ?? '') as ToolId),
+  'local.find': () => app.findLocalServers(),
   'warnings.dismiss': () => app.dismissWarnings(),
   'agents.logs': (b) => app.agentLogs(String(b.agentId)),
   'secrets.set': async (b) => {
@@ -454,7 +457,9 @@ const actions: Record<string, Handler> = {
   'env.gitUser': () => app.envGitUser(),
   'guide.seen': () => app.guideSeen(),
   'env.gitInit': () => app.envGitInit(),
-  'env.ghLogin': () => app.envGhLogin(),
+  'github.status': () => app.githubStatus(),
+  'github.login': () => app.github.start(),
+  'github.cancel': () => app.github.cancel(),
   'pty.open': (b) => app.openTerminal(String(b.shell ?? ''), Number(b.cols), Number(b.rows), b.taskId ? String(b.taskId) : undefined, b.dev === true),
   'pty.input': (b) => app.ptys.input(String(b.id ?? ''), String(b.data ?? '')),
   'pty.resize': (b) => app.ptys.resize(String(b.id ?? ''), Number(b.cols), Number(b.rows)),

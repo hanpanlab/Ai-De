@@ -1,6 +1,7 @@
 import { createContext, useContext, useEffect, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react';
+import { providerOf } from '../core/providers';
 import type { AgentProfile, DiffComment, Role, RoomSettings, UsageInfo } from '../core/types';
-import { Icon } from './icons';
+import { Icon, type IconName } from './icons';
 import type { Action, UiState } from './store';
 
 export interface Ctx {
@@ -10,6 +11,8 @@ export interface Ctx {
   toast: (text: string, kind?: 'error' | 'info') => void;
   openFile: (rel: string | null) => void;
   openAgent: (id: string | 'new') => void;
+  /** The AI 연결 window. */
+  openConnect: () => void;
   showTab: (tab: RightTab) => void;
   /** In-app confirm dialog (window.confirm can't be clicked by automation and looks out of place). */
   confirm: (o: DialogOpts) => Promise<boolean>;
@@ -139,11 +142,27 @@ export function roleOf(profiles: AgentProfile[], settings: RoomSettings, id: str
   return id === leaderOf(profiles, settings) ? 'leader' : 'advisor';
 }
 
-export function Avatar({ name, color, size = 28 }: { name: string; color: string; size?: number }) {
-  const ch = (name.trim()[0] ?? '?').toUpperCase();
+/** The picture of each AI the app connects, by its id in PROVIDERS. */
+const AI_ICONS: Record<string, IconName> = {
+  claude: 'quill',
+  gpt: 'chat',
+  gemini: 'twins',
+  grok: 'bolt',
+  deepseek: 'search',
+  kimi: 'rocket',
+  local: 'monitor',
+  mistral: 'wind',
+  qwen: 'question',
+  openrouter: 'signpost',
+};
+export const aiIcon = (id: string | undefined): IconName | undefined => (id === undefined ? undefined : AI_ICONS[id]);
+export const agentIcon = (p: AgentProfile | undefined): IconName | undefined => p && aiIcon(providerOf(p)?.id);
+
+/** The mark of an agent or an AI: its picture, or the first letter of its name when there is none. */
+export function Avatar({ name, color, icon, size = 28 }: { name: string; color: string; icon?: IconName; size?: number }) {
   return (
     <div className="avatar" style={{ background: color, width: size, height: size }}>
-      {ch}
+      {icon ? <Icon name={icon} size={Math.round(size * 0.7)} /> : (name.trim()[0] ?? '?').toUpperCase()}
     </div>
   );
 }

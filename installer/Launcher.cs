@@ -69,7 +69,7 @@ static class Launcher
 
         // This exe is running from the folder, so a short-lived cmd removes the known parts after it exits.
         string q = "\"" + dir + "\\";
-        string cmd = "/d /c ping -n 3 127.0.0.1 >nul & rmdir /s /q " + q + "app\" & rmdir /s /q " + q + "runtime\" & rmdir /s /q " + q + "window\" & del /f /q " + q + "Ai-De.exe\" " + q + "install.ini\" & rmdir \"" + dir + "\"";
+        string cmd = "/d /c ping -n 3 127.0.0.1 >nul & rmdir /s /q " + q + "app\" & rmdir /s /q " + q + "runtime\" & rmdir /s /q " + q + "window\" & rmdir /s /q " + q + "tools\" & del /f /q " + q + "Ai-De.exe\" " + q + "install.ini\" & rmdir \"" + dir + "\"";
         ProcessStartInfo psi = new ProcessStartInfo("cmd.exe", cmd);
         psi.CreateNoWindow = true;
         psi.UseShellExecute = false;

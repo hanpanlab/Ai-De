@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { AgentEditor } from './AgentEditor';
+import { AiConnectWindow } from './AiConnect';
 import { ptyEvent } from './Terminal';
 import { InstructionsPanel } from './InstructionsPanel';
 import { Mascot } from './Mascot';
@@ -58,6 +59,8 @@ export function App() {
   const [panel, setPanel] = useState<Panel | null>(null);
   /** The first-run guide: open, out of the way while a terminal login runs, or closed. */
   const [guide, setGuide] = useState<'open' | 'away' | null>(null);
+  /** The AI 연결 window, the same way. */
+  const [connect, setConnect] = useState<'open' | 'away' | null>(null);
   const guideChecked = useRef(false);
   const [dialog, setDialog] = useState<DialogState | null>(null);
   const [picker, setPicker] = useState<(FolderPickOpts & { resolve: (dir: string | null) => void }) | null>(null);
@@ -200,6 +203,7 @@ export function App() {
       }
     },
     openAgent: (id) => setEditing(id),
+    openConnect: () => setConnect('open'),
     showTab: (t) => {
       setTab(t);
       setRightOpen(true);
@@ -294,7 +298,7 @@ export function App() {
               { label: '환경 점검', icon: 'pulse', title: 'git, GitHub CLI, Node.js, 에이전트, 터미널이 제대로 준비됐는지 확인해요', onClick: () => setPanel('env') },
               { label: '에이전트 로그', icon: 'list', title: '에이전트 프로세스의 로그 (문제 진단용)', onClick: () => ctx.showTab('logs') },
               'line',
-              { label: '처음 설정 안내', icon: 'help', title: '폴더 열기, 에이전트 로그인, git 이름, 대화 방식', onClick: () => setGuide('open') },
+              { label: '처음 설정 안내', icon: 'help', title: '폴더 열기, AI 연결, git과 GitHub, 대화 방식', onClick: () => setGuide('open') },
               { label: '단축키', icon: 'keyboard', hint: 'Ctrl+/', onClick: () => setKeysHelp(true) },
               { label: '앱 정보와 업데이트', icon: 'update', onClick: () => setPanel('update') },
             ]}
@@ -316,6 +320,12 @@ export function App() {
         {guide === 'away' && (
           <button className="guide-pill" onClick={() => setGuide('open')}>
             설정 안내로 돌아가기
+          </button>
+        )}
+        {connect && <AiConnectWindow hidden={connect === 'away'} onClose={() => setConnect(null)} onAway={() => setConnect('away')} />}
+        {connect === 'away' && (
+          <button className="guide-pill" onClick={() => setConnect('open')}>
+            AI 연결로 돌아가기
           </button>
         )}
         {editing && <AgentEditor id={editing} onClose={() => setEditing(null)} />}
@@ -576,7 +586,7 @@ function Welcome({ onPick, onGuide }: { onPick: () => void; onGuide: () => void 
           <Mascot pose="star" size={128} />
           <div>
             <h1>여러 AI 에이전트와 함께 개발하기</h1>
-            <p>프로젝트 폴더를 열면 Claude, Gemini 같은 에이전트들이 한 대화방에서 서로 의견을 나누고 코드를 고쳐요.</p>
+            <p>프로젝트 폴더를 열면 Claude, GPT, Gemini 같은 AI들이 한 대화방에서 서로 의견을 나누고 코드를 고쳐요.</p>
           </div>
         </div>
         <div className="row">

@@ -45,7 +45,7 @@
     <td align="center" valign="top" width="33%">
       <img src="docs/images/feature-install.png" height="140" alt=""><br>
       <b>설치는 간단하게</b><br><br>
-      git, Node.js, Claude Code가 설치 파일에 들어 있어요. Gemini는 Antigravity CLI만 한 번 설치하면 돼요. 처음 켜면 설정 안내가 폴더 열기부터 에이전트 로그인까지 도와줘요.
+      git, GitHub CLI, Node.js, Claude Code가 설치 파일에 들어 있어요. 다른 AI에 필요한 프로그램은 연결할 때 앱이 먼저 알려 주고 설치해요. 처음 켜면 설정 안내가 폴더, AI 연결, git·GitHub을 차례로 도와줘요.
     </td>
   </tr>
 </table>
@@ -58,22 +58,23 @@
 - **에이전트끼리 묻기**: 답하는 도중에 다른 에이전트에게 물어보고, 그 답으로 이어서 일해요.
 - **병렬 작업 관리**: 작업 준비·확인·병합 뒤 명령, 겹치는 파일 알림, 최신 반영, 계획 승인, 병합 전 할 일, 작업 비용·시간, 예약 실행, 작업 브랜치로 PR.
 - **개발 도구가 한 창에**: 파일 편집, 변경·커밋·push·PR, 터미널, 미리보기, 이미지 첨부, 대화 검색·내보내기.
-- **넓히기**: 플러그인(명령, 지침, MCP 서버), ACP 레지스트리에서 에이전트 추가, API 에이전트(GPT, Gemini API, Claude API, Ollama). API 키는 Windows DPAPI로 암호화해 저장해요.
-- **계정은 에이전트가 직접**: CLI 에이전트(Claude, Gemini)의 로그인은 에이전트가 직접 하고, 앱은 그 비밀번호나 토큰을 보지도 저장하지도 않아요.
+- **여러 AI**: Claude, GPT, Gemini, Grok, DeepSeek, Kimi, 내 컴퓨터의 AI(Ollama, LM Studio)와 Mistral, Qwen, OpenRouter를 골라 연결해요. 계정으로 로그인하거나 API 키를 넣어요(API 키는 Windows DPAPI로 암호화해 저장해요).
+- **넓히기**: 플러그인(명령, 지침, MCP 서버), ACP 레지스트리에서 에이전트 추가.
+- **계정은 에이전트가 직접**: CLI 에이전트(Claude Code, Codex, Antigravity CLI 등)의 로그인은 에이전트가 직접 하고, 앱은 그 비밀번호나 토큰을 보지도 저장하지도 않아요.
 
 ## 빠른 시작
 
-1. [최신 릴리스](https://github.com/hanpanlab/Ai-De/releases/latest)에서 `Ai-De-Setup-<버전>.exe`를 받아 실행하세요. 관리자 권한은 필요 없어요. Gemini를 쓰려면 [Antigravity CLI](https://antigravity.google/docs/getting-started/?tab=cli)도 설치하세요.
-2. 처음 뜨는 설정 안내를 따라 프로젝트 폴더를 열고, 쓸 에이전트(Claude, Gemini)에 로그인하세요.
+1. [최신 릴리스](https://github.com/hanpanlab/Ai-De/releases/latest)에서 `Ai-De-Setup-<버전>.exe`를 받아 실행하세요. 관리자 권한은 필요 없어요.
+2. 처음 뜨는 설정 안내를 따라 프로젝트 폴더를 열고, 쓸 AI를 하나 이상 연결하세요. git과 GitHub은 그다음 단계에서 어떻게 쓸지 고르면 돼요(건너뛰어도 돼요).
 3. 아래 대화창에 하고 싶은 일을 적으세요. 여러 에이전트의 의견을 들으려면 그룹 채팅, 일을 나눠 맡기려면 병렬 개발로 바꾸세요. 병렬 개발은 커밋이 하나 이상 있는 git 저장소에서 돼요(없으면 오른쪽 위 ⋯ 메뉴의 `환경 점검`에서 만들 수 있어요).
 
 ## 화면
 
 <p align="center">
-  <img src="docs/images/screen-guide.png" width="560" alt="처음 설정 안내의 로그인 단계: Claude와 Gemini의 로그인 상태와 추천 로그인 버튼">
+  <img src="docs/images/screen-guide.png" width="560" alt="처음 설정 안내의 AI 연결 단계: Claude, GPT, Gemini, Grok, DeepSeek, Kimi, 로컬 AI 가운데 골라 연결하는 화면">
 </p>
 
-**처음 설정 안내**: 처음 켜면 폴더, 에이전트 로그인, git 이름, 대화 방식을 차례로 정하는 안내가 떠요. 에이전트마다 로그인 상태를 보고 그 자리에서 로그인할 수 있어요.
+**처음 설정 안내**: 처음 켜면 폴더, AI 연결, git·GitHub, 대화 방식을 차례로 정하는 안내가 떠요. AI를 누르면 필요한 프로그램 설치부터 로그인까지 이어서 해 줘요.
 
 <p align="center">
   <img src="docs/images/screen-tasks.png" width="900" alt="병렬 개발 모드: 작업 탭에서 Claude와 Gemini를 골라 같은 할 일을 맡기려는 화면">
@@ -85,10 +86,10 @@
 
 [최신 릴리스](https://github.com/hanpanlab/Ai-De/releases/latest)에서 `Ai-De-Setup-<버전>.exe`를 받으세요.
 
-받은 exe를 실행하면 `%LOCALAPPDATA%\Programs\Ai-De`에 설치하고 시작 메뉴와 바탕 화면에 바로 가기를 만들어요. 관리자 권한은 필요 없어요. Node 런타임과 npm·npx, git(MinGit), Claude Code(Claude ACP 어댑터)가 들어 있어요. Gemini 에이전트가 쓰는 Antigravity CLI(`agy`)만 따로 설치하세요([설치 방법](https://antigravity.google/docs/getting-started/?tab=cli)). Windows 설치 스크립트는 `%LOCALAPPDATA%\agy\bin`에 깔고, 다른 곳에 깔았으면 앱이 PATH에서 찾아요. 이 컴퓨터에 git이나 Node.js가 따로 깔려 있으면, 이름으로 부르는 명령(git, 작업 명령, 플러그인의 `npx` 등)은 그쪽을 먼저 써요(앱 것은 PATH 맨 뒤에 붙어요). 앱 서버와 Claude 에이전트는 앱에 든 Node로 돌아요.
+받은 exe를 실행하면 `%LOCALAPPDATA%\Programs\Ai-De`에 설치하고 시작 메뉴와 바탕 화면에 바로 가기를 만들어요. 관리자 권한은 필요 없어요. Node 런타임과 npm·npx, git(MinGit), GitHub CLI(gh), Claude Code(Claude ACP 어댑터)가 들어 있어요. 다른 AI에 필요한 프로그램은 「AI 연결」에서 그 AI를 고를 때만 설치해요(아래 「AI 연결」). 이 컴퓨터에 git, gh, Node.js가 따로 깔려 있으면, 이름으로 부르는 명령(git, gh, 작업 명령, 플러그인의 `npx` 등)은 그쪽을 먼저 써요(앱 것은 PATH 맨 뒤에 붙어요). 앱 서버와 Claude 에이전트는 앱에 든 Node로 돌아요.
 
 - 서명하지 않은 exe라서 SmartScreen이 "Windows의 PC 보호" 창을 띄울 수 있어요. `추가 정보` → `실행`을 누르세요. 스마트 앱 컨트롤이 켜진 PC에서는 실행이 막혀요.
-- 제거: 설정 → 앱 → 설치된 앱 → Ai-De → 제거. 설정과 대화 기록(`%APPDATA%\Ai-De`)은 남겨 둬요.
+- 제거: 설정 → 앱 → 설치된 앱 → Ai-De → 제거. 앱이 npm에서 받은 프로그램(Codex, Grok Build, Kimi Code)도 같이 지워요. Antigravity CLI와 각 AI의 로그인, 설정과 대화 기록(`%APPDATA%\Ai-De`)은 남겨 둬요.
 - 설치 옵션: `/S`(묻지 않음), `/dir=경로`, `/shortcuts=none`.
 
 ## 설치 (git 폴더, 개발용)
@@ -105,10 +106,7 @@ git clone https://github.com/hanpanlab/Ai-De.git
 
 앱이 여는 창은 다른 창 뒤가 아니라 맨 앞에 떠요. 앱 창, 설치·업데이트 진행 창, 설치·제거 확인 창, 앱이 연 탐색기 창이 그래요. 앱이 직접 그리는 창(앱 창, 설치·제거·오류 안내 창, 진행 창, 폴더 고르기)은 앱과 같은 어두운 테마예요. 폴더 고르기는 Windows 폴더 창 대신 앱 안의 창이에요. 주소를 붙여 넣거나, 홈·바탕 화면·문서·다운로드·최근 프로젝트·드라이브에서 찾아가고, `＋ 새 폴더`로 폴더를 만들 수 있어요. 탐색기, 기본 브라우저, VS Code, Edge 대체 창은 다른 프로그램이라 Windows 테마를 따라가요.
 
-- Claude: 앱에 든 Claude Code를 써요. 처음엔 에이전트 설정 창의 `로그인`에서 Claude 계정이나 Anthropic Console로 로그인하세요(아래 「에이전트 로그인」). 이미 `claude`로 로그인해 둔 컴퓨터면 그 로그인을 그대로 써요.
-- Gemini: Antigravity CLI(`agy`)를 써요. [설치 방법](https://antigravity.google/docs/getting-started/?tab=cli)대로 따로 설치하고, 처음엔 `로그인`에서 구글 계정으로 로그인하세요. 0.6.2 이하에서 Gemini CLI로 쓰던 에이전트는 업데이트할 때 설정(켜짐, 이름, 색, 지침, 환경 변수)을 그대로 둔 채 agy로 바뀌어요.
-- 그 밖의 에이전트(Codex, GPT, Gemini API, Claude API, Ollama): 사이드바 `에이전트`의 `＋`(에이전트 추가)에서 프리셋을 골라 넣어요. API 에이전트는 설정 창에서 키를 넣으세요(Windows DPAPI로 암호화해 저장). 로컬 Ollama는 키가 필요 없어요. 서버를 켜고 모델 이름을 넣으세요(아직 실제 Ollama로 시험하지 않은 프리셋이에요).
-- 사이드바에는 켜 둔 에이전트만 보여요. 꺼 둔 에이전트는 `꺼진 에이전트 N개`를 눌러 펼치면 보이고, 거기서 켜거나 설정할 수 있어요.
+- 사이드바에는 켜 둔 에이전트만 보여요. 꺼 둔 에이전트는 `꺼진 에이전트 N개`를 눌러 펼치면 보이고, 거기서 켜거나 설정할 수 있어요. 켜 둔 에이전트가 없으면 `AI 연결하기` 버튼이 나와요.
 - 에이전트 설정 창은 이름, 모델, 지침(API 에이전트는 키도)만 보여 줘요. 호출 이름, 색, 실행 명령, 인자, 모드 이름, 환경 변수, 메모 같은 나머지는 `고급 설정`에 접혀 있어요. 새 에이전트를 만들 때, 실행 명령이 비었을 때, `연결 확인`이 실패했을 때는 펼쳐져요.
 - 실행 명령에는 경로나 이름을 써요. 이름만 쓰면 PATH에서 찾고, 없으면 에이전트를 띄우지 않고 `실행 파일을 찾지 못했어요`라고 알려 줘요. 프로젝트 폴더에 같은 이름의 프로그램이 있어도 그걸 대신 실행하지 않아요.
 
@@ -117,12 +115,35 @@ git clone https://github.com/hanpanlab/Ai-De.git
 처음 켜면(프로젝트를 연 적이 없고 안내를 닫은 적도 없으면) 설정 안내 창이 떠요. 다섯 단계이고, 각 단계에서 그 자리에서 바로 설정해요. 오른쪽 위 ⋯ 메뉴의 `처음 설정 안내`나 시작 화면의 `처음이세요? 설정 안내 보기`로 언제든 다시 열 수 있어요.
 
 1. **시작**: 앱 소개와 정할 세 가지.
-2. **폴더**: 프로젝트 폴더를 골라요. 터미널 로그인이 프로젝트 폴더에서 열려서 로그인보다 먼저예요.
-3. **로그인**: 켜진 에이전트(그리고 기본 에이전트인 Claude, Gemini, 여기서 끈 에이전트)마다 로그인 상태를 보여 줘요. 에이전트가 `auth/status`를 지원하면 그걸로 보고, 아니면 메시지 없이 세션만 열어 봐요. 로그인이 필요하면 추천 로그인 버튼 하나가 나와요(아래 「에이전트 로그인」과 같아요). 터미널 로그인을 누르면 안내 창이 비켜 주고 왼쪽 아래에 `설정 안내로 돌아가기`가 떠요. 돌아오면 그 에이전트를 다시 확인하고, 그 뒤에 마쳤으면 `다시 확인`을 누르세요. 안 쓸 에이전트는 여기서 끄세요.
-4. **git 이름**: 커밋 작성자 이름과 이메일(전역 git 설정, 읽는 것도 전역 설정). 건너뛰어도 돼요.
+2. **폴더**: 프로젝트 폴더를 골라요. 터미널에서 하는 로그인이 프로젝트 폴더에서 열려서 AI 연결보다 먼저예요.
+3. **AI 연결**: 쓸 AI를 골라 연결해요(아래 「AI 연결」). 하나만 연결해도 돼요. 터미널 로그인을 할 때는 안내 창이 비켜 주고 왼쪽 아래에 `설정 안내로 돌아가기`가 떠요. 돌아오면 로그인됐는지 바로 확인해요.
+4. **git·GitHub**: 어떻게 쓸지 골라요. `GitHub까지 연결`은 GitHub에 로그인하고 커밋에 남길 이름을 GitHub 계정에서 채워요. `이 컴퓨터에서만`은 이름과 이메일만 정해요. `지금은 안 할래요`는 넘어가요. 연 폴더가 git 저장소가 아니면 `저장소 만들기`도 여기서 할 수 있어요.
 5. **대화**: 세 가지 대화 방식을 보여 주고, 누르면 그 모드로 바꿔요.
 
 닫으면(어느 단계에서든) 다시 저절로 뜨지 않아요.
+
+### AI 연결
+
+설정 안내의 `AI 연결` 단계나 사이드바 `에이전트`의 `＋`에서 AI를 고르면, 필요한 것만 차례로 해 줘요. 연결이 끝나면 그 AI가 켜진 채 목록에 들어가요. 새로 설치하면 연결된 AI가 없고, 고른 것만 들어가요.
+
+| AI | 계정으로 연결 | API 키로 연결 |
+| --- | --- | --- |
+| Claude | Claude Code (앱에 들어 있어요) | Anthropic API |
+| GPT | Codex (약 500MB, 연결할 때 설치) | OpenAI API |
+| Gemini | Antigravity CLI (연결할 때 설치) | Google AI Studio API |
+| Grok | Grok Build (연결할 때 설치) | xAI API |
+| DeepSeek | - | DeepSeek API |
+| Kimi | Kimi Code (연결할 때 설치) | Moonshot AI API |
+| 로컬 AI | Ollama나 LM Studio에서 켜 둔 모델 (계정도 키도 필요 없어요) | - |
+| Mistral, Qwen, OpenRouter | - | 각 회사의 API (`다른 AI 더 보기`) |
+
+- **설치**: 필요한 프로그램이 없으면 무엇을 어디서 받는지 먼저 보여 주고, `설치하고 연결하기`를 눌러야 받아요. 관리자 권한은 쓰지 않고, 끝나면 로그인으로 이어져요. Codex, Grok Build, Kimi Code는 npm의 공식 패키지를 앱 폴더 안(`tools`)에 받고, Antigravity CLI는 Google의 공식 설치 프로그램이 `%LOCALAPPDATA%\agy`에 깔아요. 이미 깔려 있는 Antigravity CLI와 Grok Build는 그대로 써요.
+- **계정**: 로그인은 각 회사의 프로그램이 브라우저나 앱의 터미널에서 직접 해요. 어떤 플랜이 필요한지는 회사마다 달라요(Claude는 유료 플랜이나 Anthropic Console 계정이 필요해요).
+- **API 키**: `API 키 만들러 가기`로 그 회사의 페이지를 열고, 만든 키를 붙여 넣으면 키를 확인한 뒤 맞는 모델을 골라 줘요. 모델은 그 자리에서 바꿀 수 있어요. 쓴 만큼 요금이 나와요.
+- **로컬 AI**: 켜져 있는 Ollama와 LM Studio를 찾아서 모델을 고르게 해요. 도구를 쓸 줄 아는 모델이어야 파일 작업이 돼요.
+- **그 밖의 에이전트**: `다른 AI 더 보기` 아래의 `직접 설정해서 추가하기`에서 실행 명령이나 API 주소를 직접 적거나, 레지스트리에서 골라요.
+- **예전 버전에서 업데이트하면**: 쓰던 에이전트와 설정은 그대로예요. 0.7.0까지의 Codex 프리셋만 새 Codex 프로그램을 쓰게 바뀌어서, 「AI 연결」의 GPT에서 한 번 설치해야 해요.
+- GPT, Grok, Kimi의 계정 연결과 각 API는 아직 실제 계정으로 끝까지 시험하지 못했어요. 문제가 있으면 [이슈](https://github.com/hanpanlab/Ai-De/issues)로 알려 주세요.
 
 ## 업데이트
 
@@ -135,7 +156,7 @@ git clone https://github.com/hanpanlab/Ai-De.git
 ## 보안과 개인정보
 
 - **이 컴퓨터 안에서만**: 앱 서버는 `127.0.0.1`에서만 열리고, 앱 창이 받은 토큰이 있어야 쓸 수 있어요. 설정, 대화, 첨부 이미지, 되돌리기 스냅숏은 `%APPDATA%\Ai-De`에 저장돼요(환경변수 `AI_DE_DATA_DIR`로 바꿀 수 있어요).
-- **어디로 보내지나요**: 메시지와 에이전트가 읽은 파일·도구 결과는 그 에이전트가 쓰는 서비스(Claude는 Anthropic, Gemini는 Google, API 에이전트는 설정한 주소)로 가요. 그 밖에 앱이 직접 연결하는 곳은 업데이트(GitHub의 새 버전 확인과 설치 파일 받기), 에이전트 추가 창의 레지스트리(agentclientprotocol.com), push·PR과 작업 카드의 PR 상태 확인(git 원격, GitHub)이에요. npx·uvx로 띄우는 에이전트나 플러그인은 처음 쓸 때 패키지를 받아요. 앱은 사용 통계를 보내지 않아요.
+- **어디로 보내지나요**: 메시지와 에이전트가 읽은 파일·도구 결과는 그 에이전트가 쓰는 서비스(Claude는 Anthropic, Gemini는 Google, API 에이전트는 설정한 주소)로 가요. 그 밖에 앱이 직접 연결하는 곳은 업데이트(GitHub의 새 버전 확인과 설치 파일 받기), 에이전트 추가 창의 레지스트리(agentclientprotocol.com), push·PR과 작업 카드의 PR 상태 확인(git 원격, GitHub)이에요. 「AI 연결」에서 설치를 누르면 npm(registry.npmjs.org)이나 antigravity.google에서 프로그램을 받고, 로컬 AI를 고르면 이 컴퓨터의 Ollama·LM Studio 주소를 확인해요. npx·uvx로 띄우는 에이전트나 플러그인은 처음 쓸 때 패키지를 받아요. 앱은 사용 통계를 보내지 않아요.
 - **계정과 키**: CLI 에이전트의 로그인은 에이전트가 직접 하고, 앱은 비밀번호나 토큰을 보지 않아요. 앱에 넣은 API 키는 Windows DPAPI로 암호화해 저장해요.
 - **승인**: 에이전트가 파일 수정이나 명령 실행을 물어 올 때, 대화창 아래의 승인 버튼에서 고른 대로 해요. `매번 확인`은 둘 다 대화창에서 하나씩 묻고, `수정만 자동`(처음 값)은 명령만 묻고, `명령까지 자동`은 둘 다 묻지 않아요. 에이전트 쪽에 묻지 않고 고치는 모드도 있어요. Gemini(agy)의 기본 모드(`default`, 병렬 작업자는 `accept-edits`)와 Claude의 병렬 작업자 모드(`acceptEdits`)는 파일을 묻지 않고 고쳐서, `매번 확인`으로 둬도 승인 카드가 뜨지 않아요. 모드는 에이전트 설정의 `고급 설정`에서 바꿔요.
 - **플러그인**: 플러그인의 MCP 서버는 내 권한으로 프로그램을 실행하거나, 정해 둔 주소에 연결해요. 프로젝트 폴더에 든 플러그인은 꺼진 채 시작하고, 켠 뒤에 파일이 바뀌면 다시 꺼져요(아래 「플러그인」).
@@ -334,7 +355,7 @@ CLI 에이전트(Claude, Gemini)는 자기 차례 도중에 `ask_agent` 도구�
 <details>
 <summary><b>에이전트 로그인</b></summary>
 
-CLI(ACP) 에이전트 설정 창의 `로그인`은 에이전트를 띄워 로그인 방법을 물어보고(세션은 만들지 않고 메시지도 안 보내요) 추천 방법 하나를 버튼으로 보여 줘요. Claude는 `Claude Subscription`, Gemini는 `Continue with Google`이 추천이에요. 에이전트가 알려 준 나머지 방법(API 키, 회사 계정 등)은 `다른 방법 N개`를 누르면 나와요. 폴더를 열지 않았으면 터미널이 필요 없는 방법을 먼저 골라 줘요. 로그인은 에이전트가 직접 하고, 앱은 비밀번호나 토큰을 보지도 저장하지도 않아요.
+보통은 「AI 연결」이 로그인까지 해 줘요. CLI(ACP) 에이전트 설정 창의 `로그인`은 에이전트를 띄워 로그인 방법을 물어보고(세션은 만들지 않고 메시지도 안 보내요) 추천 방법 하나를 버튼으로 보여 줘요. Claude는 `Claude Subscription`, Gemini는 `Continue with Google`, Codex는 ChatGPT 로그인이 추천이에요. Grok Build와 Kimi Code는 터미널에서 그 프로그램의 `login` 명령을 실행해요. 에이전트가 알려 준 나머지 방법(API 키, 회사 계정 등)은 `다른 방법 N개`를 누르면 나와요. 폴더를 열지 않았으면 터미널이 필요 없는 방법을 먼저 골라 줘요. 로그인은 에이전트가 직접 하고, 앱은 비밀번호나 토큰을 보지도 저장하지도 않아요.
 
 - 터미널 방법(Claude의 `Claude Subscription`, `Anthropic Console`, Gemini의 `Log in from the terminal`): 프로젝트 터미널 탭에서 에이전트의 로그인 명령(Claude는 앱에 든 Claude Code의 `auth login`, Gemini는 `agy acp --login`)을 실행해요. 브라우저와 터미널에서 안내를 따라 하면 돼요. 터미널이 프로젝트 폴더에서 열려서 폴더를 연 뒤에만 돼요. 설정 창은 닫히지 않으니(저장 안 한 내용도 그대로) 닫고 터미널로 가면 돼요.
 - 에이전트 방법(Gemini의 `Continue with Google` 등): 앱이 에이전트에게 로그인을 맡기고, 에이전트가 브라우저를 열어요. 폴더 없이도 돼요. 4분 안에 끝나야 해요. API 키 방법은 그 에이전트의 환경 변수에 키가 있어야 해요.
@@ -353,7 +374,7 @@ CLI(ACP) 에이전트 설정 창의 `로그인`은 에이전트를 띄워 로그
 <details>
 <summary><b>ACP 레지스트리에서 에이전트 추가</b></summary>
 
-에이전트 추가 창의 `레지스트리에서 고르기…`는 agentclientprotocol.com의 ACP 에이전트 목록을 보여 줘요(서버가 받아서 10분 동안 기억해요). npx나 uvx로 실행하는 에이전트를 고르면 설정 창에 명령(`npx -y 패키지@버전 …`), 인자, 환경 변수가 채워지고 꺼진 상태로 들어가요. `연결 확인`으로 뜨는지 본 뒤 켜서 저장하세요. Windows 실행 파일로만 나온 에이전트는 받기 링크만 보여 주고 앱이 받지는 않아요. 패키지 이름이 `-`로 시작하거나, 인자·환경 변수에 셸 문자(`&`, `|`, `%` 등)가 든 항목은 고를 수 없어요.
+「AI 연결」의 `직접 설정해서 추가하기` 창에 있는 `레지스트리에서 고르기…`는 agentclientprotocol.com의 ACP 에이전트 목록을 보여 줘요(서버가 받아서 10분 동안 기억해요). npx나 uvx로 실행하는 에이전트를 고르면 설정 창에 명령(`npx -y 패키지@버전 …`), 인자, 환경 변수가 채워지고 꺼진 상태로 들어가요. `연결 확인`으로 뜨는지 본 뒤 켜서 저장하세요. Windows 실행 파일로만 나온 에이전트는 받기 링크만 보여 주고 앱이 받지는 않아요. 패키지 이름이 `-`로 시작하거나, 인자·환경 변수에 셸 문자(`&`, `|`, `%` 등)가 든 항목은 고를 수 없어요.
 
 </details>
 
@@ -364,7 +385,7 @@ CLI(ACP) 에이전트 설정 창의 `로그인`은 에이전트를 띄워 로그
 
 - `/명령`: 채팅에서 `/review 로그인 부분`처럼 쓰면 정해 둔 문장으로 바뀌어 보내져요
 - 지침
-- 에이전트 프리셋 (에이전트 추가 화면)
+- 에이전트 프리셋 (`직접 설정해서 추가하기` 창)
 - MCP 서버: CLI(ACP) 에이전트에게 도구로 줘요. API 키 에이전트는 MCP를 못 써요.
 
 플러그인 창 ⋯ 메뉴의 `브라우저 검증 추가`는 `browser-check` 플러그인을 만들어요: Playwright MCP 서버(`npx -y @playwright/mcp@latest --browser msedge --headless --isolated`)로 에이전트가 Windows에 있는 Edge를 화면 없이 띄워 페이지를 열고, 눌러 보고, 스크린샷을 찍어요. 처음 쓸 때 npx가 `@playwright/mcp` 패키지를 받아요. 지침(웹 화면을 바꿨으면 직접 열어 확인)과 `/browser-check` 명령도 같이 생기고, 파일은 그 플러그인 폴더의 `output`에 남아요.
@@ -398,7 +419,7 @@ CLI(ACP) 에이전트 설정 창의 `로그인`은 에이전트를 띄워 로그
 
 - 커밋할 파일을 고르고 메시지를 써서 커밋해요. `AI가 쓰기`는 고른 에이전트가 diff를 읽고 메시지를 써 줘요(그 에이전트가 한 번 답하는 만큼 사용량이 들어요). 커밋에는 고른 파일만 들어가고, 미리 스테이징해 둔 다른 파일은 그대로 남아요. git 훅도 돌아요.
 - ⋯ 메뉴의 `새 브랜치`는 지금 작업 트리를 그대로 둔 채 새 브랜치로 바꿔요. `푸시`는 지금 브랜치만 올려요(올릴 커밋이 있으면 위에 버튼으로도 나와요). 처음 올리는 브랜치면 upstream을 만들어요. 강제 push는 안 해요.
-- `PR 만들기`는 GitHub CLI(`gh`)로 PR을 만들어요. main/master에서 만들려고 하면 한 번 더 물어요.
+- `PR 만들기`는 GitHub CLI(`gh`)로 PR을 만들어요. 설치본에는 gh가 들어 있고, 로그인은 설정 안내나 `환경 점검`에서 해요. 앱에 든 git으로 push할 때는 gh의 로그인을 써요. main/master에서 만들려고 하면 한 번 더 물어요.
 - 에이전트가 답하는 중에는 git 버튼이 막혀요.
 
 </details>
@@ -439,7 +460,7 @@ CLI(ACP) 에이전트 설정 창의 `로그인`은 에이전트를 띄워 로그
 - 에이전트: 켜진 에이전트마다 세션까지만 띄워 봐요(프롬프트는 안 보내서 사용량이 안 들어요). 실패하면 `에이전트 설정`으로 바로 가요.
 - 앱: 앱 창(WebView2)인지 Edge 대체 창인지, 터미널, 작업 명령용 PowerShell, 데이터 폴더 쓰기.
 - 프로젝트: git 저장소인지, 첫 커밋, 진행 중인 병합·리베이스, 원격.
-- 고치는 버튼: git 이름·이메일 입력(전역 `git config --global`), `gh auth login`을 프로젝트 터미널에서 실행(질문은 터미널에서 직접 답하세요), git 저장소와 첫 커밋 만들기(확인 창을 거치고, `node_modules`, `.env`, 개인 키 파일, 토큰이 든 `.npmrc` 같은 인증 파일, 폴더 밖을 가리키는 링크·정션, 안쪽의 다른 git 저장소가 들어갈 것 같으면 저장소만 만들고 커밋하지 않고 그 이름을 알려 줘요. `.env.example`, 공개 키, 토큰 없는 `.npmrc`는 그대로 담아요. 연 폴더가 다른 저장소의 하위 폴더면 만들지 않아요).
+- 고치는 버튼: git 이름·이메일 입력(전역 `git config --global`), GitHub 로그인(화면에 나온 코드를 GitHub 페이지에 넣어요), git 저장소와 첫 커밋 만들기(확인 창을 거치고, `node_modules`, `.env`, 개인 키 파일, 토큰이 든 `.npmrc` 같은 인증 파일, 폴더 밖을 가리키는 링크·정션, 안쪽의 다른 git 저장소가 들어갈 것 같으면 저장소만 만들고 커밋하지 않고 그 이름을 알려 줘요. `.env.example`, 공개 키, 토큰 없는 `.npmrc`는 그대로 담아요. 연 폴더가 다른 저장소의 하위 폴더면 만들지 않아요).
 
 </details>
 
@@ -475,4 +496,4 @@ npm run release      # out/release/Ai-De-Setup-<버전>.exe 만들기 (--publish
 
 ## 라이선스
 
-MIT (`LICENSE`). 설치 파일에 같이 들어가는 프로그램은 각자의 라이선스를 따라요: Claude Code(`@anthropic-ai/claude-agent-sdk`)는 Anthropic 약관, MinGit(`runtime\git`, Git for Windows)은 GPLv2(소스 위치는 `runtime\git\SOURCE.txt`), npm은 Artistic-2.0, WebView2 DLL은 Microsoft 라이선스(`window\WebView2-LICENSE.txt`), Node.js 런타임은 Node.js 라이선스(`runtime\LICENSE-node.txt`), 나머지 npm 패키지는 각자의 라이선스.
+MIT (`LICENSE`). 설치 파일에 같이 들어가는 프로그램은 각자의 라이선스를 따라요: Claude Code(`@anthropic-ai/claude-agent-sdk`)는 Anthropic 약관, MinGit(`runtime\git`, Git for Windows)은 GPLv2(소스 위치는 `runtime\git\SOURCE.txt`), GitHub CLI(`runtime\gh`)는 MIT, npm은 Artistic-2.0, WebView2 DLL은 Microsoft 라이선스(`window\WebView2-LICENSE.txt`), Node.js 런타임은 Node.js 라이선스(`runtime\LICENSE-node.txt`), 나머지 npm 패키지는 각자의 라이선스.

@@ -188,7 +188,10 @@ try {
   const kept = bad.find((n) => n.startsWith('config.json.bad-'));
   check(!!kept && readFileSync(path.join(data, kept), 'utf8') === brokenConfig, 'the set-aside file keeps its bytes');
   check(st.result?.warnings?.length === 2, 'the window is told about both', JSON.stringify(st.result?.warnings));
-  check(JSON.parse(readFileSync(path.join(data, 'config.json'), 'utf8')).profiles.length > 0, 'a fresh config.json is written whole');
+  check(JSON.stringify(JSON.parse(readFileSync(path.join(data, 'config.json'), 'utf8')).profiles) === '[]', 'a fresh config.json is written whole, with no AI until one is connected');
+  check(Object.keys(st.result?.tools ?? {}).sort().join() === 'agy,codex,grok,kimi' && !st.result.tools.codex.installed && st.result.installs?.length === 0, 'the window learns which agent programs are here', JSON.stringify(st.result?.tools));
+  const evil = await api('tools.install', { tool: '../evil' });
+  check(!evil.ok && !existsSync(path.join(data, 'tools')), 'a program that is not on the list is not installed', evil.error);
   const dismissed = await api('warnings.dismiss', {});
   check(dismissed.ok && (await api('state', {})).result.warnings.length === 0, 'the warning can be dismissed');
 
@@ -251,6 +254,8 @@ try {
 
   // 8. Start setups: checked when saved; applying switches agents and room settings and opens terminals that type their
   // command; a second apply leaves those running terminals alone; the automatic one applies when the project opens.
+  // A new config has no agents: two are connected here (nothing is posted, so neither starts).
+  await api('agents.save', { profiles: DEFAULT_PROFILES });
   const ids: string[] = (await api('state', {})).result.config.profiles.map((p: any) => p.id);
   const noName = await api('setups.save', { setup: { name: ' ', terminals: [] } });
   const badUrl = await api('setups.save', { setup: { name: 'x', terminals: [], previewUrl: 'javascript:alert(1)' } });
@@ -459,6 +464,14 @@ try {
       'a plugin changed while the project is open is turned off when an agent starts, and its MCP server is not given to it',
       JSON.stringify({ saved: saved.error, posted: posted.error, replied, stillOn, after: [after?.enabled, after?.changed], mcp: logs.includes('srvmcp') }),
     );
+    // A browser login the user gives up on ends at once, not after its four minutes.
+    const waiting = { ...fakeAgent, args: [fakeAgent.args[0], 'slowlogin'] };
+    const t0 = Date.now();
+    const login = api('agents.login', { profile: waiting, methodId: 'browser', loginId: 'give-up' });
+    await sleep(1500);
+    await api('agents.checkCancel', { checkId: 'give-up' });
+    const gaveUp = await login;
+    check(!gaveUp.ok && Date.now() - t0 < 15000, 'a login can be stopped while it waits for the browser', `${Date.now() - t0}ms ${gaveUp.error}`);
     // The fake agent goes (its process ends); the agents are as before.
     await api('agents.save', { profiles: realAgents });
   }
@@ -527,6 +540,9 @@ try {
   let badErr = '';
   await verifyDownload(dl, hex).catch((e) => (badErr = String(e?.message ?? e)));
   check(/SHA256 불일치/.test(badErr) && !existsSync(dl), 'a mismatching download is refused and deleted', badErr);
+} catch (e) {
+  // Told here: a clean-up that fails too would hide it.
+  check(false, 'ran to the end', String((e as Error)?.stack ?? e));
 } finally {
   child.kill();
   for (let i = 0; i < 50 && exited === undefined; i++) await sleep(100);

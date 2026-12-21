@@ -1950,7 +1950,7 @@ if (mine()) {
   const ids = (l: AgentProfile[]) => l.map((p) => p.id).join();
   const d = preset('gemini');
 
-  check(ids(DEFAULT_PROFILES) === 'claude,gemini' && DEFAULT_PROFILES.every((p) => p.enabled), 'a new config has Claude and Gemini, both on', ids(DEFAULT_PROFILES));
+  check(ids(DEFAULT_PROFILES) === 'claude,gemini' && DEFAULT_PROFILES.every((p) => p.enabled), 'Claude and Gemini connect switched on', ids(DEFAULT_PROFILES));
   check(d.command === AGY_COMMAND && d.args?.join(' ') === 'acp' && d.model === 'gemini-4-neon-high', 'Gemini runs agy');
   check(ids(EXTRA_PRESETS) === 'codex,gpt,gemini-api,claude-api,local' && ALL_PRESETS.length === 7 && !ALL_PRESETS.some((p) => p.command === '$gemini-cli' || p.id === 'antigravity'), 'the other agents are presets to add; none runs the Gemini CLI', ids(ALL_PRESETS));
 
@@ -1961,16 +1961,24 @@ if (mine()) {
   check(g.command === AGY_COMMAND && g.args?.join(' ') === 'acp' && g.model === 'gemini-4-neon-high' && g.modes?.worker === 'accept-edits' && g.note === d.note, 'from 0.6.1, a Gemini on the bundled CLI runs agy', JSON.stringify(g));
   check(g.enabled === false && g.name === 'Gemini' && g.color === '#4285f4', 'it keeps its on/off, name and colour');
   check(ids(from061.profiles) === 'claude,gemini,codex' && JSON.stringify(byId(from061.profiles, 'codex')) === JSON.stringify(codexOff), 'the untouched Antigravity duplicate goes; a switched-off Codex stays as saved', ids(from061.profiles));
-  check(from061.changed && from061.done.join() === 'gemini-agy,no-gemini-cli', 'both one-time upgrades are recorded', from061.done.join());
+  check(from061.changed && from061.done.join() === 'gemini-agy,no-gemini-cli,codex-tool', 'the one-time upgrades are recorded', from061.done.join());
   check(saved061[1].command === '$gemini-cli' && saved061.length === 4, 'the saved list itself is not changed');
 
   // 0.6.2 → 0.6.3, a PC with agy: Gemini already agy, the Gemini CLI agent 0.6.2 added is there untouched.
   const agyGemini = structuredClone(d);
   const from062 = upgradeSavedProfiles([claude, { ...agyGemini, enabled: false }, cliPreset062], ['gemini-agy']);
-  check(ids(from062.profiles) === 'claude,gemini' && from062.changed && from062.done.join() === 'gemini-agy,no-gemini-cli', "from 0.6.2, the untouched Gemini CLI agent goes", ids(from062.profiles));
+  check(ids(from062.profiles) === 'claude,gemini' && from062.changed && from062.done.join() === 'gemini-agy,no-gemini-cli,codex-tool', "from 0.6.2, the untouched Gemini CLI agent goes", ids(from062.profiles));
   // 0.6.2 → 0.6.3, a PC that had no agy: Gemini still on the Gemini CLI, Antigravity still there.
   const from062NoAgy = upgradeSavedProfiles([claude, cli061, agy061], ['gemini-agy']);
   check(byId(from062NoAgy.profiles, 'gemini')!.command === AGY_COMMAND && !byId(from062NoAgy.profiles, 'antigravity'), 'from 0.6.2 without agy, Gemini moves to agy now and the duplicate goes');
+
+  // 0.7.0 → 0.8.0: Codex moves to its adapter's new package, which the app installs. A command of the user's own stays.
+  const codex070: AgentProfile = { ...codexOff, enabled: true, command: 'npx', args: ['-y', '@zed-industries/codex-acp'], modes: { advisor: 'read-only', leader: 'auto', worker: 'auto' }, model: 'gpt-6', note: '미검증. codex CLI 로그인이 필요해요.' };
+  const ownCodex: AgentProfile = { ...codex070, id: 'codex2', args: ['-y', '@zed-industries/codex-acp@0.9.0'], note: '내 것' };
+  const from070 = upgradeSavedProfiles([claude, codex070, ownCodex, cli061], ['gemini-agy', 'no-gemini-cli']);
+  const cx = byId(from070.profiles, 'codex')!;
+  check(cx.command === '$codex' && !cx.args?.length && cx.modes?.worker === 'workspace-write' && cx.enabled && cx.model === 'gpt-6' && cx.note === codexOff.note, 'from 0.7.0, Codex runs what the app installs', JSON.stringify(cx));
+  check(JSON.stringify(byId(from070.profiles, 'codex2')) === JSON.stringify(ownCodex) && byId(from070.profiles, 'gemini')!.command === '$gemini-cli', 'a Codex command of the user\'s own stays, and an earlier upgrade does not run again');
 
   // Only one pass, and only untouched duplicates go.
   check(JSON.stringify(upgradeSavedProfiles(from061.profiles, from061.done)) === JSON.stringify({ profiles: from061.profiles, done: from061.done, changed: false }), 'a second start changes nothing');

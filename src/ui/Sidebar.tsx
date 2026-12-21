@@ -2,13 +2,13 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { AgentProfile, UsageInfo } from '../core/types';
 import { Chevron, Icon } from './icons';
 import { MenuButton } from './Menu';
-import { Avatar, bumpFs, exportConversation, focusMessage, money, ROLE_LABEL, roleOf, timeText, tokens, usageText, useApp, useFsVersion } from './util';
+import { agentIcon, Avatar, bumpFs, exportConversation, focusMessage, money, ROLE_LABEL, roleOf, timeText, tokens, usageText, useApp, useFsVersion } from './util';
 
 /** Whether the file tree is unfolded: folded the first time, then as the user left it. */
 const FILES_KEY = 'ai-de.files';
 
 export function Sidebar({ selectedFile }: { selectedFile: string | null }) {
-  const { state, act, openAgent, openFile, promptText } = useApp();
+  const { state, act, openAgent, openConnect, openFile, promptText } = useApp();
   const profiles = state.config?.profiles ?? [];
   const room = state.room;
   const [treeKey, setTreeKey] = useState(0);
@@ -61,11 +61,16 @@ export function Sidebar({ selectedFile }: { selectedFile: string | null }) {
       <div className="side-section">
         <div className="side-title">
           에이전트
-          <button className="icon-btn" title="에이전트 추가" aria-label="에이전트 추가" onClick={() => openAgent('new')}>
+          <button className="icon-btn" title="AI 연결" aria-label="AI 연결" onClick={openConnect}>
             <Icon name="plus" />
           </button>
         </div>
         <div className="agent-list">
+          {state.config && !profiles.some((p) => p.enabled) && (
+            <button className="btn small primary side-connect" onClick={openConnect}>
+              AI 연결하기
+            </button>
+          )}
           {[...profiles.filter((p) => p.enabled), ...(showOff ? profiles.filter((p) => !p.enabled) : [])].map((p) => {
             const role = room ? roleOf(profiles, room.settings, p.id) : undefined;
             const busy = room?.activeAgentId === p.id;
@@ -77,7 +82,7 @@ export function Sidebar({ selectedFile }: { selectedFile: string | null }) {
                 <div className="agent-row">
                   <button type="button" className="agent-name" aria-expanded={open} title={p.note || '모델과 설정 보기'} onClick={() => setOpenId(open ? null : p.id)}>
                     <span className="who">
-                      <Avatar name={p.name} color={p.color} size={22} />
+                      <Avatar name={p.name} color={p.color} icon={agentIcon(p)} size={22} />
                       {(busy || queued) && <span className={`live${busy ? '' : ' wait'}`} role="img" aria-label={busy ? '응답 중' : '차례 기다리는 중'} title={busy ? '응답 중' : '차례 기다리는 중'} />}
                     </span>
                     <span className="n">{p.name}</span>

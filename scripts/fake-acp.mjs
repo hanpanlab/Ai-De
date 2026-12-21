@@ -13,6 +13,9 @@
 //   login     lists two logins at initialize (a terminal one that reruns this script with --print-login, and one
 //             the agent does on authenticate), reports auth/status, and refuses session/new with -32000 until
 //             authenticate. Started with --print-login it prints LOGIN OK and exits.
+//   savedlogin lists its saved login as a method (cached_token), as Grok Build does, and refuses session/new until it
+//             is chosen; with FAKE_ACP_LOGGED_OUT set, choosing it fails too
+//   slowlogin lists one login that never ends (a browser login the user doesn't finish)
 //   mcpauth   session/new with MCP servers fails with -32000 and an MCP server's auth error; without them it works
 //   quota     each prompt fails with -32000 "Quota exceeded" (not a login), and there is no auth/status
 //   promptauth opens a session logged out (as Claude Code's adapter does) and fails each prompt with -32000
@@ -54,12 +57,22 @@ createInterface({ input: process.stdin }).on('line', (line) => {
             ...(terminalOk ? [{ id: 'fake-terminal', name: 'Fake Terminal', description: 'in a terminal', type: 'terminal', args: ['--print-login'] }] : []),
             { id: 'fake-agent', name: 'Fake Browser', description: 'the agent does it' },
           ]
-        : undefined;
+        : mode === 'savedlogin'
+          ? [{ id: 'cached_token', name: 'Saved login' }]
+          : mode === 'slowlogin'
+            ? [{ id: 'browser', name: 'Browser' }]
+            : undefined;
     const reply = () => send({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: 1, agentInfo: { name: 'fake', version: '0' }, agentCapabilities: caps, ...(authMethods ? { authMethods } : {}) } });
     return void setTimeout(reply, mode === 'slowstart' ? 1500 : 10);
   }
   if (m.method === 'auth/status' && mode === 'login') {
     return send({ jsonrpc: '2.0', id: m.id, result: authed ? { state: 'authenticated', accounts: [{ kind: 'fake', email: 'me@example.com' }] } : { state: 'unauthenticated' } });
+  }
+  if (m.method === 'authenticate' && mode === 'slowlogin') return;
+  if (m.method === 'authenticate' && mode === 'savedlogin') {
+    if (process.env.FAKE_ACP_LOGGED_OUT) return send({ jsonrpc: '2.0', id: m.id, error: { code: -32000, message: 'Authentication required' } });
+    authed = m.params?.methodId === 'cached_token';
+    return send({ jsonrpc: '2.0', id: m.id, result: {} });
   }
   if (m.method === 'authenticate') {
     if (mode !== 'login' || m.params?.methodId !== 'fake-agent') return send({ jsonrpc: '2.0', id: m.id, error: { code: -32602, message: `Unsupported authentication method: ${m.params?.methodId}` } });
@@ -67,7 +80,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     return send({ jsonrpc: '2.0', id: m.id, result: {} });
   }
   if (m.method === 'session/new') {
-    if (mode === 'login' && !authed) return send({ jsonrpc: '2.0', id: m.id, error: { code: -32000, message: 'Authentication required' } });
+    if ((mode === 'login' || mode === 'savedlogin') && !authed) return send({ jsonrpc: '2.0', id: m.id, error: { code: -32000, message: 'Authentication required' } });
     if (mode === 'mcpauth' && m.params?.mcpServers?.length) return send({ jsonrpc: '2.0', id: m.id, error: { code: -32000, message: 'MCP server docs: authentication failed (401)' } });
     const modes = mode === 'nomode' ? [{ id: 'auto' }, { id: 'manual' }] : [{ id: 'auto' }, { id: 'plan' }, { id: 'default' }];
     if (typeof m.params?.cwd === 'string') cwd = m.params.cwd;

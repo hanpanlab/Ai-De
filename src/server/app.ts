@@ -4,13 +4,14 @@ import { createHash, randomUUID } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, promises as fsp, readdirSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { AcpDriver } from '../core/acp-driver';
+import { AcpDriver, type LoginMethod } from '../core/acp-driver';
 import { ApiDriver, listApiModels } from '../core/api-driver';
 import { Checkpoints } from '../core/checkpoints';
 import * as G from '../core/git';
 import { isGitName, leaves, realInside, within } from '../core/paths';
-import { DEFAULT_PROFILES, PROFILE_UPGRADES, upgradeSavedProfiles } from '../core/presets';
-import { killTree, nodeRuntime, programPath, run, which } from '../core/proc';
+import { PROFILE_UPGRADES, upgradeSavedProfiles } from '../core/presets';
+import { killTree, nodeRuntime, programPath, resolveCommand, run, runtimeDir, setToolsDir, which } from '../core/proc';
+import { TOOL_COMMANDS, TOOLS, type ToolId } from '../core/providers';
 import { BRIDGE_SERVER, Room } from '../core/room';
 import { envCheck, gitIdentity, initRepo, setGitIdentity, type EnvItem, type WindowInfo } from './envcheck';
 import type { AgentProfile, Attachment, ChatMessage, PrStatus, RoomEvent, RoomSettings, StartSetup, TaskInfo, ToolDetail } from '../core/types';
@@ -19,8 +20,10 @@ import { readJsonFile, writeFileAtomic } from './files';
 import { listFolders, warmFolders, type FolderListing } from './folders';
 import { parseRegistry, REGISTRY_URL, type RegistryEntry } from '../core/acp-registry';
 import { commitContext, commitFiles, createBranch, createPr, gitStatus, prForBranch, prStatus, push } from './gitops';
+import { GitHub, githubStatus } from './github';
 import { SecretStore } from './secrets';
 import { psCall, Terminals } from './terminals';
+import { findLocalServers, Tools } from './tools';
 
 /** How long a connection check may take (Claude's first start can be slow). */
 const CHECK_LIMIT_MS = 90_000;
@@ -170,10 +173,19 @@ export class App {
     mkdirSync(this.pluginDir, { recursive: true });
     this.reloadPlugins();
     this.ptys = new Terminals(dataDir, broadcast);
+    // Next to the installed app, so uninstalling it removes them too; with the data in a run from source.
+    const rt = process.env.AI_DE_DATA_DIR ? undefined : runtimeDir();
+    const toolsDir = rt ? path.join(path.dirname(rt), 'tools') : path.join(dataDir, 'tools');
+    setToolsDir(toolsDir);
+    this.tools = new Tools(toolsDir, (info) => broadcast({ type: 'install', info, tools: this.tools.list() }));
+    void this.tools.sweep();
+    this.github = new GitHub((login) => broadcast({ type: 'github', login: login ?? null }));
     setTimeout(warmFolders, 3000).unref();
   }
 
   readonly ptys: Terminals;
+  readonly tools: Tools;
+  readonly github: GitHub;
 
   /** A terminal in the project folder. */
   /** A terminal in the project, or in a task's folder; `dev` types the project's dev server command there. */
@@ -228,12 +240,8 @@ export class App {
     return r;
   }
 
-  /** A terminal in the project folder that starts gh's own login; the person answers its questions there. */
-  async envGhLogin() {
-    const room = this.requireRoom();
-    if (!which('gh')) throw new Error('GitHub CLI(gh)가 없어요. 먼저 설치해 주세요: winget install --id GitHub.cli');
-    return this.ptys.open(room.projectDir, 'powershell', 80, 24, { label: 'GitHub 로그인', command: 'gh auth login' });
-  }
+  githubStatus = githubStatus;
+  findLocalServers = () => findLocalServers();
 
   async terminalInfo() {
     return { available: !!(await this.ptys.hostExe()), shells: this.ptys.shells(), terms: this.ptys.list() };
@@ -247,14 +255,15 @@ export class App {
       );
     }
     const c = r.value;
-    if (c?.profiles.length) {
+    if (c) {
       const up = upgradeSavedProfiles(c.profiles, c.upgrades);
       const next: AppConfig = { ...c, profiles: up.profiles, upgrades: up.done, recentProjects: c.recentProjects ?? [] };
       // Written now so a one-time change is not run again on a later start that saves nothing.
       if (up.changed) writeFileAtomic(this.configFile, JSON.stringify(next, null, 2));
       return next;
     }
-    return { profiles: structuredClone(DEFAULT_PROFILES), recentProjects: [], upgrades: [...PROFILE_UPGRADES] };
+    // No agents yet: the guide or the AI 연결 window adds each one as it is connected.
+    return { profiles: [], recentProjects: [], upgrades: [...PROFILE_UPGRADES] };
   }
 
   private saveConfig(): void {
@@ -287,6 +296,9 @@ export class App {
       pluginDir: this.pluginDir,
       dataDir: this.dataDir,
       warnings: this.warnings,
+      tools: this.tools.list(),
+      installs: this.tools.installs(),
+      github: this.github.current,
     };
   }
 
@@ -1233,9 +1245,20 @@ export class App {
   /** A summary is being written for a new conversation (see summarizeToNew). */
   private summarizing = false;
 
+  /** The login command of an agent the app installs that has one of its own (Grok Build, Kimi Code). */
+  private ownLogin(profile: AgentProfile): { name: string; args: string[] } | undefined {
+    const t = Object.hasOwn(TOOL_COMMANDS, profile.command ?? '') ? TOOLS[TOOL_COMMANDS[profile.command!]] : undefined;
+    return t?.login && { name: t.name, args: t.login };
+  }
+
   /** How an ACP agent can log in, as it lists it at initialize; no session, no prompt. */
-  async agentLoginInfo(raw: any) {
+  async agentLoginInfo(raw: any): Promise<{ agent: string; methods: LoginMethod[]; status?: 'authenticated' | 'unauthenticated'; account?: string }> {
     const profile = this.acpProfile(raw);
+    const own = this.ownLogin(profile);
+    if (own) {
+      resolveCommand(profile.command!); // says so when it isn't installed
+      return { agent: own.name, methods: [{ id: 'own-login', name: `${own.name} 로그인`, description: '', kind: 'terminal' }] };
+    }
     const driver = new AcpDriver(profile, this.checkDir(), () => undefined);
     try {
       return await withTimeout(driver.loginInfo(), CHECK_LIMIT_MS, `${CHECK_LIMIT_MS / 1000}초 안에 시작하지 못했어요`);
@@ -1248,11 +1271,20 @@ export class App {
    * Logs an ACP agent in with one of the methods it listed. A terminal method runs its command in a terminal of this
    * project (the agent's own login asks and answers there); any other is the agent's authenticate, which may open the
    * browser and waits until the login ends. The app never sees a password or token. Only a terminal login needs an
-   * open project (its terminal opens there).
+   * open project (its terminal opens there). `loginId` lets cancelCheck stop it.
    */
-  async agentLogin(raw: any, methodId: string): Promise<{ terminal?: string; notYet?: string }> {
+  async agentLogin(raw: any, methodId: string, loginId = ''): Promise<{ terminal?: string; notYet?: string }> {
     const profile = this.acpProfile(raw);
+    const own = methodId === 'own-login' ? this.ownLogin(profile) : undefined;
+    if (own) {
+      const room = this.requireRoom();
+      const c = resolveCommand(profile.command!, own.args);
+      const t = await this.ptys.open(room.projectDir, 'powershell', 100, 28, { label: `${profile.name} 로그인`, command: psCall(c.file, c.args), env: profile.env });
+      return { terminal: t.id };
+    }
     const driver = new AcpDriver(profile, this.checkDir(), () => undefined);
+    // Stopped: the agent goes, and what was waiting for it ends.
+    if (loginId) this.checks.set(loginId, () => void driver.dispose());
     try {
       const info = await withTimeout(driver.loginInfo(), CHECK_LIMIT_MS, `${CHECK_LIMIT_MS / 1000}초 안에 시작하지 못했어요`);
       const m = info.methods.find((x) => x.id === methodId);
@@ -1274,6 +1306,7 @@ export class App {
       }
       return {};
     } finally {
+      if (loginId) this.checks.delete(loginId);
       await driver.dispose();
     }
   }
@@ -1347,10 +1380,6 @@ export class App {
     this.config.modelLists = { ...(this.config.modelLists ?? {}), [id]: models.slice(0, 300) };
     this.saveConfig();
     this.broadcast({ type: 'state', state: this.state() });
-  }
-
-  async resetProfiles(): Promise<void> {
-    await this.saveProfiles(structuredClone(DEFAULT_PROFILES));
   }
 
   updateSettings(patch: Partial<RoomSettings>): RoomSettings {
@@ -1726,7 +1755,7 @@ export class App {
   }
 
   async shutdown(): Promise<void> {
-    await this.ptys.closeAll();
+    await Promise.all([this.ptys.closeAll(), this.tools.closeAll(), this.github.cancel()]);
     for (const [, c] of this.terms) await killTree(c.pid);
     this.terms.clear();
     await this.room?.dispose();

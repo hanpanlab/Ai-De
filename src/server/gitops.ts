@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { git, operationInProgress } from '../core/git';
-import { programPath } from '../core/proc';
+import { isBundled, programPath, which } from '../core/proc';
 import { summarizePr } from '../core/prstatus';
 import type { PrStatus } from '../core/types';
 
@@ -155,9 +155,22 @@ export async function push(dir: string): Promise<string> {
   if (st.unborn) throw new Error('아직 커밋이 없어요');
   if (!st.hasRemote) throw new Error('원격 저장소(remote)가 없어요. 먼저 git remote add origin <주소> 로 연결해 주세요.');
   const args = st.upstream ? ['push', '--no-follow-tags', ...(await pushTarget(dir, st.branch, st.upstream))] : ['push', '--no-follow-tags', '-u', 'origin', 'HEAD'];
-  const r = await exec('git', args, dir, 180000);
+  const r = await exec('git', [...(await ghCredential(dir)), ...args], dir, 180000);
   if (r.code !== 0) throw new Error(`올리지 못했어요 (git ${args.join(' ')}):\n${r.out.slice(-1500)}`);
   return r.out;
+}
+
+/**
+ * With the app's own git, a push to GitHub uses the login gh has (환경 점검 or the guide made it): the user set up nothing
+ * for this git, and its credential manager would ask them to log in a second time. A git the user installed keeps its
+ * own settings, and so does the app's when gh is not logged in.
+ */
+async function ghCredential(dir: string): Promise<string[]> {
+  const gh = which('gh');
+  if (!gh || !isBundled(which('git'))) return [];
+  if ((await exec('gh', ['auth', 'status', '--hostname', 'github.com'], dir, 15000)).code !== 0) return [];
+  const key = 'credential.https://github.com.helper';
+  return ['-c', `${key}=`, '-c', `${key}=!"${gh.replace(/\\/g, '/')}" auth git-credential`];
 }
 
 /** The remote and refspec of a branch that has an upstream, as the user's git settings have it. */
@@ -216,7 +229,7 @@ async function ghPrCreate(dir: string, args: string[], body?: string): Promise<s
 async function ghRun(dir: string, args: string[]): Promise<string> {
   const r = await exec('gh', args, dir, 120000);
   if (r.code !== 0) {
-    if (/ENOENT|not recognized/i.test(r.out)) throw new Error('GitHub CLI(gh)가 없어요. 설치한 뒤 gh auth login으로 로그인해 주세요.');
+    if (/ENOENT|not recognized/i.test(r.out)) throw new Error('GitHub CLI(gh)가 없어요. 터미널에서 winget install --id GitHub.cli로 설치한 뒤 앱을 다시 열어 주세요.');
     const existing = /https:\/\/\S+\/pull\/\d+/.exec(r.out);
     if (existing && /already exists/i.test(r.out)) return existing[0];
     throw new Error(`PR을 만들지 못했어요 (gh ${args.slice(0, 2).join(' ')}):\n${r.out.slice(-1500)}`);
@@ -230,7 +243,7 @@ export async function prStatus(dir: string, url: string): Promise<PrStatus> {
   if (!/^https:\/\/\S+\/pull\/\d+$/.test(url)) throw new Error(`PR 주소가 아니에요: ${url}`);
   const r = await exec('gh', ['pr', 'view', url, '--json', 'state,reviewDecision,statusCheckRollup'], dir, 60000);
   if (r.code !== 0) {
-    if (/ENOENT|not recognized/i.test(r.out)) throw new Error('GitHub CLI(gh)가 없어요. 설치한 뒤 gh auth login으로 로그인해 주세요.');
+    if (/ENOENT|not recognized/i.test(r.out)) throw new Error('GitHub CLI(gh)가 없어요. 터미널에서 winget install --id GitHub.cli로 설치한 뒤 앱을 다시 열어 주세요.');
     throw new Error(`PR 상태를 읽지 못했어요:\n${r.out.slice(-800)}`);
   }
   const a = r.out.indexOf('{');

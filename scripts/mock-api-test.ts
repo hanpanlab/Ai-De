@@ -41,7 +41,9 @@ const server = http.createServer(async (req, res) => {
       const call = wantsWrite
         ? { id: 'call_w', type: 'function', function: { name: 'write_file', arguments: JSON.stringify({ path: 'out.txt', content: 'written' }) } }
         : { id: 'call_1', type: 'function', function: { name: 'read_file', arguments: JSON.stringify({ path: 'hello.txt' }) } };
-      res.end(JSON.stringify({ choices: [{ finish_reason: 'tool_calls', message: { role: 'assistant', content: null, tool_calls: [call] } }] }));
+      // As DeepSeek does while it thinks: this comes with the tool call and must go back with it.
+      const thinking = JSON.stringify(body.messages).includes('THINK_TEST') ? { reasoning_content: '생각한 내용' } : {};
+      res.end(JSON.stringify({ choices: [{ finish_reason: 'tool_calls', message: { role: 'assistant', content: null, ...thinking, tool_calls: [call] } }] }));
     } else {
       res.end(JSON.stringify({ choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: `도구 결과: ${String(last.content).slice(0, 80)}` } }] }));
     }
@@ -109,6 +111,17 @@ const noop = () => undefined;
   const log: string[] = [];
   await d.prompt('WRITE_TEST', events(log, true));
   check('openai: 리더 권한 요청 후 쓰기', log.some((l) => l.startsWith('P:')) && readFileSync(outFile, 'utf8') === 'written', log.join(' | '));
+}
+
+// 3-1. A model's thinking goes back with its tool call (DeepSeek answers 400 without it); none is made up.
+{
+  const p: AgentProfile = { id: 'deepseek', name: 'DeepSeek', color: '#000', enabled: true, driver: 'api', apiFormat: 'openai', baseUrl: `http://127.0.0.1:${port}/v1`, model: 'mock-model' };
+  const d = new ApiDriver(p, dir, getSecret, noop);
+  await d.setRole('leader');
+  await d.prompt('THINK_TEST', events([]));
+  const back = seen.openai.at(-1).messages.find((m: any) => m.tool_calls);
+  check('openai: 생각한 내용을 도구 호출과 함께 돌려보냄', back?.reasoning_content === '생각한 내용', JSON.stringify(back));
+  check('openai: 없던 생각은 보내지 않음', !seen.openai.slice(0, -2).some((b) => b.messages.some((m: any) => 'reasoning_content' in m)));
 }
 
 // 4. Anthropic SDK loop.

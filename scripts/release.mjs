@@ -6,9 +6,10 @@
 // The installer holds a production copy of the app, the Node runtime that runs this script, Ai-De.exe and the app
 // window (window/, built with the WebView2 SDK files in vendor/webview2) and the terminal tab's pseudo console host
 // (app/bin/Ai-De.Pty.exe, from installer/Pty.cs), and in runtime/ the build's npm and npx, Node's LICENSE (from
-// the Node install, else vendor/node) and MinGit (runtime/git),
-// so the installed app needs no separate Node or git. It needs only what ships with Windows (csc.exe of .NET Framework
-// 4.x, tar.exe) plus npm and gh; MinGit is downloaded once into %LOCALAPPDATA%\ai-de-build-cache and checked.
+// the Node install, else vendor/node), MinGit (runtime/git) and GitHub CLI (runtime/gh),
+// so the installed app needs no separate Node, git or gh. It needs only what ships with Windows (csc.exe of .NET
+// Framework 4.x, tar.exe) plus npm and gh; MinGit and GitHub CLI are downloaded once into
+// %LOCALAPPDATA%\ai-de-build-cache and checked.
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { closeSync, cpSync, existsSync, mkdirSync, openSync, readFileSync, readSync, rmSync, statSync, writeFileSync, writeSync } from 'node:fs';
@@ -53,30 +54,41 @@ const WEBVIEW2 = {
 
 /** MinGit, Git for Windows' minimal build (GPLv2), pinned by its release digest on GitHub. */
 const MINGIT = {
+  name: 'MinGit',
+  repo: 'git-for-windows/git',
   version: '2.56.1.2',
   tag: 'v2.56.1.windows.2',
   file: 'MinGit-2.56.1.2-64-bit.zip',
   sha256: 'e9a9cad9be796c049d2bf709aadb728d85615011675b8e0c67548bda66f30d28',
 };
 
+/** GitHub CLI (MIT), pinned by its release digest on GitHub: the zip holds bin\gh.exe and LICENSE. */
+const GH = {
+  name: 'GitHub CLI',
+  repo: 'cli/cli',
+  tag: 'v2.108.0',
+  file: 'gh_2.108.0_windows_amd64.zip',
+  sha256: 'fbf16c540c4c167fd0b55da15e52cd62ee47a36bdb54e3092583699eff301ef7',
+};
+
 const sha256Of = (file) => createHash('sha256').update(readFileSync(file)).digest('hex');
 
-/** The pinned MinGit zip, from the build cache or downloaded into it; its hash is checked either way. */
-async function minGitZip() {
+/** A pinned zip from a GitHub release, from the build cache or downloaded into it; its hash is checked either way. */
+async function pinnedZip(want) {
   const dir = path.join(process.env.LOCALAPPDATA ?? path.join(root, 'out'), 'ai-de-build-cache');
-  const zip = path.join(dir, MINGIT.file);
-  if (!existsSync(zip) || sha256Of(zip) !== MINGIT.sha256) {
+  const zip = path.join(dir, want.file);
+  if (!existsSync(zip) || sha256Of(zip) !== want.sha256) {
     mkdirSync(dir, { recursive: true });
-    const url = `https://github.com/git-for-windows/git/releases/download/${MINGIT.tag}/${MINGIT.file}`;
-    console.log(`MinGit 받는 중: ${url}`);
+    const url = `https://github.com/${want.repo}/releases/download/${want.tag}/${want.file}`;
+    console.log(`${want.name} 받는 중: ${url}`);
     const r = await fetch(url);
-    if (!r.ok) throw new Error(`MinGit을 받지 못했어: HTTP ${r.status}`);
+    if (!r.ok) throw new Error(`${want.name}을(를) 받지 못했어: HTTP ${r.status}`);
     writeFileSync(zip, Buffer.from(await r.arrayBuffer()));
   }
   const got = sha256Of(zip);
-  if (got !== MINGIT.sha256) {
+  if (got !== want.sha256) {
     rmSync(zip, { force: true });
-    throw new Error(`${MINGIT.file}의 해시가 달라: ${got}`);
+    throw new Error(`${want.file}의 해시가 달라: ${got}`);
   }
   return zip;
 }
@@ -136,7 +148,7 @@ cpSync(nodeLicense(nodeDir), path.join(stage, 'runtime', 'LICENSE-node.txt'));
 // runtime\git: MinGit, with where its source is (GPLv2 asks for that).
 const gitDir = path.join(stage, 'runtime', 'git');
 mkdirSync(gitDir, { recursive: true });
-run(tar, ['-x', '-f', await minGitZip(), '-C', gitDir]);
+run(tar, ['-x', '-f', await pinnedZip(MINGIT), '-C', gitDir]);
 writeFileSync(
   path.join(gitDir, 'SOURCE.txt'),
   `MinGit ${MINGIT.version} (${MINGIT.file}), Git for Windows ${MINGIT.tag}\r\n` +
@@ -144,6 +156,11 @@ writeFileSync(
     `Source code: https://github.com/git-for-windows/git/tree/${MINGIT.tag}\r\n` +
     `License: GNU GPL v2 (see the license files in this folder)\r\n`,
 );
+// runtime\gh: GitHub CLI, for signing in to GitHub and pull requests.
+const ghDir = path.join(stage, 'runtime', 'gh');
+mkdirSync(ghDir, { recursive: true });
+run(tar, ['-x', '-f', await pinnedZip(GH), '-C', ghDir]);
+if (!existsSync(path.join(ghDir, 'bin', 'gh.exe')) || !existsSync(path.join(ghDir, 'LICENSE'))) throw new Error(`${GH.file}에 bin/gh.exe나 LICENSE가 없어`);
 
 const common = ['/nologo', '/codepage:65001', '/target:winexe', '/optimize+', '/win32manifest:installer\\app.manifest', '/win32icon:installer\\ai-de.ico', '/r:System.Windows.Forms.dll'];
 // The terminal tab's pseudo console host goes in app\bin, which every update replaces.

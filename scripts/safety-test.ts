@@ -183,7 +183,7 @@ async function atOnce(): Promise<void> {
   check(ids().length === 3 && ids().includes(app.state().sessions!.activeId!), 'and two started at once are both there', ids().join());
 
   const before = JSON.stringify(app.config.profiles);
-  const next = app.config.profiles.map((p, i) => (i ? p : { ...p, note: 'changed' }));
+  const next = [{ ...DEFAULT_PROFILES[0], note: 'changed' }];
   const real = app.secrets.set;
   app.secrets.set = async () => {
     throw new Error('암호화하지 못했어요');

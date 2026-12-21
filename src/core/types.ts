@@ -12,7 +12,10 @@ export interface AgentProfile {
   color: string;
   enabled: boolean;
   driver: DriverKind;
-  /** ACP: executable. Special values: "$node" (Node runtime), "$claude-acp" (bundled Claude ACP adapter). %VAR% is expanded. */
+  /**
+   * ACP: executable. Special values: "$node" (Node runtime), "$claude-acp" (bundled Claude ACP adapter), and the agents
+   * the app installs ("$codex", "$grok", "$kimi"; TOOL_COMMANDS). %VAR% is expanded.
+   */
   command?: string;
   args?: string[];
   env?: Record<string, string>;

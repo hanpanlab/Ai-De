@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { AgentProfile } from '../core/types';
 import type { EnvItem, EnvStatus } from '../server/envcheck';
 import { call } from './api';
+import { GitHubConnect, GitIdentity, useGitInit } from './GitSetup';
 import { useApp, useModalKeys } from './util';
 
 const GROUPS: { id: EnvItem['group'] | 'agents'; label: string }[] = [
@@ -25,41 +26,20 @@ interface Row {
   label: string;
   status: EnvStatus | 'run';
   detail: string;
-  fix?: EnvItem['fix'] | 'agent';
+  fix?: EnvItem['fix'] | 'agent' | 'connect';
   agentId?: string;
 }
 
-function GitIdentity({ done }: { done: () => void }) {
-  const { act, toast } = useApp();
-  const [name, setName] = useState('');
-  const [email, setEmail] = useState('');
-  return (
-    <div className="env-fix">
-      <input className="inp" placeholder="이름 (예: 홍길동)" value={name} onChange={(e) => setName(e.target.value)} />
-      <input className="inp" placeholder="이메일 (GitHub에 쓰는 주소)" value={email} onChange={(e) => setEmail(e.target.value)} />
-      <button
-        className="btn small primary"
-        disabled={!name.trim() || !email.trim()}
-        onClick={async () => {
-          if ((await act('env.gitIdentity', { name, email })) === undefined) return;
-          toast('git 사용자 이름과 이메일을 저장했어요 (git config --global)', 'info');
-          done();
-        }}
-      >
-        저장
-      </button>
-    </div>
-  );
-}
-
 export function EnvPanel({ onClose }: { onClose: () => void }) {
-  const { state, act, toast, confirm, showTab, openAgent } = useApp();
+  const { state, act, openAgent, openConnect } = useApp();
+  const gitInit = useGitInit();
   const back = useRef<HTMLDivElement>(null);
   const [items, setItems] = useState<EnvItem[] | null>(null);
   const [agents, setAgents] = useState<Row[]>([]);
   const [running, setRunning] = useState(false);
   const [at, setAt] = useState<number | undefined>();
   const [identity, setIdentity] = useState(false);
+  const [github, setGithub] = useState(false);
   const run = useRef(0);
   const room = state.room;
   useModalKeys(back, onClose);
@@ -74,6 +54,7 @@ export function EnvPanel({ onClose }: { onClose: () => void }) {
     pending.current.clear();
     setRunning(true);
     setIdentity(false);
+    setGithub(false);
     const on = (state.config?.profiles ?? []).filter((p) => p.enabled);
     setAgents(
       on.length
@@ -89,7 +70,8 @@ export function EnvPanel({ onClose }: { onClose: () => void }) {
               id: 'agents',
               label: '켜진 에이전트',
               status: 'warn',
-              detail: '켜진 에이전트가 없어요. 왼쪽 에이전트 목록에서 켜 주세요.',
+              detail: '켜진 에이전트가 없어요. 쓸 AI를 연결해 주세요.',
+              fix: 'connect',
             },
           ],
     );
@@ -132,36 +114,6 @@ export function EnvPanel({ onClose }: { onClose: () => void }) {
     }
   };
 
-  const gitInit = async () => {
-    const ok = await confirm({
-      title: 'git 저장소와 첫 커밋',
-      body: `${room?.projectDir}\n\n이 폴더를 git 저장소로 만들고(이미 저장소면 그대로 써요), 지금 있는 파일을 모두 첫 커밋으로 담아요. .gitignore에 적힌 건 빠져요. node_modules, .env, 키 파일, 폴더 밖을 가리키는 링크가 들어갈 것 같으면 커밋하지 않고 알려 드려요.`,
-      ok: '만들기',
-    });
-    if (!ok) return;
-    const r = await act<{
-      initialized: boolean;
-      committed: boolean;
-      files: number;
-      risky: string[];
-    }>('env.gitInit');
-    if (!r) return;
-    if (r.committed) toast(`${r.initialized ? '저장소를 만들고 ' : ''}파일 ${r.files}개로 첫 커밋을 했어요`, 'info');
-    else if (r.risky.length)
-      toast(
-        `${r.initialized ? '저장소는 만들었지만 ' : ''}첫 커밋은 하지 않았어요. 이것들이 들어갈 뻔했어요: ${r.risky.join(', ')}\n.gitignore에 넣은 뒤 다시 눌러 주세요. 커밋해도 되는 파일이면 터미널에서 직접 커밋해 주세요.`,
-      );
-    else toast(r.initialized ? '저장소를 만들었어요. 담을 파일이 없어서 커밋은 하지 않았어요.' : '담을 파일이 없어요', 'info');
-    void start();
-  };
-
-  const ghLogin = async () => {
-    if ((await act('env.ghLogin')) === undefined) return;
-    onClose();
-    showTab('term');
-    toast('터미널에서 gh auth login 안내를 따라 주세요. 끝나면 환경 점검을 다시 눌러 주세요.', 'info');
-  };
-
   const rows = (g: (typeof GROUPS)[number]['id']): Row[] => (g === 'agents' ? agents : (items ?? []).filter((x) => x.group === g));
   const counts = [...(items ?? []), ...agents].reduce((c, x) => ((c[x.status] = (c[x.status] ?? 0) + 1), c), {} as Record<string, number>);
 
@@ -191,13 +143,24 @@ export function EnvPanel({ onClose }: { onClose: () => void }) {
                           이름·이메일 입력
                         </button>
                       )}
-                      {x.fix === 'gh-login' && room && (
-                        <button className="btn small" onClick={ghLogin} title="프로젝트 터미널에서 gh auth login을 실행해요">
-                          터미널에서 로그인
+                      {x.fix === 'gh-login' && !github && (
+                        <button className="btn small" onClick={() => setGithub(true)}>
+                          로그인
+                        </button>
+                      )}
+                      {x.fix === 'connect' && (
+                        <button
+                          className="btn small"
+                          onClick={() => {
+                            onClose();
+                            openConnect();
+                          }}
+                        >
+                          AI 연결
                         </button>
                       )}
                       {x.fix === 'git-init' && room && (
-                        <button className="btn small" disabled={running} onClick={gitInit}>
+                        <button className="btn small" disabled={running} onClick={async () => (await gitInit()) && void start()}>
                           저장소·첫 커밋 만들기
                         </button>
                       )}
@@ -213,7 +176,16 @@ export function EnvPanel({ onClose }: { onClose: () => void }) {
                         </button>
                       )}
                     </span>
-                    {x.fix === 'git-identity' && identity && <GitIdentity done={() => void start()} />}
+                    {x.fix === 'git-identity' && identity && (
+                      <div className="env-fix">
+                        <GitIdentity done={() => void start()} />
+                      </div>
+                    )}
+                    {x.fix === 'gh-login' && github && (
+                      <div className="env-fix">
+                        <GitHubConnect onDone={() => void start()} />
+                      </div>
+                    )}
                   </div>
                 ))}
               </div>

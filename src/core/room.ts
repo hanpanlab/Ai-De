@@ -342,6 +342,8 @@ export class Room {
   private snapFailed = false;
   private lockedNoted = '';
   private disposed = false;
+  /** An agent was on at some time since this room opened. */
+  private hadAgents: boolean;
   /** Tasks whose follow-up was taking in the project's latest commit when the app stopped: init() takes that merge back. */
   private unfinishedSyncs: string[] = [];
   private scheduleTimer?: NodeJS.Timeout;
@@ -359,6 +361,7 @@ export class Room {
     this.settings = { ...DEFAULT_SETTINGS, ...(opts.settings ?? {}) };
     // A project opened for the first time: in group chat nobody edits until chosen, so a first request to change
     // something would get opinions only. The first agent that is on edits.
+    this.hadAgents = opts.profiles.some((p) => p.enabled);
     if (!opts.settings) {
       const first = opts.profiles.find((p) => p.enabled);
       this.settings.executorIds = first ? [first.id] : [];
@@ -620,6 +623,10 @@ export class Room {
       await d.dispose();
     }
     for (const p of profiles) if (!this.cursor.has(p.id)) this.resetSession(p.id, this.messages.length);
+    // The first AI connected with the project already open edits, as the first one on does in a new project.
+    const first = profiles.find((p) => p.enabled);
+    if (!this.hadAgents && first && !this.settings.executorIds.length) this.updateSettings({ executorIds: [first.id] });
+    this.hadAgents ||= !!first;
     // Tasks still waiting for an agent that is gone now end here.
     this.startQueuedTasks();
   }
@@ -707,7 +714,7 @@ export class Room {
 
     const enabled = this.enabledProfiles();
     if (!enabled.length) {
-      this.system('켜진 에이전트가 없어요. 왼쪽 에이전트 목록에서 하나 이상 켜 주세요.');
+      this.system('켜진 에이전트가 없어요. 왼쪽 에이전트 목록의 「AI 연결」에서 쓸 AI를 연결해 주세요.');
       return;
     }
     let recipients = this.parseMentions(withoutTasks, true);

@@ -349,7 +349,7 @@ Node 로컬 서버 (src/server, 127.0.0.1 전용)
 - 에이전트는 창이 `agents.check`(연결 확인과 같은 것, 세션까지만)를 에이전트마다 따로 불러 한 줄씩 채워. 창을 닫거나 점검을 다시 돌리면 남은 확인을 `agents.checkCancel`로 멈춰.
 - git 이름·이메일 확인은 종료 코드를 봐: 1은 "없음", 그 밖의 실패(깨진 설정 파일)는 오류 줄로 보여 줘(예전엔 오류 문장을 이름으로 보여 줬어).
 - 창 종류는 서버가 아는 것만: 이번 실행에서 앱 창을 띄웠는지 Edge로 대신 열었는지(`windowOpened`), 앱 창 exe가 있는지, 그리고 페이지가 스스로 아는 `window.chrome.webview`. WebView2 런타임을 따로 조사하지는 않아.
-- 고치기: `env.gitIdentity`(전역 git 설정, 이름 100자·이메일 형식 검사. 셸 없이 git을 바로 부르고 `--`를 붙여서 `%PATH%`는 그대로, `-`로 시작하는 값도 값으로 저장돼), `env.ghLogin`(프로젝트 폴더 터미널에서 `gh auth login`, 사람이 답해), `env.gitInit`(방이 바쁘면 거부, 연 폴더가 상위 폴더 저장소 안이면 거부(`add -A`가 상위 전체를 담아서. `rev-parse --show-prefix`가 비어 있지 않으면 하위 폴더로 봐서, subst 드라이브나 8.3 이름에 속지 않아), `git init` → 커밋이 없으면 바뀐 경로를 보고 `node_modules/`, `.venv/`, `.env*`, 키 파일(`*.pfx`·`*.p12`·`*.ppk`·`*.jks`·`*.keystore`, `id_rsa` 등, 그리고 `*.pem`·`*.key`는 `PRIVATE KEY`가 있거나, PEM도 OpenSSH 공개 키 줄(`ssh-ed25519 AAAA…`)도 아닐 때), `.git-credentials`·`.htpasswd`, 토큰·비밀번호가 든 `.npmrc`·`.pypirc`·`.netrc`(내용으로 판단. `save-exact=true`만 있는 `.npmrc`는 통과), `.aws/`·`.ssh/`, `secrets.json`·`credentials.json`(대소문자 무시), 링크·정션인 폴더(Windows의 git은 정션 안으로 들어가서 밖의 파일을 담아, 시험으로 확인), 안쪽 git 저장소(첫 커밋에 포인터만 들어가고 파일은 안 들어가서, 작업 폴더에서 비어 보여)가 있으면. `.env.example`·`.sample`·`.template` 같은 예시는 통과 커밋하지 않고 그 이름을 돌려줘 → 아니면 `add -A`와 `첫 커밋`, git 이름이 없으면 앱 이름으로). 그 뒤 `room.recheckGit()`.
+- 고치기: `env.gitIdentity`(전역 git 설정, 이름 100자·이메일 형식 검사. 셸 없이 git을 바로 부르고 `--`를 붙여서 `%PATH%`는 그대로, `-`로 시작하는 값도 값으로 저장돼), `github.login`(아래 "GitHub 로그인"), `env.gitInit`(방이 바쁘면 거부, 연 폴더가 상위 폴더 저장소 안이면 거부(`add -A`가 상위 전체를 담아서. `rev-parse --show-prefix`가 비어 있지 않으면 하위 폴더로 봐서, subst 드라이브나 8.3 이름에 속지 않아), `git init` → 커밋이 없으면 바뀐 경로를 보고 `node_modules/`, `.venv/`, `.env*`, 키 파일(`*.pfx`·`*.p12`·`*.ppk`·`*.jks`·`*.keystore`, `id_rsa` 등, 그리고 `*.pem`·`*.key`는 `PRIVATE KEY`가 있거나, PEM도 OpenSSH 공개 키 줄(`ssh-ed25519 AAAA…`)도 아닐 때), `.git-credentials`·`.htpasswd`, 토큰·비밀번호가 든 `.npmrc`·`.pypirc`·`.netrc`(내용으로 판단. `save-exact=true`만 있는 `.npmrc`는 통과), `.aws/`·`.ssh/`, `secrets.json`·`credentials.json`(대소문자 무시), 링크·정션인 폴더(Windows의 git은 정션 안으로 들어가서 밖의 파일을 담아, 시험으로 확인), 안쪽 git 저장소(첫 커밋에 포인터만 들어가고 파일은 안 들어가서, 작업 폴더에서 비어 보여)가 있으면. `.env.example`·`.sample`·`.template` 같은 예시는 통과 커밋하지 않고 그 이름을 돌려줘 → 아니면 `add -A`와 `첫 커밋`, git 이름이 없으면 앱 이름으로). 그 뒤 `room.recheckGit()`.
 
 ### 내보내기와 긴 대화 요약
 - 내보내기(`session.export`)는 서버가 Markdown을 만들고 창이 내려받기로 저장해. 생각 과정은 빼.
@@ -397,7 +397,7 @@ Node 로컬 서버 (src/server, 127.0.0.1 전용)
   - `window\Ai-De.Window.exe`(앱 창): `installer/Window.cs`와 `vendor/webview2`의 WebView2 SDK 파일(1.0.4402.50, 해시 고정, Microsoft 서명)로 x64로 컴파일해. SDK DLL 세 개와 SDK 라이선스·고지 파일을 같이 넣어. WebView2 런타임은 넣지 않아(Windows 11에 들어 있어). `window\BUILD`는 이 창을 만든 파일들의 해시야(csc 결과물은 빌드마다 바이트가 달라서).
   - `app\bin\Ai-De.Pty.exe`(터미널 호스트): `installer/Pty.cs`. 위 "터미널" 참고.
   - 설치 프로그램: exe 뒤에 zip을 붙인 자체 압축 해제 파일. 끝 48바이트에 버전, zip 길이, 표시(`AIDEPKG1`)가 있어.
-- 설치 폴더(`%LOCALAPPDATA%\Programs\Ai-De`): `Ai-De.exe`, `runtime\node.exe`(빌드한 PC의 Node, 지금 v24), `app\`(dist, package.json, 운영용 node_modules, `RELEASE.json`, `bin\Ai-De.Pty.exe`), `window\`(앱 창), `install.ini`.
+- 설치 폴더(`%LOCALAPPDATA%\Programs\Ai-De`): `Ai-De.exe`, `runtime\`(node.exe는 빌드한 PC의 Node, 지금 v24), `tools\`(앱이 받은 AI 프로그램, 설치 뒤에 생겨), `app\`(dist, package.json, 운영용 node_modules, `RELEASE.json`, `bin\Ai-De.Pty.exe`), `window\`(앱 창), `install.ini`.
 - 관리자 권한 없이 현재 사용자 범위에만 설치해: HKCU 제거 항목, 시작 메뉴·바탕 화면 바로 가기.
 - 파일 교체는 `.staging`에 푼 뒤 `app`·`runtime` 폴더를 통째로 바꿔(실패하면 원래대로 되돌려). `window` 폴더는 `BUILD`나 파일 크기가 달라졌을 때만 바꿔. 그때는 열린 앱 창을 닫기 버튼처럼 닫고(5초 안에 안 닫히면 강제로) 바꾼 뒤, 새 서버가 창을 다시 열어(`--no-open`을 빼고 실행). 안 바뀌었으면 창이 열린 채로 새 서버에 다시 연결돼. 서버가 스스로 끝나지 않아 설치 프로그램이 프로세스 트리째 끝내면 앱 창도 같이 끝날 수 있어(서버가 띄운 창이 그 트리에 있고, 모든 창이 WebView2 브라우저 프로세스 하나를 같이 써서 다른 실행에서 연 창도 따라 끝나). 그래서 시작할 때 앱 창이 있었는데 다시 띄울 때 하나도 없으면, 이유와 상관없이 새 서버가 창을 열어. 설치·제거는 앱 창을 먼저 닫고 서버를 끝내. 앱 창은 설치 폴더 경로로만 찾아서, 다른 폴더의 설치본 창은 건드리지 않아. 0.3.4 이하에서 업데이트하면 열려 있던 Edge 창이 그대로 다시 연결되고, 다음 실행부터 앱 창으로 떠. 되돌릴 때 새 폴더를 지우지 못하면 `.failed-<시각>`으로 옮겨 두고(나중에 지움) 옛 폴더를 제자리로 가져와. 예전에는 지우기가 실패하면 옛 폴더를 되돌리는 것까지 건너뛰어서 앱이 안 떴어. 설치 폴더의 node.exe로 돌고 있는 서버가 있으면 먼저 끝내.
 - 크기: 운영용 node_modules가 약 360MB(그중 Claude 에이전트 SDK의 Windows 실행 파일이 약 300MB)라서 설치 파일도 크게 나와.
@@ -412,12 +412,34 @@ Node 로컬 서버 (src/server, 127.0.0.1 전용)
   - 업데이트로 받은 설치 파일(약 200MB, `%TEMP%\ai-de-update`)은 설치본이 업데이트를 확인할 때마다(시작 15초 뒤, 6시간마다, 확인 버튼) 지워. 이 정리는 업데이트로 설치된 새 버전이 하는 일이라서, 이 기능이 들어간 릴리스(v0.2.0 다음)로 업데이트할 때부터 남지 않아. 막 끝난 설치 프로그램이 아직 파일을 잡고 있으면 그 파일만 남기고 다음 확인 때 다시 지워. 가짜 설치본(`RELEASE.json`이 든 앱 폴더)으로 확인했어: 잠기지 않은 폴더는 첫 확인에서 지워지고, 잠긴 파일은 확인을 오류 없이 넘긴 뒤 잠금이 풀리고 나서 다음 확인에서 지워졌어.
 
 ### 처음 설정 안내
-- `Guide.tsx`. 처음 사용자에게 필요한 설정(폴더, 에이전트 로그인, git 이름)을 단계마다 그 자리에서 하게 하고, 마지막에 대화 방식을 보여 줘. 구성과 문구는 Gemini와 상의했고, 단계별 그림 3장(폴더, 로그인, 이름표)은 Gemini 이미지 생성으로 그려 `src/ui/assets/guide`에 넣었어(배경은 마젠타 단색으로 그리게 해서 지움).
+- `Guide.tsx`. 시작 → 폴더 → AI 연결 → git·GitHub → 대화. 필요한 설정을 단계마다 그 자리에서 하게 하고, 마지막에 대화 방식을 보여 줘. 그림 3장(폴더, 로그인, 이름표)은 Gemini 이미지 생성으로 그려 `src/ui/assets/guide`에 넣었어(배경은 마젠타 단색으로 그리게 해서 지움). 로그인 그림은 브라우저 로그인을 기다릴 때, 이름표는 git 단계에서 아직 고르지 않았을 때 나와.
 - 저절로 여는 조건은 `config.guideSeen`이 없고 최근 프로젝트도 없을 때. 그래서 업데이트한 기존 사용자에게는 뜨지 않아. 닫으면 `guide.seen`으로 저장해. 서버 포트가 실행마다 바뀌어서 localStorage(출처별)에 두면 매번 처음이 되니까 설정 파일에 둬.
-- 로그인 상태: `agents.loginInfo`의 `auth/status`(Claude 어댑터)가 있으면 그걸 쓰고, 없으면(agy) `agents.check`로 프롬프트 없이 세션을 열어 봐. Claude 어댑터는 로그아웃이어도 세션을 열어서 세션만으로는 알 수 없어.
-- 터미널 로그인 동안 안내 창은 닫지 않고 숨겨(상태 유지, `modal-back`이 아니라서 Esc도 안 받아) 왼쪽 아래 버튼으로 돌아와. 에이전트 설정·폴더 고르기·확인 창은 안내보다 뒤에 그려서 그 위에 떠.
-- 꺼 둔 에이전트는 확인하지 않아. 기본 에이전트(Claude, Gemini)는 꺼져 있어도 목록에 남겨서 다시 켤 수 있어.
-- 로그인 버튼은 추천 방법 하나만 보여 주고 나머지는 `다른 방법 N개`에 접어(`src/ui/login.tsx`의 `splitLogin`, 설정 창과 같은 부품).
+- 터미널 로그인 동안 안내 창은 닫지 않고 숨겨(상태 유지, `modal-back`이 아니라서 Esc도 안 받아) 왼쪽 아래 버튼으로 돌아와. 에이전트 설정·폴더 고르기·확인 창은 안내보다 뒤에 그려서 그 위에 떠. AI 연결 단계는 다른 단계로 가도 지우지 않고 숨겨 둬서, 도는 설치나 로그인을 잃지 않아.
+- git 단계(`GitSetup.tsx`, 2026-12-21, 사용자 요청): GitHub까지 / 이 컴퓨터에서만 / 지금은 안 함을 먼저 묻고, 고른 것에 필요한 것만 보여 줘. 환경 점검도 같은 부품(`GitHubConnect`, `GitIdentity`, `useGitInit`)을 써.
+
+### AI 연결 (`src/core/providers.ts`, `src/ui/AiConnect.tsx`, 2026-12-21, 0.8.0 예정)
+- 사용자 요청: 최대한 단순하고 연동도 쉽게. Gemini는 Antigravity CLI로 연결된다는 걸 알린 뒤 앱이 설치하고, 처음부터 Claude와 Gemini 말고 다른 대표 AI도 고를 수 있게.
+- 아이콘은 앱에서 직접 그린 그림이야(`icons.tsx`, AI와 짝짓는 건 `util.tsx`의 `AI_ICONS`). 사용자가 글자 대신 각 AI 아이콘을 원했는데, 공식 로고는 Anthropic(trademark-guidelines), OpenAI(openai.com/brand), Google(제품 아이콘), DeepSeek(약관 5.2), Ollama(약관 7)가 허가를 받으라고 하고 Kimi와 LM Studio는 규정을 못 찾았고 xAI와 Qwen은 확인하지 못해서, 사용자가 직접 그린 쪽을 골랐어(2026-12-21). 그래서 일부러 로고를 닮지 않게 그렸어. 어느 AI인지는 이름이 아니라 연결 방법으로 정하고(`providerOf`), 사용자가 직접 만든 에이전트는 이름 첫 글자야.
+- `PROVIDERS`가 목록이야: Claude, GPT, Gemini, Grok, DeepSeek, Kimi, 로컬 AI, 접힌 곳에 Mistral, Qwen, OpenRouter. AI마다 연결 방법(`Way`)이 하나나 둘이고, 첫 방법을 바로 보여 주고 다른 방법은 아래 작은 버튼이야. 방법은 세 가지: `cli`(회사의 에이전트 프로그램에 계정으로 로그인), `api`(키), `local`(이 컴퓨터의 서버).
+- **새 설정에는 에이전트가 없어**(`profiles: []`). 연결한 AI만 켜진 채 들어가. 예전엔 Claude와 Gemini가 처음부터 켜져 있어서, 안 쓰는 쪽을 꺼야 했어. 저장된 설정은 그대로 둬. `기본 목록 복원`(`agents.reset`)은 뺐어. 프로젝트를 연 채로 처음 연결한 AI는 `수정 가능`이 돼(`Room.updateProfiles`, 에이전트가 하나도 켜진 적이 없고 `executorIds`가 비어 있을 때만). 아니면 전원이 `의견만`이라 아무도 파일을 못 고쳐.
+- 이미 그 AI의 에이전트가 있으면(`agentOf`: id나, 같은 방법으로 도는 것) 새로 만들지 않고 켜기만 해. 다른 방법으로 연결하면 연결 부분만 바꾸고 이름·색·지침은 둬(`connectedProfile`).
+- `cli` 흐름: 프로그램이 없으면 무엇을 어디서 받는지 보여 줌 → `설치하고 연결하기` → 설치 → `agents.loginInfo` → 로그인돼 있으면 바로 켜고, 아니면 추천 로그인 → 켜기. 누르는 건 처음 한 번과 브라우저 로그인뿐이야. Claude 어댑터는 로그아웃이어도 세션을 열어서 `auth/status`를 보고, 그게 없는 에이전트는 `agents.check`로 프롬프트 없이 세션을 열어 봐. 기다리는 로그인은 `loginId`로 멈출 수 있어.
+- `api` 흐름: 키 → `agents.check`(모델 목록) → 회사별 정규식 순서(`prefer`)로 모델을 고르고(`recommendModel`: 맞는 첫 정규식에서 버전이 가장 높은 것) 저장. 모르면 사용자가 골라. 키가 틀릴 때 Gemini(호환 주소)와 xAI는 401이 아니라 400으로 답하고, OpenRouter는 모델 목록을 키 없이도 줘서 `/key`를 먼저 봐(가짜 키로 확인).
+- DeepSeek처럼 생각하는 모델은 도구 호출과 함께 온 `reasoning_content`를 다음 요청에 돌려보내야 해. API 드라이버가 받은 그대로 기록에 남겨(`reasoning_details`도).
+- 앱이 설치하는 프로그램(`src/server/tools.ts`):
+  - Codex(`@agentclientprotocol/codex-acp`), Grok Build(`@xai-official/grok`), Kimi Code(`@moonshot-ai/kimi-code`)는 앱의 npm으로 `<설치 폴더>\tools\<이름>\v<시각>\`에 받아(git 폴더 실행과 `AI_DE_DATA_DIR`은 `<데이터 폴더>\tools`). 다 받은 뒤 `current.json`을 한 번에 바꿔서, 실패하거나 멈춘 설치는 쓰던 걸 건드리지 않아. 옛 폴더는 돌고 있는 에이전트가 쓸 수 있어서 앱이 다음에 켜질 때 지워(`sweep`). npm 캐시는 그 폴더 안에 두고 지워. 명령은 `$codex`, `$grok`, `$kimi`로 저장하고 앱의 Node로 실행해.
+  - agy는 Google의 `install.ps1`을 숨긴 PowerShell로 돌려(관리자 권한 없음, SHA512는 그 스크립트가 확인). `%LOCALAPPDATA%\agy`에 깔려서 앱을 지워도 남아.
+  - 설치 프로그램은 `tools`를 건드리지 않고(업데이트 때 유지), 제거할 때는 런처가 지워.
+  - 0.7.0까지의 Codex 프리셋(`npx -y @zed-industries/codex-acp`)은 옮겨 간 새 패키지로 바꿔(`upgrades`에 `codex-tool`, 한 번만). 인자를 고친 건 그대로 둬.
+- Grok Build와 Kimi Code의 로그인은 ACP에 없어서 프로젝트 터미널에서 `login` 명령을 실행해(`own-login`). Grok은 저장된 로그인을 `cached_token` 방법으로 골라야 세션을 열어 준다고 문서에 있어서, 인증이 필요하다고 하면 한 번 골라 보고 다시 열어.
+- **Claude Code를 앱에 넣는 조건** (code.claude.com/docs/en/legal-and-compliance, 2026-12-21에 읽음): 바이너리를 고치지 않고, 들어 있는 로그인 방법을 막지 않고, 사용자가 각자 자기 계정이나 키로 쓰고(앱 만든 사람이 사용량을 대신 내거나 되팔지 않음), 제품 이름·로고에 Claude를 쓰거나 Anthropic이 보증하는 것처럼 보이지 않아야 하고, Commercial Terms에 동의해야 해. 회색 지대가 하나 있어: 같은 문서가 다른 개발자의 앱이 claude.ai 로그인을 제공하는 건 막고(Agent SDK 문서도 승인 없이는 안 된다고 해), 고치지 않은 Claude Code에 사용자가 자기 구독으로 로그인하는 건 그걸 담은 플랫폼에서도 막지 않는다고 해. 이 앱은 Claude Code의 로그인을 그대로 띄우고 자격 증명을 보지 않으니 뒤쪽이라고 읽었어. 무료 MIT 앱을 따로 말하지는 않고, 법률 판단도 아니야(추측). 확실히 하려면 Anthropic에 물어야 해. API 키 연결은 이 문제와 상관없어. 실제 불편은 둘: 설치 파일이 커지고(약 300MB), 버전이 앱 업데이트 때만 바뀌어.
+- 확인 안 한 것: Codex·Grok Build·Kimi Code의 실제 패키지, 실제 agy 설치, 각 회사의 실제 로그인과 키, Grok·Kimi가 ACP에서 어떤 모드 이름을 쓰는지(그래서 모드를 정하지 않았어. 역할별로 막는 건 앱의 승인 창에만 기대).
+
+### GitHub 로그인 (`src/server/github.ts`)
+- `gh auth login --hostname github.com --git-protocol https --web --skip-ssh-key`를 콘솔 없이 돌리면 묻지 않고 일회용 코드와 주소를 표준 오류에 내고 기다려(v2.108.0 소스로 확인). 그 코드를 창에 보여 주고, 버튼이 코드를 복사하고 GitHub 페이지를 열어. 토큰은 gh가 보관하고 앱은 보지 않아.
+- 끝나면 `gh api user`로 계정을 읽어서, 전역 git 이름·이메일이 비어 있을 때만 채워. 이메일은 GitHub의 비공개 주소(`<id>+<login>@users.noreply.github.com`)야.
+- `gh auth setup-git`은 쓰지 않아(사용자의 전역 git 설정을 바꾸니까). 대신 앱에 든 git으로 push할 때만 그 명령에 gh의 자격 증명 도우미를 붙여(`ghCredential`). 사용자가 깐 git은 자기 설정대로 해.
+- gh(2.108.0, MIT)는 0.8.0부터 설치본의 `runtime\gh`에 넣어. MinGit처럼 릴리스 digest로 고정했어. PATH 맨 뒤라서 사용자가 깐 gh가 먼저야.
 
 ### 내장 도구와 에이전트 로그인
 - 목표: 설치 파일 하나로 다른 프로그램 없이 돌게(사용자 결정, 2026-12-19). 계정 로그인이나 API 키만 사용자가 해.
@@ -431,7 +453,7 @@ Node 로컬 서버 (src/server, 127.0.0.1 전용)
   - 옮기기(`migrateProfiles`)는 설정마다 한 번만 해(`upgradeSavedProfiles`, config.json의 `upgrades`에 `gemini-agy`를 남기고 바로 저장). 그래서 나중에 Gemini CLI로 되돌려도, agy를 나중에 깔아도 다시 바꾸지 않아. 새 설정은 처음부터 표시를 달고 시작해. 0.6.0·0.6.1 기본값 그대로인 `gemini`(`$gemini-cli`, 인자 `--acp`, 모델 비어 있음)는 agy가 설치돼 있을 때만 agy로 바꿔. 이름·색·켜짐·지침·환경 변수·직접 쓴 메모는 그대로야. agy가 없는 PC는 쓰던 Gemini CLI를 그대로 둬. 그렇게 바뀐 뒤에는, 손대지 않은(꺼짐, 기본 이름·색·모델·메모, 지침·환경 변수 없음) `antigravity`를 `gemini-cli` 프리셋으로 바꿔서 같은 agy가 두 번 나오지 않게 해. 세션 id는 저장하지 않아서(시작할 때마다 `session/new`) 옮긴 뒤에 옛 세션을 이어 쓸 일은 없어.
 - AI 연동 단순화 (2026-12-20, 사용자 결정, 0.6.3): 에이전트 연결을 최대한 단순하게.
   - 앱에 든 Gemini CLI(`@google/gemini-cli`, 압축 해제 118MB)를 의존성에서 뺐어. Gemini는 agy 하나야. `$gemini-cli` 명령은 이제 "0.6.3부터 빠졌다, agy로 바꿔라"는 오류를 내.
-  - 새 설정의 기본 목록은 Claude와 Gemini 둘뿐이야(`DEFAULT_PROFILES`). Codex, GPT, Gemini API, Claude API, 로컬 모델은 에이전트 추가 창의 프리셋으로만 있어(`EXTRA_PRESETS`, 합친 게 `ALL_PRESETS`). `기본 목록 복원`도 둘만 남겨.
+  - 새 설정의 기본 목록은 Claude와 Gemini 둘뿐이야(`DEFAULT_PROFILES`. 0.8.0부터는 빈 목록이야. 위 "AI 연결"). Codex, GPT, Gemini API, Claude API, 로컬 모델은 에이전트 추가 창의 프리셋으로만 있어(`EXTRA_PRESETS`, 합친 게 `ALL_PRESETS`). `기본 목록 복원`도 둘만 남겨.
   - 저장된 설정은 한 번만 옮겨(`upgradeSavedProfiles`, `upgrades`에 `no-gemini-cli`. 0.6.2의 `gemini-agy`가 없으면 같이 남겨). `$gemini-cli`로 도는 ACP 프로필은 모두 agy로 바꿔(명령·인자·모드 이름, 모델은 agy 기본값. Gemini CLI 모델 이름은 agy에 맞지 않아서). 이름·색·켜짐·지침·환경 변수·직접 쓴 메모는 그대로야. 0.6.2가 넣은 손대지 않은 꺼진 `gemini-cli`와, agy로 도는 `gemini`가 있을 때 손대지 않은 꺼진 `antigravity`는 지워(`dropGeminiCli`). 켰거나 고친 건 남겨. 이 둘의 id를 가리키던 방 설정(리더, 리뷰어, 예약)은 없는 에이전트로 쳐서 건너뛰어(방 테스트로 확인).
   - 이미 갖고 있던 에이전트(꺼진 Codex·API 등)는 지우지 않고, 사이드바가 켜진 에이전트만 보여 주고 꺼진 건 `꺼진 에이전트 N개` 한 줄에 접어(사용자 결정).
   - 에이전트 설정 창은 이름, 모델, API 키, 지침만 펼쳐 두고 나머지(호출 이름, 색, 연결 방식, 실행 명령, 인자, 모드 이름, 환경 변수, API 형식·주소·키 이름·토큰·effort·이미지, 메모)는 `고급 설정`에 접어. 새 에이전트, 실행 명령이 빈 ACP 에이전트, 빈 템플릿·레지스트리를 고를 때, `연결 확인`이 실패할 때는 펼쳐.
@@ -459,7 +481,7 @@ Node 로컬 서버 (src/server, 127.0.0.1 전용)
 - 플러그인의 MCP 서버는 사용자 권한으로 프로그램을 실행해. 그래서 프로젝트 플러그인은 기본으로 꺼 두고, 켤 때 확인 창을 띄우고, 켠 뒤 파일이 바뀌면 다시 꺼(위 "플러그인").
 - 앱이 전체 경로로 띄우는 건 앱이 직접 띄우는 프로그램뿐이야. 에이전트가 프로젝트 안에서 부르는 프로그램(`git` 등)은 그 에이전트와 셸의 규칙대로 찾아서, cmd처럼 작업 폴더를 먼저 찾는 셸이면 프로젝트에 든 같은 이름 프로그램이 걸릴 수 있어.
 - API 키 에이전트는 플러그인 MCP 서버를 못 써(자체 도구 루프만 있어).
-- Codex, 로컬 모델 프리셋은 설치·로그인 환경이 없어서 검증하지 못했어.
+- Codex, Grok, Kimi의 계정 연결과 실제 Ollama·LM Studio는 가짜 서비스로만 시험했어(위 "AI 연결").
 
 ## 5. 실행과 검증
 - 설치·빌드: `npm install`, `npm run build` (esbuild로 `dist/server.js`, `dist/ui/` 생성). 타입 검사: `npm run typecheck`.
@@ -607,6 +629,11 @@ Node 로컬 서버 (src/server, 127.0.0.1 전용)
   - 확인 안 한 것: 실제 Claude·Gemini로 도는 것, 로그인·PR·push 버튼을 실제 GitHub에 누르는 것.
   - 0.7.0 설치 파일 (2026-12-21, 올린 것과 같은 파일, 임시 폴더와 임시 `APPDATA`, PATH에 git·Node 없음): 새로 설치해서 아이콘을 거의 동시에 두 번 눌러도 서버 하나, 앱 창, 앱에 든 git, 키와 함께 저장한 에이전트, 가짜 에이전트의 답과 되돌리기, 터미널, 무음 제거(설정은 남음)를 봤어. `v0.6.4` 태그로 만든 0.6.4를 깔아 켜 둔 채로 올리면 옛 폴더가 지워지고 설정·대화·바로 가기가 이어졌어.
   - 남겨 둔 낮음: 약 15건(설치 프로그램에 `/dir`과 `/replaces`를 같은 폴더로 줄 때, `@전` 자동 완성, 옅은 글자의 대비 등).
+- AI 연결과 git·GitHub 설정 (2026-12-21, 0.7.0 뒤, 아직 릴리스 안 함):
+  - `npm run test:connect`를 새로 만들었어: 이 컴퓨터에 띄운 가짜 npm 저장소로 설치·업데이트·실패·멈춤, 가짜 agy 설치 스크립트, 가짜 모델 서버, 가짜 `gh.exe`로 로그인·거절·취소와 push의 자격 증명(`scripts/fakes.ts`). 인터넷과 실제 계정은 쓰지 않아.
+  - 여섯 시험 통과: 방 251, 서버 70, 안전 60, 연결 48, 드라이버 36, 모의 API 13(모두 478). 모두 가짜 npm 저장소, 가짜 gh, 가짜 에이전트로 했어.
+  - 창에서 본 것(화면 없는 Edge와 실제 앱 창, 같은 가짜 서비스): 안내 전체, 설치 → 로그인 → 연결, 터미널 로그인 뒤 돌아오기, 로컬 AI, GitHub 코드, 저장소 만들기, 환경 점검의 버튼, 800×600 창.
+  - 확인 안 한 것: 실제 패키지·설치 프로그램·로그인·키, gh를 넣은 설치 파일 빌드.
 
 ## 6. 이후 단계 (MVP 이후)
 - 덜 급한 것(vmux 비교에서 뺀 것): ACP 에이전트 프리셋 더(OpenCode, Qwen Code), 여러 프로젝트를 동시에 열기

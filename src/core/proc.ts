@@ -1,9 +1,10 @@
 // Process helpers: command resolution on Windows, clean env, tree kill.
 import { spawn, execFile, type SpawnOptions } from 'node:child_process';
-import { existsSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { AGY_COMMAND } from './presets';
+import { TOOL_COMMANDS, TOOLS, type ToolId } from './providers';
 
 let appRoot: string | undefined;
 export function setAppRoot(dir: string): void {
@@ -14,7 +15,44 @@ export function getAppRoot(): string | undefined {
   return appRoot;
 }
 
-/** The installed app's runtime\ folder (beside app\): node.exe, npm and npx, and MinGit in git\. */
+/** Where agent programs the app installs go (server/tools.ts). */
+let toolsDir: string | undefined;
+export function setToolsDir(dir: string): void {
+  toolsDir = dir;
+}
+
+/** What a finished install leaves in its tool's folder: which copy is in use, and its program inside it. */
+export interface ToolRecord {
+  dir: string;
+  entry: string;
+  version: string;
+}
+
+/**
+ * An agent program that is on this PC: a script of an npm package the app installed (run with the app's Node), or a
+ * program its maker's own installer put in the user's folder. Undefined when it isn't there.
+ */
+export function installedTool(id: ToolId): { file: string; script: boolean; version?: string } | undefined {
+  if (id === 'agy') {
+    const file = which(expandVars(AGY_COMMAND)) ?? which('agy');
+    return file ? { file, script: false } : undefined;
+  }
+  if (toolsDir) {
+    try {
+      const home = path.join(toolsDir, id);
+      const r: ToolRecord = JSON.parse(readFileSync(path.join(home, 'current.json'), 'utf8'));
+      const file = path.join(home, r.dir, r.entry);
+      if (existsSync(file)) return { file, script: true, version: r.version };
+    } catch {
+      /* not installed, or cut off before it finished */
+    }
+  }
+  // Grok's own installer (x.ai) puts it here.
+  const own = id === 'grok' ? path.join(process.env.USERPROFILE ?? '', '.grok', 'bin', 'grok.exe') : '';
+  return own && path.isAbsolute(own) && existsSync(own) ? { file: own, script: false } : undefined;
+}
+
+/** The installed app's runtime\ folder (beside app\): node.exe, npm and npx, MinGit in git\ and GitHub CLI in gh\. */
 export function runtimeDir(): string | undefined {
   if (!appRoot) return undefined;
   const rt = path.join(path.dirname(path.resolve(appRoot)), 'runtime');
@@ -22,14 +60,14 @@ export function runtimeDir(): string | undefined {
 }
 
 /**
- * Puts the installed app's own git and Node (with npm and npx) at the end of PATH, so they work without a separate
- * install, and a git or Node the user installed still comes first with its own settings. Agents, terminals and task
+ * Puts the installed app's own git, GitHub CLI and Node (with npm and npx) at the end of PATH, so they work without a
+ * separate install, and ones the user installed still come first with their own settings. Agents, terminals and task
  * commands all inherit PATH from the server. Returns the folders added.
  */
 export function addBundledTools(): string[] {
   const rt = runtimeDir();
   if (!rt) return [];
-  const want = [path.join(rt, 'git', 'cmd'), rt].filter((d) => existsSync(d));
+  const want = [path.join(rt, 'git', 'cmd'), path.join(rt, 'gh', 'bin'), rt].filter((d) => existsSync(d));
   const parts = (process.env.PATH ?? '').split(path.delimiter).filter(Boolean);
   const same = (a: string, b: string) => path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
   const add = want.filter((d) => !parts.some((p) => same(p, d)));
@@ -128,7 +166,7 @@ export function missingProgram(name: string, rc: ResolvedCommand): string | unde
   const bare = !/[\\/]/.test(file);
   if (path.isAbsolute(file) ? existsSync(file) : !bare || process.platform !== 'win32') return undefined;
   if (isAgy(file)) {
-    return `${name}: Antigravity CLI(agy)가 이 PC에 설치돼 있지 않아요. ${AGY_INSTALL_URL} 에서 설치한 뒤 다시 확인해 주세요.`;
+    return `${name}: Antigravity CLI(agy)가 이 PC에 설치돼 있지 않아요. 「AI 연결」에서 Gemini를 누르면 앱이 설치해 줘요. (직접 설치: ${AGY_INSTALL_URL})`;
   }
   return `${name}: 실행 파일을 찾지 못했어요 (${file}). 에이전트 설정의 실행 명령을 확인해 주세요.`;
 }
@@ -207,8 +245,16 @@ export function resolveCommand(command: string, args: string[] = [], extraEnv?: 
     return { file: rt.file, args: [entry, ...expandedArgs], env: cleanEnv({ ...rt.env, ...extraEnv }), shell: false };
   }
   // The Gemini CLI that came with the app was removed in 0.6.3; saved profiles were moved to agy then.
-  if (command === '$gemini-cli') throw new Error(`앱에 들어 있던 Gemini CLI는 0.6.3부터 빠졌어요. 실행 명령을 ${AGY_COMMAND}(인자 acp)로 바꾸거나 에이전트 추가에서 Gemini를 다시 추가해 주세요.`);
-  if (command.startsWith('$')) throw new Error(`${command}는 앱에 없는 내장 명령이에요. 내장 명령은 $claude-acp와 $node예요.`);
+  if (command === '$gemini-cli') throw new Error(`앱에 들어 있던 Gemini CLI는 0.6.3부터 빠졌어요. 실행 명령을 ${AGY_COMMAND}(인자 acp)로 바꾸거나 「AI 연결」에서 Gemini를 다시 연결해 주세요.`);
+  if (Object.hasOwn(TOOL_COMMANDS, command)) {
+    const id = TOOL_COMMANDS[command];
+    const tool = installedTool(id);
+    if (!tool) throw new Error(`이 PC에 ${TOOLS[id].name} 프로그램이 없어요. 「AI 연결」에서 이 AI를 누르면 앱이 설치해 줘요.`);
+    if (!tool.script) return { file: tool.file, args: expandedArgs, env: cleanEnv(extraEnv), shell: false };
+    const rt = nodeRuntime();
+    return { file: rt.file, args: [tool.file, ...expandedArgs], env: cleanEnv({ ...rt.env, ...extraEnv }), shell: false };
+  }
+  if (command.startsWith('$')) throw new Error(`${command}는 앱에 없는 내장 명령이에요. 내장 명령은 $claude-acp, ${Object.keys(TOOL_COMMANDS).join(', ')}, $node예요.`);
   const expanded = expandVars(command);
   // agy's installer puts it in %LOCALAPPDATA%\agy\bin; one installed some other way is found on PATH.
   const found = which(expanded) ?? (isAgy(expanded) ? which('agy') : undefined) ?? expanded;

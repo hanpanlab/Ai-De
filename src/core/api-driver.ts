@@ -1,4 +1,5 @@
-// API-connected agents: OpenAI-compatible (OpenAI, Gemini API, Ollama, LM Studio) and Anthropic (official SDK).
+// API-connected agents: OpenAI-compatible (OpenAI, Gemini, Grok, DeepSeek, Kimi and others' APIs, Ollama, LM Studio)
+// and Anthropic (official SDK).
 import Anthropic from '@anthropic-ai/sdk';
 import { describeCall, runTool, TOOL_DEFS, type ToolCtx } from './api-tools';
 import { cap, formatRawInput, MAX_INPUT, MAX_OUTPUT } from './tooldetail';
@@ -132,6 +133,9 @@ export class ApiDriver implements AgentDriver {
       const calls: any[] = Array.isArray(m.tool_calls) ? m.tool_calls : [];
       const assistant: any = { role: 'assistant', content: m.content ?? null };
       if (calls.length) assistant.tool_calls = calls;
+      // A model that thinks between tool calls wants its thinking back with them: DeepSeek refuses the next request
+      // without it. Sent as it came; an API that gives none gets none.
+      for (const k of ['reasoning_content', 'reasoning_details']) if (m[k]) assistant[k] = m[k];
       this.openaiHistory.push(assistant);
       if (typeof m.content === 'string' && m.content) ev.onText(m.content + (calls.length ? '\n' : ''));
       if (!calls.length) return { stopReason: choice?.finish_reason ?? 'stop' };
@@ -284,12 +288,20 @@ export async function listApiModels(profile: AgentProfile, key: string | undefin
   if (!base) throw new Error('API 주소(baseUrl)가 비어 있어요');
   const headers: Record<string, string> = {};
   if (key) headers.Authorization = `Bearer ${key}`;
-  const res = await fetch(`${base}/models`, { headers, signal }).catch((e: any) => {
-    if (signal?.aborted) throw e;
-    throw new Error(`API 주소에 연결하지 못했어요 (${e?.cause?.code ?? e?.message ?? e})`);
-  });
-  if (res.status === 401 || res.status === 403) throw new Error(`API 키가 없거나 틀렸어요 (${res.status})`);
-  if (!res.ok) throw new Error(`API 오류 ${res.status}: ${(await res.text()).slice(0, 300)}`);
+  const get = (url: string) =>
+    fetch(url, { headers, signal }).catch((e: any) => {
+      if (signal?.aborted) throw e;
+      throw new Error(`API 주소에 연결하지 못했어요 (${e?.cause?.code ?? e?.message ?? e})`);
+    });
+  // OpenRouter lists its models to anyone, so the key is asked about on its own.
+  if (/^https:\/\/openrouter\.ai\//i.test(base) && (await get(`${base}/key`)).status === 401) throw new Error('API 키가 없거나 틀렸어요 (401)');
+  const res = await get(`${base}/models`);
+  if (!res.ok) {
+    const text = (await res.text()).slice(0, 300);
+    // Gemini and Grok answer a wrong key with 400.
+    if (res.status === 401 || res.status === 403 || (res.status === 400 && /api[ _-]?key/i.test(text))) throw new Error(`API 키가 없거나 틀렸어요 (${res.status})`);
+    throw new Error(`API 오류 ${res.status}: ${text}`);
+  }
   const data: any = await res.json();
   const list: any[] = Array.isArray(data?.data) ? data.data : Array.isArray(data?.models) ? data.models : [];
   return list.map((m) => String(m?.id ?? m?.name ?? '')).filter(Boolean).map((id) => id.replace(/^models\//, ''));

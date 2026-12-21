@@ -202,7 +202,19 @@ export class AcpDriver implements AgentDriver {
       this.log(`MCP 서버 설정을 만들지 못했어요: ${e?.message ?? e}`);
     }
     if (mcp.length) this.log(`MCP 서버: ${mcp.map((s) => s.name).join(', ')}`);
-    const newSession = (servers: any[]) => Promise.race([rpc.request('session/new', { cwd: this.cwd, mcpServers: servers }, 180000), exited]);
+    const open = (servers: any[]) => Promise.race([rpc.request('session/new', { cwd: this.cwd, mcpServers: servers }, 180000), exited]);
+    // Grok Build lists its saved login as a method (cached_token), to be chosen before a session: nothing is asked.
+    let saved = this.authMethods.some((m) => m?.id === 'cached_token');
+    const newSession = async (servers: any[]) => {
+      try {
+        return await open(servers);
+      } catch (e: any) {
+        if (!saved || !this.child || (e?.code !== -32000 && !saysAuth(e))) throw e;
+        saved = false;
+        await Promise.race([rpc.request('authenticate', { methodId: 'cached_token', _meta: { headless: true } }, 60000), exited]);
+        return await open(servers);
+      }
+    };
     let sess: any;
     try {
       try {

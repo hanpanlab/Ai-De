@@ -4,10 +4,10 @@ import remarkGfm from 'remark-gfm';
 import type { AgentProfile, Attachment, ChatMessage, PermissionRequestInfo, PlanEntry, ToolDetail, ToolEvent } from '../core/types';
 import { token } from './api';
 import { FilesChip, UserRestore } from './Checkpoints';
-import { Chevron, Icon } from './icons';
+import { Chevron, Icon, type IconName } from './icons';
 import { Mascot, MascotFace } from './Mascot';
 import { ApprovalControl, ModeControl } from './RoomControls';
-import { Avatar, clearWantedMessage, DiffView, exportConversation, leaderOf, onFocusMessage, onUiCommand, profileOf, takeWantedMessage, timeText, usageText, useApp, useDraft, useModalKeys, useOneAtATime } from './util';
+import { agentIcon, Avatar, clearWantedMessage, DiffView, exportConversation, leaderOf, onFocusMessage, onUiCommand, profileOf, takeWantedMessage, timeText, usageText, useApp, useDraft, useModalKeys, useOneAtATime } from './util';
 
 const KIND_LABEL: Record<string, string> = { edit: '파일 수정', execute: '명령 실행', delete: '삭제', move: '이동', read: '읽기', search: '검색', fetch: '웹', switch_mode: '모드 전환' };
 
@@ -235,16 +235,28 @@ function FindBar({ listRef, onClose }: { listRef: React.RefObject<HTMLDivElement
 }
 
 function EmptyHint() {
-  const { state } = useApp();
+  const { state, openConnect } = useApp();
   const room = state.room!;
   const profiles = state.config?.profiles ?? [];
   const leader = leaderOf(profiles, room.settings);
   const names = profiles.filter((p) => p.enabled).map((p) => '@' + p.id);
+  if (!names.length)
+    return (
+      <div className="empty-chat">
+        <Mascot pose="hello" size={120} />
+        <b>함께할 AI를 먼저 연결해 주세요</b>
+        <p>Claude, GPT, Gemini, Grok이나 내 컴퓨터의 AI를 쓸 수 있어요.</p>
+        <button className="btn primary" onClick={openConnect}>
+          AI 연결하기
+        </button>
+      </div>
+    );
   return (
     <div className="empty-chat">
       <Mascot pose="hello" size={120} />
       <b>무엇을 함께 만들까요?</b>
-      {room.settings.mode === 'chat' && <p>그냥 쓰면 {names.join(', ')} 순서로 모두 답해요. @이름을 붙이면 그 에이전트만 답해요.</p>}
+      {room.settings.mode === 'chat' && names.length === 1 && <p>하고 싶은 일을 적으면 {names[0]}에게 가요. AI를 더 연결하면 함께 답해요.</p>}
+      {room.settings.mode === 'chat' && names.length > 1 && <p>그냥 쓰면 {names.join(', ')} 순서로 모두 답해요. @이름을 붙이면 그 에이전트만 답해요.</p>}
       {room.settings.mode === 'lead' && <p>메시지는 리더 @{leader}에게 가요. 리더가 필요할 때 다른 에이전트에게 의견을 물어요.</p>}
       {room.settings.mode === 'parallel' && (
         <p>
@@ -287,7 +299,7 @@ const Message = memo(function Message({ m, profile }: { m: ChatMessage; profile?
   const color = profile?.color ?? '#888';
   return (
     <div className={`msg${m.kind === 'error' ? ' error' : ''}`} data-mid={m.id}>
-      <Avatar name={name} color={color} size={24} />
+      <Avatar name={name} color={color} icon={agentIcon(profile)} size={24} />
       <div className="body">
         <div className="head">
           <span className="who">{name}</span>
@@ -689,7 +701,7 @@ function Composer({ profiles }: { profiles: AgentProfile[] }) {
   }, [text, chat]);
 
   const commands = useMemo(() => {
-    const list: { id: string; name: string; color: string }[] = [
+    const list: { id: string; name: string; color: string; icon?: IconName }[] = [
       { id: 'task', name: '병렬 작업: /task @이름 할 일', color: '#f0b44c' },
       { id: 'summary', name: '대화를 요약해서 새 대화로 이어가기: /summary [@이름]', color: '#7fb4ff' },
       { id: 'export', name: '이 대화를 Markdown 파일로 내보내기', color: '#7fb4ff' },
@@ -705,7 +717,7 @@ function Composer({ profiles }: { profiles: AgentProfile[] }) {
     if (!pop) return [];
     const q = pop.query.toLowerCase();
     if (pop.kind === '/') return commands.filter((c) => c.id.startsWith(q)).slice(0, 10);
-    const list = [...profiles.map((p) => ({ id: p.id, name: p.name, color: p.color })), { id: 'all', name: '전원', color: '#6f7891' }];
+    const list = [...profiles.map((p) => ({ id: p.id, name: p.name, color: p.color, icon: agentIcon(p) })), { id: 'all', name: '전원', color: '#6f7891', icon: 'users' as const }];
     return list.filter((c) => c.id.startsWith(q) || c.name.toLowerCase().startsWith(q)).slice(0, 8);
   }, [pop, profiles, commands]);
 
@@ -806,7 +818,7 @@ function Composer({ profiles }: { profiles: AgentProfile[] }) {
         <div className="mention-pop">
           {candidates.map((c, i) => (
             <div key={c.id} className={i === pop.index ? 'on' : ''} onMouseDown={(e) => (e.preventDefault(), insert(c.id))}>
-              {pop.kind === '@' ? <Avatar name={c.name} color={c.color} size={20} /> : <Icon name="terminal" size={14} />}
+              {pop.kind === '@' ? <Avatar name={c.name} color={c.color} icon={c.icon} size={20} /> : <Icon name="terminal" size={14} />}
               {pop.kind}
               {c.id} <span className="hint">{c.name}</span>
             </div>

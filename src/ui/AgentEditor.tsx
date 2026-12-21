@@ -161,7 +161,7 @@ export function AgentEditor({ id, onClose }: { id: string; onClose: () => void }
   return (
     <div ref={back} className="modal-back" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div className="modal">
-        <h2>{existing ? `${existing.name} 설정` : '에이전트 추가'}</h2>
+        <h2>{existing ? `${existing.name} 설정` : '에이전트 직접 추가'}</h2>
         {p.note && <div className="note" style={{ marginBottom: 12 }}>{p.note}</div>}
         <div className="form">
           {!existing && (
@@ -241,14 +241,14 @@ export function AgentEditor({ id, onClose }: { id: string; onClose: () => void }
                   <label>환경변수</label>
                   <textarea className="inp" value={envText} onChange={(e) => setEnvText(e.target.value)} placeholder="KEY=VALUE (줄마다 하나)" />
                   <div className="full hint">
-                    $claude-acp 는 앱에 들어 있는 Claude ACP 어댑터예요. Gemini는 Antigravity CLI(%LOCALAPPDATA%\agy\bin\agy.exe, 인자 acp)를 써요. 모드 이름은 에이전트마다 달라요. 틀리면 로그 탭에 쓸 수 있는 모드 목록이 나와요.
+                    $claude-acp는 앱에 들어 있는 Claude Code, $codex·$grok·$kimi는 「AI 연결」에서 설치한 프로그램이에요. Gemini는 Antigravity CLI(%LOCALAPPDATA%\agy\bin\agy.exe, 인자 acp)를 써요. 모드 이름은 에이전트마다 달라요. 틀리면 로그 탭에 쓸 수 있는 모드 목록이 나와요.
                   </div>
                 </>
               ) : (
                 <>
                   <label>API 형식</label>
                   <select className="sel" value={p.apiFormat ?? 'openai'} onChange={(e) => set('apiFormat', e.target.value as any)}>
-                    <option value="openai">OpenAI 호환 (OpenAI, Gemini API, Ollama, LM Studio)</option>
+                    <option value="openai">OpenAI 호환 (OpenAI, Gemini, Grok, DeepSeek, Kimi, Ollama 등)</option>
                     <option value="anthropic">Anthropic (Claude API)</option>
                   </select>
                   <label>API 주소</label>
@@ -360,19 +360,7 @@ export function AgentEditor({ id, onClose }: { id: string; onClose: () => void }
             <button className="btn danger" onClick={remove}>
               삭제
             </button>
-          ) : (
-            <button
-              className="btn ghost"
-              onClick={async () => {
-                if (await confirm({ title: '기본 목록 복원', body: '에이전트 목록을 기본값(Claude, Gemini)으로 되돌릴까요? 추가하거나 고친 에이전트는 사라져요.', ok: '복원', danger: true })) {
-                  await act('agents.reset');
-                  onClose();
-                }
-              }}
-            >
-              기본 목록 복원
-            </button>
-          )}
+          ) : null}
           <div className="spacer" />
           <button className="btn" onClick={onClose}>
             취소

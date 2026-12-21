@@ -78,6 +78,16 @@ function make(mode: string, role: Role = 'leader', mcp?: any[], env?: Record<str
   check(v.text().includes('prompt 1 received'), 'the same process then opens a session and answers', v.text());
   await v.d.dispose();
 
+  // Grok Build lists its saved login as a method to choose before a session; the app does, without asking.
+  const s = make('savedlogin');
+  await s.d.prompt('hi', s.ev);
+  check(s.text().includes('prompt 1 received'), 'a saved login the agent lists is chosen by itself', s.text());
+  await s.d.dispose();
+  const so = make('savedlogin', 'leader', undefined, { FAKE_ACP_LOGGED_OUT: '1' });
+  const soe: any = await so.d.prompt('hi', so.ev).then(() => undefined, (e) => e);
+  check(/로그인이 필요해요/.test(String(soe?.message)), 'without one, it asks to log in first', String(soe?.message));
+  await so.d.dispose();
+
   // -32000 is not always a login: an MCP server's own auth failure still gets the retry without MCP, and a quota
   // error at prompt time keeps its own message.
   const stdio = [{ name: 'docs', command: process.execPath, args: ['-e', ''], env: [] }];
