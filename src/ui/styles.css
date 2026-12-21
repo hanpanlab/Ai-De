@@ -40,6 +40,8 @@ hr { border: 0; border-top: 1px solid var(--line-2); margin: 5px 0; }
 @media (max-width: 960px) { .main { grid-template-columns: 204px minmax(0, 1fr) 290px; } .main .agent-row { gap: 5px; } .main .agent-name { gap: 7px; } .main .agent-name .chev { display: none; } .main .role { padding: 1px 4px; } }
 .main.right-closed { grid-template-columns: 248px minmax(0, 1fr); }
 @media (max-width: 960px) { .main.right-closed { grid-template-columns: 204px minmax(0, 1fr); } }
+/* No room for three columns: the side list steps aside while the panel is open, so the message box keeps its buttons. */
+@media (max-width: 840px) { .main:not(.right-closed) { grid-template-columns: minmax(0, 1fr) 290px; } .main:not(.right-closed) .sidebar { display: none; } }
 
 /* ---------- header */
 .header { display: flex; align-items: center; gap: 4px; padding: 0 10px; background: var(--panel); border-bottom: 1px solid var(--line); min-width: 0; }
@@ -150,6 +152,10 @@ button.role:hover { border-color: #46506a; color: var(--text); }
 .tree-row > .ic { color: var(--text-3); }
 .tree-row .r-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 /* A row's ⋯: with the pointer or the keyboard on the row. */
+/* The name in a row of the side lists: a button for the keyboard, drawn as the row's text. */
+.row-main { align-self: stretch; padding: 0; background: none; border: 0; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.row-main:focus-visible { outline: none; }
+.tree-row:has(.row-main:focus-visible), .session:has(.row-main:focus-visible) { outline: 2px solid var(--accent-2); outline-offset: -2px; }
 .row-more { opacity: 0; height: 22px; min-width: 24px; }
 .tree-row:hover .row-more, .session:hover .row-more, .session.on .row-more, .row-more:focus-visible, .row-more.open { opacity: 1; }
 .row-more:hover { background: var(--line-2); }
@@ -234,7 +240,7 @@ details.thought div { white-space: pre-wrap; border-left: 2px solid var(--line-2
 .thumb .x { position: absolute; top: 2px; right: 2px; width: 18px; height: 18px; border-radius: 50%; border: 0; background: #000a; color: #fff; display: grid; place-items: center; padding: 0; }
 .thumb.pending { opacity: .7; }
 img.lightbox { max-width: 92vw; max-height: 90vh; border-radius: 8px; box-shadow: 0 10px 40px #000a; }
-.composer-foot { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.composer-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; min-width: 0; }
 .composer-foot .btn { margin-left: 4px; flex: none; }
 .ctl { display: inline-flex; align-items: center; gap: 5px; min-width: 0; height: 28px; padding: 0 7px; background: none; border: 0; border-radius: 7px; color: var(--text-2); white-space: nowrap; }
 .ctl:hover, .ctl.open { background: var(--panel-2); color: var(--text); }

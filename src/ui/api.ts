@@ -24,13 +24,20 @@ export async function call<T = any>(action: string, body: Record<string, unknown
   // The server is a hidden program, so Windows would put that window behind this one. The app window has the
   // foreground now (the user just clicked), so it tells Windows to let the next window come up in front.
   if (OUTSIDE.has(action)) (window as any).chrome?.webview?.postMessage('outside');
-  const r = await fetch(`/api/${action}`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', 'x-ai-de-token': token },
-    body: JSON.stringify(body),
-  });
+  let r: Response;
+  let j: any;
+  try {
+    r = await fetch(`/api/${action}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-ai-de-token': token },
+      body: JSON.stringify(body),
+    });
+    if (r.status !== 401) j = await r.json();
+  } catch {
+    // The browser's own words for it ("Failed to fetch") tell the user nothing.
+    throw new Error('Ai-De 서버에 연결하지 못했어요. 잠시 뒤에 다시 해 보고, 계속 안 되면 창을 닫고 다시 실행해 주세요.');
+  }
   if (r.status === 401) throw new Error('인증이 끝났어요. 창을 닫고 Ai-De를 다시 실행해 주세요.');
-  const j = await r.json();
   if (!j.ok) {
     const err: Error & { code?: string } = new Error(j.error ?? '알 수 없는 오류');
     err.code = j.code;

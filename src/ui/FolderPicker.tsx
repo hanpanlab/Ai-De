@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { FolderListing, Place } from '../server/folders';
 import { call } from './api';
 import { Icon, type IconName } from './icons';
-import { useApp, useEscClose, type FolderPickOpts } from './util';
+import { useApp, useModalKeys, type FolderPickOpts } from './util';
 
 const ICON: Record<Place['kind'], IconName> = { home: 'home', desktop: 'monitor', documents: 'file', downloads: 'download', recent: 'clock', drive: 'drive' };
 
@@ -47,7 +47,7 @@ export function FolderPicker({ o, done }: { o: FolderPickOpts; done: (dir: strin
   // Esc closes the picker wherever the focus is (a clicked folder button is gone after the list changes), unless a
   // window opened over it (the new-folder name) is the one on top.
   const back = useRef<HTMLDivElement>(null);
-  useEscClose(back, () => done(null));
+  useModalKeys(back, () => done(null));
 
   const newFolder = async () => {
     if (!list) return;

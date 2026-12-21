@@ -1,14 +1,14 @@
 // Turn checkpoints in the chat: which files a turn changed, its diff, and putting files back.
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { ChatMessage, FileChange, KeptFile, TurnFiles } from '../core/types';
 import { editorGuard } from './FileEditor';
 import { Icon } from './icons';
-import { bumpFs, DiffView, useApp, type Ctx } from './util';
+import { bumpFs, DiffView, useApp, useModalKeys, type Ctx } from './util';
 
 const STATUS_LABEL: Record<string, string> = { A: '추가', M: '수정', D: '삭제' };
 /** In a restore preview the change goes from now to the checkpoint. */
 const RESTORE_LABEL: Record<string, string> = { A: '다시 생김', M: '이전 내용으로', D: '지워짐' };
-const KEPT_LABEL: Record<KeptFile['why'], string> = { ignored: '.gitignore에 있음', link: '프로젝트 밖으로 이어진 링크 폴더', locked: '저장할 때 다른 프로그램이 쓰고 있던 파일', unsaved: '지금 파일이 저장돼 있지 않음: 20MB가 넘거나 .gitignore에 있음' };
+const KEPT_LABEL: Record<KeptFile['why'], string> = { ignored: '.gitignore에 있음', link: '프로젝트 밖으로 이어진 링크 폴더', locked: '저장할 때 다른 프로그램이 쓰고 있던 파일', unsaved: '지금 파일이 저장돼 있지 않음: 20MB가 넘거나 .gitignore에 있음', unknown: '한동안 저장하지 않아서 그때 있었는지 알 수 없음' };
 
 function turnBusy(ctx: Ctx): boolean {
   const r = ctx.state.room;
@@ -119,9 +119,11 @@ function FilesModal({ files, title, onClose }: { files: TurnFiles; title: string
       alive = false;
     };
   }, [files.before, files.after]);
+  const back = useRef<HTMLDivElement>(null);
+  useModalKeys(back, onClose);
   return (
-    <div className="modal-back" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="modal wide" role="dialog" aria-label={title} onKeyDown={(e) => e.key === 'Escape' && onClose()}>
+    <div ref={back} className="modal-back" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+      <div className="modal wide" role="dialog" aria-label={title}>
         <h2>{title}</h2>
         <div className="files-list">
           {files.changes.map((c) => (

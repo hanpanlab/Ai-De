@@ -2,7 +2,7 @@
 // together (mode), and what they may do without asking (approval).
 import type { AgentProfile, RoomMode, RoomSettings } from '../core/types';
 import { Icon, type IconName } from './icons';
-import { PopButton } from './Menu';
+import { arrowKeys, PopButton } from './Menu';
 import { leaderOf, useApp } from './util';
 
 export const MODES: { id: RoomMode; label: string; icon: IconName; text: string }[] = [
@@ -53,7 +53,7 @@ export function ModeControl({ profiles }: { profiles: AgentProfile[] }) {
     >
       {() => (
         <>
-          <div className="choices" role="radiogroup" aria-label="대화 방식">
+          <div className="choices" role="radiogroup" onKeyDown={(e) => arrowKeys(e, e.currentTarget)} aria-label="대화 방식">
             {MODES.map((m) => (
               <button key={m.id} type="button" role="radio" aria-checked={s.mode === m.id} className={`choice ${s.mode === m.id ? 'on' : ''}`} onClick={() => void pick(m.id)}>
                 <Icon name={m.icon} />
@@ -135,7 +135,7 @@ export function ApprovalControl() {
       }
     >
       {(close) => (
-        <div className="choices" role="radiogroup" aria-label="승인">
+        <div className="choices" role="radiogroup" onKeyDown={(e) => arrowKeys(e, e.currentTarget)} aria-label="승인">
           {list.map((a) => (
             <button
               key={a.label}

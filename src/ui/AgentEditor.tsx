@@ -1,11 +1,11 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { ALL_PRESETS } from '../core/presets';
 import { profileFromEntry, type RegistryEntry } from '../core/acp-registry';
 import type { AgentProfile, Role } from '../core/types';
 import { Chevron } from './icons';
 import { call } from './api';
 import { InstallLink, LoginChoices } from './login';
-import { useApp } from './util';
+import { useApp, useModalKeys } from './util';
 
 const BLANK_ACP: AgentProfile = { id: '', name: '', color: '#c792ea', enabled: true, driver: 'acp', command: '', args: [], modes: {}, model: '' };
 const BLANK_API: AgentProfile = { id: '', name: '', color: '#82aaff', enabled: true, driver: 'api', apiFormat: 'openai', baseUrl: '', model: '', apiKeyRef: '' };
@@ -70,10 +70,9 @@ export function AgentEditor({ id, onClose }: { id: string; onClose: () => void }
     }
     setSaving(true);
     const list = existing ? profiles.map((x) => (x.id === existing.id ? next : x)) : [...profiles, next];
-    const ok = await act('agents.save', { profiles: list });
-    if (ok !== undefined && apiKey && next.apiKeyRef && !next.apiKeyRef.startsWith('env:')) {
-      await act('secrets.set', { name: next.apiKeyRef, value: apiKey });
-    }
+    // Together: the key that can't be saved leaves the agent as it was, and this window open with what was typed.
+    const key = apiKey && next.apiKeyRef && !next.apiKeyRef.startsWith('env:') ? { name: next.apiKeyRef, value: apiKey } : undefined;
+    const ok = await act('agents.save', { profiles: list, key });
     setSaving(false);
     if (ok !== undefined) onClose();
   };
@@ -155,10 +154,12 @@ export function AgentEditor({ id, onClose }: { id: string; onClose: () => void }
     if (check) void act('agents.checkCancel', { checkId: check.id });
   };
 
+  const back = useRef<HTMLDivElement>(null);
+  useModalKeys(back);
   if (registry) return <RegistryPicker onPick={pickEntry} onClose={() => setRegistry(false)} />;
 
   return (
-    <div className="modal-back" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+    <div ref={back} className="modal-back" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div className="modal">
         <h2>{existing ? `${existing.name} 설정` : '에이전트 추가'}</h2>
         {p.note && <div className="note" style={{ marginBottom: 12 }}>{p.note}</div>}
@@ -403,8 +404,10 @@ function RegistryPicker({ onPick, onClose }: { onPick: (e: RegistryEntry) => voi
   }, []);
   const shown = (list ?? []).filter((e) => !q.trim() || `${e.name} ${e.id} ${e.description}`.toLowerCase().includes(q.trim().toLowerCase()));
   const cmd = (e: RegistryEntry) => (e.run ? [e.run.runner, ...(e.run.runner === 'npx' ? ['-y'] : []), e.run.package, ...e.run.args].join(' ') : '');
+  const back = useRef<HTMLDivElement>(null);
+  useModalKeys(back);
   return (
-    <div className="modal-back" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+    <div ref={back} className="modal-back" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div className="modal registry">
         <h2>ACP 레지스트리</h2>
         <div className="hint" style={{ marginBottom: 8 }}>

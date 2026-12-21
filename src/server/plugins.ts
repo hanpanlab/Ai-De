@@ -2,7 +2,7 @@
 // No plugin code runs inside Ai-De. An MCP server is a program the agent starts, so project plugins
 // (which arrive with a cloned repo) stay off until the user turns them on.
 import { createHash } from 'node:crypto';
-import { existsSync, readdirSync, readFileSync, readlinkSync, statSync, type Dirent } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync, type Dirent } from 'node:fs';
 import path from 'node:path';
 import { leaves } from '../core/paths';
 import { expandVars, nodeRuntime, which } from '../core/proc';
@@ -173,7 +173,8 @@ export function loadPlugins(opts: {
 const FINGERPRINT_MAX_ENTRIES = 20000;
 
 /**
- * What a plugin folder holds: every file's path and contents, links by where they point; past 4 MB a file (or past
+ * What a plugin folder holds: every file's path and contents, and for a link where it points and what is there (the
+ * program a plugin starts may be a link to a file elsewhere in the project); past 4 MB a file (or past
  * 64 MB in all) by its size and time, which a pull or checkout that rewrites it changes. Packages it installed count
  * too (they are code it runs). Only git's own folder is left out. Turning a project plugin on approves this; any change
  * to it turns it off again. Undefined: too many entries to check.
@@ -183,7 +184,28 @@ export function pluginFingerprint(dir: string): string | undefined {
   let entriesSeen = 0;
   let budget = 64 * 1024 * 1024;
   let tooMany = false;
+  // Folders read already, by their real path: a link back to one adds nothing (and could go round forever).
+  const done = new Set<string>();
+  const hashFile = (full: string): void => {
+    try {
+      const st = statSync(full);
+      if (st.size <= 4 * 1024 * 1024 && st.size <= budget) {
+        budget -= st.size;
+        h.update(readFileSync(full));
+      } else h.update(`size:${st.size}:${st.mtimeMs}`);
+    } catch {
+      h.update('unreadable');
+    }
+    h.update('\0');
+  };
   const walk = (d: string, rel: string): void => {
+    try {
+      const real = realpathSync.native(d).toLowerCase();
+      if (done.has(real)) return;
+      done.add(real);
+    } catch {
+      /* readdir below says so */
+    }
     let entries: Dirent[];
     try {
       entries = readdirSync(d, { withFileTypes: true });
@@ -207,20 +229,19 @@ export function pluginFingerprint(dir: string): string | undefined {
           /* unreadable link */
         }
         h.update(`link:${r}:${to}\0`);
+        let dir: boolean | undefined;
+        try {
+          dir = statSync(full).isDirectory();
+        } catch {
+          /* leads nowhere */
+        }
+        if (dir === false) hashFile(full);
+        else if (dir && e.name.toLowerCase() !== '.git') walk(full, r);
       } else if (e.isDirectory()) {
         if (e.name.toLowerCase() !== '.git') walk(full, r);
       } else if (e.isFile()) {
         h.update(`file:${r}\0`);
-        try {
-          const st = statSync(full);
-          if (st.size <= 4 * 1024 * 1024 && st.size <= budget) {
-            budget -= st.size;
-            h.update(readFileSync(full));
-          } else h.update(`size:${st.size}:${st.mtimeMs}`);
-        } catch {
-          h.update('unreadable');
-        }
-        h.update('\0');
+        hashFile(full);
       }
     }
   };

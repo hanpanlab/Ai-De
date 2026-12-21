@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { createContext, useContext, useEffect, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react';
 import type { AgentProfile, DiffComment, Role, RoomSettings, UsageInfo } from '../core/types';
 import { Icon } from './icons';
 import type { Action, UiState } from './store';
@@ -59,6 +59,52 @@ export function useFsVersion(): number {
   return v;
 }
 export const useApp = () => useContext(AppCtx);
+
+// What the user is writing (a message, a commit message, a task) outlives the place it is written in: another tab, a closed
+// panel or another project takes that place off the screen. Kept in memory, for the project it was written in.
+const drafts = new Map<string, unknown>();
+const draftListeners = new Set<() => void>();
+const onDrafts = (l: () => void) => {
+  draftListeners.add(l);
+  return () => {
+    draftListeners.delete(l);
+  };
+};
+
+/**
+ * Like useState, for something half written: `key` names it within the open project. The setter keeps writing to the
+ * project (and key) it was made for, so an answer that comes late never lands in another one.
+ */
+export function useDraft<T>(key: string, initial: T): [T, (v: T | ((old: T) => T)) => void] {
+  const full = `${useApp().state.room?.projectDir ?? ''}\n${key}`;
+  const get = (): T => (drafts.has(full) ? (drafts.get(full) as T) : initial);
+  useSyncExternalStore(onDrafts, () => drafts.get(full));
+  const set = (v: T | ((old: T) => T)) => {
+    const next = typeof v === 'function' ? (v as (old: T) => T)(get()) : v;
+    if (next === initial) drafts.delete(full);
+    else drafts.set(full, next);
+    for (const l of draftListeners) l();
+  };
+  return [get(), set];
+}
+
+/** Runs one thing at a time: a second click (or a held Enter) while the first is on its way does nothing. */
+export function useOneAtATime(): [boolean, (f: () => Promise<unknown>) => Promise<void>] {
+  const going = useRef(false);
+  const [busy, setBusy] = useState(false);
+  const run = async (f: () => Promise<unknown>) => {
+    if (going.current) return;
+    going.current = true;
+    setBusy(true);
+    try {
+      await f();
+    } finally {
+      going.current = false;
+      setBusy(false);
+    }
+  };
+  return [busy, run];
+}
 
 // Git state is read in the header and the changes tab; any git action or finished turn asks both to read it again.
 let gitVersion = 0;
@@ -318,16 +364,45 @@ export async function exportConversation(act: <T>(a: string, b?: Record<string, 
   if (r) downloadText(r.name, r.markdown);
 }
 
+/** What Tab reaches inside an element, in order. */
+export function tabStops(box: HTMLElement): HTMLElement[] {
+  return [...box.querySelectorAll<HTMLElement>('button, input, select, textarea, summary, a[href], [tabindex]')].filter((x) => x.tabIndex >= 0 && !(x as HTMLButtonElement).disabled && x.checkVisibility());
+}
+
 /**
- * Esc closes an in-app window wherever the focus is, unless a window opened over it is the one on top (that one closes).
- * `back` is the window's .modal-back.
+ * The keys of an in-app window. Esc closes it wherever the focus is, unless a window opened over it is the one on top
+ * (that one closes); a form that a slip must not throw away passes no `close`. Tab stays inside, and closing gives the
+ * focus back to where it was. `back` is its .modal-back.
  */
-export function useEscClose(back: RefObject<HTMLElement | null>, close: () => void): void {
+export function useModalKeys(back: RefObject<HTMLElement | null>, close?: () => void): void {
   const closeRef = useRef(close);
   closeRef.current = close;
+  // Read before anything in the window takes the focus (autoFocus runs before effects).
+  const [before] = useState(() => document.activeElement as HTMLElement | null);
+  useEffect(
+    () => () => {
+      // Not when closing it already sent the focus somewhere (a file opened, say).
+      const now = document.activeElement;
+      if ((!now || now === document.body) && before?.isConnected) before.focus({ preventScroll: true });
+    },
+    [],
+  );
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || e.isComposing) return;
+      if (e.key === 'Tab') {
+        const all = document.querySelectorAll('.modal-back');
+        const box = back.current;
+        const at = document.activeElement as HTMLElement | null;
+        // A menu opened from the window has keys of its own (see Popover).
+        if (!box || all[all.length - 1] !== box || at?.closest('.popover')) return;
+        const stops = tabStops(box);
+        const edge = e.shiftKey ? stops[0] : stops.at(-1);
+        if (stops.length && at !== edge && box.contains(at)) return;
+        e.preventDefault();
+        (e.shiftKey ? stops.at(-1) : stops[0])?.focus();
+        return;
+      }
+      if (e.key !== 'Escape' || e.isComposing || !closeRef.current) return;
       // By now React may have taken a window over this one out of the page already, so look at where the key came from.
       const from = (e.target as Element | null)?.closest?.('.modal-back');
       if (from && from !== back.current) return;

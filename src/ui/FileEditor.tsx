@@ -33,6 +33,10 @@ export function FileEditor({ rel }: { rel: string | null }) {
   const savedText = useRef('');
   const dataRef = useRef<FileData | null>(null);
   dataRef.current = data;
+  // Counts up whenever what is being read is no longer wanted: another file, a newer read, a save. An answer that comes
+  // after that would put one file's text into another's editor, or old text over new.
+  const turn = useRef(0);
+  const savingRef = useRef(false);
 
   const setDirty = (v: boolean) => {
     editorGuard.dirty = v;
@@ -42,8 +46,11 @@ export function FileEditor({ rel }: { rel: string | null }) {
   const editable = !!data && !data.binary && !data.truncated && !data.legacy;
 
   const load = async (path: string) => {
+    const mine = ++turn.current;
     try {
       const r = await call<FileData>('fs.read', { rel: path });
+      if (mine !== turn.current) return;
+      turn.current++;
       savedText.current = r.text;
       setData(r);
       setLoadErr(null);
@@ -51,48 +58,68 @@ export function FileEditor({ rel }: { rel: string | null }) {
       setChangedOnDisk(false);
       setLoadId((n) => n + 1);
     } catch (e: any) {
-      setData(null);
+      if (mine !== turn.current) return;
+      // Reading it again failed: what is in the editor stays.
+      if (dataRef.current) return toast(e?.message ?? String(e));
       setLoadErr(e?.message ?? String(e));
     }
   };
 
   useEffect(() => {
     setData(null);
+    dataRef.current = null;
     setLoadErr(null);
     setDirty(false);
+    setChangedOnDisk(false);
     if (rel) void load(rel);
     return () => {
+      turn.current++;
       editorGuard.dirty = false;
     };
   }, [rel]);
 
-  const save = async (force = false) => {
-    const d = dataRef.current;
-    if (!rel || !d || !ed.current) return;
-    const text = ed.current.getText();
+  const save = async () => {
+    // One at a time: two at once could reach the disk in the wrong order.
+    if (savingRef.current) return;
+    savingRef.current = true;
     setSaving(true);
     try {
-      const r = await call<{ mtimeMs: number; size: number }>('fs.write', { rel, text, baseMtime: force ? undefined : d.mtimeMs, eol: d.eol, bom: d.bom });
-      savedText.current = text;
-      setData({ ...d, mtimeMs: r.mtimeMs, size: r.size, text });
-      setDirty(false);
-      setChangedOnDisk(false);
-      toast('저장했어요', 'info');
-    } catch (e: any) {
-      if (e?.code === 'CONFLICT') {
-        const ow = await confirm({
-          title: '디스크의 파일이 바뀌었어요',
-          body: `${e.message}\n내 편집으로 덮어쓸까요? 취소하면 편집 내용은 그대로 남아요.`,
-          ok: '덮어쓰기',
-          danger: true,
-        });
-        if (ow) {
-          setSaving(false);
-          return save(true);
+      for (let force = false; ; force = true) {
+        const h = ed.current;
+        const d = dataRef.current;
+        if (!rel || !d || !h) return;
+        const text = h.getText();
+        const mine = ++turn.current;
+        try {
+          const r = await call<{ mtimeMs: number; size: number }>('fs.write', { rel, text, baseMtime: force ? undefined : d.mtimeMs, eol: d.eol, bom: d.bom });
+          toast('저장했어요', 'info');
+          // Another file is open by now.
+          if (mine !== turn.current || ed.current !== h) return;
+          turn.current++;
+          savedText.current = text;
+          setData({ ...d, mtimeMs: r.mtimeMs, size: r.size, text });
+          // Typing went on while it was being written: that part is not saved yet.
+          setDirty(h.getText() !== text);
+          setChangedOnDisk(false);
+          return;
+        } catch (e: any) {
+          if (e?.code !== 'CONFLICT') {
+            toast(e?.message ?? String(e));
+            return;
+          }
+          const ow = await confirm({
+            title: '디스크의 파일이 바뀌었어요',
+            body: `${e.message}\n내 편집으로 덮어쓸까요? 취소하면 편집 내용은 그대로 남아요.`,
+            ok: '덮어쓰기',
+            danger: true,
+          });
+          if (!ow || ed.current !== h) return;
         }
-      } else toast(e?.message ?? String(e));
+      }
+    } finally {
+      savingRef.current = false;
+      setSaving(false);
     }
-    setSaving(false);
   };
   const saveRef = useRef(save);
   saveRef.current = save;
@@ -117,11 +144,13 @@ export function FileEditor({ rel }: { rel: string | null }) {
   const taskSig = state.room?.tasks.map((t) => t.status).join(',');
   const fsVersion = useFsVersion(); // files put back from a checkpoint, renamed, created
   useEffect(() => {
-    const d = dataRef.current;
-    if (!rel || !d) return;
+    if (!rel || !dataRef.current) return;
+    const mine = turn.current;
+    let live = true;
     call<FileData>('fs.read', { rel })
       .then((r) => {
-        if (Math.abs(r.mtimeMs - d.mtimeMs) <= 1) return;
+        const d = dataRef.current;
+        if (!live || mine !== turn.current || !d || Math.abs(r.mtimeMs - d.mtimeMs) <= 1) return;
         if (editorGuard.dirty) {
           setChangedOnDisk(true);
           return;
@@ -134,6 +163,9 @@ export function FileEditor({ rel }: { rel: string | null }) {
         setDirty(false);
       })
       .catch(() => undefined);
+    return () => {
+      live = false;
+    };
   }, [state.room?.activeAgentId, taskSig, fsVersion]);
 
   if (!rel)

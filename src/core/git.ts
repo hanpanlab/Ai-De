@@ -148,12 +148,18 @@ async function statusEntries(dir: string): Promise<{ xy: string; path: string }[
  * What commitAll would take in now: the folder's changes, less the files its setup made that are still as setup left
  * them. A task folder's other changes are in no commit, so removing the folder would lose them.
  */
-export async function uncommittedPaths(wt: string, keep?: Map<string, string>): Promise<string[]> {
+export async function uncommitted(wt: string, keep?: Map<string, string>): Promise<Uncommitted[]> {
   const entries = await statusEntries(wt);
-  if (!keep?.size) return entries.map((e) => e.path);
-  const kept = entries.filter((e) => keep.has(e.path));
-  const now = await fingerprints(wt, kept.map((e) => e.path));
-  return entries.filter((e) => !(keep.has(e.path) && now.get(e.path) === keep.get(e.path))).map((e) => e.path);
+  const now = await fingerprints(wt, entries.map((e) => e.path));
+  return entries.map((e) => ({ path: e.path, isNew: e.xy === '??', print: now.get(e.path)! })).filter((e) => keep?.get(e.path) !== e.print);
+}
+
+export interface Uncommitted {
+  path: string;
+  /** Not in any commit yet (a new file), rather than a change to one that is. */
+  isNew: boolean;
+  /** What it holds now (see fingerprints): tells whether it changed since. */
+  print: string;
 }
 
 /** Paths in groups short enough for one command line. */
@@ -344,12 +350,14 @@ export async function operationInProgress(repo: string): Promise<string | undefi
 export async function mergeBranch(repo: string, branch: string, message: string): Promise<{ ok: boolean; output: string; aborted: boolean; stuck?: string }> {
   const busy = await operationInProgress(repo);
   if (busy) return { ok: false, aborted: false, output: `프로젝트에서 진행 중인 git 작업(${busy})이 있어요. 그걸 끝내거나 취소한 뒤에 병합해 주세요.` };
+  const tip = (await git(repo, ['rev-parse', '-q', '--verify', `${branch}^{commit}`])).stdout.trim();
   const r = await git(repo, [...(await identityArgs(repo, 'merge')), 'merge', '--no-ff', '--no-edit', '-m', message, branch]);
   if (r.code === 0) return { ok: true, aborted: false, output: r.stdout.trim() };
   const out = (r.stdout + '\n' + r.stderr).trim();
-  // MERGE_HEAD was not there before (checked above), so one now is this merge's own.
+  // Only this merge is taken back. The user may have started one in a terminal since the check above: git then refuses
+  // ours, and the MERGE_HEAD there is theirs.
   const mh = await git(repo, ['rev-parse', '-q', '--verify', 'MERGE_HEAD']);
-  if (mh.code !== 0) return { ok: false, aborted: false, output: out };
+  if (mh.code !== 0 || mh.stdout.trim() !== tip || /MERGE_HEAD exists|you have unmerged files|unresolved conflict/i.test(out)) return { ok: false, aborted: false, output: out };
   const stuck = await abortMerge(repo);
   return { ok: false, aborted: !stuck, output: out, ...(stuck ? { stuck } : {}) };
 }

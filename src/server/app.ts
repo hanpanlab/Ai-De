@@ -298,7 +298,19 @@ export class App {
 
   // ---------------------------------------------------------------- project / room
 
-  async openProject(dir: string): Promise<void> {
+  private opening: Promise<unknown> = Promise.resolve();
+  /** Changes of project or conversation, one at a time: each closes the open room and starts another. */
+  private inTurn<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.opening.then(fn, fn);
+    this.opening = run.catch(() => undefined);
+    return run;
+  }
+
+  openProject(dir: string): Promise<void> {
+    return this.inTurn(() => this.openProjectNow(dir));
+  }
+
+  private async openProjectNow(dir: string): Promise<void> {
     const abs = path.resolve(dir);
     if (!existsSync(abs) || !statSync(abs).isDirectory()) throw new Error(`폴더가 없어요: ${abs}`);
     // A turn still running would finish into the new project's conversation and files.
@@ -773,10 +785,12 @@ export class App {
     this.broadcast({ type: 'state', state: this.state() });
   }
 
-  async newSession(): Promise<void> {
-    if (!this.project) throw new Error('먼저 프로젝트 폴더를 열어 주세요');
-    this.assertIdle();
-    await this.switchTo(this.addSession().id);
+  newSession(): Promise<void> {
+    return this.inTurn(async () => {
+      if (!this.project) throw new Error('먼저 프로젝트 폴더를 열어 주세요');
+      this.assertIdle();
+      await this.switchTo(this.addSession().id);
+    });
   }
 
   private sessionMessages(id: string): ChatMessage[] {
@@ -875,13 +889,15 @@ export class App {
     return out;
   }
 
-  async switchSession(id: string): Promise<void> {
-    const proj = this.project;
-    if (!proj) throw new Error('먼저 프로젝트 폴더를 열어 주세요');
-    if (!proj.data.sessions.some((x) => x.id === id)) throw new Error('없는 대화예요');
-    if (proj.data.activeSession === id) return;
-    this.assertIdle();
-    await this.switchTo(id);
+  switchSession(id: string): Promise<void> {
+    return this.inTurn(async () => {
+      const proj = this.project;
+      if (!proj) throw new Error('먼저 프로젝트 폴더를 열어 주세요');
+      if (!proj.data.sessions.some((x) => x.id === id)) throw new Error('없는 대화예요');
+      if (proj.data.activeSession === id) return;
+      this.assertIdle();
+      await this.switchTo(id);
+    });
   }
 
   renameSession(id: string, title: string): void {
@@ -895,7 +911,11 @@ export class App {
     this.broadcast({ type: 'sessions', sessions: this.sessionsState() });
   }
 
-  async deleteSession(id: string): Promise<void> {
+  deleteSession(id: string): Promise<void> {
+    return this.inTurn(() => this.deleteSessionNow(id));
+  }
+
+  private async deleteSessionNow(id: string): Promise<void> {
     const proj = this.project;
     if (!proj) throw new Error('먼저 프로젝트 폴더를 열어 주세요');
     const idx = proj.data.sessions.findIndex((x) => x.id === id);
@@ -1147,7 +1167,8 @@ export class App {
 
   // ---------------------------------------------------------------- agents & settings
 
-  async saveProfiles(profiles: AgentProfile[]): Promise<void> {
+  /** `key`: an API key typed with them. It is saved first: a new address must never be used with the old key. */
+  async saveProfiles(profiles: AgentProfile[], key?: { name: string; value: string }): Promise<void> {
     const ids = new Set<string>();
     for (const p of profiles) {
       if (!ID_RE.test(p.id)) throw new Error(`호출 이름 "${p.id}"은 영어 소문자, 숫자, -, _ 로만 32자 이내여야 해요`);
@@ -1157,6 +1178,13 @@ export class App {
       if (p.driver === 'acp' && !p.command?.trim()) throw new Error(`${p.name}: 실행 명령이 비어 있어요`);
     }
     this.room?.checkProfiles(profiles);
+    if (key) {
+      await this.secrets.set(key.name, key.value).catch((e: any) => {
+        throw new Error(`API 키를 저장하지 못해서 에이전트 설정도 바꾸지 않았어요: ${e?.message ?? e}`);
+      });
+      // Saving the key took a moment: a turn may have started.
+      this.room?.checkProfiles(profiles);
+    }
     this.config.profiles = profiles;
     this.saveConfig();
     await this.room?.updateProfiles(profiles);
@@ -1488,6 +1516,10 @@ export class App {
     text: string,
     opts: { baseMtime?: number; eol?: 'crlf' | 'lf'; bom?: boolean },
   ): Promise<{ mtimeMs: number; size: number }> {
+    return this.requireRoom().changeFiles(() => this.writeFileNow(rel, text, opts));
+  }
+
+  private async writeFileNow(rel: string, text: string, opts: { baseMtime?: number; eol?: 'crlf' | 'lf'; bom?: boolean }): Promise<{ mtimeMs: number; size: number }> {
     const abs = this.editablePath(rel);
     const st = await fsp.stat(abs).catch(() => null);
     if (!st) throw new Error('파일이 없어요. 다른 곳에서 지웠거나 이름이 바뀌었을 수 있어요.');

@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { TaskInfo } from '../core/types';
 import { Icon } from './icons';
-import { useApp, useEscClose } from './util';
+import { useApp, useModalKeys } from './util';
 
 interface Entry {
   name: string;
@@ -21,7 +21,7 @@ interface FileText {
 export function TaskFiles({ task, onClose }: { task: TaskInfo; onClose: () => void }) {
   const { act } = useApp();
   const back = useRef<HTMLDivElement>(null);
-  useEscClose(back, onClose);
+  useModalKeys(back, onClose);
   const [dir, setDir] = useState('');
   const [entries, setEntries] = useState<Entry[] | null>(null);
   const [file, setFile] = useState<FileText | null>(null);

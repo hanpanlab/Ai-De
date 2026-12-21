@@ -1,6 +1,6 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { Mascot } from './Mascot';
-import { useApp } from './util';
+import { useApp, useModalKeys } from './util';
 
 export function UpdatePanel({ onClose }: { onClose: () => void }) {
   const { state, act } = useApp();
@@ -15,8 +15,10 @@ export function UpdatePanel({ onClose }: { onClose: () => void }) {
   const busy = !!u?.checking || !!u?.applying || restarting;
   const canApply = !!u?.supported && ((u?.behind ?? 0) > 0 || !!u?.unfinished) && !u?.dirty && !u?.ahead && !busy;
 
+  const back = useRef<HTMLDivElement>(null);
+  useModalKeys(back);
   return (
-    <div className="modal-back" onMouseDown={(e) => e.target === e.currentTarget && !busy && onClose()}>
+    <div ref={back} className="modal-back" onMouseDown={(e) => e.target === e.currentTarget && !busy && onClose()}>
       <div className="modal">
         <div className="about-head">
           <Mascot pose="star" size={64} />

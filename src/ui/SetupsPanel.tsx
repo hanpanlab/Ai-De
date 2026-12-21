@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { RoomMode, StartSetup } from '../core/types';
 import { Icon } from './icons';
 import { call } from './api';
-import { useApp, useEscClose } from './util';
+import { useApp, useModalKeys } from './util';
 
 const MODE_LABEL: Record<RoomMode, string> = { chat: '그룹 채팅', lead: '리더 + 자문', parallel: '병렬 개발' };
 const TAB_LABEL: Record<string, string> = { '': '그대로', diff: '변경', tasks: '작업', file: '파일', preview: '미리보기', term: '터미널', logs: '로그' };
@@ -161,7 +161,7 @@ export function SetupsPanel({ onClose }: { onClose: () => void }) {
   const [editing, setEditing] = useState<StartSetup | null>(null);
   const room = state.room!;
   const busy = !!room.activeAgentId || room.queue.length > 0 || room.tasks.some((t) => t.status === 'running' || t.status === 'queued' || !!t.stage);
-  useEscClose(back, () => (editing ? setEditing(null) : onClose()));
+  useModalKeys(back, () => (editing ? setEditing(null) : onClose()));
 
   const load = () => act<{ list: StartSetup[]; autoId?: string }>('setups.list').then((d) => d && setData(d));
   useEffect(() => {

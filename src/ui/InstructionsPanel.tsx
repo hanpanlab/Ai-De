@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { useApp } from './util';
+import { useEffect, useRef, useState } from 'react';
+import { useApp, useModalKeys } from './util';
 
 interface InstructionsData {
   global: string;
@@ -46,8 +46,10 @@ export function InstructionsPanel({ onClose }: { onClose: () => void }) {
 
   const profiles = state.config?.profiles ?? [];
 
+  const back = useRef<HTMLDivElement>(null);
+  useModalKeys(back);
   return (
-    <div className="modal-back" onMouseDown={(e) => e.target === e.currentTarget && !dirty && onClose()}>
+    <div ref={back} className="modal-back" onMouseDown={(e) => e.target === e.currentTarget && !dirty && onClose()}>
       <div className="modal wide">
         <h2>지침</h2>
         <div className="panel-tabs">

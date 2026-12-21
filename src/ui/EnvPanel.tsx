@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { AgentProfile } from '../core/types';
 import type { EnvItem, EnvStatus } from '../server/envcheck';
 import { call } from './api';
-import { useApp, useEscClose } from './util';
+import { useApp, useModalKeys } from './util';
 
 const GROUPS: { id: EnvItem['group'] | 'agents'; label: string }[] = [
   { id: 'tools', label: '도구' },
@@ -62,7 +62,7 @@ export function EnvPanel({ onClose }: { onClose: () => void }) {
   const [identity, setIdentity] = useState(false);
   const run = useRef(0);
   const room = state.room;
-  useEscClose(back, onClose);
+  useModalKeys(back, onClose);
   // Agents still starting when the window closes are stopped.
   const pending = useRef(new Set<string>());
   useEffect(() => () => pending.current.forEach((checkId) => void call('agents.checkCancel', { checkId }).catch(() => undefined)), []);

@@ -1,11 +1,11 @@
 // Ai-De server: serves the UI on 127.0.0.1 and opens it in the app's own WebView2 window (an Edge app window as fallback).
 // Usage: node dist/server.js [--no-open] [--keep-alive] [--port N] [--project DIR]
 import { spawn } from 'node:child_process';
-import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { createReadStream, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
-import type { AddressInfo } from 'node:net';
+import net, { type AddressInfo } from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { addBundledTools, programPath, setAppRoot } from '../core/proc';
@@ -55,7 +55,8 @@ function findDataDir(): string {
     renameSync(old, dir);
     return dir;
   } catch {
-    return old;
+    // Started twice at once: the other one has just moved it.
+    return existsSync(dir) ? dir : old;
   }
 }
 const dataDir = process.env.AI_DE_DATA_DIR ?? findDataDir();
@@ -203,15 +204,38 @@ async function existingInstance(): Promise<string | undefined> {
   if (!existsSync(lockFile)) return undefined;
   try {
     const { port, token } = JSON.parse(readFileSync(lockFile, 'utf8'));
-    const r = await fetch(`http://127.0.0.1:${port}/api/ping`, { method: 'POST', headers: { 'x-ai-de-token': token, 'content-type': 'application/json' }, body: '{}' });
-    if (r.ok) return `http://127.0.0.1:${port}/#t=${token}`;
+    const r = await fetch(`http://127.0.0.1:${port}/api/ping`, { method: 'POST', headers: { 'x-ai-de-token': token, 'content-type': 'application/json' }, body: '{}', signal: AbortSignal.timeout(3000) });
+    if (r.ok && ((await r.json()) as { ok?: boolean }).ok) return `http://127.0.0.1:${port}/#t=${token}`;
   } catch {
     /* stale lock */
   }
   return undefined;
 }
 
-const running = await existingInstance();
+/**
+ * Makes this process the only one on its data folder: a named pipe of that name, which Windows gives to one process and
+ * takes back when it ends, however it ends. server.json comes too late for that: the app started twice in a row (a
+ * double-click on the taskbar) would find none yet, and both would write the same files.
+ */
+function claimDataDir(): Promise<boolean> {
+  const name = createHash('sha256').update(path.resolve(dataDir).toLowerCase()).digest('hex').slice(0, 24);
+  return new Promise((resolve) => {
+    const pipe = net.createServer((c) => c.destroy());
+    pipe.on('error', () => resolve(false));
+    pipe.listen(`\\\\.\\pipe\\ai-de-${name}`, () => {
+      pipe.unref();
+      resolve(true);
+    });
+  });
+}
+
+// Another one that holds the folder is starting (it answers in a moment) or closing (the folder is free in a moment).
+// One that does neither for this long has hung: the app still has to open.
+let running = await existingInstance();
+for (const until = Date.now() + 30000; !running && !(await claimDataDir()) && Date.now() < until; ) {
+  await new Promise((r) => setTimeout(r, 150));
+  running = await existingInstance();
+}
 if (running) {
   // Wait while the window starts, so this process can still open Edge if it can't.
   if (!flag('--no-open')) await openWindow(running);
@@ -343,7 +367,11 @@ function readJson(req: http.IncomingMessage): Promise<any> {
 
 type Handler = (body: any) => Promise<unknown> | unknown;
 const actions: Record<string, Handler> = {
-  ping: () => ({ ok: true }),
+  // Asked by a second start: a window opened on a server that is closing would be left without one.
+  ping: () => {
+    if (shuttingDown) throw new Error('종료하는 중이에요');
+    return { ok: true };
+  },
   state: () => fullState(),
   'update.check': () => updater.check(),
   'update.apply': () => applyUpdate(),
@@ -381,7 +409,7 @@ const actions: Record<string, Handler> = {
   'plugins.openDir': (b) => app.openPluginDir(b.scope === 'project' ? 'project' : 'global'),
   'room.settings': (b) => app.updateSettings(b.patch ?? {}),
   'perm.answer': (b) => app.requireRoom().answerPermission(String(b.id), b.optionId ?? null),
-  'agents.save': (b) => app.saveProfiles(b.profiles),
+  'agents.save': (b) => app.saveProfiles(b.profiles, b.key && typeof b.key.name === 'string' && typeof b.key.value === 'string' && b.key.value ? { name: b.key.name, value: b.key.value } : undefined),
   'agents.reset': () => app.resetProfiles(),
   'agents.registry': (b) => app.acpRegistry(b.force === true),
   'agents.setModel': (b) => app.setModel(String(b.id ?? ''), String(b.model ?? '')),
@@ -440,9 +468,9 @@ const actions: Record<string, Handler> = {
       eol: b.eol === 'crlf' ? 'crlf' : 'lf',
       bom: !!b.bom,
     }),
-  'fs.create': (b) => app.createEntry(String(b.rel ?? ''), !!b.dir),
-  'fs.rename': (b) => app.renameEntry(String(b.from ?? ''), String(b.to ?? '')),
-  'fs.delete': (b) => app.deleteEntry(String(b.rel ?? '')),
+  'fs.create': (b) => app.requireRoom().changeFiles(() => app.createEntry(String(b.rel ?? ''), !!b.dir)),
+  'fs.rename': (b) => app.requireRoom().changeFiles(() => app.renameEntry(String(b.from ?? ''), String(b.to ?? ''))),
+  'fs.delete': (b) => app.requireRoom().changeFiles(() => app.deleteEntry(String(b.rel ?? ''))),
   'fs.openInCode': (b) => app.openInCode(String(b.rel ?? '')),
   'git.diff': () => app.gitDiff(),
   'git.status': () => app.gitStatus(),
@@ -631,7 +659,7 @@ async function shutdown(reason: string, exitCode = 0): Promise<void> {
     await app.shutdown();
   } finally {
     try {
-      unlinkSync(lockFile);
+      if (JSON.parse(readFileSync(lockFile, 'utf8')).pid === process.pid) unlinkSync(lockFile);
     } catch {
       /* already gone */
     }

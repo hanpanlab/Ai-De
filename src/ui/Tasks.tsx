@@ -1,5 +1,5 @@
 // The tasks tab: parallel tasks in their own git worktrees, and the per-project commands that prepare, check and follow them.
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { DiffComment, TaskHooks, TaskInfo, TaskSchedule, TaskSpent, TaskStage } from '../core/types';
 import { durationText } from './Chat';
 import { call } from './api';
@@ -7,7 +7,7 @@ import { Chevron, Icon } from './icons';
 import { EmptyState } from './Mascot';
 import { MenuButton, type MenuEntry } from './Menu';
 import { TaskFiles } from './TaskFiles';
-import { DiffView, money, NoRepo, timeText, tokens, useApp } from './util';
+import { DiffView, money, NoRepo, timeText, tokens, useApp, useDraft, useOneAtATime } from './util';
 
 const ST_LABEL: Record<string, string> = { queued: '대기', running: '진행 중', done: '완료', failed: '실패', cancelled: '중단', merged: '병합됨', discarded: '폐기됨' };
 const STAGE_LABEL: Record<TaskStage, string> = { setup: '작업 준비 중', check: '확인 중', merge: '병합 중', postMerge: '병합 후 명령 중', pr: 'PR 만드는 중', sync: '최신 반영 중' };
@@ -21,11 +21,10 @@ const short = (s: string) => (s.split('\n').filter(Boolean).length > 1 ? `${s.sp
 function HookSettings() {
   const { state, act, toast } = useApp();
   const hooks = state.room!.settings.hooks ?? NO_HOOKS;
-  const [open, setOpen] = useState(false);
-  const [d, setD] = useState<Draft>(() => toDraft(hooks));
-  useEffect(() => {
-    if (!open) setD(toDraft(hooks));
-  }, [open, hooks]);
+  const [open, setOpen] = useDraft('hooks.open', false);
+  // What was edited and not saved; folding the form or leaving the tab keeps it, 「닫기」 drops it.
+  const [edited, setD] = useDraft<Draft | null>('hooks.edited', null);
+  const d = edited ?? toDraft(hooks);
   const changed = JSON.stringify(d) !== JSON.stringify(toDraft(hooks));
   const set = (k: keyof Draft) => (e: React.ChangeEvent<HTMLTextAreaElement | HTMLInputElement>) => setD({ ...d, [k]: e.target.value });
   const parts = [
@@ -40,6 +39,7 @@ function HookSettings() {
     const r = await act('room.settings', { patch: { hooks: { ...d, copy: d.copy.split(/\r?\n/) } } });
     if (r !== undefined) {
       toast('작업 준비·병합 설정을 저장했어요', 'info');
+      setD(null);
       setOpen(false);
     }
   };
@@ -81,7 +81,13 @@ function HookSettings() {
             <button className="btn small primary" disabled={!changed} onClick={save}>
               저장
             </button>
-            <button className="btn small ghost" onClick={() => setOpen(false)}>
+            <button
+              className="btn small ghost"
+              onClick={() => {
+                setD(null);
+                setOpen(false);
+              }}
+            >
               닫기
             </button>
           </div>
@@ -102,9 +108,10 @@ function Schedules() {
   const room = state.room!;
   const list = room.settings.schedules ?? [];
   const enabled = (state.config?.profiles ?? []).filter((p) => p.enabled);
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useDraft('schedule.open', false);
+  const [starting, startOnce] = useOneAtATime();
   const blank = (): TaskSchedule => ({ id: '', name: '', time: '09:00', days: [1, 2, 3, 4, 5], agentIds: enabled[0] ? [enabled[0].id] : [], description: '', enabled: true });
-  const [draft, setDraft] = useState<TaskSchedule | null>(null);
+  const [draft, setDraft] = useDraft<TaskSchedule | null>('schedule.edited', null);
   const save = async (next: TaskSchedule[]) => (await act('room.settings', { patch: { schedules: next } })) !== undefined;
   const submit = async () => {
     if (!draft) return;
@@ -140,7 +147,7 @@ function Schedules() {
                     {ran ? ` · 마지막 실행 ${timeText(ran)}` : ''}
                   </div>
                 </div>
-                <button className="btn small ghost" onClick={async () => (await act<string[]>('schedule.run', { id: s.id }))?.length && toast(`「${s.name}」 작업을 맡겼어요`, 'info')}>
+                <button className="btn small ghost" disabled={starting} onClick={() => startOnce(async () => (await act<string[]>('schedule.run', { id: s.id }))?.length && toast(`「${s.name}」 작업을 맡겼어요`, 'info'))}>
                   지금 실행
                 </button>
                 <button className="btn small ghost" onClick={() => setDraft({ ...s })}>
@@ -299,10 +306,11 @@ function Todos({ t, adding, onClose }: { t: TaskInfo; adding: boolean; onClose: 
   const [text, setText] = useState('');
   const list = t.todos ?? [];
   const live = t.status !== 'merged' && t.status !== 'discarded';
-  const add = async () => {
-    if (!text.trim()) return;
-    if ((await act('task.todo', { id: t.id, add: text })) !== undefined) setText('');
-  };
+  const [, once] = useOneAtATime();
+  const add = () =>
+    once(async () => {
+      if (text.trim() && (await act('task.todo', { id: t.id, add: text })) !== undefined) setText('');
+    });
   if (!list.length && !adding) return null;
   return (
     <div className="todos">
@@ -356,13 +364,16 @@ function DiffCount({ stat }: { stat: string }) {
   );
 }
 
+const NO_COMMENTS: DiffComment[] = [];
+
 function TaskCard({ t, diff, onDiff }: { t: TaskInfo; diff: string | null; onDiff: (t: TaskInfo) => void }) {
   const { state, act, toast, confirm, showTab } = useApp();
   const [files, setFiles] = useState(false);
   const [adding, setAdding] = useState(false);
   // The follow-up box (null: closed) and the comments on the diff that go with it.
-  const [follow, setFollow] = useState<string | null>(null);
-  const [comments, setComments] = useState<DiffComment[]>([]);
+  const [follow, setFollow] = useDraft<string | null>(`task:${t.id}:follow`, null);
+  const [comments, setComments] = useDraft(`task:${t.id}:comments`, NO_COMMENTS);
+  const [sending, sendOnce] = useOneAtATime();
   const terminal = async (dev = false) => {
     const r = await act('pty.open', { shell: localStorage.getItem('ai-de.shell') ?? 'powershell', cols: 80, rows: 24, taskId: t.id, dev });
     if (r !== undefined) showTab('term');
@@ -412,13 +423,14 @@ function TaskCard({ t, diff, onDiff }: { t: TaskInfo; diff: string | null; onDif
   const hasFolder = t.status === 'running' || finished;
   const canFollow = finished && !t.prUrl && !busy;
   const openTodos = (t.todos ?? []).filter((x) => !x.done).length;
-  const sendFollow = async () => {
-    const r = await act('task.followup', { id: t.id, text: follow ?? '', comments });
-    if (r === undefined) return;
-    setFollow(null);
-    setComments([]);
-    toast(`작업 #${t.id}에 후속 지시를 보냈어요`, 'info');
-  };
+  const sendFollow = () =>
+    sendOnce(async () => {
+      const r = await act('task.followup', { id: t.id, text: follow ?? '', comments });
+      if (r === undefined) return;
+      setFollow(null);
+      setComments(NO_COMMENTS);
+      toast(`작업 #${t.id}에 후속 지시를 보냈어요`, 'info');
+    });
 
   const toggleFollow = () => setFollow(follow === null ? '' : null);
   const live = t.status !== 'merged' && t.status !== 'discarded';
@@ -552,12 +564,13 @@ function TaskCard({ t, diff, onDiff }: { t: TaskInfo; diff: string | null; onDif
             autoFocus
             placeholder="에이전트에게 더 시킬 일이나 고칠 점을 적어 주세요. 「변경 보기」에서 줄을 누르면 그 줄에 코멘트를 달 수 있어요."
             value={follow}
+            readOnly={sending}
             onChange={(e) => setFollow(e.target.value)}
           />
           {comments.length > 0 && <div className="hint">줄 코멘트 {comments.length}개를 같이 보내요.</div>}
           <div className="t-actions">
-            <button className="btn small primary" disabled={!follow.trim() && !comments.length} onClick={sendFollow}>
-              보내기
+            <button className="btn small primary" disabled={sending || (!follow.trim() && !comments.length)} onClick={sendFollow}>
+              {sending ? '보내는 중…' : '보내기'}
             </button>
             <button className="btn small ghost" onClick={() => setFollow(null)}>
               닫기
@@ -616,18 +629,22 @@ export function TasksPanel() {
   const { state, act } = useApp();
   const room = state.room!;
   const enabled = (state.config?.profiles ?? []).filter((p) => p.enabled);
-  const [picked, setPicked] = useState<string[]>(() => (enabled[0] ? [enabled[0].id] : []));
-  const agents = picked.filter((id) => enabled.some((p) => p.id === id));
-  const [desc, setDesc] = useState('');
+  const [picked, setPicked] = useDraft<string[] | null>('task.agents', null);
+  const agents = (picked ?? enabled.slice(0, 1).map((p) => p.id)).filter((id) => enabled.some((p) => p.id === id));
+  const [desc, setDesc] = useDraft('task.text', '');
+  const [giving, giveOnce] = useOneAtATime();
   const [diffOf, setDiffOf] = useState<{ id: string; diff: string; key: string } | null>(null);
   // What the diff depends on: a follow-up or 「최신 반영」 changes it while it is open.
-  const diffKey = (t: TaskInfo) => `${t.status}|${t.baseCommit}|${t.diffStat ?? ''}`;
+  const diffKey = (t: TaskInfo) => `${t.status}|${t.baseCommit}|${t.diffStat ?? ''}|${t.runs ?? 0}|${t.spent?.ms ?? 0}`;
 
+  // Two asked for in a row can answer in the other order: only the last one asked for shows.
+  const asked = useRef(0);
   const showDiff = async (t: TaskInfo) => {
+    const mine = ++asked.current;
     if (diffOf?.id === t.id) return setDiffOf(null);
     const key = diffKey(t);
     const r = await act<{ diff: string }>('task.diff', { id: t.id });
-    if (r) setDiffOf({ id: t.id, diff: r.diff, key });
+    if (r && mine === asked.current) setDiffOf({ id: t.id, diff: r.diff, key });
   };
   const openTask = diffOf ? room.tasks.find((t) => t.id === diffOf.id) : undefined;
   const openKey = openTask ? diffKey(openTask) : '';
@@ -675,13 +692,15 @@ export function TasksPanel() {
           <div className="spacer" />
           <button
             className="btn primary small"
-            disabled={!desc.trim() || !agents.length || !room.isGitRepo}
-            onClick={async () => {
-              const r = await act('task.create', { agentIds: agents, description: desc.trim() });
-              if (r !== undefined) setDesc('');
-            }}
+            disabled={giving || !desc.trim() || !agents.length || !room.isGitRepo}
+            onClick={() =>
+              giveOnce(async () => {
+                const r = await act('task.create', { agentIds: agents, description: desc.trim() });
+                if (r !== undefined) setDesc((now) => (now === desc ? '' : now));
+              })
+            }
           >
-            {agents.length > 1 ? `${agents.length}명에게 맡기기` : '작업 맡기기'}
+            {giving ? '맡기는 중…' : agents.length > 1 ? `${agents.length}명에게 맡기기` : '작업 맡기기'}
           </button>
         </div>
       </div>

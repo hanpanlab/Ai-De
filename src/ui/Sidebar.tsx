@@ -213,7 +213,10 @@ function TreeDir({ rel, depth, open: initialOpen, selected }: { rel: string; dep
           >
             <span className="caret">{e.dir && <Chevron open={!!open[e.rel]} />}</span>
             <Icon name={e.dir ? 'folder' : 'file'} size={14} />
-            <span className="r-name">{e.name}</span>
+            {/* A button, so the keyboard reaches it; its click is the row's. */}
+            <button type="button" className="row-main r-name" aria-expanded={e.dir ? !!open[e.rel] : undefined} aria-current={selected === e.rel || undefined}>
+              {e.name}
+            </button>
             <MenuButton
               className="icon-btn row-more"
               title={`${e.name} 메뉴`}
@@ -384,7 +387,9 @@ function Sessions() {
             title={`${x.title}\n메시지 ${x.count}개`}
             onClick={() => x.id !== sessions.activeId && act('session.switch', { id: x.id })}
           >
-            <span className="s-title">{x.title}</span>
+            <button type="button" className="row-main s-title" aria-current={x.id === sessions.activeId || undefined}>
+              {x.title}
+            </button>
             <span className="s-meta">{ago(x.updatedAt)}</span>
             <MenuButton
               className="icon-btn row-more"

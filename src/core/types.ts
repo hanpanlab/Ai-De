@@ -83,11 +83,11 @@ export interface FileChange {
  * A file a restore leaves as it is: one the restored .gitignore ignores (it may predate the turn, like .env), one under a
  * folder that is a link (junction/symlink) and so leads out of the project, one that was locked when it was to be saved, or
  * one that is there now but was never saved (a new file over 20MB, or one ignored now), so putting the old one over it
- * could not be undone.
+ * could not be undone; one that was not saved for a while, so the checkpoint can't tell whether it was there.
  */
 export interface KeptFile {
   path: string;
-  why: 'ignored' | 'link' | 'locked' | 'unsaved';
+  why: 'ignored' | 'link' | 'locked' | 'unsaved' | 'unknown';
 }
 
 /** Files an agent turn (or a restore) changed, between two checkpoints of the project. */

@@ -99,6 +99,68 @@ function req(method: string, p: string, body?: unknown): Promise<{ status: numbe
   });
 }
 const api = async (action: string, body: Record<string, unknown>) => JSON.parse((await req('POST', `/api/${action}`, body)).body);
+/** Two starts on one settings folder: `gap` ms apart, or the second one while the first is closing. */
+async function startedTwice(gap: number | 'closing') {
+  const dir = path.join(base, 'twice', String(gap));
+  const work = path.join(dir, 'proj');
+  mkdirSync(work, { recursive: true });
+  // An agent that never answers (no AI), so that closing takes a few seconds.
+  const fake = { id: 'fake', name: 'Fake', driver: 'acp', role: 'reviewer', color: '#888', enabled: true, command: process.execPath, args: [path.resolve(import.meta.dirname, 'fake-acp.mjs'), 'hang'] };
+  writeFileSync(path.join(dir, 'config.json'), JSON.stringify({ profiles: [fake] }));
+  let said = '';
+  const start = (...args: string[]) => {
+    const p = spawn(process.execPath, ['dist/server.js', '--no-open', '--port', '0', ...args], {
+      cwd: path.resolve(import.meta.dirname, '..'),
+      env: { ...startEnv, AI_DE_DATA_DIR: dir, GIT_CONFIG_GLOBAL: gitGlobal },
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    p.stdout.on('data', (d) => (said += d));
+    return { p, ended: new Promise<unknown>((r) => p.on('exit', r)) };
+  };
+  const lock = (): { pid: number; port: number; token: string } | undefined => {
+    try {
+      return JSON.parse(readFileSync(path.join(dir, 'server.json'), 'utf8'));
+    } catch {
+      return undefined;
+    }
+  };
+  type Answer = { ok?: boolean; result?: any };
+  const call = (l: { port: number; token: string }, action: string, body = {}): Promise<Answer> =>
+    fetch(`http://127.0.0.1:${l.port}/api/${action}`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-ai-de-token': l.token }, body: JSON.stringify(body) }).then(
+      (r) => r.json() as Promise<Answer>,
+      () => ({ ok: false }),
+    );
+  const a = gap === 'closing' ? start('--project', work) : start('--keep-alive');
+  let answered = false;
+  if (gap === 'closing') {
+    for (let i = 0; i < 150 && !lock(); i++) await sleep(100);
+    const first = lock()!;
+    for (let i = 0; i < 150 && !(await call(first, 'state')).result?.room; i++) await sleep(100);
+    // A window connects, the agent starts, the window goes: the server closes 20 s later.
+    const window = new AbortController();
+    await fetch(`http://127.0.0.1:${first.port}/api/events?t=${first.token}`, { signal: window.signal });
+    await call(first, 'room.post', { text: '@fake 안녕' });
+    await sleep(1500);
+    window.abort();
+    for (let i = 0; i < 600 && !said.includes('종료해요'); i++) await sleep(50);
+    answered = (await call(first, 'ping')).ok === true;
+  } else await sleep(gap);
+  const b = start('--keep-alive');
+  // The one that is not needed ends by itself.
+  const over = await Promise.race([a.ended.then(() => 'a'), b.ended.then(() => 'b'), sleep(25000).then(() => 'none')]);
+  const left = over === 'a' ? b : a;
+  for (let i = 0; i < 150 && lock()?.pid !== left.p.pid && left.p.exitCode === null; i++) await sleep(100);
+  const l = lock();
+  const alive = l?.pid === left.p.pid && (await call(l!, 'ping')).ok === true;
+  for (const x of [a, b]) x.p.kill();
+  await Promise.all([a.ended, b.ended]);
+  // The other one says why it ended: it found this one.
+  return { gap, over, alive, answered, found: said.includes('이미 실행 중인') };
+}
+// Mostly waiting: it runs beside the rest.
+const closing = startedTwice('closing');
+closing.catch(() => undefined);
+
 // server.json is written before the start project has opened (a busy machine takes a while): wait for it.
 for (let i = 0; i < 150 && !(await api('state', {})).result?.room && exited === undefined; i++) await sleep(100);
 
@@ -445,6 +507,11 @@ try {
     const want = r.kind === 'moved' ? 'Ai-De' : 'agent-ide';
     check(r.used === want && !r.other && r.mark, `settings under the earlier name (${r.kind}): the server uses ${want} with what was in it`, JSON.stringify(r));
   }
+
+  // 12. The app started twice (a double-click on the taskbar), or again while it closes: one server on the settings folder.
+  for (const r of await Promise.all([startedTwice(0), startedTwice(150)])) check(r.over !== 'none' && r.found && r.alive, `started twice ${r.gap} ms apart: one server is left`, JSON.stringify(r));
+  const c = await closing;
+  check(c.over === 'a' && c.alive && !c.answered, 'started again while it closes: the closing one no longer answers, and a new one takes over', JSON.stringify(c));
 
   // 6. Release updates check the download against the release's SHA256.
   const hex = 'ab'.repeat(32);

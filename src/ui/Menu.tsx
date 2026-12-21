@@ -3,6 +3,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { Icon, type IconName } from './icons';
+import { tabStops } from './util';
 
 export interface MenuItem {
   label: string;
@@ -49,7 +50,15 @@ export function Popover({ anchor, onClose, children, align = 'start', side = 'bo
     };
     // Taken before anything else sees it: Esc closes the panel, and does not stop the agents or close the dialog under it.
     const key = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
+      if (e.key === 'Tab') {
+        const box = ref.current;
+        const at = document.activeElement as HTMLElement | null;
+        // The focus went elsewhere by itself (a shortcut): the panel goes, the key does what it does there.
+        if (!box?.contains(at)) return close.current();
+        // Tab walks through a panel of settings and closes it at its end; a menu it closes at once.
+        const stops = role === 'menu' ? [] : tabStops(box);
+        if (stops.length && at !== (e.shiftKey ? stops[0] : stops.at(-1)) && !(e.shiftKey && at === box)) return;
+      } else if (e.key !== 'Escape') return;
       e.preventDefault();
       e.stopPropagation();
       close.current();
@@ -101,7 +110,11 @@ export function PopButton({ button, title, className = 'icon-btn', disabled, chi
       </button>
       {open && ref.current && (
         <Popover anchor={ref.current} onClose={close} align={pop.align} side={pop.side} className={pop.popClass} label={title} role={role}>
-          {children(close)}
+          {/* Closed from inside: the focus goes back to the button, not to the top of the page. */}
+          {children(() => {
+            close();
+            ref.current?.focus({ preventScroll: true });
+          })}
         </Popover>
       )}
     </>
@@ -118,17 +131,23 @@ export function MenuButton({ items, title, button, className, align = 'end', sid
   );
 }
 
+/** Up and down move between the buttons of a list. */
+export function arrowKeys(e: { key: string; preventDefault: () => void }, box: HTMLElement | null): void {
+  if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+  const all = [...(box?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)') ?? [])];
+  if (!all.length) return;
+  e.preventDefault();
+  const at = all.indexOf(document.activeElement as HTMLButtonElement);
+  all[e.key === 'ArrowDown' ? (at + 1) % all.length : at <= 0 ? all.length - 1 : at - 1].focus();
+}
+
 function MenuList({ items, close }: { items: MenuEntry[]; close: () => void }) {
   const box = useRef<HTMLDivElement>(null);
-  // Up and down move between the items; the popover has the focus first, so a mouse user sees no item marked.
+  // The popover around the list has the focus first, so a mouse user sees no item marked. Once the focus is elsewhere
+  // (the message box, after a shortcut) the arrows are that place's again.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
-      const all = [...(box.current?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)') ?? [])];
-      if (!all.length) return;
-      e.preventDefault();
-      const at = all.indexOf(document.activeElement as HTMLButtonElement);
-      all[e.key === 'ArrowDown' ? (at + 1) % all.length : at <= 0 ? all.length - 1 : at - 1].focus();
+      if (box.current?.closest('.popover')?.contains(document.activeElement)) arrowKeys(e, box.current);
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);

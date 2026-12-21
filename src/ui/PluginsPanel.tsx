@@ -1,9 +1,9 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import type { PluginInfo } from '../server/plugins';
 import { MenuButton } from './Menu';
 import { call } from './api';
 import { EmptyState } from './Mascot';
-import { useApp } from './util';
+import { useApp, useModalKeys } from './util';
 
 export function PluginsPanel({ onClose }: { onClose: () => void }) {
   const { state, act, toast, confirm, pickFolder } = useApp();
@@ -92,8 +92,10 @@ export function PluginsPanel({ onClose }: { onClose: () => void }) {
     );
   };
 
+  const back = useRef<HTMLDivElement>(null);
+  useModalKeys(back);
   return (
-    <div className="modal-back" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+    <div ref={back} className="modal-back" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div className="modal wide">
         <h2>플러그인</h2>
         <div className="row" style={{ marginBottom: 12 }}>

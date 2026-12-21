@@ -3,7 +3,7 @@
 // .git, index or refs. Files the project's .gitignore ignores are neither saved nor restored, and neither is anything
 // under a folder that is a link (junction or symlink), since that leads out of the project.
 import { spawn } from 'node:child_process';
-import { appendFileSync, existsSync, lstatSync, mkdirSync, promises as fsp, readdirSync, readFileSync, rmdirSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, promises as fsp, readdirSync, readFileSync, rmdirSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { programPath } from './proc';
 import type { FileChange, KeptFile } from './types';
@@ -172,19 +172,48 @@ export class Checkpoints {
     return undefined;
   }
 
-  private addExcludes(paths: string[]): void {
-    if (!paths.length) return;
-    const esc = (p: string) => '/' + p.replace(/([\\*?[\]!#])/g, '\\$1');
-    const file = path.join(this.store, 'info', 'exclude');
-    let have = '';
+  private lines(name: string): string[] {
     try {
-      have = readFileSync(file, 'utf8');
+      return readFileSync(path.join(this.store, 'info', name), 'utf8').split(/\r?\n/).filter(Boolean);
     } catch {
-      /* none yet */
+      return [];
     }
-    const known = new Set(have.split(/\r?\n/));
-    const add = paths.map(esc).filter((l) => !known.has(l));
-    if (add.length) appendFileSync(file, add.join('\n') + '\n', 'utf8');
+  }
+
+  private addExcludes(paths: string[]): void {
+    const known = new Set(this.lines('exclude'));
+    const add = paths.map((p) => '/' + p.replace(/([\\*?[\]!#])/g, '\\$1')).filter((l) => !known.has(l));
+    if (add.length) writeFileSync(path.join(this.store, 'info', 'exclude'), [...known, ...add].join('\n') + '\n', 'utf8');
+  }
+
+  /**
+   * Takes back the excludes whose reason is gone: a file no longer over the limit, a folder that is no link or repository
+   * any more. They are saved from now on. Checkpoints made until now don't have them, though they were there: `returned`
+   * lists them, so a restore to one of those doesn't take their absence for "not there yet" and delete them.
+   */
+  private dropOldExcludes(): void {
+    const keep: string[] = [];
+    const back: string[] = [];
+    for (const line of this.lines('exclude')) {
+      const rel = line.startsWith('/') ? line.slice(1).replace(/\\(.)/g, '$1') : undefined;
+      if (rel === undefined || this.stillOut(rel)) keep.push(line);
+      else back.push(rel);
+    }
+    if (!back.length) return;
+    // First the list: excluded still but listed is harmless, the reverse is not.
+    writeFileSync(path.join(this.store, 'info', 'returned'), [...new Set([...this.lines('returned'), ...back])].join('\n') + '\n', 'utf8');
+    writeFileSync(path.join(this.store, 'info', 'exclude'), keep.map((l) => l + '\n').join(''), 'utf8');
+  }
+
+  private stillOut(rel: string): boolean {
+    const abs = path.join(this.workTree, rel);
+    try {
+      if (!rel.endsWith('/')) return statSync(abs).size > MAX_FILE_BYTES;
+      return lstatSync(abs.replace(/[\\/]+$/, '')).isSymbolicLink() || existsSync(path.join(abs, '.git'));
+    } catch (e: any) {
+      // Gone: whatever takes its name is looked at anew. Unreadable for another reason: leave it out.
+      return e?.code !== 'ENOENT' && e?.code !== 'ENOTDIR';
+    }
   }
 
   /**
@@ -227,6 +256,7 @@ export class Checkpoints {
    * a .gitignore).
    */
   private async guardNewFiles(): Promise<boolean> {
+    this.dropOldExcludes();
     const env = { GIT_INDEX_FILE: this.indexFile() };
     const r = await this.run(['ls-files', '--others', '--exclude-standard', '-z'], { env, timeoutMs: 120000 });
     if (r.timedOut) {
@@ -477,18 +507,21 @@ export class Checkpoints {
     const rest: FileChange[] = [];
     // Either side may hold an old copy of a locked file (or lack it): writing or deleting it would lose its real content.
     const locked = new Set([...(await this.skippedIn(now)), ...(await this.skippedIn(target))]);
-    const goes = new Set(all.filter((c) => c.status === 'D').map((c) => c.path.toLowerCase()));
+    const returned = this.lines('returned');
     for (const c of all) {
-      if (locked.has(c.path)) kept.push({ path: c.path, why: 'locked' });
+      if (c.status === 'D' && returned.some((r) => (r.endsWith('/') ? c.path.startsWith(r) : c.path === r))) kept.push({ path: c.path, why: 'unknown' });
+      else if (locked.has(c.path)) kept.push({ path: c.path, why: 'locked' });
       else if (this.linkOn(c.path, cache)) kept.push({ path: c.path, why: 'link' });
-      // "Now" doesn't have it, yet it is there: the backup made before the restore doesn't have it either.
-      else if (c.status === 'A' && this.inTheWay(c.path, goes)) kept.push({ path: c.path, why: 'unsaved' });
       else rest.push(c);
     }
     const ignored = await this.ignoredIn(target, rest.filter((c) => c.status === 'D').map((c) => c.path));
+    // What really goes, known only now: a file that stays (ignored, say) also stays in the way of a folder of its name.
+    const goes = new Set(rest.filter((c) => c.status === 'D' && !ignored.has(c.path)).map((c) => c.path.toLowerCase()));
     const changes: FileChange[] = [];
     for (const c of rest) {
       if (c.status === 'D' && ignored.has(c.path)) kept.push({ path: c.path, why: 'ignored' });
+      // "Now" doesn't have it, yet it is there: the backup made before the restore doesn't have it either.
+      else if (c.status === 'A' && this.inTheWay(c.path, goes)) kept.push({ path: c.path, why: 'unsaved' });
       else changes.push(c);
     }
     return { changes, kept };

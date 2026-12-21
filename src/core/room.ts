@@ -158,12 +158,14 @@ function keptNote(kept: KeptFile[]): string {
   const link = show('link');
   const locked = show('locked');
   const unsaved = show('unsaved');
+  const unknown = show('unknown');
   return (
     `\n그대로 둔 파일 ${kept.length}개:` +
     (ignored ? ` ${ignored} (되돌린 .gitignore에 있어서)` : '') +
     (link ? ` ${link} (프로젝트 밖으로 이어진 링크 폴더라서)` : '') +
     (locked ? ` ${locked} (다른 프로그램이 쓰고 있어서 저장해 두지 못한 파일이라)` : '') +
-    (unsaved ? ` ${unsaved} (20MB가 넘거나 .gitignore에 있어서 저장해 두지 못한 새 파일이라)` : '')
+    (unsaved ? ` ${unsaved} (20MB가 넘거나 .gitignore에 있어서 저장해 두지 못한 새 파일이라)` : '') +
+    (unknown ? ` ${unknown} (한동안 저장하지 않은 파일이라 그때 있었는지 알 수 없어서)` : '')
   );
 }
 
@@ -204,6 +206,15 @@ function processKey(p: AgentProfile): string {
 }
 
 const STAGE_LABEL: Record<TaskStage, string> = { setup: '작업 준비', check: '병합 전 확인', merge: '병합', postMerge: '병합 후 명령', pr: 'PR 만들기', sync: '최신 반영' };
+
+const uncommittedText = (t: TaskInfo, paths: string[]) =>
+  `작업 #${t.id}의 작업 폴더에 커밋하지 않은 수정이 ${paths.length}개 있어요: ${paths.slice(0, 8).join(', ')}${paths.length > 8 ? ' …' : ''}\n` +
+  '병합은 커밋된 내용만 가져가고 작업 폴더를 지우므로, 이 수정은 사라져요. 남기려면 후속 지시로 마무리하게 하거나 작업 폴더에서 직접 커밋해 주세요.';
+
+/** The window asks the user about this one, and merges again with dropUncommitted when they agree. */
+function uncommittedError(text: string): Error {
+  return Object.assign(new Error(text), { code: 'UNCOMMITTED' });
+}
 
 /** In a task folder's private git folder: the files its setup made, as setup left them (see Room.keepOf). */
 const KEEP_FILE = 'ai-de-keep.json';
@@ -1189,6 +1200,14 @@ export class Room {
     return r.id;
   }
 
+  private filesTurn: Promise<unknown> = Promise.resolve();
+  /** One at a time: a restore, and each change the user makes to the project's files in the app. */
+  changeFiles<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.filesTurn.then(fn, fn);
+    this.filesTurn = run.catch(() => undefined);
+    return run;
+  }
+
   private requireCheckpoints(): Checkpoints {
     const cp = this.opts.checkpoints;
     if (!cp) throw new Error('되돌리기 저장소가 없어요');
@@ -1208,7 +1227,11 @@ export class Room {
   /** Puts the project's files back to a checkpoint and tells the agents which files changed. */
   async checkpointRestore(id: string): Promise<{ total: number }> {
     if (this.turnRunning()) throw new Error('에이전트가 답하는 중에는 되돌릴 수 없어요. 끝나거나 중단한 뒤에 해 주세요.');
-    const r = await this.requireCheckpoints().restore(id);
+    if (this.mergeDepth > 0) throw new Error('병합이나 병합 후 명령이 도는 중에는 되돌릴 수 없어요. 끝난 뒤에 해 주세요.');
+    const cp = this.requireCheckpoints();
+    // Merges wait for it, and so do files saved in the app: a change made between the backup and the restore would be
+    // overwritten without being in the backup.
+    const r = await this.inMergeOrder('파일 되돌리기 작업', () => this.changeFiles(() => cp.restore(id)));
     const n = r.changes.length;
     const names = r.changes.slice(0, 8).map((c) => c.path).join(', ') + (n > 8 ? ` 외 ${n - 8}개` : '');
     const failed = r.errors.length ? `\n되돌리지 못한 파일이 있어요: ${r.errors.join('; ').slice(0, 600)}` : '';
@@ -2187,21 +2210,21 @@ export class Room {
     // The merge takes the branch's commits and then removes the folder: changes never committed there (a follow-up that
     // failed halfway, edits made in its terminal) would go with it, so they are asked about first. Looked at before the
     // merge is marked, so a merge marked as running is always one a cancel can take out of the line.
-    const left = opts.dropUncommitted || !existsSync(t.worktree) ? [] : await G.uncommittedPaths(t.worktree, this.keepOf(t)).catch(() => []);
+    let left: G.Uncommitted[] | undefined;
+    try {
+      left = await this.uncommitted(t);
+    } catch (e: any) {
+      if (!opts.dropUncommitted) {
+        throw uncommittedError(`작업 #${t.id}의 작업 폴더에 커밋하지 않은 수정이 있는지 확인하지 못했어요: ${String(e?.message ?? e).slice(0, 400)}\n그대로 병합하면 작업 폴더를 지우므로, 커밋하지 않은 수정이 있다면 사라져요.`);
+      }
+    }
     // Another click, a discard or a follow-up may have come in meanwhile.
     ready();
-    if (left.length) {
-      const e: Error & { code?: string } = new Error(
-        `작업 #${t.id}의 작업 폴더에 커밋하지 않은 수정이 ${left.length}개 있어요: ${left.slice(0, 8).join(', ')}${left.length > 8 ? ' …' : ''}\n` +
-          '병합은 커밋된 내용만 가져가고 작업 폴더를 지우므로, 이 수정은 사라져요. 남기려면 후속 지시로 마무리하게 하거나 작업 폴더에서 직접 커밋해 주세요.',
-      );
-      e.code = 'UNCOMMITTED';
-      throw e;
-    }
+    if (left?.length && !opts.dropUncommitted) throw uncommittedError(uncommittedText(t, left.map((x) => x.path)));
     // The stage is the lock: a second merge click or a discard waits for this one.
     t.stage = 'merge';
     this.emitTasks();
-    const run = this.mergeNowOrLater(t, opts);
+    const run = this.mergeNowOrLater(t, opts, left);
     this.merging.set(t.id, run);
     try {
       await run;
@@ -2210,9 +2233,24 @@ export class Room {
     }
   }
 
-  private async mergeNowOrLater(t: TaskInfo, opts: { skipCheck?: boolean }): Promise<void> {
+  /** The changes in a task's folder that no commit has: a merge would lose them with the folder. Throws when git can't tell. */
+  private async uncommitted(t: TaskInfo): Promise<G.Uncommitted[]> {
+    return existsSync(t.worktree) ? G.uncommitted(t.worktree, this.keepOf(t)) : [];
+  }
+
+  /**
+   * `known`: the uncommitted changes the user has already agreed to lose (usually none); undefined when they could not be
+   * read and the user merges anyway. Whatever else turns up before the folder goes is asked about again.
+   */
+  private async mergeNowOrLater(t: TaskInfo, opts: { skipCheck?: boolean }, known: G.Uncommitted[] | undefined): Promise<void> {
     const hooks = this.settings.hooks;
     let after = '';
+    const stopFor = (lost: G.Uncommitted[], when: string) => {
+      if (!lost.length) return;
+      const paths = lost.map((x) => x.path);
+      this.system(`작업 #${t.id}: ${when} 작업 폴더에서 커밋하지 않은 수정이 생겨서 병합하지 않았어요 (${paths.slice(0, 8).join(', ')}${paths.length > 8 ? ' …' : ''}). 작업은 그대로예요.`, false, t.id);
+      throw uncommittedError(uncommittedText(t, paths));
+    };
     try {
       for (let tries = 1; ; tries++) {
         // The check runs on what the merge will make: the project's latest commit taken into the branch first.
@@ -2229,11 +2267,23 @@ export class Room {
             );
             throw new Error(`병합 전 확인 실패 (${failText(c)})`);
           }
+          // New files are the check's own output (a coverage report); a change to a file the project has may be the user's.
+          if (known) {
+            const had = new Set(known.map((x) => x.path));
+            const now = await this.uncommitted(t);
+            stopFor(now.filter((x) => !x.isNew && !had.has(x.path)), '병합 전 확인이 도는 사이에');
+            known = now;
+          }
         }
         const moved = await this.inMergeOrder(`작업 #${t.id} 병합`, async () => {
           this.notDiscarding(t);
           // Another task merged while this one's check ran: what was checked is not what would be merged.
           if (checked && (await G.headCommit(this.projectDir)) !== checked) return true;
+          // The wait may have been long, with the folder open in an editor or a terminal.
+          if (known) {
+            const had = new Map(known.map((x) => [x.path, x.print]));
+            stopFor((await this.uncommitted(t)).filter((x) => had.get(x.path) !== x.print), '병합을 기다리는 사이에');
+          }
           const r = await G.mergeBranch(this.projectDir, t.branch, `Ai-De: 작업 #${t.id} 병합 (${t.agentId}): ${t.title}`);
           if (!r.ok) {
             const what = r.aborted
@@ -2244,10 +2294,16 @@ export class Room {
             this.system(`작업 #${t.id} 병합 실패. ${what}\n${r.output.slice(0, 1500)}`, false, t.id);
             throw new Error('병합 실패: ' + r.output.slice(0, 300));
           }
-          const left = await this.removeTaskFolder(t);
+          // Written while git merged: too late to stop, so the folder stays.
+          const late = known ? await this.uncommitted(t).then((now) => now.filter((x) => known!.every((y) => y.path !== x.path || y.print !== x.print)), () => undefined) : [];
+          const left = late?.length === 0 ? await this.removeTaskFolder(t) : undefined;
           t.status = 'merged';
           this.system(`작업 #${t.id}을 병합했어요 (@${t.agentId}): ${t.title}`, true, t.id);
           this.noteLeftover(t, left);
+          if (late?.length !== 0) {
+            const what = late ? `병합하는 사이에 작업 폴더에 새 수정이 생겨서 (${late.slice(0, 8).map((x) => x.path).join(', ')}${late.length > 8 ? ' …' : ''})` : '작업 폴더에 새 수정이 있는지 확인하지 못해서';
+            this.system(`작업 #${t.id}: ${what} 폴더를 지우지 않고 남겨 뒀어요. 필요한 파일을 옮긴 뒤 직접 지워 주세요: ${t.worktree}`, false, t.id);
+          }
           return false;
         }, t);
         if (!moved) break;

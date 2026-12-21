@@ -154,7 +154,7 @@ export async function push(dir: string): Promise<string> {
   if (st.detached || !st.branch) throw new Error('브랜치가 아닌 커밋에 있어요. 브랜치를 만든 뒤에 올려 주세요.');
   if (st.unborn) throw new Error('아직 커밋이 없어요');
   if (!st.hasRemote) throw new Error('원격 저장소(remote)가 없어요. 먼저 git remote add origin <주소> 로 연결해 주세요.');
-  const args = st.upstream ? ['push', ...(await pushTarget(dir, st.branch, st.upstream))] : ['push', '-u', 'origin', 'HEAD'];
+  const args = st.upstream ? ['push', '--no-follow-tags', ...(await pushTarget(dir, st.branch, st.upstream))] : ['push', '--no-follow-tags', '-u', 'origin', 'HEAD'];
   const r = await exec('git', args, dir, 180000);
   if (r.code !== 0) throw new Error(`올리지 못했어요 (git ${args.join(' ')}):\n${r.out.slice(-1500)}`);
   return r.out;
@@ -255,7 +255,7 @@ export async function prForBranch(dir: string, opts: { branch: string; base?: st
     const n = await git(dir, ['rev-list', '--count', `${opts.baseCommit}..${ref}`]);
     if (n.code === 0 && Number(n.stdout.trim()) === 0) throw new Error(`브랜치 ${opts.branch}에 새 커밋이 없어서 PR을 만들지 않았어요`);
   }
-  const p = await exec('git', ['push', '-u', 'origin', `${ref}:${ref}`], dir, 180000);
+  const p = await exec('git', ['push', '--no-follow-tags', '-u', 'origin', `${ref}:${ref}`], dir, 180000);
   if (p.code !== 0) throw new Error(`브랜치를 올리지 못했어요 (git push origin ${opts.branch}):\n${p.out.slice(-1500)}`);
   const args = ['pr', 'create', '--head', opts.branch, '--title', opts.title];
   if (opts.base && (await exec('git', ['ls-remote', '--exit-code', 'origin', `refs/heads/${opts.base}`], dir, 60000)).code === 0) args.push('--base', opts.base);

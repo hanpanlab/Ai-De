@@ -8,7 +8,7 @@ import { Icon } from './icons';
 import { call } from './api';
 import { InstallLink, LoginChoices } from './login';
 import { Mascot } from './Mascot';
-import { useApp, useEscClose } from './util';
+import { useApp, useModalKeys } from './util';
 
 type StepId = 'hello' | 'folder' | 'login' | 'git' | 'done';
 const STEPS: { id: StepId; label: string }[] = [
@@ -52,7 +52,7 @@ export function Guide({ hidden, onClose, onAway }: { hidden: boolean; onClose: (
   // An agent switched off here stays in the list, so it can be switched on again.
   const shown = profiles.filter((p) => p.enabled || DEFAULT_ON.includes(p.id) || agents[p.id]);
   const on = profiles.filter((p) => p.enabled);
-  useEscClose(back, hidden ? () => undefined : onClose);
+  useModalKeys(back, hidden ? () => undefined : onClose);
   // Agents still starting when the guide closes are stopped.
   useEffect(() => () => pending.current.forEach((checkId) => void call('agents.checkCancel', { checkId }).catch(() => undefined)), []);
 

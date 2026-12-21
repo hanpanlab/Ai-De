@@ -19,7 +19,7 @@ import { Sidebar } from './Sidebar';
 import { useNotifications } from './notify';
 import { initialState, reducer } from './store';
 import type { GitStatus } from '../server/gitops';
-import { AppCtx, sendUiCommand, useApp, useGitVersion, type Ctx, type DialogOpts, type FolderPickOpts, type Panel, type RightTab } from './util';
+import { AppCtx, sendUiCommand, useApp, useGitVersion, useModalKeys, type Ctx, type DialogOpts, type FolderPickOpts, type Panel, type RightTab } from './util';
 
 interface DialogState extends DialogOpts {
   input?: { value: string; placeholder?: string };
@@ -413,8 +413,10 @@ function QuickOpen({ onClose }: { onClose: () => void }) {
     onClose();
     void openFile(rel);
   };
+  const back = useRef<HTMLDivElement>(null);
+  useModalKeys(back, onClose);
   return (
-    <div className="modal-back quick" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+    <div ref={back} className="modal-back quick" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div className="modal quick-open" role="dialog" aria-label="파일 열기">
         <input
           className="inp"
@@ -427,10 +429,7 @@ function QuickOpen({ onClose }: { onClose: () => void }) {
           }}
           onKeyDown={(e) => {
             if (e.nativeEvent.isComposing) return;
-            if (e.key === 'Escape') {
-              e.preventDefault();
-              onClose();
-            } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+            if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
               e.preventDefault();
               const d = e.key === 'ArrowDown' ? 1 : -1;
               if (shown.length) setIdx((i) => (i + d + shown.length) % shown.length);
@@ -471,9 +470,11 @@ const SHORTCUTS: [string, string][] = [
 ];
 
 function KeysHelp({ onClose }: { onClose: () => void }) {
+  const back = useRef<HTMLDivElement>(null);
+  useModalKeys(back, onClose);
   return (
-    <div className="modal-back" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="modal dialog" role="dialog" aria-label="단축키" tabIndex={-1} ref={(el) => el?.focus()} onKeyDown={(e) => e.key === 'Escape' && onClose()}>
+    <div ref={back} className="modal-back" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+      <div className="modal dialog" role="dialog" aria-label="단축키" tabIndex={-1} ref={(el) => el?.focus()}>
         <h2>단축키</h2>
         <table className="keys">
           <tbody>
@@ -607,14 +608,18 @@ function Welcome({ onPick, onGuide }: { onPick: () => void; onGuide: () => void 
 
 function Dialog({ d, done }: { d: DialogState; done: (v: string | boolean | null) => void }) {
   const [value, setValue] = useState(d.input?.value ?? '');
-  const okRef = useRef<HTMLButtonElement>(null);
+  const back = useRef<HTMLDivElement>(null);
+  const first = useRef<HTMLButtonElement>(null);
+  const cancel = () => done(d.input ? null : false);
+  useModalKeys(back, cancel);
+  // Something that can't be taken back starts on 「취소」: an Enter meant for the message box must not confirm it.
   useEffect(() => {
-    if (!d.input) okRef.current?.focus();
+    if (!d.input) first.current?.focus();
   }, []);
   const ok = () => done(d.input ? value : true);
   return (
-    <div className="modal-back" onMouseDown={(e) => e.target === e.currentTarget && done(d.input ? null : false)}>
-      <div className="modal dialog" role="dialog" aria-label={d.title} onKeyDown={(e) => e.key === 'Escape' && done(d.input ? null : false)}>
+    <div ref={back} className="modal-back" onMouseDown={(e) => e.target === e.currentTarget && cancel()}>
+      <div className="modal dialog" role="dialog" aria-modal="true" aria-label={d.title}>
         <h2>{d.title}</h2>
         {d.body && <p className="dialog-body">{d.body}</p>}
         {d.input && (
@@ -630,10 +635,10 @@ function Dialog({ d, done }: { d: DialogState; done: (v: string | boolean | null
         )}
         <div className="modal-foot">
           <div className="spacer" />
-          <button className="btn" onClick={() => done(d.input ? null : false)}>
+          <button ref={d.danger ? first : undefined} className="btn" onClick={cancel}>
             취소
           </button>
-          <button ref={okRef} className={`btn ${d.danger ? 'danger-fill' : 'primary'}`} disabled={!!d.input && !value.trim()} onClick={ok}>
+          <button ref={d.danger ? undefined : first} className={`btn ${d.danger ? 'danger-fill' : 'primary'}`} disabled={!!d.input && !value.trim()} onClick={ok}>
             {d.ok ?? '확인'}
           </button>
         </div>

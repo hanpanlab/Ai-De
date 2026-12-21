@@ -325,7 +325,19 @@ export class Updater {
    * caller asks by itself before it starts a downloaded installer).
    */
   async apply(beforeInstall: () => Promise<void>, stillFree: () => void): Promise<ApplyResult> {
-    if (this.info.applying) throw new Error('이미 업데이트 중이에요');
+    if (this.info.applying || this.starting) throw new Error('이미 업데이트 중이에요');
+    this.starting = true;
+    try {
+      return await this.applyNow(beforeInstall, stillFree);
+    } finally {
+      this.starting = false;
+    }
+  }
+
+  /** Asked to update, still checking what there is: a second click would download it twice. */
+  private starting = false;
+
+  private async applyNow(beforeInstall: () => Promise<void>, stillFree: () => void): Promise<ApplyResult> {
     await this.check();
     if (this.info.mode === 'release') {
       if (this.info.error) throw new Error(this.info.error);

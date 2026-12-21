@@ -7,7 +7,7 @@ import { FilesChip, UserRestore } from './Checkpoints';
 import { Chevron, Icon } from './icons';
 import { Mascot, MascotFace } from './Mascot';
 import { ApprovalControl, ModeControl } from './RoomControls';
-import { Avatar, clearWantedMessage, DiffView, exportConversation, leaderOf, onFocusMessage, onUiCommand, profileOf, takeWantedMessage, timeText, usageText, useApp } from './util';
+import { Avatar, clearWantedMessage, DiffView, exportConversation, leaderOf, onFocusMessage, onUiCommand, profileOf, takeWantedMessage, timeText, usageText, useApp, useDraft, useModalKeys, useOneAtATime } from './util';
 
 const KIND_LABEL: Record<string, string> = { edit: '파일 수정', execute: '명령 실행', delete: '삭제', move: '이동', read: '읽기', search: '검색', fetch: '웹', switch_mode: '모드 전환' };
 
@@ -408,11 +408,18 @@ function Thumbs({ list, onRemove }: { list: (Attachment & { pending?: boolean })
           )}
         </div>
       ))}
-      {big && (
-        <div className="modal-back" onMouseDown={() => setBig(null)} onKeyDown={(e) => e.key === 'Escape' && setBig(null)} tabIndex={-1} ref={(el) => el?.focus()}>
-          <img className="lightbox" src={attUrl(big.id)} alt={big.name} />
-        </div>
-      )}
+      {big && <Lightbox a={big} onClose={() => setBig(null)} />}
+    </div>
+  );
+}
+
+function Lightbox({ a, onClose }: { a: Attachment; onClose: () => void }) {
+  const back = useRef<HTMLDivElement>(null);
+  useModalKeys(back, onClose);
+  useEffect(() => back.current?.focus(), []);
+  return (
+    <div ref={back} className="modal-back" onMouseDown={onClose} tabIndex={-1}>
+      <img className="lightbox" src={attUrl(a.id)} alt={a.name} />
     </div>
   );
 }
@@ -507,19 +514,25 @@ function ToolRow({ msgId, t }: { msgId: string; t: ToolEvent }) {
   const root = state.room?.projectDir;
   const [open, setOpen] = useState(false);
   const [detail, setDetail] = useState<ToolDetail | null | undefined>(undefined);
-  const toggle = async () => {
-    const next = !open;
-    setOpen(next);
-    // Ask again while the tool runs: its output grows.
-    if (next && t.hasDetail && (detail === undefined || t.status === 'in_progress' || t.status === 'pending')) {
-      const d = await act<ToolDetail | null>('tool.detail', { msgId, toolId: t.id });
+  // The state the tool was in when its detail was read. Its output grows while it runs: read again each time it is
+  // opened until then, and once more when it ends.
+  const readAt = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (!open || !t.hasDetail || (readAt.current === t.status && t.status !== 'in_progress' && t.status !== 'pending')) return;
+    let live = true;
+    void act<ToolDetail | null>('tool.detail', { msgId, toolId: t.id }).then((d) => {
+      if (!live) return;
+      if (d !== undefined) readAt.current = t.status;
       setDetail(d ?? null);
-    }
-  };
+    });
+    return () => {
+      live = false;
+    };
+  }, [open, t.status, t.hasDetail]);
   const edits = t.edits ?? [];
   return (
     <div className={`tool-row ${t.status}`}>
-      <button className="tool-line" onClick={toggle} title={`${KIND_LABEL[t.kind ?? ''] ?? t.kind ?? '도구'} · ${STATUS_LABEL[t.status] ?? t.status}`}>
+      <button className="tool-line" aria-expanded={open} onClick={() => setOpen(!open)} title={`${KIND_LABEL[t.kind ?? ''] ?? t.kind ?? '도구'} · ${STATUS_LABEL[t.status] ?? t.status}`}>
         <i className="dot" />
         <span className="kind">{KIND_LABEL[t.kind ?? ''] ?? t.kind ?? '도구'}</span>
         <span className="t">{t.title}</span>
@@ -599,8 +612,8 @@ function Permission({ p, profile }: { p: PermissionRequestInfo; profile?: AgentP
             {o.name}
           </button>
         ))}
-        {/* An agent that offers no way to say no still gets one. */}
-        {!p.options.some((o) => o.kind.startsWith('reject')) && (
+        {/* An agent that offers no way to say no to this one request (none at all, or only "never again") still gets one. */}
+        {!p.options.some((o) => o.kind === 'reject_once') && (
           <button className="btn small" onClick={() => answer(null)}>
             거절
           </button>
@@ -627,13 +640,19 @@ function BusyNote() {
   );
 }
 
+type PendingAttachment = Attachment & { pending?: boolean };
+const NO_ATTS: PendingAttachment[] = [];
+
 function Composer({ profiles }: { profiles: AgentProfile[] }) {
   const { act, state, toast, confirm } = useApp();
-  const [text, setText] = useState('');
+  // Each conversation keeps its own unsent message.
+  const chat = state.sessions?.activeId ?? '';
+  const [text, setText] = useDraft(`chat:${chat}:text`, '');
+  const [atts, setAtts] = useDraft(`chat:${chat}:atts`, NO_ATTS);
+  const [sending, sendOnce] = useOneAtATime();
   // Group chat with no agent allowed to edit: every answer is an opinion, which a request to change files doesn't expect.
   const rs = state.room?.settings;
   const noEditor = rs?.mode === 'chat' && profiles.length > 0 && !profiles.some((p) => p.enabled && rs.executorIds.includes(p.id));
-  const [atts, setAtts] = useState<(Attachment & { pending?: boolean })[]>([]);
   const [dragging, setDragging] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
 
@@ -660,6 +679,14 @@ function Composer({ profiles }: { profiles: AgentProfile[] }) {
   const [pop, setPop] = useState<{ kind: '@' | '/'; query: string; index: number } | null>(null);
   const ref = useRef<HTMLTextAreaElement>(null);
   useEffect(() => onUiCommand((c) => c === 'focus-composer' && ref.current?.focus()), []);
+  useEffect(() => setPop(null), [chat]);
+  // As tall as the text, however it got there: typed, sent, or another conversation's.
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    if (text) el.style.height = Math.min(220, el.scrollHeight) + 'px';
+  }, [text, chat]);
 
   const commands = useMemo(() => {
     const list: { id: string; name: string; color: string }[] = [
@@ -734,7 +761,7 @@ function Composer({ profiles }: { profiles: AgentProfile[] }) {
 
   const ready = atts.filter((a) => !a.pending);
   const uploading = atts.length > ready.length;
-  const canSend = (!!text.trim() || ready.length > 0) && !uploading && !summarizing;
+  const canSend = (!!text.trim() || ready.length > 0) && !uploading && !summarizing && !sending;
   const busy = !!state.room?.activeAgentId || !!state.room?.queue.length || !!state.room?.asking;
   const send = async () => {
     const t = text.trim();
@@ -752,10 +779,13 @@ function Composer({ profiles }: { profiles: AgentProfile[] }) {
       if (await summarize(sum[1])) setText('');
       return;
     }
-    setText('');
     setPop(null);
-    setAtts([]);
-    await act('room.post', { text: t, attachments: ready.map((a) => ({ id: a.id, name: a.name })) });
+    await sendOnce(async () => {
+      if ((await act('room.post', { text: t, attachments: ready.map((a) => ({ id: a.id, name: a.name })) })) === undefined) return;
+      // Sent: only now it leaves the box, and only what was sent, since typing may have gone on.
+      setText((now) => (now.startsWith(text) ? now.slice(text.length).trimStart() : now));
+      setAtts((now) => now.filter((a) => !ready.some((r) => r.id === a.id)));
+    });
   };
 
   return (
@@ -814,8 +844,6 @@ function Composer({ profiles }: { profiles: AgentProfile[] }) {
           onChange={(e) => {
             setText(e.target.value);
             updatePop(e.target.value, e.target.selectionStart);
-            e.target.style.height = 'auto';
-            e.target.style.height = Math.min(220, e.target.scrollHeight) + 'px';
           }}
           onKeyDown={(e) => {
             if (e.nativeEvent.isComposing) return; // Korean IME: don't send mid-composition

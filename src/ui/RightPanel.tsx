@@ -7,7 +7,7 @@ import { Preview } from './Preview';
 import { TasksPanel } from './Tasks';
 import { TerminalPanel } from './Terminal';
 import type { GitStatus } from '../server/gitops';
-import { bumpGit, DiffView, NoRepo, useApp, useGitVersion, type RightTab } from './util';
+import { bumpGit, DiffView, NoRepo, useApp, useDraft, useGitVersion, type RightTab } from './util';
 
 const TABS: { id: RightTab; label: string }[] = [
   { id: 'diff', label: '변경' },
@@ -48,9 +48,9 @@ export function RightPanel({ tab, setTab, fileRel }: { tab: RightTab; setTab: (t
         {tab === 'preview' && state.room ? null : !state.room && tab !== 'logs' ? (
           <div className="hint">프로젝트를 열면 보여요.</div>
         ) : tab === 'diff' ? (
-          <WorkingDiff />
+          <WorkingDiff key={state.room!.projectDir} />
         ) : tab === 'tasks' ? (
-          <TasksPanel />
+          <TasksPanel key={state.room!.projectDir} />
         ) : tab === 'file' ? null : tab === 'term' ? (
           <TerminalPanel fallback={<div style={{ padding: '10px 12px', overflow: 'auto' }}><Terminal /></div>} />
         ) : (
@@ -63,6 +63,8 @@ export function RightPanel({ tab, setTab, fileRel }: { tab: RightTab; setTab: (t
 
 const XY_LABEL = (xy: string) => (xy === '??' ? '새 파일' : xy.includes('D') ? '삭제' : xy.includes('R') ? '이름 바뀜' : xy.includes('A') ? '추가' : '수정');
 
+const NONE: string[] = [];
+
 /** Commit the chosen files, make a branch, push, open a pull request. */
 function GitFlow({ onReady, onDone, onReload }: { onReady: () => void; onDone: () => void; onReload: () => void }) {
   const { state, act, toast, promptText, confirm } = useApp();
@@ -70,25 +72,25 @@ function GitFlow({ onReady, onDone, onReload }: { onReady: () => void; onDone: (
   const enabled = (state.config?.profiles ?? []).filter((p) => p.enabled);
   const gv = useGitVersion();
   const [st, setSt] = useState<GitStatus | null>(null);
-  const [picked, setPicked] = useState<Set<string>>(new Set());
-  const [msg, setMsg] = useState('');
+  // Files start checked, so what is kept is the ones the user unchecked.
+  const [off, setOff] = useDraft<string[]>('commit.off', NONE);
+  const [msg, setMsg] = useDraft('commit.msg', '');
   const [busy, setBusy] = useState<string | null>(null);
-  const seen = useRef<Set<string>>(new Set());
   useEffect(() => {
+    let live = true;
     void act<GitStatus>('git.status').then((r) => {
+      if (!live) return;
       onReady();
       if (!r) return;
       setSt(r);
-      // New files start checked; ones the user unchecked stay unchecked.
-      setPicked((old) => {
-        const next = new Set<string>();
-        for (const f of r.files) if (old.has(f.path) || !seen.current.has(f.path)) next.add(f.path);
-        for (const f of r.files) seen.current.add(f.path);
-        return next;
-      });
+      setOff((old) => (old.length ? old.filter((p) => r.files.some((f) => f.path === p)) : old));
     });
-  }, [gv, room.projectDir]);
+    return () => {
+      live = false;
+    };
+  }, [gv]);
   if (!st?.isRepo) return null;
+  const picked = new Set(st.files.map((f) => f.path).filter((p) => !off.includes(p)));
   const turnBusy = !!room.activeAgentId || room.queue.length > 0;
   const run = async (label: string, f: () => Promise<unknown>) => {
     setBusy(label);
@@ -104,14 +106,15 @@ function GitFlow({ onReady, onDone, onReload }: { onReady: () => void; onDone: (
     run('커밋', async () => {
       const r = await act<{ commit: string }>('git.commit', { message: msg, paths: [...picked] });
       if (r) {
-        setMsg('');
+        setMsg((now) => (now === msg ? '' : now));
         toast(`커밋했어요 (${r.commit})`, 'info');
       }
     });
   const draft = (agentId: string) =>
     run('초안', async () => {
       const r = await act<string>('git.draft', { agentId, paths: [...picked] });
-      if (r) setMsg(r);
+      // Typed while the agent was writing: kept, with the draft after it.
+      if (r) setMsg((now) => (now === msg || !now.trim() ? r : `${now}\n\n${r}`));
     });
   const branch = async () => {
     const name = await promptText({ title: '새 브랜치', body: '지금 상태 그대로 새 브랜치로 옮겨요. 바뀐 파일은 그대로 남아요.', placeholder: 'feature/할-일', ok: '만들기' });
@@ -137,7 +140,7 @@ function GitFlow({ onReady, onDone, onReload }: { onReady: () => void; onDone: (
       <div className="git-head">
         {st.files.length > 0 ? (
           <label className="check all">
-            <input type="checkbox" checked={all} onChange={() => setPicked(all ? new Set() : new Set(st.files.map((f) => f.path)))} />
+            <input type="checkbox" checked={all} onChange={() => setOff(all ? st.files.map((f) => f.path) : NONE)} />
             바뀐 파일 {st.files.length}개{!all && ` 중 ${picked.size}개`}
           </label>
         ) : (
@@ -176,14 +179,7 @@ function GitFlow({ onReady, onDone, onReload }: { onReady: () => void; onDone: (
                 <input
                   type="checkbox"
                   checked={picked.has(f.path)}
-                  onChange={() =>
-                    setPicked((o) => {
-                      const n = new Set(o);
-                      if (n.has(f.path)) n.delete(f.path);
-                      else n.add(f.path);
-                      return n;
-                    })
-                  }
+                  onChange={() => setOff((o) => (o.includes(f.path) ? o.filter((p) => p !== f.path) : [...o, f.path]))}
                 />
                 <span className="p">{f.path}</span>
                 {XY_LABEL(f.xy) !== '수정' && <span className={`xy ${f.xy === '??' ? 'new' : ''}`}>{XY_LABEL(f.xy)}</span>}
@@ -225,7 +221,7 @@ function WorkingDiff() {
   const lastActive = useRef<string | undefined>(undefined);
   useEffect(() => {
     void load();
-  }, [state.room?.projectDir]);
+  }, []);
   // Refresh when an agent finishes a turn.
   useEffect(() => {
     if (lastActive.current && !state.room?.activeAgentId) {
