@@ -134,6 +134,16 @@ export function refreshDefaultNote(p: AgentProfile): AgentProfile {
 }
 
 /**
+ * The name to show for an agent that runs a program: "GPT (API)" is the app's own name for one that calls the API, and
+ * up to 0.9.0 it stayed when that agent was connected through the CLI. A name the user typed stays.
+ */
+export function withoutApiName(p: AgentProfile): AgentProfile {
+  return p.driver === 'acp' && EXTRA_PRESETS.some((d) => d.driver === 'api' && d.name === p.name) ? { ...p, name: p.name.replace(/ \(API\)$/, '') } : p;
+}
+
+const refreshed = (p: AgentProfile) => withoutApiName(refreshDefaultNote(p));
+
+/**
  * One-time changes to saved profiles, by name. A config records the ones it has had, so each runs once: gemini-agy
  * (0.6.2, Gemini back on agy) and no-gemini-cli (0.6.3, the bundled Gemini CLI removed), done in one pass, codex-tool
  * (0.8.0, Codex through the app's own adapter) and claude-cli (0.8.0, the bundled Claude Code removed).
@@ -141,15 +151,15 @@ export function refreshDefaultNote(p: AgentProfile): AgentProfile {
 export const PROFILE_UPGRADES = ['gemini-agy', 'no-gemini-cli', 'codex-tool', 'claude-cli'] as const;
 
 /**
- * Saved profiles as this version reads them. Note wording is refreshed every time; each upgrade runs once per config,
+ * Saved profiles as this version reads them. Note wording and the app's own names are refreshed every time; each upgrade runs once per config,
  * the first time a version that has it reads the config, so a choice the user makes after that stays. changed says the
  * config should be written.
  */
 export function upgradeSavedProfiles(list: AgentProfile[], done: string[] | undefined): { profiles: AgentProfile[]; done: string[]; changed: boolean } {
   const had = done ?? [];
   const missing = PROFILE_UPGRADES.filter((u) => !had.includes(u));
-  if (!missing.length) return { profiles: list.map(refreshDefaultNote), done: had, changed: false };
-  let profiles = list.map(refreshDefaultNote);
+  if (!missing.length) return { profiles: list.map(refreshed), done: had, changed: false };
+  let profiles = list.map(refreshed);
   if (missing.includes('gemini-agy') || missing.includes('no-gemini-cli')) profiles = dropGeminiCli(profiles);
   if (missing.includes('codex-tool')) profiles = codexTool(profiles);
   // Claude Code came with the app until 0.7.0; the one on the PC reads the same login and settings.

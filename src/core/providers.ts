@@ -1,7 +1,7 @@
 // The AIs the app offers to connect, and how each connects. First its maker's own agent program on this PC, logged in with
 // the user's account; else a copy of that program of the app's own, an API key, or a server on this computer. The guide
 // and the AI 연결 window show this list. It is in the UI bundle too, so it reads no files.
-import { AGY_COMMAND, DEFAULT_PROFILES, EXTRA_PRESETS } from './presets';
+import { AGY_COMMAND, DEFAULT_PROFILES, EXTRA_PRESETS, withoutApiName } from './presets';
 import type { AgentProfile } from './types';
 
 /** A maker's agent program. None comes with the app: each is installed when its AI is connected. */
@@ -346,7 +346,7 @@ export function connectedProfile(profiles: AgentProfile[], v: Provider, w: Way, 
     : { id: old?.id ?? v.id, name: old?.name ?? v.name, color: old?.color ?? v.color, enabled: true, ...(old?.instructions ? { instructions: old.instructions } : {}), ...c };
   if (pick.baseUrl) base.baseUrl = pick.baseUrl;
   if (pick.model !== undefined) base.model = pick.model;
-  return base;
+  return withoutApiName(base);
 }
 
 /** The profiles with this one in its place, or at the end. */
