@@ -131,9 +131,9 @@ git clone https://github.com/hanpanlab/Ai-De.git
 | Claude | Claude Code (앱에 들어 있어요) | Anthropic API |
 | GPT | Codex (약 500MB, 연결할 때 설치) | OpenAI API |
 | Gemini | Antigravity CLI (연결할 때 설치) | Google AI Studio API |
-| Grok | Grok Build (연결할 때 설치) | xAI API |
+| Grok | Grok Build (약 250MB, 연결할 때 설치) | xAI API |
 | DeepSeek | - | DeepSeek API |
-| Kimi | Kimi Code (연결할 때 설치) | Moonshot AI API |
+| Kimi | Kimi Code (약 60MB, 연결할 때 설치) | Moonshot AI API |
 | 로컬 AI | Ollama나 LM Studio에서 켜 둔 모델 (계정도 키도 필요 없어요) | - |
 | Mistral, Qwen, OpenRouter | - | 각 회사의 API (`다른 AI 더 보기`) |
 
@@ -143,7 +143,7 @@ git clone https://github.com/hanpanlab/Ai-De.git
 - **로컬 AI**: 켜져 있는 Ollama와 LM Studio를 찾아서 모델을 고르게 해요. 도구를 쓸 줄 아는 모델이어야 파일 작업이 돼요.
 - **그 밖의 에이전트**: `다른 AI 더 보기` 아래의 `직접 설정해서 추가하기`에서 실행 명령이나 API 주소를 직접 적거나, 레지스트리에서 골라요.
 - **예전 버전에서 업데이트하면**: 쓰던 에이전트와 설정은 그대로예요. 0.7.0까지의 Codex 프리셋만 새 Codex 프로그램을 쓰게 바뀌어서, 「AI 연결」의 GPT에서 한 번 설치해야 해요.
-- GPT, Grok, Kimi의 계정 연결과 각 API는 아직 실제 계정으로 끝까지 시험하지 못했어요. 문제가 있으면 [이슈](https://github.com/hanpanlab/Ai-De/issues)로 알려 주세요.
+- GPT, Grok, Kimi는 실제 프로그램을 설치해 역할별 제한까지 확인했지만, 계정 로그인과 각 API는 아직 실제 계정으로 끝까지 시험하지 못했어요. 문제가 있으면 [이슈](https://github.com/hanpanlab/Ai-De/issues)로 알려 주세요.
 
 ## 업데이트
 
@@ -496,4 +496,4 @@ npm run release      # out/release/Ai-De-Setup-<버전>.exe 만들기 (--publish
 
 ## 라이선스
 
-MIT (`LICENSE`). 설치 파일에 같이 들어가는 프로그램은 각자의 라이선스를 따라요: Claude Code(`@anthropic-ai/claude-agent-sdk`)는 Anthropic 약관, MinGit(`runtime\git`, Git for Windows)은 GPLv2(소스 위치는 `runtime\git\SOURCE.txt`), GitHub CLI(`runtime\gh`)는 MIT, npm은 Artistic-2.0, WebView2 DLL은 Microsoft 라이선스(`window\WebView2-LICENSE.txt`), Node.js 런타임은 Node.js 라이선스(`runtime\LICENSE-node.txt`), 나머지 npm 패키지는 각자의 라이선스.
+MIT (`LICENSE`). 설치 파일에 같이 들어가는 프로그램은 각자의 라이선스를 따라요: Claude Code(`@anthropic-ai/claude-agent-sdk`)는 Anthropic 약관, MinGit(`runtime\git`, Git for Windows)은 GPLv2(같이 든 Bash는 GPLv3, 소스 위치는 `runtime\git\SOURCE.txt`), GitHub CLI(`runtime\gh`)는 MIT, npm은 Artistic-2.0, WebView2 DLL은 Microsoft 라이선스(`window\WebView2-LICENSE.txt`), Node.js 런타임은 Node.js 라이선스(`runtime\LICENSE-node.txt`), 나머지 npm 패키지는 각자의 라이선스.

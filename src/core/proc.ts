@@ -145,6 +145,19 @@ export function cleanEnv(extra?: Record<string, string>): NodeJS.ProcessEnv {
   return env;
 }
 
+/**
+ * Git Bash's bin\bash.exe puts its ls, grep and the rest on PATH. The app's own git (MinGit) has only usr\bin\bash.exe,
+ * which doesn't: a program that runs its commands with that one gets their folder first on its PATH, as Git Bash does.
+ */
+function withBashTools(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const git = which('git');
+  const root = git && path.dirname(path.dirname(git));
+  const bin = root && path.join(root, 'usr', 'bin');
+  if (!bin || !existsSync(path.join(bin, 'bash.exe')) || existsSync(path.join(root, 'bin', 'bash.exe'))) return env;
+  const key = Object.keys(env).find((k) => k.toUpperCase() === 'PATH') ?? 'PATH';
+  return { ...env, [key]: bin + path.delimiter + (env[key] ?? '') };
+}
+
 export function expandVars(s: string): string {
   return s.replace(/%([A-Za-z0-9_]+)%/g, (m, name) => process.env[name] ?? m);
 }
@@ -250,9 +263,10 @@ export function resolveCommand(command: string, args: string[] = [], extraEnv?: 
     const id = TOOL_COMMANDS[command];
     const tool = installedTool(id);
     if (!tool) throw new Error(`이 PC에 ${TOOLS[id].name} 프로그램이 없어요. 「AI 연결」에서 이 AI를 누르면 앱이 설치해 줘요.`);
-    if (!tool.script) return { file: tool.file, args: expandedArgs, env: cleanEnv(extraEnv), shell: false };
+    const envFor = (extra?: Record<string, string>) => (TOOLS[id].bash ? withBashTools(cleanEnv(extra)) : cleanEnv(extra));
+    if (!tool.script) return { file: tool.file, args: expandedArgs, env: envFor(extraEnv), shell: false };
     const rt = nodeRuntime();
-    return { file: rt.file, args: [tool.file, ...expandedArgs], env: cleanEnv({ ...rt.env, ...extraEnv }), shell: false };
+    return { file: rt.file, args: [tool.file, ...expandedArgs], env: envFor({ ...rt.env, ...extraEnv }), shell: false };
   }
   if (command.startsWith('$')) throw new Error(`${command}는 앱에 없는 내장 명령이에요. 내장 명령은 $claude-acp, ${Object.keys(TOOL_COMMANDS).join(', ')}, $node예요.`);
   const expanded = expandVars(command);

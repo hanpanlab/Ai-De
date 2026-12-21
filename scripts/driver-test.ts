@@ -235,6 +235,33 @@ for (const mode of ['nomode', 'modefail']) {
   await t.d.dispose();
 }
 
+// Some agents end their turn when a request is refused (Grok Build): an advisor, refused by the app itself, is asked to go on.
+{
+  const run = async (mode: string, role: Role, answer: 'yes' | 'no') => {
+    const t = make(mode, role);
+    await t.ready;
+    const r = await t.d.prompt('check it', { ...t.ev, onPermission: async () => answer }).then((x) => x.stopReason, (e) => e.message);
+    await t.d.dispose();
+    return `${r}: ${t.text()}`;
+  };
+  const [once, twice, ever, lead, allowed] = await Promise.all([run('asks', 'advisor', 'no'), run('asks2', 'advisor', 'no'), run('asksever', 'advisor', 'no'), run('asks', 'leader', 'no'), run('asks', 'leader', 'yes')]);
+  check(once === 'end_turn: prompt 1 received refusedprompt 2 received done', 'an advisor whose turn ended at a refused request is asked to go on, and answers', once);
+  check(twice.startsWith('end_turn: ') && twice.includes('prompt 3 received done'), 'also when it asks for something again', twice);
+  check(ever.startsWith('cancelled: ') && ever.includes('prompt 4 ') && !ever.includes('prompt 5 '), 'but not without end', ever);
+  check(lead === 'cancelled: prompt 1 received refused' && allowed === 'end_turn: prompt 1 received allowed', "a leader's turn stays ended: the user refused, and says what to do instead", `${lead} / ${allowed}`);
+  const t = make('asks', 'advisor');
+  await t.ready;
+  let answer: (v: string | null) => void = () => undefined;
+  const p = t.d.prompt('check it', { ...t.ev, onPermission: () => new Promise((r) => (answer = r)) }).then((x) => x.stopReason, (e) => e.message);
+  for (let i = 0; i < 100 && !t.text(); i++) await sleep(50);
+  await sleep(200);
+  void t.d.cancel();
+  answer(null);
+  const how = await p;
+  check(how === 'cancelled' && t.text().startsWith('prompt 1 received') && !t.text().includes('prompt 2'), 'stopped by the user, it is not asked to go on', `${how}: ${t.text()}`);
+  await t.d.dispose();
+}
+
 // The bridge closes its call to Ai-De when the agent cancels the tool call, so the asked agent is stopped.
 {
   let open = 0;

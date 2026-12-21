@@ -54,6 +54,7 @@ const way = (id: string, kind: string) => of(id).ways.find((w) => w.kind === kin
   check(PROVIDERS.filter((p) => !p.more).map((p) => p.id).join() === 'claude,gpt,gemini,grok,deepseek,kimi,local', 'the first list has Claude, GPT, Gemini, Grok, DeepSeek, Kimi and a local AI');
   const cli = PROVIDERS.flatMap((p) => p.ways).filter((w) => w.kind === 'cli');
   check(cli.every((w) => (w.tool ? w.tool === 'agy' || TOOL_COMMANDS[w.connection.command!] === w.tool : w.connection.command === '$claude-acp')), 'each account way runs the program it installs');
+  check(cli.every((w) => w.connection.modes?.advisor && w.connection.modes.leader && w.connection.modes.worker), "each account way sets a mode for every role: the agent's own settings may say never to ask", JSON.stringify(cli.map((w) => w.connection.modes)));
   const api = PROVIDERS.flatMap((p) => p.ways).filter((w) => w.kind === 'api');
   check(api.every((w) => w.keyUrl?.startsWith('https://') && w.connection.baseUrl?.startsWith('https://') && !!w.connection.apiKeyRef), 'each API way has a page to make a key, an address and a name for the key');
   check(new Set(api.map((w) => w.connection.apiKeyRef)).size === api.length, 'no two APIs share a key');
@@ -138,6 +139,23 @@ const last = () => seen.at(-1)!;
   await ended('kimi');
   check(last().state === 'failed' && /인터넷 연결/.test(last().error ?? ''), 'no connection is told in plain words', last().error);
   check(/설치하는 프로그램이 아니/.test(thrown(() => tools.install('../x' as ToolId))) && /설치하는 프로그램이 아니/.test(thrown(() => tools.install('constructor' as ToolId))), 'only programs on the list are installed');
+  // The app's own git: a bash.exe in usr\bin, and none in bin that would put ls and grep on PATH.
+  const git = path.join(base, 'mingit');
+  for (const f of ['cmd\\git.exe', 'usr\\bin\\bash.exe']) {
+    mkdirSync(path.dirname(path.join(git, f)), { recursive: true });
+    writeFileSync(path.join(git, f), '');
+  }
+  mkdirSync(path.join(toolsDir, 'kimi', 'v1'), { recursive: true });
+  writeFileSync(path.join(toolsDir, 'kimi', 'v1', 'main.mjs'), '');
+  writeFileSync(path.join(toolsDir, 'kimi', 'current.json'), JSON.stringify({ dir: 'v1', entry: 'main.mjs', version: '1.0.0' }));
+  const pathWas = process.env.PATH;
+  process.env.PATH = path.join(git, 'cmd') + ';' + pathWas;
+  const first = (c: string) => Object.entries(resolveCommand(c).env).find(([k]) => k.toUpperCase() === 'PATH')?.[1]?.split(';')[0];
+  const [kimi, codex] = [first('$kimi'), first('$codex')];
+  mkdirSync(path.join(git, 'bin'));
+  writeFileSync(path.join(git, 'bin', 'bash.exe'), '');
+  check(kimi === path.join(git, 'usr', 'bin') && codex === path.join(git, 'cmd') && first('$kimi') === path.join(git, 'cmd'), "Kimi Code finds ls and grep in the app's own git; a full Git Bash brings them itself", `${kimi} / ${codex} / ${first('$kimi')}`);
+  process.env.PATH = pathWas;
   const own = path.join(home, '.grok', 'bin');
   mkdirSync(own, { recursive: true });
   writeFileSync(path.join(own, 'grok.exe'), '');

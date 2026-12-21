@@ -149,12 +149,16 @@ cpSync(nodeLicense(nodeDir), path.join(stage, 'runtime', 'LICENSE-node.txt'));
 const gitDir = path.join(stage, 'runtime', 'git');
 mkdirSync(gitDir, { recursive: true });
 run(tar, ['-x', '-f', await pinnedZip(MINGIT), '-C', gitDir]);
+// Git for Windows' bash.exe is its sh.exe under another name, and MinGit has only the latter. Kimi Code runs its commands
+// with the bash.exe beside the git on PATH: with this copy it needs no Git for Windows.
+cpSync(path.join(gitDir, 'usr', 'bin', 'sh.exe'), path.join(gitDir, 'usr', 'bin', 'bash.exe'));
 writeFileSync(
   path.join(gitDir, 'SOURCE.txt'),
   `MinGit ${MINGIT.version} (${MINGIT.file}), Git for Windows ${MINGIT.tag}\r\n` +
     `https://github.com/git-for-windows/git/releases/tag/${MINGIT.tag}\r\n` +
     `Source code: https://github.com/git-for-windows/git/tree/${MINGIT.tag}\r\n` +
-    `License: GNU GPL v2 (see the license files in this folder)\r\n`,
+    `License: GNU GPL v2 (see the license files in this folder)\r\n` +
+    `Added by Ai-De: usr\\bin\\bash.exe, an unchanged copy of usr\\bin\\sh.exe (GNU Bash, GPLv3)\r\n`,
 );
 // runtime\gh: GitHub CLI, for signing in to GitHub and pull requests.
 const ghDir = path.join(stage, 'runtime', 'gh');

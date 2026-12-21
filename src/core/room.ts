@@ -1115,6 +1115,7 @@ export class Room {
     });
     let failed = false;
     let notSent = !!startError;
+    let ended = '';
     try {
       if (startError) throw startError;
       const r = await driver.prompt(prompt, {
@@ -1135,6 +1136,7 @@ export class Room {
         onPermission: (ask) => this.decidePermission(profile, role, ask),
       }, images.length ? { images } : undefined);
       notSent = !!r.notSent;
+      ended = r.stopReason;
     } catch (e: any) {
       failed = true;
       // Refused before it went out (mode not set, busy): the agent still has to get these messages.
@@ -1144,7 +1146,8 @@ export class Room {
     } finally {
       msg.streaming = false;
       msg.doneTs = Date.now();
-      if (!msg.text.trim()) msg.text = turn.stopped ? '(중단됨)' : '(빈 응답)';
+      // Cancelled without a stop: some agents end their turn when a request is refused.
+      if (!msg.text.trim()) msg.text = turn.stopped ? '(중단됨)' : ended === 'cancelled' ? '(요청이 거부돼서 여기서 멈췄어요. 대신 어떻게 할지 알려 주세요.)' : '(빈 응답)';
       this.emitMessage(msg, true);
       if (notSent) {
         // The agent never got this prompt: its next one must still carry the introduction and these messages.

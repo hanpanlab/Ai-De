@@ -3,6 +3,8 @@
 //   slowstart like ok, but initialize takes 1.5 s (a cold start)
 //   slow      like ok, but takes 8 s to answer (to stop it mid-turn)
 //   hang      never answers a prompt and ignores session/cancel
+//   asks      asks to run a command, then says what it was told; refused, it ends its turn as cancelled, as Grok Build
+//             does (asks2 does so for its second prompt too, asksever for every one)
 //   nomode    has no "plan" mode
 //   modefail  session/set_mode always fails
 //   rich      like ok, plus what newer agents send (shapes from the ACP schema): tool calls with input, output and a
@@ -47,6 +49,12 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     m = JSON.parse(line);
   } catch {
     return;
+  }
+  if (m.id === 'ask' && pending !== null) {
+    const allowed = m.result?.outcome?.optionId === 'yes';
+    update(allowed ? ' allowed' : ' refused');
+    send({ jsonrpc: '2.0', id: pending, result: { stopReason: allowed ? 'end_turn' : 'cancelled' } });
+    return void (pending = null);
   }
   if (m.method === 'initialize') {
     const caps = mode === 'rich' ? { promptCapabilities: { image: true } } : mode === 'login' ? { auth: { status: {} } } : {};
@@ -101,6 +109,8 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     pending = m.id;
     update(`prompt ${prompts} received`);
     if (mode === 'hang') return;
+    if (mode === 'asksever' || (mode === 'asks' && prompts === 1) || (mode === 'asks2' && prompts <= 2))
+      return send({ jsonrpc: '2.0', id: 'ask', method: 'session/request_permission', params: { sessionId: 's1', toolCall: { toolCallId: 'c1', title: 'npm test', kind: 'execute' }, options: [{ optionId: 'yes', name: 'Yes', kind: 'allow_once' }, { optionId: 'no', name: 'No', kind: 'reject_once' }] } });
     if (mode === 'rich') return void rich(m);
     if (mode === 'quota') {
       pending = null;

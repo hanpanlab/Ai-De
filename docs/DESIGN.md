@@ -432,8 +432,15 @@ Node 로컬 서버 (src/server, 127.0.0.1 전용)
   - 설치 프로그램은 `tools`를 건드리지 않고(업데이트 때 유지), 제거할 때는 런처가 지워.
   - 0.7.0까지의 Codex 프리셋(`npx -y @zed-industries/codex-acp`)은 옮겨 간 새 패키지로 바꿔(`upgrades`에 `codex-tool`, 한 번만). 인자를 고친 건 그대로 둬.
 - Grok Build와 Kimi Code의 로그인은 ACP에 없어서 프로젝트 터미널에서 `login` 명령을 실행해(`own-login`). Grok은 저장된 로그인을 `cached_token` 방법으로 골라야 세션을 열어 준다고 문서에 있어서, 인증이 필요하다고 하면 한 번 골라 보고 다시 열어.
+- **계정 연결은 역할마다 모드를 꼭 정해**(`modes`, `test:connect`가 확인). 처음엔 Grok과 Kimi의 모드 이름을 몰라서 비워 뒀는데, 실제 프로그램으로 해 보니 구멍이었어: 사용자가 그 프로그램 자체 설정을 "묻지 않고 실행"(Grok `[ui] permission_mode = "always-approve"`, Kimi `default_permission_mode = "yolo"`)으로 해 뒀으면 앱에 승인을 묻지 않아서, 자문 역할도 파일을 고치고 명령을 실행했어. 모드를 정하면 그 설정보다 우선해.
+  - Kimi: `default`, `plan`, `auto`, `yolo`가 있어. 자문은 `plan`, 나머지는 `default`.
+  - Grok: 그냥 켜면 모드를 알려 주지 않고, `--permission-mode plan`으로 켜면 `plan`과 `default`를 오갈 수 있어. 그래서 늘 그렇게 켜고 역할마다 바꿔. `--permission-mode`는 `agent stdio` 앞에 와야 해.
+  - Codex: `read-only`, `workspace-write`, `agent`, `agent-full-access`. 정해 둔 이름이 맞았어.
+- Codex와 Grok은 승인을 거절당하면 답 없이 차례를 끝내(`cancelled`. 사람이 "대신 이렇게 해"라고 말해 주길 기다리는 거야). 자문의 요청은 앱이 자동으로 거부하니 말해 줄 사람이 없어서 `(빈 응답)`만 남았어. 이제 드라이버가 "그 작업 없이 이어서 답해 줘"라고 한 차례에 최대 3번 보내(`GO_ON`). 리더는 사용자가 직접 거절한 거라 거기서 끝내고 그렇게 알려.
+- Kimi Code는 명령을 Git Bash로 실행하고, PATH에 있는 git 옆에서 `bash.exe`를 찾아. MinGit에는 `sh.exe`만 있는데 정식 Git for Windows에서도 둘은 같은 파일이라, 설치 파일을 만들 때 그 이름으로 한 번 더 복사해 둬. 그래서 Git for Windows를 따로 깔지 않아도 돼.
+  - 정식 Git Bash의 `bin\bash.exe`는 `ls`, `grep` 같은 도구를 PATH에 올려 주는데 MinGit의 `usr\bin\bash.exe`는 안 그래. 그래서 앱의 git이 쓰일 때만 Kimi Code의 PATH 맨 앞에 그 폴더를 넣어(`withBashTools`). 다른 에이전트와 터미널의 PATH는 그대로야.
 - **Claude Code를 앱에 넣는 조건** (code.claude.com/docs/en/legal-and-compliance, 2026-12-21에 읽음): 바이너리를 고치지 않고, 들어 있는 로그인 방법을 막지 않고, 사용자가 각자 자기 계정이나 키로 쓰고(앱 만든 사람이 사용량을 대신 내거나 되팔지 않음), 제품 이름·로고에 Claude를 쓰거나 Anthropic이 보증하는 것처럼 보이지 않아야 하고, Commercial Terms에 동의해야 해. 회색 지대가 하나 있어: 같은 문서가 다른 개발자의 앱이 claude.ai 로그인을 제공하는 건 막고(Agent SDK 문서도 승인 없이는 안 된다고 해), 고치지 않은 Claude Code에 사용자가 자기 구독으로 로그인하는 건 그걸 담은 플랫폼에서도 막지 않는다고 해. 이 앱은 Claude Code의 로그인을 그대로 띄우고 자격 증명을 보지 않으니 뒤쪽이라고 읽었어. 무료 MIT 앱을 따로 말하지는 않고, 법률 판단도 아니야(추측). 확실히 하려면 Anthropic에 물어야 해. API 키 연결은 이 문제와 상관없어. 실제 불편은 둘: 설치 파일이 커지고(약 300MB), 버전이 앱 업데이트 때만 바뀌어.
-- 확인 안 한 것: Codex·Grok Build·Kimi Code의 실제 패키지, 실제 agy 설치, 각 회사의 실제 로그인과 키, Grok·Kimi가 ACP에서 어떤 모드 이름을 쓰는지(그래서 모드를 정하지 않았어. 역할별로 막는 건 앱의 승인 창에만 기대).
+- 확인 안 한 것: 실제 agy 설치, 각 회사의 실제 로그인과 키, 로그인한 뒤의 실제 답(실제 프로그램은 이 컴퓨터의 가짜 모델로만 돌려 봤어. 5절).
 
 ### GitHub 로그인 (`src/server/github.ts`)
 - `gh auth login --hostname github.com --git-protocol https --web --skip-ssh-key`를 콘솔 없이 돌리면 묻지 않고 일회용 코드와 주소를 표준 오류에 내고 기다려(v2.108.0 소스로 확인). 그 코드를 창에 보여 주고, 버튼이 코드를 복사하고 GitHub 페이지를 열어. 토큰은 gh가 보관하고 앱은 보지 않아.
@@ -444,7 +451,7 @@ Node 로컬 서버 (src/server, 127.0.0.1 전용)
 ### 내장 도구와 에이전트 로그인
 - 목표: 설치 파일 하나로 다른 프로그램 없이 돌게(사용자 결정, 2026-12-19). 계정 로그인이나 API 키만 사용자가 해.
 - `runtime\`에 node.exe와 함께 빌드한 Node의 npm(`node_modules\npm`, `npm.cmd`, `npx.cmd`)과 MinGit(`runtime\git`, Git for Windows 2.56.1, 릴리스 digest로 고정·확인)을 넣어. 서버가 시작할 때 `runtime\git\cmd`와 `runtime\`를 PATH **맨 뒤**에 붙여서(설치본일 때만), 사용자가 깐 git·Node가 있으면 그게 먼저고(설정·자격 증명 도우미 그대로) 없을 때만 앱 것이 쓰여. 에이전트, 터미널, 작업 명령, MCP 서버는 서버의 PATH를 물려받아. `runtime\`은 업데이트 때 통째로 바뀌어서 설치 프로그램은 손대지 않았어.
-- MinGit에는 Git Credential Manager(3.1.0, MinGit 기본 설정 `credential.helper=manager`)가 들어 있어서 HTTPS push 때 GCM이 브라우저 로그인을 띄워(실제 push로는 안 해 봤어). Git Bash와 Git LFS는 없어서 터미널 목록에 Git Bash가 안 나오고, LFS를 쓰는 저장소는 사용자가 Git for Windows를 깔아야 해.
+- MinGit에는 Git Credential Manager(3.1.0, MinGit 기본 설정 `credential.helper=manager`)가 들어 있어서 HTTPS push 때 GCM이 브라우저 로그인을 띄워(실제 push로는 안 해 봤어). Git LFS가 없고, `bash.exe`는 Kimi Code용으로 복사해 둔 것뿐이라(위 "AI 연결") 터미널 목록에 Git Bash가 안 나오고, LFS를 쓰는 저장소는 사용자가 Git for Windows를 깔아야 해.
 - (0.6.0·0.6.1) Gemini CLI(`@google/gemini-cli`, Apache-2.0)를 의존성으로 넣고 기본 `Gemini` 에이전트는 `$gemini-cli --acp`(앱의 Node로 실행)였어. agy는 `Gemini (Antigravity)` 프리셋으로 남겼고, 예전부터 저장된 `gemini` 프로필은 그대로 agy를 써(기본 메모만 agy 설명으로 바뀜).
 - 기본 Gemini를 다시 agy로 (2026-12-19, 사용자 결정, 0.6.2): 사용자 PC에서 Gemini CLI가 `session/new`에서 "Gemini API key is missing or not configured."로 실패했어. Gemini CLI는 로그인 방식을 `~/.gemini/settings.json`의 `security.auth.selectedType`에서 읽는데, 구글 로그인 자격 증명(`oauth_creds.json`)은 있는데 그 파일이 없어서 기본값인 API 키 방식으로 떨어졌어. 왜 저장되지 않았는지는 확인 못 했어.
   - 기본 `Gemini`는 `%LOCALAPPDATA%\agy\bin\agy.exe acp`(모델 gemini-4-neon-high, 작업자 모드 `accept-edits`)야. 앱에 든 Gemini CLI는 꺼진 `Gemini CLI` 프리셋(id `gemini-cli`)으로 남겼어.
@@ -481,7 +488,8 @@ Node 로컬 서버 (src/server, 127.0.0.1 전용)
 - 플러그인의 MCP 서버는 사용자 권한으로 프로그램을 실행해. 그래서 프로젝트 플러그인은 기본으로 꺼 두고, 켤 때 확인 창을 띄우고, 켠 뒤 파일이 바뀌면 다시 꺼(위 "플러그인").
 - 앱이 전체 경로로 띄우는 건 앱이 직접 띄우는 프로그램뿐이야. 에이전트가 프로젝트 안에서 부르는 프로그램(`git` 등)은 그 에이전트와 셸의 규칙대로 찾아서, cmd처럼 작업 폴더를 먼저 찾는 셸이면 프로젝트에 든 같은 이름 프로그램이 걸릴 수 있어.
 - API 키 에이전트는 플러그인 MCP 서버를 못 써(자체 도구 루프만 있어).
-- Codex, Grok, Kimi의 계정 연결과 실제 Ollama·LM Studio는 가짜 서비스로만 시험했어(위 "AI 연결").
+- 레지스트리나 직접 설정으로 추가한 에이전트는 자문 모드가 비어 있어. 그 프로그램 자체 설정이 "묻지 않고 실행"이면 자문 역할이어도 파일을 고칠 수 있어서(고친 뒤에 경고만 떠), 에이전트 설정에서 자문 모드를 정해야 해.
+- Codex, Grok, Kimi는 실제 프로그램으로 설치와 역할별 제한까지 봤지만 로그인은 안 해 봤어. 실제 Ollama·LM Studio는 가짜 서비스로만 시험했어(위 "AI 연결").
 
 ## 5. 실행과 검증
 - 설치·빌드: `npm install`, `npm run build` (esbuild로 `dist/server.js`, `dist/ui/` 생성). 타입 검사: `npm run typecheck`.
@@ -631,9 +639,12 @@ Node 로컬 서버 (src/server, 127.0.0.1 전용)
   - 남겨 둔 낮음: 약 15건(설치 프로그램에 `/dir`과 `/replaces`를 같은 폴더로 줄 때, `@전` 자동 완성, 옅은 글자의 대비 등).
 - AI 연결과 git·GitHub 설정 (2026-12-21, 0.7.0 뒤, 아직 릴리스 안 함):
   - `npm run test:connect`를 새로 만들었어: 이 컴퓨터에 띄운 가짜 npm 저장소로 설치·업데이트·실패·멈춤, 가짜 agy 설치 스크립트, 가짜 모델 서버, 가짜 `gh.exe`로 로그인·거절·취소와 push의 자격 증명(`scripts/fakes.ts`). 인터넷과 실제 계정은 쓰지 않아.
-  - 여섯 시험 통과: 방 251, 서버 70, 안전 60, 연결 48, 드라이버 36, 모의 API 13(모두 478). 모두 가짜 npm 저장소, 가짜 gh, 가짜 에이전트로 했어.
+  - 여섯 시험 통과: 방 251, 서버 70, 안전 60, 연결 50, 드라이버 41, 모의 API 13(모두 485). 모두 가짜 npm 저장소, 가짜 gh, 가짜 에이전트로 했어.
   - 창에서 본 것(화면 없는 Edge와 실제 앱 창, 같은 가짜 서비스): 안내 전체, 설치 → 로그인 → 연결, 터미널 로그인 뒤 돌아오기, 로컬 AI, GitHub 코드, 저장소 만들기, 환경 점검의 버튼, 800×600 창.
-  - 확인 안 한 것: 실제 패키지·설치 프로그램·로그인·키, gh를 넣은 설치 파일 빌드.
+  - 실제 프로그램으로 본 것 (2026-12-21, 사용자 허락, 로그인 없음, 임시 폴더와 임시 홈): 앱의 설치 코드로 Codex(codex-acp 2.16.1, 519MB, 45초), Grok Build(1.0.116, 254MB, 32초), Kimi Code(2.10.1, 60MB, 17초)를 npm에서 받아 실행했어. 로그아웃 상태에서 셋 다 로그인 방법을 알려 주고, 세션을 열면 앱이 로그인하라고 안내해. 이 컴퓨터에 띄운 가짜 모델을 붙여서 "파일을 써라", "명령을 실행해라"를 시켰고, 자체 설정을 "묻지 않고 실행"으로 둔 채로도 자문은 둘 다 못 했고, 리더는 승인 뒤에 했고, 켜진 채로 리더에서 자문으로 바꿔도 막혔어. 이 시험에서 나온 문제(모드, 거절 뒤의 빈 답, Git Bash)는 위 "AI 연결"에 적었어.
+  - gh와 bash를 넣은 설치 파일(시험용 0.7.1, 276MB, 0.7.0은 273MB)을 저장소 복사본에서 만들어 임시 폴더에 설치했어(레지스트리와 바로 가기 없이). git, gh, Node가 PATH에 없는 상태에서 앱이 셋 다 자기 것을 찾았고, 앱 안에서 실제 Kimi Code를 설치해 가짜 모델로 한 차례 돌리니 명령이 앱의 bash에서 돌았어. 여기서 `ls`와 `grep`을 못 찾는 문제가 나와서 고치고(`withBashTools`), 설치본의 서버만 바꿔 다시 확인했어. 제거하면 `tools`까지 지워지고 설정은 남아.
+  - 시험할 때 조심할 것: Codex는 `USERPROFILE`을 바꿔도 Windows에서 진짜 홈을 찾아. `CODEX_HOME`을 따로 줘야 해(처음 한 번은 그걸 몰라서 진짜 `~/.codex`로 빈 세션을 열었어. 보낸 메시지는 없고 로그인과 설정 파일은 그대로였어).
+  - 확인 안 한 것: 실제 agy 설치 프로그램, 각 회사의 로그인과 키, 로그인한 뒤의 실제 답.
 
 ## 6. 이후 단계 (MVP 이후)
 - 덜 급한 것(vmux 비교에서 뺀 것): ACP 에이전트 프리셋 더(OpenCode, Qwen Code), 여러 프로젝트를 동시에 열기

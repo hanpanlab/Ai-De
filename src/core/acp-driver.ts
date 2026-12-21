@@ -12,6 +12,9 @@ declare const __APP_VERSION__: string | undefined;
 const CLIENT_INFO = { name: 'ai-de', title: 'Ai-De', version: typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '0.0.0' };
 /** How long an agent gets to end its turn after session/cancel before its process is killed. */
 export const CANCEL_GRACE_MS = 10000;
+/** What an advisor is told when it ended its turn at a refused request, and how often in one turn. */
+const GO_ON = '방금 하려던 작업은 자문 역할이라 앱이 거부했어. 그 작업은 하지 말고, 지금까지 확인한 내용으로 이어서 답해 줘.';
+const GO_ON_MAX = 3;
 let instances = 0;
 
 /** A way to log in that an agent lists at initialize. terminal: the app runs a command in its terminal tab; agent: the
@@ -121,6 +124,8 @@ export class AcpDriver implements AgentDriver {
 
   /** The ways to log in that the agent listed at initialize. */
   private authMethods: any[] = [];
+  /** A permission request of the running prompt was refused. */
+  private refused = false;
 
   /** Starts the agent and says how it can log in, without opening a session (no prompt, no usage). */
   async loginInfo(): Promise<{ agent: string; methods: LoginMethod[]; status?: 'authenticated' | 'unauthenticated'; account?: string }> {
@@ -296,7 +301,8 @@ export class AcpDriver implements AgentDriver {
     ]);
     this.init = init;
     this.authMethods = Array.isArray(init?.authMethods) ? init.authMethods : [];
-    this.agentInfo = `${init?.agentInfo?.name ?? '?'} ${init?.agentInfo?.version ?? ''}`.trim();
+    // Grok Build says only its version, outside agentInfo.
+    this.agentInfo = `${init?.agentInfo?.name ?? this.profile.name} ${init?.agentInfo?.version ?? init?._meta?.agentVersion ?? ''}`.trim();
     this.log(`연결됨: ${this.agentInfo}`);
     this.imageOk = !!init?.agentCapabilities?.promptCapabilities?.image;
     return { exited };
@@ -415,11 +421,18 @@ export class AcpDriver implements AgentDriver {
       this.tools.clear();
       this.details.clear();
       this.imagesSeen.clear();
+      this.refused = false;
       try {
         const prompt: any[] = [{ type: 'text', text }];
         // Agents that can't take images still get each file's path in the text.
         if (this.imageOk) for (const img of extra?.images ?? []) prompt.push({ type: 'image', mimeType: img.mime, data: img.data });
-        const r: any = await this.rpc.request('session/prompt', { sessionId: this.sessionId, prompt });
+        let r: any = await this.rpc.request('session/prompt', { sessionId: this.sessionId, prompt });
+        // Grok Build and Codex end their turn at a refused request, to hear what to do instead. The app refuses an
+        // advisor's with nobody there to say: it is asked to go on without that, or its answer would be lost.
+        for (let i = 0; i < GO_ON_MAX && this.role === 'advisor' && this.refused && r?.stopReason === 'cancelled' && !this.cancelled; i++) {
+          this.refused = false;
+          r = await this.rpc.request('session/prompt', { sessionId: this.sessionId, prompt: [{ type: 'text', text: GO_ON }] });
+        }
         return { stopReason: r?.stopReason ?? 'end_turn' };
       } catch (e: any) {
         // Killed after ignoring the cancel: that is a stop, not an error.
@@ -506,6 +519,7 @@ export class AcpDriver implements AgentDriver {
         options,
         mcpServer: mcpServerOf(tc),
       });
+      if (!options.find((o: any) => o.optionId === choice)?.kind.startsWith('allow')) this.refused = true;
       return choice ? { outcome: { outcome: 'selected', optionId: choice } } : { outcome: { outcome: 'cancelled' } };
     }
     const err: any = new Error(`지원하지 않는 요청: ${method}`);

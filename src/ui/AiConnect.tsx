@@ -293,7 +293,6 @@ function Connect({ v, hidden, onAway, onBack }: { v: Provider; hidden: boolean; 
                   <b>{TOOLS[tool].name}</b> 설치가 먼저 필요해요. 버튼을 누르면 앱이 {TOOLS[tool].from}로 받아서 내 계정 폴더에만 넣고, 관리자 권한은 쓰지 않아요.{TOOLS[tool].size ? ` 크기는 ${TOOLS[tool].size}예요.` : ''}
                 </div>
               )}
-              {w.needsGitBash && phase.at === 'idle' && <div className="hint">Kimi Code가 명령을 실행하려면 Git for Windows(Git Bash)도 있어야 해요. 없으면 API 키로 연결하는 게 쉬워요.</div>}
               {phase.at === 'idle' && (
                 <button className="btn primary" disabled={!!tool && !state.tools} onClick={startAccount}>
                   {connected ? '연결 다시 확인하기' : here ? w.label : '설치하고 연결하기'}

@@ -17,13 +17,15 @@ export interface Tool {
   npm?: { pkg: string; bin: string };
   /** The arguments of its own login command, run in a terminal: for one that lists no login over ACP that opens a browser. */
   login?: string[];
+  /** Runs its commands with the bash.exe beside the git on PATH. */
+  bash?: boolean;
 }
 
 export const TOOLS: Record<ToolId, Tool> = {
   agy: { name: 'Antigravity CLI', from: 'Google의 공식 설치 프로그램(antigravity.google)' },
   codex: { name: 'Codex', from: 'npm의 공식 패키지(@agentclientprotocol/codex-acp, @openai/codex)', size: '약 500MB', npm: { pkg: '@agentclientprotocol/codex-acp', bin: 'codex-acp' } },
-  grok: { name: 'Grok Build', from: 'npm의 공식 패키지(@xai-official/grok)', npm: { pkg: '@xai-official/grok', bin: 'grok' }, login: ['login'] },
-  kimi: { name: 'Kimi Code', from: 'npm의 공식 패키지(@moonshot-ai/kimi-code)', size: '약 60MB', npm: { pkg: '@moonshot-ai/kimi-code', bin: 'kimi' }, login: ['login'] },
+  grok: { name: 'Grok Build', from: 'npm의 공식 패키지(@xai-official/grok)', size: '약 250MB', npm: { pkg: '@xai-official/grok', bin: 'grok' }, login: ['login'] },
+  kimi: { name: 'Kimi Code', from: 'npm의 공식 패키지(@moonshot-ai/kimi-code)', size: '약 60MB', npm: { pkg: '@moonshot-ai/kimi-code', bin: 'kimi' }, login: ['login'], bash: true },
 };
 
 /** The commands that run an installed tool, as a profile names them. */
@@ -38,8 +40,6 @@ export interface Way {
   /** What it connects through, told before anything is installed or logged in. */
   about: string;
   tool?: ToolId;
-  /** It runs its commands with Git Bash, which the app's own git does not have. */
-  needsGitBash?: boolean;
   /** Where to make an API key. */
   keyUrl?: string;
   /** Which of the models the API lists to start with, best first; the newest version of the first that matches. */
@@ -147,8 +147,9 @@ export const PROVIDERS: Provider[] = [
         label: 'Grok 계정으로 연결',
         about: 'xAI의 Grok Build로 연결돼요. Grok 계정으로 로그인해요.',
         tool: 'grok',
-        // Its documentation names no session modes, so none is set: it asks before it edits, and the app answers.
-        connection: { driver: 'acp', command: '$grok', args: ['agent', 'stdio'], modes: {}, model: '', note: 'xAI의 Grok Build로 연결돼 있어요.' },
+        // It offers its modes (plan, default) only when started in plan mode. Set for each role, they also win over a
+        // "never ask" in the user's own Grok settings, with which an advisor could edit files.
+        connection: { driver: 'acp', command: '$grok', args: ['--permission-mode', 'plan', 'agent', 'stdio'], modes: { advisor: 'plan', leader: 'default', worker: 'default' }, model: '', note: 'xAI의 Grok Build로 연결돼 있어요.' },
       },
       api({ about: 'xAI API에 바로 연결돼요.', keyUrl: 'https://console.x.ai', ref: 'xai', prefer: [/^grok-\d+(\.\d+)?$/, /^grok-\d/], baseUrl: 'https://api.x.ai/v1' }),
     ],
@@ -180,8 +181,8 @@ export const PROVIDERS: Provider[] = [
         label: 'Kimi 계정으로 연결',
         about: 'Moonshot AI의 Kimi Code로 연결돼요. Kimi 계정으로 로그인해요.',
         tool: 'kimi',
-        needsGitBash: true,
-        connection: { driver: 'acp', command: '$kimi', args: ['acp'], modes: {}, model: '', note: 'Moonshot AI의 Kimi Code로 연결돼 있어요.' },
+        // Set for each role: without a mode it starts in the one of the user's own Kimi settings, maybe one that never asks.
+        connection: { driver: 'acp', command: '$kimi', args: ['acp'], modes: { advisor: 'plan', leader: 'default', worker: 'default' }, model: '', note: 'Moonshot AI의 Kimi Code로 연결돼 있어요.' },
       },
     ],
   },
