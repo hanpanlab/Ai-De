@@ -12,6 +12,7 @@ import remarkGfm from 'remark-gfm';
 import { Checkpoints } from '../src/core/checkpoints';
 import * as G from '../src/core/git';
 import { mcpServerOf } from '../src/core/acp-driver';
+import { isFileLink, linkedFile } from '../src/core/links';
 import { mdParts } from '../src/core/mdparts';
 import { runTool } from '../src/core/api-tools';
 import { leaves, within } from '../src/core/paths';
@@ -944,6 +945,8 @@ if (mine()) {
   check(tb.status === 'merged' && ta.status === 'discarded' && !existsSync(ta.worktree) && r.discarded.join() === ta.id, 'picking one merges it and discards the others', JSON.stringify(r));
   check(readFileSync(path.join(t.dir, 'feature.ts'), 'utf8').includes("'b'"), "the picked agent's work is in the project");
 
+  const called = (s: string) => t.room.parseMentions(s, true).join();
+  check(called('@모두에게 물어봐') === 'a,b' && called('@전원 확인해 줘') === 'a,b' && called('모두@모두') === 'a,b' && t.room.parseMentions('@모두 봐 줘', false).length === 0, '@모두 and @전원 call everyone too, from the user only', called('@모두에게 물어봐'));
   t.room.postUser('/task @all 모두에게');
   t.room.postUser('/task @b @nobody 에게 인사');
   await until(() => t.room.snapshot().tasks.length === 5, 'three more tasks', 15000);
@@ -2305,6 +2308,26 @@ if (mine()) {
   const fill = Array.from({ length: 12 }, () => words).join('\n\n');
   check(!whole(fill) && whole(`${fill}\n\n[링크]: http://a.b`) && whole(`${fill}\n\n[^1]: 주석`) && whole(`<!-- ${fill} -->`) && whole(`\`\`\`\n${fill}`) && whole(`- \`\`\`\n${fill}`), 'link addresses, notes, comments and open code blocks keep an answer whole');
   const tabbed = `~~~\n${fill}\n\t~~~\n\n# not a heading\n\n${fill}\n~~~\n\n${fill}\n\u00a0\nthe same paragraph\n\n${fill}`;
+  const root = 'C:\\Work\\my app';
+  const links: [string, string | null | undefined][] = [
+    ['src/a.ts', 'src/a.ts'],
+    ['./src/a.ts:42', 'src/a.ts'],
+    ['a.ts:42:7', 'a.ts'],
+    ['/src/a.ts#L10', 'src/a.ts'],
+    ['c:/work/My%20App/src/a.ts:3', 'src/a.ts'],
+    ['C:\\Work\\my app\\src\\a.ts', 'src/a.ts'],
+    ['file:///C:/Work/my%20app/README.md', 'README.md'],
+    ['docs/%ED%95%9C%EA%B8%80.md', 'docs/한글.md'],
+    ['D:/other/a.ts', null],
+    ['C:/Work/my app2/a.ts', null],
+    ['../a.ts', null],
+    ['', null],
+    ['https://a.b/c.ts:42', undefined],
+    ['mailto:a@b.c', undefined],
+    ['//a.b/c', undefined],
+  ];
+  const off = links.filter(([href, want]) => linkedFile(href, root) !== want).map(([href]) => `${href} -> ${linkedFile(href, root)}`);
+  check(!off.length && isFileLink('a.ts:42') && isFileLink('C:/a.ts') && !isFileLink('javascript:alert(1)') && !isFileLink('https://a.b:80/'), "a link to a file of the project is told from a web address", off.join(' | '));
   check(mdParts(tabbed).map(draw).join('\n') === draw(tabbed) && whole(`\ufeff\`\`\`\n${fill}`), 'tabs and hard spaces are not taken for spaces');
 }
 

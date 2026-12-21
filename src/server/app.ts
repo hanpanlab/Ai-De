@@ -12,7 +12,7 @@ import { programsKey, repoPrograms } from '../core/gittrust';
 import { decodeCp949 } from '../core/textfile';
 import { isGitName, leaves, realInside, within } from '../core/paths';
 import { PROFILE_UPGRADES, upgradeSavedProfiles } from '../core/presets';
-import { killTree, nodeRuntime, programPath, resolveCommand, run, runtimeDir, setToolsDir, which } from '../core/proc';
+import { killTree, nodeRuntime, programPath, resolveCommand, run, runtimeDir, setToolsDir, startApart, which } from '../core/proc';
 import { TOOL_COMMANDS, TOOLS, type ToolId } from '../core/providers';
 import { BRIDGE_SERVER, Room, taskDir } from '../core/room';
 import { envCheck, gitIdentity, initRepo, setGitIdentity, type EnvItem, type WindowInfo } from './envcheck';
@@ -117,6 +117,7 @@ const PROJECT_INSTRUCTIONS_FILE = 'AI-DE.md';
 /** The file viewer reads this much; bigger files are read-only in the app. */
 const READ_LIMIT = 200_000;
 const NEW_SESSION_TITLE = '새 대화';
+const TIDY_MS = 5 * 60 * 1000;
 
 function isUtf8(bytes: Uint8Array): boolean {
   try {
@@ -158,6 +159,7 @@ export class App {
   private warnings: string[] = [];
   /** Project and conversation files whose last save failed. */
   private unsaved = new Set<string>();
+  private tidying?: NodeJS.Timeout;
 
   constructor(dataDir: string, private broadcast: Broadcast) {
     this.dataDir = dataDir;
@@ -367,8 +369,14 @@ export class App {
       await this.room.dispose();
       this.room = undefined;
     }
+    await this.project?.checkpoints.stopCleaning();
     const h = this.hash(abs);
     this.project = { dir: abs, hash: h, data: this.loadProjectData(abs, h), checkpoints: new Checkpoints(abs, path.join(this.dataDir, 'checkpoints', `${h}.git`)) };
+    // Lets go of old checkpoints while nothing runs. Not right away: the user is about to begin.
+    clearInterval(this.tidying);
+    this.tidying = setInterval(() => {
+      if (!this.busy()) void this.project?.checkpoints.clean().catch((e) => console.error('되돌리기 기록을 정리하지 못했어요:', e?.message ?? e));
+    }, TIDY_MS).unref();
     this.reloadPlugins();
     const data = this.project.data;
     const sid = data.sessions.some((x) => x.id === data.activeSession) ? data.activeSession! : (data.sessions[0]?.id ?? this.addSession().id);
@@ -1165,14 +1173,14 @@ export class App {
     return { dir };
   }
 
-  openPluginDir(scope: 'global' | 'project'): void {
+  openPluginDir(scope: 'global' | 'project'): Promise<void> {
     let dir = this.pluginDir;
     if (scope === 'project') {
       if (!this.project) throw new Error('먼저 프로젝트 폴더를 열어 주세요');
       dir = path.join(this.project.dir, '.ai-de', 'plugins');
       mkdirSync(dir, { recursive: true });
     }
-    spawn(programPath('explorer.exe'), [dir], { detached: true, stdio: 'ignore' }).unref();
+    return startApart(programPath('explorer.exe'), [dir]);
   }
 
   /** Posts a user message, expanding a plugin command like "/review src" first. */
@@ -1479,10 +1487,10 @@ export class App {
     return this.readAt(this.taskPath(id, rel).abs);
   }
 
-  taskReveal(id: string, rel: string): void {
+  taskReveal(id: string, rel: string): Promise<void> {
     const { abs, root } = this.taskPath(id, rel);
-    if (abs === root) spawn(programPath('explorer.exe'), [abs], { detached: true, stdio: 'ignore' }).unref();
-    else spawn(programPath('explorer.exe'), [`/select,"${abs}"`], { detached: true, stdio: 'ignore', windowsVerbatimArguments: true }).unref();
+    if (abs === root) return startApart(programPath('explorer.exe'), [abs]);
+    return startApart(programPath('explorer.exe'), [`/select,"${abs}"`], { windowsVerbatimArguments: true });
   }
 
   private projectPath(rel: string | undefined): string {
@@ -1661,22 +1669,22 @@ export class App {
     });
   }
 
-  reveal(rel: string): void {
+  reveal(rel: string): Promise<void> {
     const abs = this.projectPath(rel);
     // Explorer reads /select,"path" only with the quotes after the comma: Node would quote the whole argument when the
     // path has a space, and Explorer then opens Documents instead.
-    spawn(programPath('explorer.exe'), [`/select,"${abs}"`], { detached: true, stdio: 'ignore', windowsVerbatimArguments: true }).unref();
+    return startApart(programPath('explorer.exe'), [`/select,"${abs}"`], { windowsVerbatimArguments: true });
   }
 
-  openInCode(rel: string): boolean {
+  async openInCode(rel: string): Promise<boolean> {
     const abs = this.projectPath(rel);
     const code = which('code');
     if (!code) {
-      this.reveal(rel);
+      await this.reveal(rel);
       return false;
     }
     // code.cmd needs a shell; quote the path for cmd.exe.
-    spawn(`"${code}"`, ['-g', `"${abs}"`], { shell: true, detached: true, stdio: 'ignore', windowsHide: true }).unref();
+    await startApart(`"${code}"`, ['-g', `"${abs}"`], { shell: true, windowsHide: true });
     return true;
   }
 
@@ -1822,6 +1830,8 @@ export class App {
     await Promise.all([this.ptys.closeAll(), this.tools.closeAll(), this.github.cancel()]);
     for (const [, c] of this.terms) await killTree(c.pid);
     this.terms.clear();
+    clearInterval(this.tidying);
+    await this.project?.checkpoints.stopCleaning();
     await this.room?.dispose();
   }
 }

@@ -8,6 +8,7 @@ import { MenuButton, PopButton } from './Menu';
 import { PluginsPanel } from './PluginsPanel';
 import { UpdatePanel } from './UpdatePanel';
 import { call, connectEvents } from './api';
+import { Boundary } from './Boundary';
 import { Chat } from './Chat';
 import { FolderPicker } from './FolderPicker';
 import { Guide } from './Guide';
@@ -64,6 +65,13 @@ export function App() {
   const [connect, setConnect] = useState<'open' | 'away' | null>(null);
   const guideChecked = useRef(false);
   const [dialog, setDialog] = useState<DialogState | null>(null);
+  const openDialog = useRef<DialogState | null>(null);
+  /** One question at a time: a new one takes the place of the one open, which then counts as cancelled. */
+  const ask = useCallback((d: DialogState | null) => {
+    if (d) openDialog.current?.resolve(null);
+    openDialog.current = d;
+    setDialog(d);
+  }, []);
   const [picker, setPicker] = useState<(FolderPickOpts & { resolve: (dir: string | null) => void }) | null>(null);
   const firstBuild = useRef<string | undefined>(undefined);
   /** The server runs a newer build than this page, which was not reloaded because something in it isn't saved. */
@@ -81,7 +89,7 @@ export function App() {
   const dropEdits = useCallback(async (then: string): Promise<boolean> => {
     if (!editorGuard.dirty) return true;
     return new Promise<boolean>((resolve) =>
-      setDialog({ title: '저장 안 한 편집', body: `${fileRelRef.current ?? ''}\n저장하지 않은 편집을 버리고 ${then}?`, ok: '버리고 계속', danger: true, resolve: (v) => resolve(v === true) }),
+      ask({ title: '저장 안 한 편집', body: `${fileRelRef.current ?? ''}\n저장하지 않은 편집을 버리고 ${then}?`, ok: '버리고 계속', danger: true, resolve: (v) => resolve(v === true) }),
     );
   }, []);
 
@@ -126,7 +134,7 @@ export function App() {
     host.postMessage('asking');
     dialog?.resolve(null);
     const body = [lost.length ? `저장하지 않은 것: ${lost.join(', ')}` : '', work.length ? `닫으면 멈추는 것: ${work.join(', ')}` : ''].filter(Boolean).join('\n');
-    const yes = await new Promise<boolean>((resolve) => setDialog({ title: '창을 닫을까요?', body, ok: '닫기', danger: true, resolve: (v) => resolve(v === true) }));
+    const yes = await new Promise<boolean>((resolve) => ask({ title: '창을 닫을까요?', body, ok: '닫기', danger: true, resolve: (v) => resolve(v === true) }));
     closing.current = false;
     if (yes) host.postMessage('close');
   };
@@ -239,7 +247,7 @@ export function App() {
           // A folder whose own git settings start programs: opened only when the user says so (asked again if they changed).
           if (e?.code === 'GIT_PROGRAMS') {
             const yes = await new Promise<boolean>((resolve) =>
-              setDialog({ title: '믿는 폴더인가요?', body: e.message, ok: '믿고 열기', danger: true, resolve: (v) => resolve(v === true) }),
+              ask({ title: '믿는 폴더인가요?', body: e.message, ok: '믿고 열기', danger: true, resolve: (v) => resolve(v === true) }),
             );
             if (!yes) return undefined;
             body = { ...body, trustGit: true };
@@ -272,10 +280,10 @@ export function App() {
       setTab(t);
       setRightOpen(true);
     },
-    confirm: (o) => new Promise<boolean>((resolve) => setDialog({ ...o, resolve: (v) => resolve(v === true) })),
+    confirm: (o) => new Promise<boolean>((resolve) => ask({ ...o, resolve: (v) => resolve(v === true) })),
     promptText: (o) =>
       new Promise<string | null>((resolve) =>
-        setDialog({ ...o, input: { value: o.value ?? '', placeholder: o.placeholder }, resolve: (v) => resolve(typeof v === 'string' ? v : null) }),
+        ask({ ...o, input: { value: o.value ?? '', placeholder: o.placeholder }, resolve: (v) => resolve(typeof v === 'string' ? v : null) }),
       ),
     openPanel: (p) => setPanel(p),
     pickFolder: (o) => new Promise<string | null>((resolve) => setPicker({ ...o, resolve })),
@@ -296,6 +304,16 @@ export function App() {
   const closeGuide = () => {
     setGuide(null);
     void act('guide.seen');
+  };
+
+  /** After an error in one of the windows on top of the page: which one it was isn't known. */
+  const closeWindows = () => {
+    if (guide) closeGuide();
+    setConnect(null);
+    setEditing(null);
+    setPanel(null);
+    setQuickOpen(false);
+    setKeysHelp(false);
   };
 
   const pickProject = async () => {
@@ -375,31 +393,41 @@ export function App() {
           )}
         </header>
         <div className={`main ${showRight ? '' : 'right-closed'}`}>
-          <Sidebar selectedFile={fileRel} />
-          {room ? <Chat /> : <Welcome onPick={pickProject} onGuide={() => setGuide('open')} />}
-          {showRight && <RightPanel tab={tab} setTab={setTab} fileRel={fileRel} />}
+          <Boundary name="왼쪽 목록" of={room?.projectDir}>
+            <Sidebar selectedFile={fileRel} />
+          </Boundary>
+          <Boundary name="대화" of={`${room?.projectDir} ${state.sessions?.activeId}`}>
+            {room ? <Chat /> : <Welcome onPick={pickProject} onGuide={() => setGuide('open')} />}
+          </Boundary>
+          {showRight && (
+            <Boundary name="오른쪽 패널" of={`${room?.projectDir} ${tab} ${fileRel}`}>
+              <RightPanel tab={tab} setTab={setTab} fileRel={fileRel} />
+            </Boundary>
+          )}
         </div>
         {/* Before the agent editor, folder picker and dialogs, so the guide's buttons open those on top of it. */}
-        {guide && <Guide hidden={guide === 'away'} onClose={closeGuide} onAway={() => setGuide('away')} />}
-        {guide === 'away' && (
-          <button className="guide-pill" onClick={() => setGuide('open')}>
-            설정 안내로 돌아가기
-          </button>
-        )}
-        {connect && <AiConnectWindow hidden={connect === 'away'} onClose={() => setConnect(null)} onAway={() => setConnect('away')} />}
-        {connect === 'away' && (
-          <button className="guide-pill" onClick={() => setConnect('open')}>
-            AI 연결로 돌아가기
-          </button>
-        )}
-        {editing && <AgentEditor id={editing} onClose={() => setEditing(null)} />}
-        {panel === 'update' && <UpdatePanel onClose={() => setPanel(null)} />}
-        {panel === 'instructions' && <InstructionsPanel onClose={() => setPanel(null)} />}
-        {panel === 'plugins' && <PluginsPanel onClose={() => setPanel(null)} />}
-        {panel === 'setups' && room && <SetupsPanel onClose={() => setPanel(null)} />}
-        {panel === 'env' && <EnvPanel onClose={() => setPanel(null)} />}
-        {quickOpen && room && <QuickOpen onClose={() => setQuickOpen(false)} />}
-        {keysHelp && <KeysHelp onClose={() => setKeysHelp(false)} />}
+        <Boundary name="열린 창" onClose={closeWindows}>
+          {guide && <Guide hidden={guide === 'away'} onClose={closeGuide} onAway={() => setGuide('away')} />}
+          {guide === 'away' && (
+            <button className="guide-pill" onClick={() => setGuide('open')}>
+              설정 안내로 돌아가기
+            </button>
+          )}
+          {connect && <AiConnectWindow hidden={connect === 'away'} onClose={() => setConnect(null)} onAway={() => setConnect('away')} />}
+          {connect === 'away' && (
+            <button className="guide-pill" onClick={() => setConnect('open')}>
+              AI 연결로 돌아가기
+            </button>
+          )}
+          {editing && <AgentEditor id={editing} onClose={() => setEditing(null)} />}
+          {panel === 'update' && <UpdatePanel onClose={() => setPanel(null)} />}
+          {panel === 'instructions' && <InstructionsPanel onClose={() => setPanel(null)} />}
+          {panel === 'plugins' && <PluginsPanel onClose={() => setPanel(null)} />}
+          {panel === 'setups' && room && <SetupsPanel onClose={() => setPanel(null)} />}
+          {panel === 'env' && <EnvPanel onClose={() => setPanel(null)} />}
+          {quickOpen && room && <QuickOpen onClose={() => setQuickOpen(false)} />}
+          {keysHelp && <KeysHelp onClose={() => setKeysHelp(false)} />}
+        </Boundary>
         {picker && (
           <FolderPicker
             o={picker}
@@ -413,7 +441,7 @@ export function App() {
           <Dialog
             d={dialog}
             done={(v) => {
-              setDialog(null);
+              ask(null);
               dialog.resolve(v);
             }}
           />

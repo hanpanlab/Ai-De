@@ -321,6 +321,13 @@ export async function countBetween(repo: string, from: string, to: string): Prom
   return r.code === 0 ? Number(r.stdout.trim()) || 0 : 0;
 }
 
+/** Whether a task's branch, or its folder, has a commit the project doesn't: removing them would lose it. */
+export async function hasUnmerged(repo: string, wtPath: string, branch: string): Promise<boolean> {
+  const own = existsSync(wtPath) ? await headCommit(wtPath) : undefined;
+  for (const tip of own ? [branch, own] : [branch]) if (!(await isAncestor(repo, tip, 'HEAD'))) return true;
+  return false;
+}
+
 /** Whether commit a is already part of b's history. */
 export async function isAncestor(dir: string, a: string, b: string): Promise<boolean> {
   return (await git(dir, ['merge-base', '--is-ancestor', a, b])).code === 0;

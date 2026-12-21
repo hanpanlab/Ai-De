@@ -229,6 +229,12 @@ const noop = () => undefined;
   const after = bodies.at(-1).messages;
   check('openai: 도구를 쓴 뒤 실패하면 한 일을 기억함', /did\.txt/.test(JSON.stringify(after.slice(1, -1))) && after.at(-2).role === 'assistant', roles());
 
+  // Its own errors stay in the conversation: a key in them must not.
+  const echo = await getSecret();
+  answer = () => ({ status: 400, json: { type: 'error', error: { type: 'invalid_request_error', message: `bad request with key ${echo}` } } });
+  const told = [await say(await agent('openai'), '키가 나와?'), await say(await agent('anthropic'), '키가 나와?')];
+  check('오류에 API 키가 그대로 나오지 않음', !!echo && told.every((x) => x.includes('bad request with key (API 키)')), told.join(' | '));
+
   answer = () => ({ json: { choices: [{ finish_reason: 'length', message: { role: 'assistant', content: '여기까지' } }] } });
   let log: string[] = [];
   d = await agent('openai');

@@ -172,6 +172,8 @@ const MAX_REACT_NEWS = 20;
 const MAX_LISTED = 200;
 /** Automatic reviews per user message (each fix gets re-reviewed, up to this many). */
 const MAX_REVIEWS = 2;
+/** Names that call every agent. */
+const EVERYONE = new Set(['all', '모두', '전원']);
 const REVIEW_DIFF_MAX = 40_000;
 
 /** The files a restore left alone, for the restore notice. */
@@ -783,12 +785,13 @@ export class Room {
   parseMentions(text: string, allowAll: boolean): string[] {
     const ids = new Map(this.enabledProfiles().map((p) => [p.id.toLowerCase(), p.id]));
     const out: string[] = [];
-    const re = /(^|[^\w@])@([A-Za-z0-9][A-Za-z0-9_-]*)/g;
+    // The Korean ones end by themselves, since what follows is usually a particle ("@모두에게").
+    const re = /(^|[^\w@])@(모두|전원|[A-Za-z0-9][A-Za-z0-9_-]*)/g;
     let m: RegExpExecArray | null;
     const clean = stripCode(text);
     while ((m = re.exec(clean))) {
       const key = m[2].toLowerCase();
-      if (allowAll && (key === 'all' || key === '모두')) {
+      if (allowAll && EVERYONE.has(key)) {
         for (const p of this.enabledProfiles()) if (!out.includes(p.id)) out.push(p.id);
         continue;
       }
@@ -799,7 +802,7 @@ export class Room {
   }
 
   /**
-   * Lines like "/task @agent description" create parallel tasks. Several names ("/task @a @b ...", or @all / @모두) give
+   * Lines like "/task @agent description" create parallel tasks. Several names ("/task @a @b ...", or @all / @모두 / @전원) give
    * the same work to each of them; only leading names of enabled agents count, so a description may start with a mention.
    */
   private parseTasks(text: string): { agentIds: string[]; description: string }[] {
@@ -811,9 +814,9 @@ export class Room {
       if (!m) continue;
       let rest = m[1];
       const agentIds: string[] = [];
-      for (let a = /^@([A-Za-z0-9_-]+|모두)\s+/i.exec(rest); a; a = /^@([A-Za-z0-9_-]+|모두)\s+/i.exec(rest)) {
+      for (let a = /^@([A-Za-z0-9_-]+|모두|전원)\s+/i.exec(rest); a; a = /^@([A-Za-z0-9_-]+|모두|전원)\s+/i.exec(rest)) {
         const key = a[1].toLowerCase();
-        const add = key === 'all' || key === '모두' ? enabled.map((p) => p.id) : ids.has(key) ? [ids.get(key)!] : [];
+        const add = EVERYONE.has(key) ? enabled.map((p) => p.id) : ids.has(key) ? [ids.get(key)!] : [];
         if (!add.length) break;
         for (const id of add) if (!agentIds.includes(id)) agentIds.push(id);
         rest = rest.slice(a[0].length);
@@ -1425,7 +1428,7 @@ export class Room {
   }
 
   /** Puts the project's files back to a checkpoint and tells the agents which files changed. */
-  async checkpointRestore(id: string): Promise<{ total: number }> {
+  async checkpointRestore(id: string): Promise<{ total: number; failed: number }> {
     if (this.turnRunning()) throw new Error('에이전트가 답하는 중에는 되돌릴 수 없어요. 끝나거나 중단한 뒤에 해 주세요.');
     if (this.mergeDepth > 0) throw new Error('병합이나 병합 후 명령이 도는 중에는 되돌릴 수 없어요. 끝난 뒤에 해 주세요.');
     const cp = this.requireCheckpoints();
@@ -1434,7 +1437,7 @@ export class Room {
     const r = await this.inMergeOrder('파일 되돌리기 작업', () => this.changeFiles(() => cp.restore(id)));
     const n = r.changes.length;
     const names = r.changes.slice(0, 8).map((c) => c.path).join(', ') + (n > 8 ? ` 외 ${n - 8}개` : '');
-    const failed = r.errors.length ? `\n되돌리지 못한 파일이 있어요: ${r.errors.join('; ').slice(0, 600)}` : '';
+    const failed = r.failed ? `\n파일 ${r.failed}개는 되돌리지 못했어요. 파일을 쓰는 프로그램을 닫고 다시 해 주세요: ${r.errors.join('; ').slice(0, 600)}` : '';
     const left = keptNote(r.kept);
     this.addMessage({
       author: 'system',
@@ -1442,11 +1445,11 @@ export class Room {
       share: n > 0,
       text: n
         ? `사용자가 프로젝트 파일 ${n}개를 이전 상태로 되돌렸어요: ${names}. 에이전트들은 이 파일들을 다시 읽고 작업하세요.${failed}${left}`
-        : `바꿀 파일이 없었어요. 이미 그 상태예요.${left}`,
+        : `${r.failed ? '되돌린 파일이 없어요.' : '바꿀 파일이 없었어요. 이미 그 상태예요.'}${failed}${left}`,
       files: n ? { before: r.backup, after: id, changes: r.changes.slice(0, MAX_LISTED), total: n } : undefined,
       undo: n ? r.backup : undefined,
     });
-    return { total: n };
+    return { total: n, failed: r.failed };
   }
 
   // ---------------------------------------------------------------- automatic review
@@ -2570,14 +2573,18 @@ export class Room {
             this.system(`작업 #${t.id} 병합 실패. ${what}\n${r.output.slice(0, 1500)}`, false, t.id);
             throw new Error('병합 실패: ' + r.output.slice(0, 300));
           }
-          // Written while git merged: too late to stop, so the folder stays.
+          // Written or committed while git merged: too late to stop, so the folder stays, and the branch.
+          const committed = await G.hasUnmerged(this.projectDir, t.worktree, t.branch);
           const late = known ? await this.uncommitted(t).then((now) => now.filter((x) => known!.every((y) => y.path !== x.path || y.print !== x.print)), () => undefined) : [];
-          const left = late?.length === 0 ? await this.removeTaskFolder(t) : undefined;
+          const keep = committed || late?.length !== 0;
+          const left = keep ? undefined : await this.removeTaskFolder(t);
           t.status = 'merged';
           this.toldLost.delete(t.id);
           this.system(`작업 #${t.id}을 병합했어요 (@${t.agentId}): ${t.title}`, true, t.id);
           this.noteLeftover(t, left);
-          if (late?.length !== 0) {
+          if (committed) {
+            this.system(`작업 #${t.id}: 병합하는 사이에 작업 브랜치 ${t.branch}에 새 커밋이 생겨서 폴더와 브랜치를 지우지 않고 남겨 뒀어요. 필요하면 그 브랜치를 병합한 뒤 직접 지워 주세요: ${t.worktree}`, false, t.id);
+          } else if (keep) {
             const what = late ? `병합하는 사이에 작업 폴더에 새 수정이 생겨서 (${late.slice(0, 8).map((x) => x.path).join(', ')}${late.length > 8 ? ' …' : ''})` : '작업 폴더에 새 수정이 있는지 확인하지 못해서';
             this.system(`작업 #${t.id}: ${what} 폴더를 지우지 않고 남겨 뒀어요. 필요한 파일을 옮긴 뒤 직접 지워 주세요: ${t.worktree}`, false, t.id);
           }

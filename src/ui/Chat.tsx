@@ -1,10 +1,12 @@
-import { memo, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
-import Markdown, { type Components } from 'react-markdown';
+import { memo, type MouseEvent, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
+import Markdown, { defaultUrlTransform, type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import { isFileLink, linkedFile } from '../core/links';
 import { mdParts } from '../core/mdparts';
 import { QUICK_EMOJI, shownSoFar } from '../core/reactions';
 import type { AgentProfile, Attachment, ChatMessage, PermissionRequestInfo, PlanEntry, ReplyTo, ToolDetail, ToolEvent } from '../core/types';
 import { token } from './api';
+import { Boundary } from './Boundary';
 import { FilesChip, UserRestore } from './Checkpoints';
 import { Chevron, Icon, type IconName } from './icons';
 import { Mascot, MascotFace } from './Mascot';
@@ -30,7 +32,7 @@ interface MessageActs {
 const DRAWN = 60;
 
 export function Chat() {
-  const { state, act, toast } = useApp();
+  const { state, act, toast, openFile } = useApp();
   const room = state.room!;
   const profiles = state.config?.profiles ?? [];
   const listRef = useRef<HTMLDivElement>(null);
@@ -124,10 +126,26 @@ export function Chat() {
     setWanted(null);
   }, [wanted, room.messages]);
 
+  /** A link to a file opens it here: to the browser it would be an address of this app, which has no such page. */
+  const onLink = (e: MouseEvent<HTMLDivElement>) => {
+    const href = (e.target as Element).closest?.('a')?.getAttribute('href');
+    if (href == null) return;
+    // A footnote.
+    if (href.startsWith('#')) {
+      e.preventDefault();
+      return void document.getElementById(decodeURIComponent(href.slice(1)))?.scrollIntoView({ block: 'center' });
+    }
+    const file = linkedFile(href, room.projectDir);
+    if (file === undefined) return;
+    e.preventDefault();
+    if (file) openFile(file);
+    else toast(href ? '프로젝트 안의 파일이 아니라서 여기에서 열 수 없어요' : '주소가 없는 링크예요');
+  };
+
   return (
     <section className="chat">
       {finding && <FindBar listRef={listRef} onClose={() => setFinding(false)} />}
-      <div className="messages" ref={listRef} onScroll={onScroll}>
+      <div className="messages" ref={listRef} onScroll={onScroll} onClick={onLink}>
         {room.messages.length === 0 && <EmptyHint />}
         {start > 0 && (
           <button type="button" className="btn small older" onClick={older}>
@@ -420,14 +438,20 @@ function Quote({ r, acts }: { r: ReplyTo; acts: MessageActs }) {
 const MD_PLUGINS = [remarkGfm];
 const MD_COMPONENTS: Components = { a: ({ href, children }) => <a href={href} target="_blank" rel="noreferrer noopener">{children}</a> };
 
+/** Paths on this computer too, which agents link files with (see linkedFile); the rest is what react-markdown lets through. */
+const mdUrl = (u: string) => (isFileLink(u) ? u : defaultUrlTransform(u));
+
 /** Part of an answer, read again only when its own text changes: a long answer read whole with every bit of text took a processor core and more. */
 const MdPart = memo(function MdPart({ text, next }: { text: string; next: boolean }) {
   return (
     <>
       {next && '\n'}
-      <Markdown remarkPlugins={MD_PLUGINS} components={MD_COMPONENTS}>
-        {text}
-      </Markdown>
+      {/* An answer the reader of Markdown can't take is shown as it was written. */}
+      <Boundary of={text} instead={<div className="md-plain">{text}</div>}>
+        <Markdown remarkPlugins={MD_PLUGINS} components={MD_COMPONENTS} urlTransform={mdUrl}>
+          {text}
+        </Markdown>
+      </Boundary>
     </>
   );
 });
@@ -886,7 +910,7 @@ function Composer({ profiles }: { profiles: AgentProfile[] }) {
     const q = pop.query.toLowerCase();
     if (pop.kind === '/') return commands.filter((c) => c.id.startsWith(q)).slice(0, 10);
     const list = [...profiles.map((p) => ({ id: p.id, name: p.name, color: p.color, icon: agentIcon(p) })), { id: 'all', name: '전원', color: '#6f7891', icon: 'users' as const }];
-    return list.filter((c) => c.id.startsWith(q) || c.name.toLowerCase().startsWith(q)).slice(0, 8);
+    return list.filter((c) => c.id.startsWith(q) || c.name.toLowerCase().startsWith(q) || (c.id === 'all' && '모두'.startsWith(q))).slice(0, 8);
   }, [pop, profiles, commands]);
 
   const updatePop = (value: string, caret: number) => {
@@ -896,7 +920,7 @@ function Composer({ profiles }: { profiles: AgentProfile[] }) {
       setPop({ kind: '/', query: slash[1], index: 0 });
       return;
     }
-    const m = /(^|\s)@([\w-]*)$/.exec(before);
+    const m = /(^|\s)@([\w가-힣ㄱ-ㅎ-]*)$/.exec(before);
     setPop(m ? { kind: '@', query: m[2], index: 0 } : null);
   };
 
@@ -904,7 +928,7 @@ function Composer({ profiles }: { profiles: AgentProfile[] }) {
     const el = ref.current;
     if (!el || !pop) return;
     const caret = el.selectionStart;
-    const before = pop.kind === '/' ? `/${id} ` : text.slice(0, caret).replace(/@([\w-]*)$/, `@${id} `);
+    const before = pop.kind === '/' ? `/${id} ` : text.slice(0, caret).replace(/@([\w가-힣ㄱ-ㅎ-]*)$/, `@${id} `);
     const next = before + text.slice(caret);
     setText(next);
     setPop(null);

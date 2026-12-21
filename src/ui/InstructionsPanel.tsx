@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useUnsaved } from './unsaved';
-import { useApp, useModalKeys } from './util';
+import { LoadFailed, useApp, useModalKeys } from './util';
 
 interface InstructionsData {
   global: string;
@@ -20,14 +20,17 @@ export function InstructionsPanel({ onClose }: { onClose: () => void }) {
   const [project, setProject] = useState('');
   const [saving, setSaving] = useState(false);
 
-  useEffect(() => {
-    act<InstructionsData>('instructions.get').then((d) => {
-      if (!d) return;
+  const [failed, setFailed] = useState(false);
+  const load = () => {
+    setFailed(false);
+    void act<InstructionsData>('instructions.get').then((d) => {
+      if (!d) return setFailed(true);
       setData(d);
       setGlobal(d.global);
       setProject(d.project);
     });
-  }, []);
+  };
+  useEffect(load, []);
 
   const dirty = !!data && (global !== data.global || project !== data.project);
   useUnsaved('지침', dirty);
@@ -65,7 +68,9 @@ export function InstructionsPanel({ onClose }: { onClose: () => void }) {
             에이전트별·플러그인
           </button>
         </div>
-        {!data ? (
+        {failed ? (
+          <LoadFailed again={load} />
+        ) : !data ? (
           <div className="hint">불러오는 중…</div>
         ) : tab === 'global' ? (
           <>

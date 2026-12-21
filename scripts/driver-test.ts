@@ -286,11 +286,11 @@ for (const mode of ['nomode', 'modefail']) {
     const t0 = Date.now();
     await t.d.setRole('advisor');
     const how = await p;
-    const again = mode === 'hang' ? '' : await t.d.prompt('look', t.ev).then((x) => x.stopReason, (e) => e.message);
+    const again = mode === 'hang' || mode === 'dies' ? '' : await t.d.prompt('look', t.ev).then((x) => x.stopReason, (e) => e.message);
     await t.d.dispose();
     return { how, again, text: t.text(), ms: Date.now() - t0 };
   };
-  const [slow, fail, hang] = await Promise.all(['slowmode', 'modefail', 'hang'].map(run));
+  const [slow, fail, hang, dies] = await Promise.all(['slowmode', 'modefail', 'hang', 'dies'].map(run));
   check(slow.how === 'end_turn' && slow.text.startsWith('prompt 1 receivedprompt 2 received in plan') && slow.again === 'end_turn', 'made an advisor half way, an agent stops and goes on in the mode for it', JSON.stringify(slow));
   check(fail.how === 'cancelled' && /prompt 1 received\n\n\(자문용 모드로/.test(fail.text) && !fail.text.includes('prompt 2') && /자문용 모드/.test(fail.again), 'when that mode is refused, it stays stopped', JSON.stringify(fail));
   // Added by hand with a mode for the leader only: as an advisor it goes back to the one it began in.
@@ -304,6 +304,7 @@ for (const mode of ['nomode', 'modefail']) {
   await own.d.dispose();
   check(own.text() === 'prompt 1 received in defaultprompt 2 receivedprompt 3 received in auto', "without a mode for advisors the agent's first one is used, not the leader's", own.text());
   check(hang.how === 'cancelled' && hang.ms > 9000 && hang.ms < 20000, 'one that does not stop is ended', JSON.stringify(hang));
+  check(/프로세스가 종료됐어요/.test(dies.how), 'one that goes away by itself then is an error, not a stop', JSON.stringify(dies));
 }
 
 // Some agents end their turn when a request is refused (Grok Build): an advisor, refused by the app itself, is asked to go on.

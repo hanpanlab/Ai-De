@@ -3,9 +3,10 @@
 // .git, index or refs. Files the project's .gitignore ignores are neither saved nor restored, and neither is anything
 // under a folder that is a link (junction or symlink), since that leads out of the project.
 import { spawn } from 'node:child_process';
-import { existsSync, lstatSync, mkdirSync, promises as fsp, readdirSync, readFileSync, rmdirSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, promises as fsp, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
-import { programPath } from './proc';
+import { killTree, programPath } from './proc';
 import type { FileChange, KeptFile } from './types';
 
 export interface Snapshot {
@@ -46,6 +47,11 @@ const MAX_NEW_BYTES = 1024 * 1024 * 1024;
 const MAX_FILE_BYTES = 20 * 1024 * 1024;
 /** From this many new files on, they are saved in one pack. */
 const PACK_FROM = 100;
+/** Checkpoints older than this are let go of, except the newest ones, which a project left alone for months still has. */
+const KEEP_DAYS = 30;
+const KEEP_LAST = 50;
+const DAY_MS = 24 * 3600 * 1000;
+const GONE = `되돌리기 기록이 지워졌어요. ${KEEP_DAYS}일이 지난 기록은 최근 ${KEEP_LAST}개만 남겨 둬요.`;
 const SHA_RE = /^[0-9a-f]{40}$/;
 
 interface GitResult {
@@ -66,7 +72,7 @@ export class Checkpoints {
   private chain: Promise<unknown> = Promise.resolve();
   /** `whole`: known to leave no file out. A checkpoint that did must not stand for a later one that has them all. */
   private last?: { tree: string; commit: string; whole: boolean };
-  /** Checkpoints seen to be in the store; nothing is ever taken out of it. */
+  /** Checkpoints seen to be in the store; emptied when old ones are taken out. */
   private readonly known = new Set<string>();
   private ready = false;
   /** New files the next `add` will save, as counted just before it. */
@@ -75,6 +81,8 @@ export class Checkpoints {
   private settled = false;
   /** Why checkpoints are off for this project (set once, shown to the user once). */
   disabled?: string;
+  /** The clean-up under way or waiting. It gives way to everything else. */
+  private cleaning?: AbortController;
 
   constructor(
     private readonly workTree: string,
@@ -83,6 +91,11 @@ export class Checkpoints {
 
   /** Runs one operation at a time: snapshots and restores share the private index. */
   private lock<T>(fn: () => Promise<T>): Promise<T> {
+    this.cleaning?.abort();
+    return this.inLine(fn);
+  }
+
+  private inLine<T>(fn: () => Promise<T>): Promise<T> {
     const next = this.chain.then(fn, fn);
     this.chain = next.catch(() => undefined);
     return next;
@@ -90,7 +103,7 @@ export class Checkpoints {
 
   private run(
     args: string[],
-    opts: { env?: Record<string, string>; input?: string; timeoutMs?: number; cwd?: string; raw?: boolean; workTree?: string } = {},
+    opts: { env?: Record<string, string>; input?: string; timeoutMs?: number; cwd?: string; raw?: boolean; workTree?: string; stop?: AbortSignal } = {},
   ): Promise<GitResult> {
     const full = [
       ...(opts.raw ? [] : [`--git-dir=${this.store}`, `--work-tree=${opts.workTree ?? this.workTree}`]),
@@ -100,8 +113,11 @@ export class Checkpoints {
       '-c', 'core.quotepath=false',
       '-c', 'core.fsmonitor=false',
       '-c', 'gc.auto=0',
+      // The record of where the branch was would keep every checkpoint for good (see clean).
+      '-c', 'core.logAllRefUpdates=false',
       ...args,
     ];
+    if (opts.stop?.aborted) return Promise.resolve({ code: -1, stdout: '', stderr: '', timedOut: false });
     return new Promise((resolve) => {
       const child = spawn(programPath('git'), full, {
         cwd: opts.cwd ?? this.workTree,
@@ -111,9 +127,20 @@ export class Checkpoints {
       const out: Buffer[] = [];
       const err: Buffer[] = [];
       let timedOut = false;
+      // With the programs it started: git leaves the packing to one of its own.
+      const onStop = () => void killTree(child.pid);
+      if (opts.stop) {
+        opts.stop.addEventListener('abort', onStop, { once: true });
+        try {
+          if (child.pid) os.setPriority(child.pid, os.constants.priority.PRIORITY_BELOW_NORMAL);
+        } catch {
+          /* it runs at the usual one */
+        }
+      }
       const timer = setTimeout(() => {
         timedOut = true;
-        child.kill();
+        if (opts.stop) void killTree(child.pid);
+        else child.kill();
       }, opts.timeoutMs ?? 60000);
       child.stdout.on('data', (d: Buffer) => out.push(d));
       child.stderr.on('data', (d: Buffer) => err.push(d));
@@ -124,6 +151,7 @@ export class Checkpoints {
       });
       child.on('close', (code) => {
         clearTimeout(timer);
+        opts.stop?.removeEventListener('abort', onStop);
         resolve({ code: code ?? -1, stdout: Buffer.concat(out).toString('utf8'), stderr: Buffer.concat(err).toString('utf8'), timedOut });
       });
       // git may end before reading all of the input; its exit code says what happened, and an unhandled broken pipe
@@ -347,10 +375,91 @@ export class Checkpoints {
     try {
       rmSync(this.indexFile() + '.lock', { force: true });
       const dir = path.join(this.store, 'objects', 'pack');
-      for (const f of readdirSync(dir)) if (f.startsWith('tmp_')) rmSync(path.join(dir, f), { force: true });
+      for (const f of readdirSync(dir)) if (f.startsWith('tmp_') || f.startsWith('.tmp-')) rmSync(path.join(dir, f), { force: true });
     } catch {
       /* it only takes up space */
     }
+  }
+
+  /**
+   * Lets go of old checkpoints and packs the rest, at most once a day. Meant for when nothing runs: it ends as soon as
+   * the store is asked for anything else, and the next call starts over. Cutting it off is safe at any point, since git
+   * deletes an object only when a finished pack has it or nothing leads to it. True when there is nothing left to do.
+   */
+  clean(o: { now?: number; keep?: number } = {}): Promise<boolean> {
+    if (this.disabled || this.cleaning || !existsSync(path.join(this.store, 'HEAD'))) return Promise.resolve(false);
+    const now = o.now ?? Date.now();
+    const stamp = path.join(this.store, 'info', 'cleaned');
+    try {
+      if (Math.abs(now - statSync(stamp).mtimeMs) < DAY_MS) return Promise.resolve(true);
+    } catch {
+      /* never cleaned */
+    }
+    const mine = (this.cleaning = new AbortController());
+    return this.inLine(async () => {
+      try {
+        if (mine.signal.aborted) return false;
+        await this.init();
+        await this.cleanInner(now, o.keep ?? KEEP_LAST, mine.signal);
+        if (mine.signal.aborted) return false;
+        // Also after one that failed (a damaged store): once a day is enough to try.
+        writeFileSync(stamp, '', 'utf8');
+        return true;
+      } finally {
+        if (this.cleaning === mine) this.cleaning = undefined;
+      }
+    });
+  }
+
+  /** Ends a clean-up under way and waits until its programs are gone. */
+  async stopCleaning(): Promise<void> {
+    if (!this.cleaning) return;
+    this.cleaning.abort();
+    await this.chain;
+  }
+
+  /** Packs without their index, which git writes last: nothing reads them. Not the last hour's, as with prune below. */
+  private dropLostPacks(now: number): void {
+    const dir = path.join(this.store, 'objects', 'pack');
+    try {
+      const files = readdirSync(dir);
+      const whole = new Set(files.filter((f) => f.endsWith('.idx')).map((f) => f.slice(0, -4)));
+      for (const f of files) if (/^pack-[0-9a-f]+\.\w+$/.test(f) && !whole.has(f.slice(0, f.indexOf('.'))) && now - statSync(path.join(dir, f)).mtimeMs > 3600_000) rmSync(path.join(dir, f), { force: true });
+    } catch {
+      /* next time */
+    }
+  }
+
+  private async cleanInner(now: number, keep: number, stop: AbortSignal): Promise<void> {
+    // Left by one that was cut off.
+    this.dropHalfPack();
+    this.dropLostPacks(now);
+    rmSync(path.join(this.store, 'shallow.lock'), { force: true });
+    const log = await this.run(['log', '--format=%H %ct', 'refs/heads/main'], { stop });
+    if (log.code !== 0) return;
+    const list = log.stdout.split('\n').filter(Boolean);
+    let cut = keep - 1;
+    for (let i = cut + 1; i < list.length; i++) if (now - Number(list[i].slice(41)) * 1000 <= KEEP_DAYS * DAY_MS) cut = i;
+    const drop = cut < list.length - 1;
+    if (drop) {
+      // git's list of commits to take for the first ones: what came before them is no longer part of the history.
+      const file = path.join(this.store, 'shallow');
+      writeFileSync(file + '.new', list[cut].slice(0, 40) + '\n', 'utf8');
+      renameSync(file + '.new', file);
+      // Kept by stores made before that was turned off.
+      rmSync(path.join(this.store, 'logs'), { recursive: true, force: true });
+      this.known.clear();
+    }
+    const count = await this.run(['count-objects', '-v'], { stop });
+    const n = (k: string) => Number(new RegExp(`^${k}: (\\d+)`, 'm').exec(count.stdout)?.[1] ?? 0);
+    if (stop.aborted || (!drop && n('count') < 500 && n('packs') < 20)) return;
+    // What the index holds stays too. One thread, a small window and no deltas for big files: it is in no hurry.
+    const env = { GIT_INDEX_FILE: this.indexFile() };
+    const pack = ['-c', 'repack.writeBitmaps=false', '-c', 'pack.threads=1', '-c', 'core.bigFileThreshold=2m', 'repack', '-a', '-d', '-l', '-q', '--window-memory=64m'];
+    const r = await this.run(pack, { env, stop, timeoutMs: 20 * 60000 });
+    if (r.code !== 0) this.dropHalfPack();
+    // Not the last hour's: if the app was ended meanwhile and opened again, they may be of a checkpoint being made.
+    else if (!stop.aborted) await this.run(['prune', `--expire=@${Math.floor(now / 1000) - 3600} +0000`], { env, stop, timeoutMs: 10 * 60000 });
   }
 
   private async snapshotInner(label: string): Promise<string | null> {
@@ -460,7 +569,7 @@ export class Checkpoints {
   /** Files that differ between two checkpoints. */
   changes(from: string, to: string): Promise<FileChange[]> {
     return this.lock(async () => {
-      if (!(await this.valid(from)) || !(await this.valid(to))) throw new Error('없는 체크포인트예요');
+      if (!(await this.valid(from)) || !(await this.valid(to))) throw new Error(GONE);
       return this.changesInner(from, to);
     });
   }
@@ -468,7 +577,7 @@ export class Checkpoints {
   /** Lines added and removed between two checkpoints (binary files don't count). */
   lineStat(from: string, to: string): Promise<{ added: number; removed: number }> {
     return this.lock(async () => {
-      if (!(await this.valid(from)) || !(await this.valid(to))) throw new Error('없는 체크포인트예요');
+      if (!(await this.valid(from)) || !(await this.valid(to))) throw new Error(GONE);
       const r = await this.run(['diff', '--numstat', '--no-renames', '-z', from, to]);
       if (r.code !== 0) throw new Error(`줄 수를 세지 못했어요: ${r.stderr.trim()}`);
       let added = 0;
@@ -487,7 +596,7 @@ export class Checkpoints {
   /** Unified diff between two checkpoints, cut at maxChars. */
   diff(from: string, to: string, maxChars = 400_000): Promise<{ diff: string; truncated: boolean }> {
     return this.lock(async () => {
-      if (!(await this.valid(from)) || !(await this.valid(to))) throw new Error('없는 체크포인트예요');
+      if (!(await this.valid(from)) || !(await this.valid(to))) throw new Error(GONE);
       const r = await this.run(['diff', '--no-color', '--no-ext-diff', from, to]);
       if (r.code !== 0) throw new Error(`diff를 만들지 못했어요: ${r.stderr.trim()}`);
       return r.stdout.length > maxChars ? { diff: r.stdout.slice(0, maxChars), truncated: true } : { diff: r.stdout, truncated: false };
@@ -590,7 +699,7 @@ export class Checkpoints {
   /** What restoring would change (the current files against the checkpoint), and what it would leave alone. */
   preview(target: string): Promise<{ changes: FileChange[]; kept: KeptFile[] }> {
     return this.lock(async () => {
-      if (!(await this.valid(target))) throw new Error('없는 체크포인트예요. 오래돼서 지워졌을 수 있어요.');
+      if (!(await this.valid(target))) throw new Error(GONE);
       const now = await this.snapshotInner('미리 보기');
       if (!now) throw new Error(this.disabled ? `되돌리기가 꺼져 있어요: ${this.disabled}` : '지금 파일 상태를 저장하지 못했어요');
       return this.planRestore(now, target);
@@ -601,9 +710,10 @@ export class Checkpoints {
    * Puts the project's files back to a checkpoint. The current state is saved first (backup), so the restore itself can be
    * undone by restoring the backup.
    */
-  restore(target: string): Promise<{ backup: string; changes: FileChange[]; kept: KeptFile[]; errors: string[] }> {
+  /** `changes`: the files put back; `failed`: how many could not be, for the reasons in `errors`. */
+  restore(target: string): Promise<{ backup: string; changes: FileChange[]; kept: KeptFile[]; failed: number; errors: string[] }> {
     return this.lock(async () => {
-      if (!(await this.valid(target))) throw new Error('없는 체크포인트예요. 오래돼서 지워졌을 수 있어요.');
+      if (!(await this.valid(target))) throw new Error(GONE);
       // Made ready first, so that nothing slow stands between the last look at the files and writing them.
       const env = { GIT_INDEX_FILE: path.join(this.store, 'restore-index') };
       const rt = await this.run(['read-tree', target], { env });
@@ -659,8 +769,16 @@ export class Checkpoints {
         /* written over next time */
       }
       // The next turn's "before" should be the restored state.
-      await this.snapshotInner('되돌린 뒤');
-      return { backup, changes, kept, errors };
+      const after = await this.snapshotInner('되돌린 뒤');
+      let failed = 0;
+      if (errors.length) {
+        // git says what went wrong, not for which files: those are the ones still different.
+        const still = after ? new Set((await this.changesInner(after, target)).map((c) => c.path)) : undefined;
+        const all = changes.length;
+        changes = changes.filter((c) => (still ? !still.has(c.path) : !errors.some((e) => e.includes(c.path))));
+        failed = Math.max(1, all - changes.length);
+      }
+      return { backup, changes, kept, failed, errors };
     });
   }
 

@@ -116,7 +116,7 @@ const firstLines = (s: string, n = 6) => s.split(/\r?\n/).filter(Boolean).slice(
 export class Updater {
   info: UpdateInfo = { mode: 'none', supported: false, checking: false, applying: false, behind: 0, ahead: 0, dirty: false, commits: [], log: [] };
   readonly release?: ReleaseInfo;
-  private latestAsset?: { name: string; url?: string; sha256?: string };
+  private latestAsset?: { name: string; url?: string; sha256?: string; size?: number };
 
   constructor(
     private appRoot: string,
@@ -241,7 +241,7 @@ export class Updater {
       let tag = '';
       let title = '';
       let notes = '';
-      let asset: { name: string; url?: string; sha256?: string } | undefined;
+      let asset: typeof this.latestAsset;
       // gh first (its keyring login also reads a private repo); without gh, or logged out, the public API.
       const gh = await exec('gh', ['release', 'view', '--repo', rel.repo, '--json', 'tagName,name,body,assets'], this.appRoot, 60000, gitEnv());
       if (gh.code === 0) {
@@ -250,7 +250,7 @@ export class Updater {
         title = j.name ?? '';
         notes = j.body ?? '';
         const a = (j.assets ?? []).find((x: any) => SETUP_RE.test(x.name));
-        if (a) asset = { name: a.name, sha256: releaseSha256(a, notes) };
+        if (a) asset = { name: a.name, sha256: releaseSha256(a, notes), size: a.size };
       } else if (/release not found/i.test(gh.out)) {
         tag = '';
       } else {
@@ -268,7 +268,7 @@ export class Updater {
         title = j.name ?? '';
         notes = j.body ?? '';
         const a = (j.assets ?? []).find((x: any) => SETUP_RE.test(x.name));
-        if (a) asset = { name: a.name, url: a.browser_download_url, sha256: releaseSha256(a, notes) };
+        if (a) asset = { name: a.name, url: a.browser_download_url, sha256: releaseSha256(a, notes), size: a.size };
       }
       const newer = !!tag && compareVersions(tag, rel.version) > 0;
       this.latestAsset = asset;
@@ -297,7 +297,7 @@ export class Updater {
     const tag = this.info.latest!;
     const dir = path.join(downloadRoot(), tag.replace(/[^\w.-]/g, '_'));
     mkdirSync(dir, { recursive: true });
-    this.say(`${tag} 설치 파일을 내려받는 중… (200MB 안팎이라 몇 분 걸릴 수 있어요)`);
+    this.say(`${tag} 설치 파일을 내려받는 중… (${Math.round((this.latestAsset?.size || 130e6) / 1e6)}MB쯤이라 몇 분 걸릴 수 있어요)`);
     const gh = await exec('gh', ['release', 'download', tag, '--repo', rel.repo, '--pattern', 'Ai-De-Setup-*.exe', '--dir', dir, '--clobber'], this.appRoot, 30 * 60000, gitEnv());
     if (gh.code !== 0) {
       const url = this.latestAsset?.url;

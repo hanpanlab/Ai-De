@@ -6,7 +6,9 @@ import { useApp, useModalKeys } from './util';
 export function UpdatePanel({ onClose }: { onClose: () => void }) {
   const { state, act, confirm, toast } = useApp();
   const u = state.update;
-  const [restarting, setRestarting] = useState(false);
+  const [asked, setRestarting] = useState(false);
+  // An error after that: the new version couldn't be started, and this one goes on.
+  const restarting = asked && !u?.error;
 
   const apply = async () => {
     for (let stopCommands = false; ; stopCommands = true) {

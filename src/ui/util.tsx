@@ -24,6 +24,18 @@ export interface Ctx {
   pickFolder: (o: FolderPickOpts) => Promise<string | null>;
 }
 
+/** In the place of what couldn't be loaded (why was in the notice), with a way to try again. */
+export function LoadFailed({ again }: { again: () => void }) {
+  return (
+    <div className="hint load-failed">
+      불러오지 못했어요.
+      <button className="btn small" onClick={again}>
+        다시 시도
+      </button>
+    </div>
+  );
+}
+
 export interface FolderPickOpts {
   title: string;
   hint?: string;

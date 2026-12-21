@@ -7,7 +7,7 @@ import { Preview } from './Preview';
 import { TasksPanel } from './Tasks';
 import { TerminalPanel } from './Terminal';
 import type { GitStatus } from '../server/gitops';
-import { bumpGit, DiffView, NoRepo, useApp, useDraft, useGitVersion, type RightTab } from './util';
+import { bumpGit, DiffView, LoadFailed, NoRepo, useApp, useDraft, useGitVersion, type RightTab } from './util';
 
 const TABS: { id: RightTab; label: string }[] = [
   { id: 'diff', label: '변경' },
@@ -217,9 +217,14 @@ function WorkingDiff() {
   const [data, setData] = useState<{ diff: string; status: string; isRepo: boolean } | null>(null);
   // A commit may be made while the first is still being read: only the latest counts.
   const asked = useRef(0);
+  const [failed, setFailed] = useState(false);
   const load = () => {
     const mine = ++asked.current;
-    return act<{ diff: string; status: string; isRepo: boolean }>('git.diff').then((r) => r && mine === asked.current && setData(r));
+    return act<{ diff: string; status: string; isRepo: boolean }>('git.diff').then((r) => {
+      if (mine !== asked.current) return;
+      setFailed(!r);
+      if (r) setData(r);
+    });
   };
   // Both are asked for at once, and the diff waits for the list above it: nothing jumps.
   const [ready, setReady] = useState(false);
@@ -246,7 +251,9 @@ function WorkingDiff() {
           bumpGit();
         }}
       />
-      {!ready || !data ? (
+      {ready && failed ? (
+        <LoadFailed again={() => void load()} />
+      ) : !ready || !data ? (
         <div className="hint">불러오는 중…</div>
       ) : data.diff.trim() ? (
         <DiffView diff={data.diff} />

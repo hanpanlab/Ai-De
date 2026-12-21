@@ -5,7 +5,7 @@ import type { RoomMode, StartSetup } from '../core/types';
 import { Icon } from './icons';
 import { call } from './api';
 import { useUnsaved } from './unsaved';
-import { useApp, useModalKeys } from './util';
+import { LoadFailed, useApp, useModalKeys } from './util';
 
 const MODE_LABEL: Record<RoomMode, string> = { chat: '그룹 채팅', lead: '리더 + 자문', parallel: '병렬 개발' };
 const TAB_LABEL: Record<string, string> = { '': '그대로', diff: '변경', tasks: '작업', file: '파일', preview: '미리보기', term: '터미널', logs: '로그' };
@@ -174,7 +174,11 @@ export function SetupsPanel({ onClose }: { onClose: () => void }) {
   };
   useModalKeys(back, () => void escape());
 
-  const load = () => act<{ list: StartSetup[]; autoId?: string }>('setups.list').then((d) => d && setData(d));
+  const [failed, setFailed] = useState(false);
+  const load = () => {
+    setFailed(false);
+    return act<{ list: StartSetup[]; autoId?: string }>('setups.list').then((d) => (d ? setData(d) : setFailed(true)));
+  };
   useEffect(() => {
     void load();
     void call<{ shells: Shell[] }>('pty.info')
@@ -249,7 +253,9 @@ export function SetupsPanel({ onClose }: { onClose: () => void }) {
           <Editor draft={editing} shells={shells} onSave={save} onCancel={() => setEditing(null)} onChanged={(v) => (changed.current = v)} />
         ) : (
           <>
-            {!data ? (
+            {failed ? (
+              <LoadFailed again={() => void load()} />
+            ) : !data ? (
               <div className="hint">불러오는 중…</div>
             ) : data.list.length === 0 ? (
               <div className="note">저장한 시작 구성이 없어요. 지금 상태(켜진 에이전트, 모드, 열린 터미널, 미리보기 주소)로 하나 만들어 보세요.</div>

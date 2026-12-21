@@ -11,6 +11,7 @@ using System.Globalization;
 using System.IO;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
@@ -182,16 +183,38 @@ static class AppWindow
                 exitCode = 6;
                 form.Close();
             }
-            else if (e.ProcessFailedKind == CoreWebView2ProcessFailedKind.RenderProcessExited || e.ProcessFailedKind == CoreWebView2ProcessFailedKind.RenderProcessUnresponsive)
+            else if (e.ProcessFailedKind == CoreWebView2ProcessFailedKind.RenderProcessExited)
             {
                 try { core.Reload(); } catch { }
             }
+            else if (e.ProcessFailedKind == CoreWebView2ProcessFailedKind.RenderProcessUnresponsive) ReloadIfStuck(core);
         };
         // Granted before the page loads, as the Edge window's profile had it: the page notifies only once permission is
         // granted, and asks for it only when the bell is pressed.
         try { await core.Profile.SetPermissionStateAsync(CoreWebView2PermissionKind.Notifications, origin.GetLeftPart(UriPartial.Authority), CoreWebView2PermissionState.Allow); }
         catch (Exception e) { Log("알림 권한을 미리 줄 수 없어요: " + e.Message); }
         core.Navigate(url);
+    }
+
+    static bool stuckWait;
+
+    // A page that is busy for some seconds comes back by itself, and a reload would lose what was typed in the editor: only
+    // one that still runs nothing after this long is loaded again.
+    static async void ReloadIfStuck(CoreWebView2 core)
+    {
+        if (stuckWait) return;
+        stuckWait = true;
+        try
+        {
+            Task answer = core.ExecuteScriptAsync("1");
+            if (await Task.WhenAny(answer, Task.Delay(45000)) != answer)
+            {
+                Log("창이 응답하지 않아서 새로고침해요");
+                core.Reload();
+            }
+        }
+        catch (Exception e) { Log("응답하지 않는 창을 새로고침하지 못했어요: " + e.Message); }
+        stuckWait = false;
     }
 
     static bool SameOrigin(string u)

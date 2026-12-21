@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { ChatMessage, FileChange, KeptFile, TurnFiles } from '../core/types';
 import { editorGuard } from './FileEditor';
 import { Icon } from './icons';
-import { bumpFs, DiffView, useApp, useModalKeys, type Ctx } from './util';
+import { bumpFs, DiffView, LoadFailed, useApp, useModalKeys, type Ctx } from './util';
 
 const STATUS_LABEL: Record<string, string> = { A: '추가', M: '수정', D: '삭제' };
 /** In a restore preview the change goes from now to the checkpoint. */
@@ -49,10 +49,11 @@ export async function restoreTo(ctx: Ctx, id: string, title: string): Promise<vo
     danger: true,
   });
   if (!ok) return;
-  const r = await ctx.act<{ total: number }>('checkpoint.restore', { id });
+  const r = await ctx.act<{ total: number; failed: number }>('checkpoint.restore', { id });
   if (!r) return;
   bumpFs();
-  ctx.toast(`파일 ${r.total}개를 되돌렸어요`, 'info');
+  if (r.failed) ctx.toast(`${r.total ? `파일 ${r.total}개를 되돌렸고, ` : ''}${r.failed}개는 되돌리지 못했어요. 이유는 대화에 적어 뒀어요.`);
+  else ctx.toast(`파일 ${r.total}개를 되돌렸어요`, 'info');
 }
 
 /** User message: put the files back to how they were before this message. */
@@ -111,14 +112,17 @@ export function FilesChip({ m }: { m: ChatMessage }) {
 
 function FilesModal({ files, title, onClose }: { files: TurnFiles; title: string; onClose: () => void }) {
   const { act, openFile } = useApp();
-  const [diff, setDiff] = useState<{ diff: string; truncated: boolean } | null>(null);
+  /** null: it couldn't be read. */
+  const [diff, setDiff] = useState<{ diff: string; truncated: boolean } | null>();
+  const [tries, setTries] = useState(0);
   useEffect(() => {
     let alive = true;
-    void act<{ diff: string; truncated: boolean }>('checkpoint.diff', { from: files.before, to: files.after }).then((d) => alive && d && setDiff(d));
+    setDiff(undefined);
+    void act<{ diff: string; truncated: boolean }>('checkpoint.diff', { from: files.before, to: files.after }).then((d) => alive && setDiff(d ?? null));
     return () => {
       alive = false;
     };
-  }, [files.before, files.after]);
+  }, [files.before, files.after, tries]);
   const back = useRef<HTMLDivElement>(null);
   useModalKeys(back, onClose);
   return (
@@ -147,7 +151,7 @@ function FilesModal({ files, title, onClose }: { files: TurnFiles; title: string
           ))}
           {files.total > files.changes.length && <div className="hint">… 외 {files.total - files.changes.length}개</div>}
         </div>
-        {!diff ? <div className="hint">변경 내용을 불러오는 중…</div> : <DiffView diff={diff.diff} />}
+        {diff ? <DiffView diff={diff.diff} /> : diff === null ? <LoadFailed again={() => setTries(tries + 1)} /> : <div className="hint">변경 내용을 불러오는 중…</div>}
         {diff?.truncated && <div className="hint">너무 길어서 앞부분만 보여 드려요.</div>}
         <div className="modal-foot">
           <div className="spacer" />

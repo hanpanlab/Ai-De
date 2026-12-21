@@ -62,6 +62,8 @@ const PROMPT_END = /[>$#%]$/;
 
 const SCROLLBACK = 256 * 1024;
 const MAX_TERMS = 8;
+/** Letters sent to a shell at a time. */
+const INPUT_PART = 64 * 1024;
 
 export class Terminals {
   private terms = new Map<string, Term>();
@@ -223,7 +225,14 @@ export class Terminals {
   input(id: string, data: string): void {
     const t = this.terms.get(id);
     if (!t?.info.alive || !data) return;
-    t.proc.stdin.write(frame(0, Buffer.from(data, 'utf8')));
+    // In parts: the terminal host takes a part over 1MB for a broken pipe and ends, shell and all.
+    for (let at = 0; at < data.length; ) {
+      let end = Math.min(at + INPUT_PART, data.length);
+      // Never between the two halves of an emoji.
+      if (end < data.length && /[\uD800-\uDBFF]/.test(data[end - 1])) end--;
+      t.proc.stdin.write(frame(0, Buffer.from(data.slice(at, end), 'utf8')));
+      at = end;
+    }
   }
 
   resize(id: string, cols: number, rows: number): void {

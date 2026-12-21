@@ -178,11 +178,12 @@ createInterface({ input: process.stdin }).on('line', (line) => {
       update(mode === 'slowmode' ? ` in ${current}` : ' done');
       send({ jsonrpc: '2.0', id: pending, result: { stopReason: 'end_turn' } });
       pending = null;
-    }, mode === 'slow' ? 8000 : mode === 'slowmode' ? 700 : 300);
+    }, mode === 'slow' || mode === 'dies' ? 8000 : mode === 'slowmode' ? 700 : 300);
     return;
   }
   if (m.method === 'session/cancel' && mode === 'asklate' && pending !== null)
     return send({ jsonrpc: '2.0', id: 'ask', method: 'session/request_permission', params: { sessionId: 's1', toolCall: { toolCallId: 'c1', title: 'npm test', kind: 'execute' }, options: [{ optionId: 'yes', name: 'Yes', kind: 'allow_once' }, { optionId: 'no', name: 'No', kind: 'reject_once' }] } });
+  if (m.method === 'session/cancel' && mode === 'dies') process.exit(3);
   if (m.method === 'session/cancel' && mode !== 'hang' && pending !== null) {
     clearTimeout(timer);
     send({ jsonrpc: '2.0', id: pending, result: { stopReason: 'cancelled' } });

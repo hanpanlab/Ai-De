@@ -5,6 +5,7 @@
 // terminals with a command running. No AI calls and no network.
 // Usage: npx tsx scripts/safety-test.ts [section…]   (needs git on PATH; Windows)
 import { execFileSync, spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -12,7 +13,7 @@ import { Checkpoints } from '../src/core/checkpoints';
 import * as G from '../src/core/git';
 import { repoPrograms } from '../src/core/gittrust';
 import { DEFAULT_PROFILES } from '../src/core/presets';
-import { programPath, setAppRoot } from '../src/core/proc';
+import { programPath, setAppRoot, startApart } from '../src/core/proc';
 import { Room } from '../src/core/room';
 import type { AgentDriver, AgentProfile, DriverEvents, TaskInfo } from '../src/core/types';
 import { App } from '../src/server/app';
@@ -92,6 +93,92 @@ async function restores(): Promise<void> {
   check(existsSync(at('pack')) && readFileSync(at('pack')).equals(big), 'nor is one standing where the checkpoint has a folder');
   check(!r.errors.length && readFileSync(at('gone.txt'), 'utf8') === 'gone\n', 'the other files are put back', JSON.stringify(r.errors));
   check(readdirSync(dir).includes('Readme.md') && readFileSync(at('Readme.md'), 'utf8') === 'r1\n', 'a file renamed only in case is put back under its old name', readdirSync(dir).join(', '));
+}
+
+/** A file another program holds can't be put back: it is counted as failed, not as done. */
+async function heldFile(): Promise<void> {
+  const dir = path.join(base, 'held', 'proj');
+  mkdirSync(dir, { recursive: true });
+  const at = (f: string) => path.join(dir, f);
+  const cp = new Checkpoints(dir, path.join(base, 'held', 'cp.git'));
+  for (const f of ['held.txt', 'free.txt']) writeFileSync(at(f), 'before\n');
+  const s1 = (await cp.snapshot('s1'))!;
+  for (const f of ['held.txt', 'free.txt']) writeFileSync(at(f), 'after, longer\n');
+  // Others may read it, not write or delete it.
+  const holder = spawn(programPath('powershell.exe'), ['-NoProfile', '-NonInteractive', '-Command', `$f = [IO.File]::Open('${at('held.txt')}', 'Open', 'Read', 'Read'); 'held'; [Console]::In.ReadLine() | Out-Null; $f.Close()`], { stdio: ['pipe', 'pipe', 'ignore'] });
+  await new Promise<void>((done) => holder.stdout.once('data', () => done()));
+  const r = await cp.restore(s1);
+  check(r.failed === 1 && r.changes.map((c) => c.path).join() === 'free.txt' && r.errors.length > 0, 'a file another program holds is not counted as put back', JSON.stringify({ failed: r.failed, changes: r.changes, errors: r.errors }));
+  check(readFileSync(at('free.txt'), 'utf8') === 'before\n' && readFileSync(at('held.txt'), 'utf8') === 'after, longer\n', 'the others are');
+  holder.stdin.end('\n');
+  await new Promise((done) => holder.once('close', done));
+  const again = await cp.restore(s1);
+  check(again.failed === 0 && readFileSync(at('held.txt'), 'utf8') === 'before\n', 'once it is let go of, the same restore finishes');
+}
+
+/** A program that can't start says so to its caller; unheard, it would end the app. */
+async function starts(): Promise<void> {
+  const dir = path.join(base, 'starts');
+  mkdirSync(dir, { recursive: true });
+  const broken = path.join(dir, 'setup.exe');
+  writeFileSync(broken, 'not a program');
+  const how = (f: string) => startApart(f, []).then(() => 'started', (e) => String(e.message));
+  const [none, bad] = await Promise.all([how(path.join(dir, 'none.exe')), how(broken)]);
+  check(/^none\.exe을\(를\) 열지 못했어요/.test(none) && /^setup\.exe을\(를\) 열지 못했어요/.test(bad), 'a program that is missing or broken is reported', `${none} | ${bad}`);
+}
+
+/** Old checkpoints go and the rest stays whole, also when the clean-up is cut off by a turn. */
+async function cleanUp(): Promise<void> {
+  const dir = path.join(base, 'cleanup', 'proj');
+  const store = path.join(base, 'cleanup', 'cp.git');
+  mkdirSync(dir, { recursive: true });
+  const at = (f: string) => path.join(dir, f);
+  const cp = new Checkpoints(dir, store);
+  const ids: string[] = [];
+  const texts: string[] = [];
+  for (let i = 0; i < 7; i++) {
+    texts.push(randomBytes(150_000).toString('hex'));
+    writeFileSync(at('data.txt'), texts[i]);
+    writeFileSync(at(`n${i}.txt`), `${i}\n`);
+    ids.push((await cp.snapshot(`s${i}`))!);
+  }
+  const files = (d: string): string[] => readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? files(path.join(d, e.name)) : [path.join(d, e.name)]));
+  const size = () => files(path.join(store, 'objects')).reduce((n, f) => n + statSync(f).size, 0);
+  const fsck = () => execFileSync('git', [`--git-dir=${store}`, 'fsck', '--full'], { encoding: 'utf8', stdio: 'pipe' });
+  const before = size();
+  check(await cp.clean({ keep: 3 }), 'a clean-up with nothing old runs to its end');
+  check((await cp.changes(ids[0], ids[6])).length === 7 && size() === before, 'and takes nothing away');
+  const later = Date.now() + 40 * 24 * 3600 * 1000;
+  // A turn that starts meanwhile doesn't wait for it, and gets a whole checkpoint.
+  const cut = cp.clean({ now: later, keep: 3 });
+  await sleep(150);
+  writeFileSync(at('turn.txt'), 'turn\n');
+  const turn = await cp.snapshot('turn');
+  check((await cut) === false && !!turn, 'a clean-up gives way to a turn', String(await cut));
+  fsck();
+  const lost = path.join(store, 'objects', 'pack', `pack-${'0'.repeat(40)}.pack`);
+  mkdirSync(path.dirname(lost), { recursive: true });
+  writeFileSync(lost, 'cut off');
+  check(await cp.clean({ now: later, keep: 3 }), 'the next one goes through');
+  check(!existsSync(lost) && files(path.join(store, 'objects', 'pack')).some((f) => f.endsWith('.idx')), 'and takes away half a pack an earlier one left');
+  const after = size();
+  check(after < before * 0.6, 'what only old checkpoints had is off the disk', `${before} -> ${after}`);
+  fsck();
+  const gone = await cp.preview(ids[4]).then(() => '', (e) => e.message);
+  check(/30일이 지난/.test(gone), 'a checkpoint let go of says so', gone);
+  const kept = await cp.restore(ids[5]);
+  check(kept.errors.length === 0 && readFileSync(at('data.txt'), 'utf8') === texts[5] && !existsSync(at('n6.txt')) && existsSync(at('n0.txt')) && !existsSync(at('turn.txt')), 'one that stays restores everything', JSON.stringify(kept.errors));
+  const undo = await cp.restore(kept.backup);
+  check(undo.errors.length === 0 && readFileSync(at('data.txt'), 'utf8') === texts[6] && existsSync(at('turn.txt')), 'and that can be undone');
+  // The next start reads the same store.
+  const again = new Checkpoints(dir, store);
+  writeFileSync(at('next.txt'), 'next\n');
+  const next = await again.snapshot('next');
+  check(!!next && (await again.changes(ids[6], next!)).map((c) => c.path).join() === 'next.txt,turn.txt', 'the store works on after a restart');
+  const quick = Date.now();
+  check(await again.clean(), 'a second clean-up on the same day');
+  check(Date.now() - quick < 100, 'does nothing', `${Date.now() - quick}ms`);
+  fsck();
 }
 
 /** Files left out of the checkpoints for a while (over 20MB, a link, a repository of their own) and saved again since. */
@@ -546,6 +633,12 @@ async function lateEdits(): Promise<void> {
   writeFileSync(hook, `#!/bin/sh\necho mine > "${fifth.worktree.replace(/\\/g, '/')}/while-merging.txt"\n`);
   await room.mergeTask(fifth.id);
   check((fifth.status as string) === 'merged' && existsSync(path.join(fifth.worktree, 'while-merging.txt')) && said().some((m) => m.includes('while-merging.txt') && m.includes('남겨 뒀어요')), 'an edit made while git merged keeps the folder, and the room says so', said().at(-1)?.slice(0, 200));
+  const last = await make('병합 중 커밋');
+  const wt = last.worktree.replace(/\\/g, '/');
+  writeFileSync(hook, `#!/bin/sh\nunset $(git rev-parse --local-env-vars)\ncd "${wt}" && echo late > late.txt && git add late.txt && git -c user.name=t -c user.email=t@t commit -q -m late\n`);
+  await room.mergeTask(last.id);
+  const tip = execFileSync('git', ['-C', dir, 'log', '-1', '--format=%s', last.branch], { encoding: 'utf8' }).trim();
+  check((last.status as string) === 'merged' && existsSync(path.join(last.worktree, 'late.txt')) && tip === 'late' && said().some((m) => m.includes('새 커밋') && m.includes(last.branch)), 'a commit made while git merged keeps the folder and the branch', `${tip} | ${said().at(-1)?.slice(0, 200)}`);
   rmSync(hook);
 
   // git can't say what is there: not merged as if there were nothing.
@@ -757,6 +850,8 @@ async function slowMerge(): Promise<void> {
   git(cut, 'config', 'filter.slow.smudge', "sh -c 'sleep 12 && cat'");
   // Without this (and with a ";" above), a git whose filter is stopped a moment before itself may still finish the merge.
   git(cut, 'config', 'filter.slow.required', 'true');
+  // Required means both ways: git reads the file again when it was written in the same moment as the index.
+  git(cut, 'config', 'filter.slow.clean', 'cat');
   // Another program has the lock open until some seconds after git was stopped, as a virus scanner may: Windows doesn't
   // delete it then.
   const lock = path.join(cut, '.git', 'index.lock');
@@ -945,11 +1040,16 @@ async function terminals(): Promise<void> {
     busy = await names();
   }
   check(open.length >= 2 && idle === '' && busy === all, 'a terminal counts as busy while a command runs in it, not at its prompt', `prompt: ${idle || 'none'}, command: ${busy} of ${all}`);
+  // Over the 1MB the terminal host takes at a time.
+  for (const x of open) t.input(x.id, '가😀'.repeat(250_000));
+  await sleep(1500);
+  const alive = open.filter((x) => x.alive).length;
+  check(alive === open.length, 'a paste of over 1MB does not end the terminal', `${alive} of ${open.length}`);
   await t.closeAll();
 }
 
 // They share nothing (each has its own folder), so they run at once; names on the command line pick some of them.
-const sections = { restores, leftOut, manyNew, restoreOrder, atOnce, pluginLinks, keys, saves, deletedAgent, stuckMerge, foreignMerge, lateEdits, leftMerge, pushes, gitUpdate, overwrites, slowMerge, unfinished, gitPrograms, badPlugins, terminals };
+const sections = { restores, heldFile, starts, cleanUp, leftOut, manyNew, restoreOrder, atOnce, pluginLinks, keys, saves, deletedAgent, stuckMerge, foreignMerge, lateEdits, leftMerge, pushes, gitUpdate, overwrites, slowMerge, unfinished, gitPrograms, badPlugins, terminals };
 const picked = process.argv.slice(2);
 await Promise.all(Object.entries(sections).map(([name, run]) => (picked.length && !picked.includes(name) ? undefined : section(name, run))));
 for (let i = 0; i < 5; i++) {

@@ -105,7 +105,7 @@ export function EnvPanel({ onClose }: { onClose: () => void }) {
     const tools = act<EnvItem[]>('env.check', {
       inAppWindow: !!(window as any).chrome?.webview,
     }).then((r) => {
-      if (run.current === n) setItems(r ?? []);
+      if (run.current === n) setItems(r ?? [{ id: 'failed', group: 'tools', label: '도구와 설정', status: 'err', detail: '확인하지 못했어요. 다시 점검해 주세요.' }]);
     });
     await Promise.all([tools, ...on.map(checkOne)]);
     if (run.current === n) {
@@ -128,7 +128,7 @@ export function EnvPanel({ onClose }: { onClose: () => void }) {
           {!items && !running ? (
             <div className="note">「점검 시작」을 누르면 확인해요. 에이전트를 띄워 보느라 몇십 초 걸릴 수 있어요.</div>
           ) : (
-            GROUPS.filter((g) => g.id !== 'project' || room).map((g) => (
+            GROUPS.filter((g) => (g.id !== 'project' || room) && (!items || rows(g.id).length > 0)).map((g) => (
               <div key={g.id} className="env-group">
                 <div className="env-head">{g.label}</div>
                 {g.id !== 'agents' && !items && <div className="env-row run">… 확인하는 중</div>}

@@ -1,6 +1,6 @@
 // Ai-De server: serves the UI on 127.0.0.1 and opens it in the app's own WebView2 window (an Edge app window as fallback).
 // Usage: node dist/server.js [--no-open] [--keep-alive] [--port N] [--project DIR]
-import { spawn } from 'node:child_process';
+import { spawn, type SpawnOptions } from 'node:child_process';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { createReadStream, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
@@ -8,7 +8,7 @@ import os from 'node:os';
 import net, { type AddressInfo } from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { addBundledTools, programPath, setAppRoot } from '../core/proc';
+import { addBundledTools, programPath, setAppRoot, startApart } from '../core/proc';
 import type { ToolId } from '../core/providers';
 import { App } from './app';
 import { makeFolder } from './folders';
@@ -150,16 +150,13 @@ function openEdge(url: string): void {
   // The window outlives this server, so it must not keep the app folder as its working directory:
   // Windows can't rename a folder some process sits in, and the installer swaps the app folder on update.
   const cwd = os.tmpdir();
+  const failed = (e: any) => console.error('창을 열지 못했어요:', e?.message ?? e);
   if (edge) {
     const profileDir = path.join(dataDir, 'edge-profile');
     allowNotifications(profileDir, new URL(url).origin);
-    spawn(edge, [`--app=${url}`, `--user-data-dir=${profileDir}`, '--no-first-run', '--no-default-browser-check', '--window-size=1440,920'], {
-      cwd,
-      detached: true,
-      stdio: 'ignore',
-    }).unref();
+    startApart(edge, [`--app=${url}`, `--user-data-dir=${profileDir}`, '--no-first-run', '--no-default-browser-check', '--window-size=1440,920'], { cwd }).catch(failed);
   } else {
-    spawn(programPath('cmd.exe'), ['/c', 'start', '""', url], { cwd, detached: true, stdio: 'ignore', windowsHide: true }).unref();
+    startApart(programPath('cmd.exe'), ['/c', 'start', '""', url], { cwd, windowsHide: true }).catch(failed);
   }
 }
 
@@ -324,25 +321,27 @@ async function applyUpdate(stopCommands: boolean): Promise<{ restarting: boolean
 function runInstaller(file: string): void {
   const installDir = path.dirname(appRoot);
   const extra = flag('--keep-alive') ? ['--keep-alive'] : [];
-  spawn(file, ['/update', `/dir=${installDir}`, `/wait=${process.pid}`, '/relaunch', '--', '--no-open', '--port', String(port), ...extra], {
-    cwd: os.tmpdir(),
-    detached: true,
-    stdio: 'ignore',
-    env: { ...process.env, AI_DE_TOKEN: token, AI_DE_RESTART_FROM: String(process.pid) },
-  }).unref();
-  void shutdown('업데이트를 설치하려고 종료해요');
+  handOver('업데이트를 설치하려고 종료해요', file, ['/update', `/dir=${installDir}`, `/wait=${process.pid}`, '/relaunch', '--', '--no-open', '--port', String(port), ...extra], { cwd: os.tmpdir() }, false);
+}
+
+/**
+ * Ends this process once the one that takes its place runs. Without that (a virus scanner holds the setup file) the app
+ * goes on as it was. `closed`: the update closed the project, for the files its agents hold.
+ */
+function handOver(why: string, file: string, args: string[], opts: SpawnOptions, closed: boolean): void {
+  startApart(file, args, { ...opts, env: { ...process.env, AI_DE_TOKEN: token, AI_DE_RESTART_FROM: String(process.pid) } }).then(
+    () => void shutdown(why),
+    async (e) => {
+      restarting = false;
+      updater.installHeldBack(`새 버전을 시작하지 못해서 지금 버전을 계속 써요. 잠시 뒤에 다시 업데이트해 주세요. ${e.message}`);
+      if (closed && app.config.lastProject) await app.openProject(app.config.lastProject).catch(() => undefined);
+    },
+  );
 }
 
 function restartServer(): void {
   const extra = flag('--keep-alive') ? ['--keep-alive'] : [];
-  spawn(process.execPath, [process.argv[1], '--no-open', '--port', String(port), ...extra], {
-    cwd: appRoot,
-    detached: true,
-    stdio: 'ignore',
-    windowsHide: true,
-    env: { ...process.env, AI_DE_TOKEN: token, AI_DE_RESTART_FROM: String(process.pid) },
-  }).unref();
-  void shutdown('업데이트를 적용하려고 다시 시작해요');
+  handOver('업데이트를 적용하려고 다시 시작해요', process.execPath, [process.argv[1], '--no-open', '--port', String(port), ...extra], { cwd: appRoot, windowsHide: true }, true);
 }
 
 function tokenOk(given: string | undefined | null): boolean {
@@ -634,7 +633,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
   }
   const rel = url.pathname === '/' ? 'index.html' : decodeURIComponent(url.pathname.slice(1));
   const file = path.resolve(uiDir, rel);
-  if (!file.startsWith(path.resolve(uiDir)) || !existsSync(file) || !statSync(file).isFile()) {
+  if (!file.startsWith(path.resolve(uiDir) + path.sep) || !existsSync(file) || !statSync(file).isFile()) {
     res.writeHead(404).end();
     return;
   }

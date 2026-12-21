@@ -18,6 +18,11 @@ function apiError(message: string, status?: number): Error {
   return Object.assign(new Error(message), { status });
 }
 
+/** An API's own words without the key it was sent: some repeat it in their errors, which the conversation keeps. */
+function hideKey(text: string, key: string | undefined): string {
+  return key && key.length >= 8 ? text.split(key).join('(API 키)') : text;
+}
+
 function systemPrompt(cwd: string): string {
   // Kept constant for the whole session so the conversation prefix never changes (role goes in each user turn).
   return [
@@ -167,12 +172,12 @@ export class ApiDriver implements AgentDriver {
       let res = await postJson(`${base}/chat/completions`, headers, body(), signal);
       // Pictures an earlier model took may be what this one refuses: once more without the old ones.
       if (refuses(res.status) && dropPictures(this.openaiHistory, mark)) res = await postJson(`${base}/chat/completions`, headers, body(), signal);
-      if (res.status < 200 || res.status > 299) throw apiError(`API 오류 ${res.status}: ${res.text.slice(0, 500)}`, res.status);
+      if (res.status < 200 || res.status > 299) throw apiError(`API 오류 ${res.status}: ${hideKey(res.text, key).slice(0, 500)}`, res.status);
       let data: any;
       try {
         data = JSON.parse(res.text);
       } catch {
-        throw new Error(`API가 알 수 없는 답을 보냈어요: ${res.text.trim().slice(0, 300) || '(빈 답)'}`);
+        throw new Error(`API가 알 수 없는 답을 보냈어요: ${hideKey(res.text, key).trim().slice(0, 300) || '(빈 답)'}`);
       }
       if (data?.usage) {
         turnIn += Number(data.usage.prompt_tokens ?? 0);
@@ -269,7 +274,7 @@ export class ApiDriver implements AgentDriver {
       } catch (e) {
         if (e instanceof Anthropic.AuthenticationError) throw apiError(`${this.profile.name}: API 키가 없거나 틀렸어요`, e.status);
         if (e instanceof Anthropic.RateLimitError) throw apiError(`${this.profile.name}: 요청 한도에 걸렸어요. 잠시 뒤 다시 해 주세요.`, e.status);
-        if (e instanceof Anthropic.APIError) throw apiError(`${this.profile.name}: API 오류 ${e.status ?? ''} ${e.message}`, e.status);
+        if (e instanceof Anthropic.APIError) throw apiError(`${this.profile.name}: API 오류 ${e.status ?? ''} ${hideKey(e.message, key)}`, e.status);
         throw e;
       }
       if (resp.usage) {
@@ -375,7 +380,7 @@ export async function listApiModels(profile: AgentProfile, key: string | undefin
       }
     } catch (e) {
       if (e instanceof Anthropic.AuthenticationError) throw new Error('API 키가 없거나 틀렸어요');
-      if (e instanceof Anthropic.APIError) throw new Error(`API 오류 ${e.status ?? ''} ${e.message}`);
+      if (e instanceof Anthropic.APIError) throw new Error(`API 오류 ${e.status ?? ''} ${hideKey(e.message, key)}`);
       throw e;
     }
     return out;
@@ -393,7 +398,7 @@ export async function listApiModels(profile: AgentProfile, key: string | undefin
   if (/^https:\/\/openrouter\.ai\//i.test(base) && (await get(`${base}/key`)).status === 401) throw new Error('API 키가 없거나 틀렸어요 (401)');
   const res = await get(`${base}/models`);
   if (!res.ok) {
-    const text = (await res.text()).slice(0, 300);
+    const text = hideKey(await res.text(), key).slice(0, 300);
     // Gemini and Grok answer a wrong key with 400.
     if (res.status === 401 || res.status === 403 || (res.status === 400 && /api[ _-]?key/i.test(text))) throw new Error(`API 키가 없거나 틀렸어요 (${res.status})`);
     throw new Error(`API 오류 ${res.status}: ${text}`);

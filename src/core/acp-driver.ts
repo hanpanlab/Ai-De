@@ -138,6 +138,8 @@ export class AcpDriver implements AgentDriver {
   private cancelled = false;
   /** Made an advisor while its prompt ran: that prompt is being ended, and it goes on in the mode of its new role. */
   private demoted = false;
+  /** Its process was ended for not answering a stop. */
+  private cutOff = false;
   private killTimer?: NodeJS.Timeout;
   private events?: DriverEvents;
   private tools = new Map<string, ToolEvent>();
@@ -519,6 +521,7 @@ export class AcpDriver implements AgentDriver {
     this.prompting = true;
     this.cancelled = false;
     this.demoted = false;
+    this.cutOff = false;
     const role = this.role;
     try {
       try {
@@ -565,8 +568,9 @@ export class AcpDriver implements AgentDriver {
         }
         return { stopReason: r?.stopReason ?? 'end_turn' };
       } catch (e: any) {
-        // Killed after ignoring the cancel: that is a stop, not an error.
-        if (this.cancelled || this.demoted) return { stopReason: 'cancelled' };
+        // Killed after ignoring the cancel, or an agent that answers one with an error: that is a stop, not an error.
+        // One that went away by itself while it was made an advisor is.
+        if (this.cancelled || (this.demoted && (this.cutOff || this.child))) return { stopReason: 'cancelled' };
         // -32000 is ACP's "authentication required", but agents use it for other failures too (a quota, a tool):
         // call it a login problem only when the error says so or the agent reports no login. The process goes, so the
         // next turn starts one that reads the login made in between (an agent may read its credentials only once).
@@ -611,6 +615,7 @@ export class AcpDriver implements AgentDriver {
         this.killTimer = undefined;
         if (!this.prompting || !this.child) return;
         this.log(`중단 요청에 ${CANCEL_GRACE_MS / 1000}초 동안 응답하지 않아서 프로세스를 끝냈어요`);
+        this.cutOff = true;
         void this.kill();
       }, CANCEL_GRACE_MS);
       this.killTimer.unref?.();

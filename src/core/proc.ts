@@ -5,6 +5,24 @@ import path from 'node:path';
 import { AGY_COMMAND } from './presets';
 import { TOOL_COMMANDS, TOOLS, type ToolId } from './providers';
 
+/**
+ * Starts a program of its own (Explorer, an editor, the setup file) that outlives this one; done once it runs. One that
+ * can't be started must be heard here: an error nobody listens for ends the whole app.
+ */
+export function startApart(file: string, args: string[], opts: SpawnOptions = {}): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const failed = (e: any) => reject(new Error(`${path.basename(file.replace(/"/g, ''))}을(를) 열지 못했어요 (${e?.code ?? e?.message ?? e})`));
+    try {
+      const child = spawn(file, args, { detached: true, stdio: 'ignore', ...opts });
+      child.once('spawn', () => resolve());
+      child.on('error', failed);
+      child.unref();
+    } catch (e) {
+      failed(e);
+    }
+  });
+}
+
 let appRoot: string | undefined;
 export function setAppRoot(dir: string): void {
   appRoot = dir;
