@@ -1,15 +1,23 @@
 import { useRef, useState } from 'react';
+import { call } from './api';
 import { Mascot } from './Mascot';
 import { useApp, useModalKeys } from './util';
 
 export function UpdatePanel({ onClose }: { onClose: () => void }) {
-  const { state, act } = useApp();
+  const { state, act, confirm, toast } = useApp();
   const u = state.update;
   const [restarting, setRestarting] = useState(false);
 
   const apply = async () => {
-    const r = await act<{ restarting: boolean }>('update.apply');
-    if (r?.restarting) setRestarting(true);
+    for (let stopCommands = false; ; stopCommands = true) {
+      try {
+        const r = await call<{ restarting: boolean }>('update.apply', { stopCommands });
+        return void (r?.restarting && setRestarting(true));
+      } catch (e: any) {
+        if (e?.code !== 'COMMANDS') return toast(e?.message ?? String(e));
+        if (!(await confirm({ title: '돌고 있는 명령', body: e.message, ok: '멈추고 업데이트', danger: true }))) return;
+      }
+    }
   };
 
   const busy = !!u?.checking || !!u?.applying || restarting;

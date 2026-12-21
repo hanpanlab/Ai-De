@@ -12,6 +12,7 @@ import { Chat } from './Chat';
 import { FolderPicker } from './FolderPicker';
 import { Guide } from './Guide';
 import { editorGuard } from './FileEditor';
+import { longDraft, unsavedForms } from './unsaved';
 import { RightPanel } from './RightPanel';
 import { SetupsPanel } from './SetupsPanel';
 import { EnvPanel } from './EnvPanel';
@@ -65,6 +66,10 @@ export function App() {
   const [dialog, setDialog] = useState<DialogState | null>(null);
   const [picker, setPicker] = useState<(FolderPickOpts & { resolve: (dir: string | null) => void }) | null>(null);
   const firstBuild = useRef<string | undefined>(undefined);
+  /** The server runs a newer build than this page, which was not reloaded because something in it isn't saved. */
+  const [newBuild, setNewBuild] = useState(false);
+  /** The question before the window closes is open. */
+  const closing = useRef(false);
   const fileRelRef = useRef<string | null>(null);
   fileRelRef.current = fileRel;
 
@@ -95,8 +100,52 @@ export function App() {
   useEffect(() => {
     if (!state.buildId) return;
     if (!firstBuild.current) firstBuild.current = state.buildId;
-    else if (firstBuild.current !== state.buildId) location.reload();
+    else if (firstBuild.current !== state.buildId) {
+      // Edits and changed settings would go with the page: the user reloads it when they are ready.
+      if (editorGuard.dirty || unsavedForms().length) setNewBuild(true);
+      else location.reload();
+    }
   }, [state.buildId]);
+
+  /** What a close or a reload of the page would lose. */
+  const unsavedNow = () => [...(editorGuard.dirty ? [`${fileRelRef.current ?? '파일'} 편집`] : []), ...unsavedForms()];
+
+  // The app window's close button (and Alt+F4) asks here first: see installer/Window.cs.
+  const askClose = useRef<() => Promise<void>>(async () => undefined);
+  askClose.current = async () => {
+    const host = (window as any).chrome?.webview;
+    if (closing.current) return host.postMessage('asking');
+    const w = await Promise.race([
+      call<{ work: string[] }>('app.closing').catch(() => undefined),
+      new Promise<undefined>((r) => setTimeout(() => r(undefined), 1200)),
+    ]);
+    const lost = [...unsavedNow(), ...(longDraft() ? ['쓰고 있던 글'] : [])];
+    const work = w?.work ?? [];
+    if (!lost.length && !work.length) return host.postMessage('close');
+    closing.current = true;
+    host.postMessage('asking');
+    dialog?.resolve(null);
+    const body = [lost.length ? `저장하지 않은 것: ${lost.join(', ')}` : '', work.length ? `닫으면 멈추는 것: ${work.join(', ')}` : ''].filter(Boolean).join('\n');
+    const yes = await new Promise<boolean>((resolve) => setDialog({ title: '창을 닫을까요?', body, ok: '닫기', danger: true, resolve: (v) => resolve(v === true) }));
+    closing.current = false;
+    if (yes) host.postMessage('close');
+  };
+  useEffect(() => {
+    const host = (window as any).chrome?.webview;
+    const onHost = (e: { data: unknown }) => {
+      if (e.data === 'close?') void askClose.current();
+    };
+    host?.addEventListener('message', onHost);
+    // A browser asks with its own words; it can't be told what is at stake.
+    const onLeave = (e: BeforeUnloadEvent) => {
+      if (unsavedNow().length || (!host && (live.current.busy || live.current.working))) e.preventDefault();
+    };
+    window.addEventListener('beforeunload', onLeave);
+    return () => {
+      host?.removeEventListener('message', onHost);
+      window.removeEventListener('beforeunload', onLeave);
+    };
+  }, []);
 
   useEffect(
     () =>
@@ -126,8 +175,12 @@ export function App() {
   const [quickOpen, setQuickOpen] = useState(false);
   const [keysHelp, setKeysHelp] = useState(false);
   // The key handler is set up once; it reads the latest state from here.
-  const live = useRef({ state, busy: false });
-  live.current = { state, busy: !!state.room?.activeAgentId || (state.room?.queue.length ?? 0) > 0 };
+  const live = useRef({ state, busy: false, working: false });
+  live.current = {
+    state,
+    busy: !!state.room?.activeAgentId || (state.room?.queue.length ?? 0) > 0,
+    working: !!state.room?.tasks.some((t) => t.status === 'running' || t.status === 'queued' || !!t.stage),
+  };
 
   // Window-wide keys. In the Edge fallback window the browser may keep some of them for itself.
   useEffect(() => {
@@ -179,11 +232,22 @@ export function App() {
     async <T,>(action: string, body: Record<string, unknown> = {}): Promise<T | undefined> => {
       // Wherever a project switch starts, the open file's unsaved edits are asked about first.
       if (action === 'project.open' && !(await dropEdits('다른 프로젝트를 열까요'))) return undefined;
-      try {
-        return await call<T>(action, body);
-      } catch (e: any) {
-        toast(e?.message ?? String(e));
-        return undefined;
+      for (;;) {
+        try {
+          return await call<T>(action, body);
+        } catch (e: any) {
+          // A folder whose own git settings start programs: opened only when the user says so (asked again if they changed).
+          if (e?.code === 'GIT_PROGRAMS') {
+            const yes = await new Promise<boolean>((resolve) =>
+              setDialog({ title: '믿는 폴더인가요?', body: e.message, ok: '믿고 열기', danger: true, resolve: (v) => resolve(v === true) }),
+            );
+            if (!yes) return undefined;
+            body = { ...body, trustGit: true };
+            continue;
+          }
+          toast(e?.message ?? String(e));
+          return undefined;
+        }
       }
     },
     [toast, dropEdits],
@@ -354,7 +418,15 @@ export function App() {
             }}
           />
         )}
-        {state.warnings.length > 0 && (
+        {newBuild && (
+          <div className="warn-banner" role="alert">
+            <div className="warn-text">앱이 새 버전으로 바뀌었어요. 저장하지 않은 것을 저장한 뒤에 새로고침해 주세요.</div>
+            <button className="btn" onClick={() => location.reload()}>
+              새로고침
+            </button>
+          </div>
+        )}
+        {state.warnings.length > 0 && !newBuild && (
           <div className="warn-banner" role="alert">
             <div className="warn-text">
               {state.warnings.map((w) => (

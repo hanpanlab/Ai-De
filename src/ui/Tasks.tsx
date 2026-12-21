@@ -395,13 +395,16 @@ function TaskCard({ t, diff, onDiff }: { t: TaskInfo; diff: string | null; onDif
     if (!(await confirm({ title: t.group ? '이 결과로 병합' : '작업 병합', body, ok, danger: skipCheck || others.length > 0 }))) return;
     const action = t.group ? 'task.pick' : 'task.merge';
     let r: { discarded: string[] } | undefined;
-    try {
-      r = await call<{ discarded: string[] }>(action, { id: t.id, skipCheck });
-    } catch (e: any) {
-      // Changes in the task folder that no commit has: merging removes the folder with them.
-      if (e?.code !== 'UNCOMMITTED') return toast(e?.message ?? String(e));
-      if (!(await confirm({ title: '커밋 안 된 수정', body: e.message, ok: '버리고 병합', danger: true }))) return;
-      r = await act<{ discarded: string[] }>(action, { id: t.id, skipCheck, dropUncommitted: true });
+    for (let dropUncommitted = false; ; dropUncommitted = true) {
+      try {
+        r = await call<{ discarded: string[] }>(action, { id: t.id, skipCheck, dropUncommitted });
+        break;
+      } catch (e: any) {
+        // Changes in the task folder that no commit has: merging removes the folder with them. Asked again when more of
+        // them turn up while this question is open.
+        if (e?.code !== 'UNCOMMITTED') return toast(e?.message ?? String(e));
+        if (!(await confirm({ title: '커밋 안 된 수정', body: e.message, ok: '버리고 병합', danger: true }))) return;
+      }
     }
     if (r !== undefined) toast(`작업 #${t.id}을 병합했어요` + (r?.discarded?.length ? ` (나머지 ${r.discarded.length}개 폐기)` : ''), 'info');
   };

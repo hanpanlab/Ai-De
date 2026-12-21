@@ -267,10 +267,26 @@ app.windowInfo = () => ({ host: !!windowHost(), opened: windowOpened });
 const updater = new Updater(appRoot, (update) => broadcast({ type: 'update', update }));
 const fullState = () => ({ ...app.state(), update: updater.info, buildId });
 
-async function applyUpdate(): Promise<{ restarting: boolean }> {
+/** On its way to a restart: a message or a task started now would be cut off a moment later. */
+let restarting = false;
+
+/** `stopCommands`: the user was shown the commands of their own that are running, and lets the restart end them. */
+async function applyUpdate(stopCommands: boolean): Promise<{ restarting: boolean }> {
   // Stopping the project mid-merge or mid-command would leave it half done (a merge with its folder gone, a command
   // nobody can stop).
   if (app.busy()) throw new Error('에이전트가 응답 중이거나 병렬 작업·명령이 돌고 있어요. 끝나거나 중단한 뒤에 업데이트해 주세요.');
+  if (!stopCommands) {
+    const running = await app.userCommands();
+    if (running.length) {
+      throw Object.assign(new Error(`명령이 돌고 있는 터미널이 있어요: ${running.join(', ')}\n업데이트하면 앱이 다시 시작되면서 그 명령도 멈춰요.`), { code: 'COMMANDS' });
+    }
+  }
+  /** What was started while the new version came down and was built, or undefined. */
+  const startedMeanwhile = async () => {
+    if (app.busy()) return '에이전트가 응답을 시작했거나 작업·명령이 돌기 시작해서';
+    const running = stopCommands ? [] : await app.userCommands();
+    return running.length ? `터미널에서 명령이 돌기 시작해서(${running.join(', ')})` : undefined;
+  };
   let agentsStopped = false;
   let r: Awaited<ReturnType<Updater['apply']>>;
   try {
@@ -279,8 +295,9 @@ async function applyUpdate(): Promise<{ restarting: boolean }> {
         agentsStopped = true;
         await app.shutdown();
       },
-      () => {
-        if (app.busy()) throw new Error('새 버전을 받고 빌드하는 사이에 에이전트가 응답을 시작했거나 작업·명령이 돌기 시작해서 멈췄어요. 끝나거나 중단한 뒤에 「업데이트하고 다시 시작」을 다시 누르면 이어서 해요.');
+      async () => {
+        const why = await startedMeanwhile();
+        if (why) throw new Error(`새 버전을 받고 빌드하는 사이에 ${why} 멈췄어요. 끝나거나 중단한 뒤에 다시 업데이트하면 이어서 해요.`);
       },
     );
     if (r.kind === 'none') return { restarting: false };
@@ -290,14 +307,16 @@ async function applyUpdate(): Promise<{ restarting: boolean }> {
   }
   if (r.kind === 'installer') {
     // The download takes minutes: a turn, task or merge started meanwhile would be cut off by the restart.
-    if (app.busy()) {
-      const why = '설치 파일을 받는 사이에 에이전트가 응답을 시작했거나 작업·명령이 돌기 시작해서 설치하지 않았어요. 끝나거나 중단한 뒤에 다시 업데이트해 주세요.';
+    const started = await startedMeanwhile();
+    if (started) {
+      const why = `설치 파일을 받는 사이에 ${started} 설치하지 않았어요. 끝나거나 중단한 뒤에 다시 업데이트해 주세요.`;
       updater.installHeldBack(why);
       throw new Error(why);
     }
     const file = r.file;
     setTimeout(() => runInstaller(file), 300);
   } else setTimeout(restartServer, 300);
+  restarting = true;
   return { restarting: true };
 }
 
@@ -375,8 +394,8 @@ const actions: Record<string, Handler> = {
   },
   state: () => fullState(),
   'update.check': () => updater.check(),
-  'update.apply': () => applyUpdate(),
-  'project.open': (b) => app.openProject(String(b.dir ?? '')),
+  'update.apply': (b) => applyUpdate(b.stopCommands === true),
+  'project.open': (b) => app.openProject(String(b.dir ?? ''), b.trustGit === true),
   'fs.folders': (b) => app.folders(typeof b.dir === 'string' ? b.dir : undefined),
   'fs.makeFolder': (b) => makeFolder(String(b.parent ?? ''), String(b.name ?? '')),
   'room.post': (b) => app.post(String(b.text ?? ''), Array.isArray(b.attachments) ? b.attachments : []),
@@ -422,6 +441,8 @@ const actions: Record<string, Handler> = {
   'tools.cancel': (b) => app.tools.cancel(String(b.tool ?? '') as ToolId),
   'local.find': () => app.findLocalServers(),
   'warnings.dismiss': () => app.dismissWarnings(),
+  // Another window, or --keep-alive, keeps the app and its work going.
+  'app.closing': async () => ({ work: flag('--keep-alive') || clients.size > 1 ? [] : await app.work() }),
   'agents.logs': (b) => app.agentLogs(String(b.agentId)),
   'secrets.set': async (b) => {
     await app.secrets.set(String(b.name), String(b.value ?? ''));
@@ -581,6 +602,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
     }
     try {
       const body = await readJson(req);
+      if (restarting) throw new Error('새 버전으로 다시 시작하는 중이에요. 잠시 뒤에 다시 해 주세요.');
       const result = await handler(body);
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' }).end(JSON.stringify({ ok: true, result: result ?? null }));
     } catch (e: any) {
@@ -726,6 +748,11 @@ async function onListening(): Promise<void> {
       await app.openProject(project);
     } catch (e: any) {
       console.log(`프로젝트를 열지 못했어요: ${e.message}`);
+      app.warn(
+        e?.code === 'GIT_PROGRAMS'
+          ? `지난번 프로젝트(${project})를 열지 않았어요. 폴더의 git 설정에 저절로 실행되는 프로그램이 있어요. 그 폴더를 다시 열면 무엇인지 보여 주고 물어볼게요.`
+          : `지난번 프로젝트(${project})를 열지 못했어요: ${e?.message ?? e}`,
+      );
     }
   }
   if (!flag('--no-open')) void openWindow(url);

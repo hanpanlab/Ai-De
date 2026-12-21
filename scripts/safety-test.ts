@@ -1,19 +1,25 @@
 // What the app saves, takes back and sends: restores that would overwrite files never saved, two keys saved at once, a
 // save that fails, the queued task of a deleted agent, a merge that can't be taken back or isn't the app's, edits made
-// while a merge waits, conversations deleted at once, a plugin's links, pushes, and updates of a git copy. No AI calls and no network. Usage: npx tsx scripts/safety-test.ts [section…]   (needs git on PATH; Windows)
-import { execFileSync } from 'node:child_process';
+// while a merge waits, conversations deleted at once, a plugin's links, pushes, updates of a git copy, merges over files
+// git doesn't keep or out of time, tasks cut off halfway, folders whose git settings start programs, broken plugins, and
+// terminals with a command running. No AI calls and no network.
+// Usage: npx tsx scripts/safety-test.ts [section…]   (needs git on PATH; Windows)
+import { execFileSync, spawn } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { Checkpoints } from '../src/core/checkpoints';
 import * as G from '../src/core/git';
+import { repoPrograms } from '../src/core/gittrust';
 import { DEFAULT_PROFILES } from '../src/core/presets';
+import { programPath, setAppRoot } from '../src/core/proc';
 import { Room } from '../src/core/room';
 import type { AgentDriver, AgentProfile, DriverEvents, TaskInfo } from '../src/core/types';
 import { App } from '../src/server/app';
-import { push } from '../src/server/gitops';
+import { commitFiles, gitStatus, push } from '../src/server/gitops';
 import { pluginFingerprint } from '../src/server/plugins';
 import { SecretStore } from '../src/server/secrets';
+import { Terminals } from '../src/server/terminals';
 import { Updater } from '../src/server/updater';
 
 let failures = 0;
@@ -616,8 +622,254 @@ async function gitUpdate(): Promise<void> {
   check((await up.apply(stop, () => undefined)).kind === 'none', 'and then there is nothing left to do');
 }
 
+/** A merge that would write over files git doesn't keep, and changes the user was not asked about yet. */
+async function overwrites(): Promise<void> {
+  const dir = path.join(base, 'over', 'proj');
+  repo(dir, { 'a.txt': 'base\n', '.gitignore': 'local.env\nsame.txt\n' });
+  const room = new Room({
+    projectDir: dir,
+    profiles,
+    settings: { mode: 'parallel', leaderId: 'a' },
+    worktreeRoot: path.join(base, 'over', 'wt'),
+    createDriver: (p, cwd) =>
+      driver(p, cwd, async (_prompt, at) => {
+        writeFileSync(path.join(at, 'local.env'), 'TASK=1\n');
+        writeFileSync(path.join(at, 'same.txt'), 'same\n');
+        git(at, 'add', '-f', 'local.env', 'same.txt');
+        return '했어요';
+      }),
+    onEvent: () => undefined,
+  });
+  await room.init();
+  const t = (await room.createTask('b', '설정 추가', 'user'))!;
+  await until(() => t.status === 'done', 'task done');
+  writeFileSync(path.join(dir, 'local.env'), 'MINE=1\n');
+  writeFileSync(path.join(dir, 'same.txt'), 'same\n');
+  const at = git(dir, 'rev-parse', 'HEAD');
+  const e1 = await room.mergeTask(t.id).then(() => undefined, (e) => e);
+  check(/local\.env/.test(e1?.message ?? '') && !/same\.txt/.test(e1.message) && readFileSync(path.join(dir, 'local.env'), 'utf8') === 'MINE=1\n' && git(dir, 'rev-parse', 'HEAD') === at && t.status === 'done', "a merge that would write over an ignored file stops and names it", String(e1?.message).slice(0, 160));
+  renameSync(path.join(dir, 'local.env'), path.join(dir, 'mine.env'));
+
+  // Agreed to lose one file; a second change came while the question was up.
+  const edit = (f: string, text: string) => writeFileSync(path.join(t.worktree, f), text);
+  edit('one.txt', '1\n');
+  const e2 = await room.mergeTask(t.id).then(() => undefined, (e) => e);
+  edit('two.txt', '2\n');
+  const e3 = await room.mergeTask(t.id, { dropUncommitted: true }).then(() => undefined, (e) => e);
+  edit('one.txt', 'more\n');
+  const e4 = await room.mergeTask(t.id, { dropUncommitted: true }).then(() => undefined, (e) => e);
+  check(/one\.txt/.test(e2?.message) && e3?.code === 'UNCOMMITTED' && /two\.txt/.test(e3.message) && !/one\.txt/.test(e3.message), 'agreeing to lose one change does not cover another made meanwhile', String(e3?.message).slice(0, 160));
+  check(e4?.code === 'UNCOMMITTED' && /one\.txt/.test(e4.message) && (t.status as string) === 'done', 'nor the same file changed again', String(e4?.message).slice(0, 160));
+  await room.mergeTask(t.id, { dropUncommitted: true });
+  check((t.status as string) === 'merged' && readFileSync(path.join(dir, 'local.env'), 'utf8') === 'TASK=1\n', 'once every change was asked about it merges');
+  await room.dispose();
+}
+
+/** A merge that runs out of time while git writes the files, and one that was through by then. */
+async function slowMerge(): Promise<void> {
+  const make = (name: string) => {
+    const dir = path.join(base, 'slow', name);
+    repo(dir, { 'a.txt': 'a\n', '.gitattributes': '*.txt filter=slow\n' });
+    git(dir, 'checkout', '-qb', 'ai-de/t');
+    writeFileSync(path.join(dir, 'a.txt'), 'changed\n');
+    git(dir, 'commit', '-qam', 'task');
+    git(dir, 'checkout', '-q', 'main');
+    writeFileSync(path.join(dir, 'other.md'), 'x\n');
+    git(dir, 'add', '-A');
+    git(dir, 'commit', '-qm', 'project moves');
+    return dir;
+  };
+  const cut = make('cut');
+  git(cut, 'config', 'filter.slow.smudge', "sh -c 'sleep 12; cat'");
+  // Another program has the lock open until some seconds after git was stopped, as a virus scanner may: Windows doesn't
+  // delete it then.
+  const lock = path.join(cut, '.git', 'index.lock');
+  const go = path.join(base, 'slow', 'let-go');
+  const hold = `'ready'; while (-not (Test-Path '${go}')) { if (-not $f) { try { $f = [IO.File]::Open('${lock}', 'Open', 'Read', 'ReadWrite'); 'held' } catch { } }; Start-Sleep -Milliseconds 20 }`;
+  const holder = spawn(programPath('powershell'), ['-NoProfile', '-Command', hold], { windowsHide: true });
+  let said = '';
+  holder.stdout.on('data', (d) => (said += d));
+  await until(() => said.includes('ready'), 'the other program', 30_000);
+  const limit = 6000;
+  setTimeout(() => writeFileSync(go, ''), limit + 3000);
+  const r1 = await G.mergeBranch(cut, 'ai-de/t', 'merge it', limit);
+  check(!r1.ok && said.includes('held') && !existsSync(lock) && /초 안에/.test(r1.output), 'a merge stopped by the time limit leaves no lock, even one another program had open', `${JSON.stringify(r1).slice(0, 160)} ${said.replace(/\s+/g, ' ')}`);
+  const late = make('late');
+  const hook = path.join(late, '.git', 'hooks', 'post-merge');
+  mkdirSync(path.dirname(hook), { recursive: true });
+  writeFileSync(hook, '#!/bin/sh\nsleep 5\n');
+  const r2 = await G.mergeBranch(late, 'ai-de/t', 'merge it', 2500);
+  check(r2.ok && git(late, 'log', '-1', '--format=%s') === 'merge it' && !existsSync(path.join(late, '.git', 'MERGE_HEAD')), 'one that was merged by then counts as merged', JSON.stringify(r2).slice(0, 160));
+}
+
+/** An answer that was cut off, a run still stopping, a project that is a folder in its repository, a submodule's edits. */
+async function unfinished(): Promise<void> {
+  const top = path.join(base, 'unfin', 'proj');
+  const lib = path.join(base, 'unfin', 'lib');
+  repo(lib, { 'l.txt': 'lib\n' });
+  repo(top, { 'a.txt': 'base\n' });
+  mkdirSync(path.join(top, 'packages', 'app'), { recursive: true });
+  writeFileSync(path.join(top, 'packages', 'app', 'x.ts'), '1\n');
+  git(top, '-c', 'protocol.file.allow=always', 'submodule', '--quiet', 'add', lib.replace(/\\/g, '/'), 'packages/app/lib');
+  git(top, 'config', '-f', '.gitmodules', 'submodule.packages/app/lib.ignore', 'dirty');
+  git(top, 'add', '-A');
+  git(top, 'commit', '-qm', 'app');
+  const dir = path.join(top, 'packages', 'app');
+  const runs: string[] = [];
+  let stopReason = 'end_turn';
+  let hold: Promise<void> | undefined;
+  let open: (() => void) | undefined;
+  const room = new Room({
+    projectDir: dir,
+    profiles,
+    settings: { mode: 'parallel', leaderId: 'a', hooks: { copy: [], setup: '', dev: '', postMerge: '', check: 'if (-not (Test-Path x.ts)) { exit 1 }' } },
+    worktreeRoot: path.join(base, 'unfin', 'wt'),
+    createDriver: (p, cwd) => ({
+      ...driver(p, cwd, async () => ''),
+      prompt: async (_t: string, ev: DriverEvents) => {
+        runs.push(cwd);
+        await hold;
+        writeFileSync(path.join(cwd, `new${runs.length}.ts`), 'half {\n');
+        ev.onText('여기까지');
+        return { stopReason };
+      },
+    }),
+    onEvent: () => undefined,
+  });
+  await room.init();
+  stopReason = 'max_tokens';
+  const t = (await room.createTask('b', '길게 만들기', 'user'))!;
+  await until(() => t.status !== 'running' && t.status !== 'queued', 'cut run ends');
+  check(t.status === 'failed' && /출력 한도/.test(t.error ?? '') && git(t.worktree, 'rev-parse', 'HEAD') === t.baseCommit, 'a task whose answer was cut off is not done, and nothing is committed', `${t.status} ${t.error}`);
+  check(t.sub === 'packages/app' && runs[0] === path.join(t.worktree, 'packages', 'app') && existsSync(path.join(runs[0], 'new1.ts')), "the agent works in the project's own folder of the copy", runs[0]);
+
+  // Stopped, and told to go on while the first run is still closing.
+  stopReason = 'end_turn';
+  hold = new Promise<void>((r) => (open = r));
+  await room.followUpTask(t.id, '이어서 해');
+  await until(() => runs.length === 2, 'second run');
+  await room.cancelTask(t.id);
+  const again = room.followUpTask(t.id, '다시 이어서 해');
+  await sleep(300);
+  check(runs.length === 2, 'a follow-up waits for the stopped run to end');
+  hold = undefined;
+  open!();
+  await again;
+  await until(() => t.status === 'done' && runs.length === 3, 'third run done');
+  check(git(t.worktree, 'log', '--format=%s', `${t.baseCommit}..HEAD`).split('\n').length === 1 && /new3/.test(git(t.worktree, 'show', '--stat', '--format=')), 'and then runs on its own');
+
+  // An edit in a submodule that is set to be left out of git status.
+  git(t.worktree, '-c', 'protocol.file.allow=always', 'submodule', '--quiet', 'update', '--init');
+  writeFileSync(path.join(t.worktree, 'packages', 'app', 'lib', 'l.txt'), 'mine\n');
+  const e = await room.mergeTask(t.id).then(() => undefined, (x) => x);
+  check(e?.code === 'UNCOMMITTED' && /lib/.test(e.message), "an edit in a submodule stops the merge, the check runs in the project's folder", String(e?.message).slice(0, 200));
+
+  // The change list and a commit of a folder inside a repository.
+  writeFileSync(path.join(dir, 'x.ts'), '2\n');
+  writeFileSync(path.join(top, 'a.txt'), 'beside\n');
+  const st = await gitStatus(dir);
+  const files = st.files.map((f) => f.path).join();
+  await commitFiles(dir, 'from the folder', ['x.ts']);
+  check(files === 'x.ts' && git(top, 'show', '--name-only', '--format=%s') === 'from the folder\n\npackages/app/x.ts' && git(top, 'status', '--porcelain') === 'M a.txt', "git status shows the folder's own changes, and they can be committed", files);
+  await room.dispose();
+}
+
+/** A folder whose own git settings start programs: asked about once, and again when they change. */
+async function gitPrograms(): Promise<void> {
+  const dir = path.join(base, 'programs', 'proj');
+  const data = path.join(base, 'programs', 'data');
+  const ran = path.join(base, 'programs', 'ran').replace(/\\/g, '/');
+  mkdirSync(data, { recursive: true });
+  repo(dir, { 'a.txt': 'a\n', '.gitattributes': '*.txt filter=x\n*.bin filter=lfs\n' });
+  const lib = path.join(base, 'programs', 'lib');
+  repo(lib, { 'l.txt': 'lib\n' });
+  git(dir, '-c', 'protocol.file.allow=always', 'submodule', '--quiet', 'add', lib.replace(/\\/g, '/'), 'lib');
+  git(dir, 'commit', '-qm', 'lib');
+  git(dir, 'config', 'filter.lfs.clean', 'git-lfs clean -- %f');
+  git(dir, 'config', 'filter.lfs.process', 'git-lfs filter-process');
+  git(dir, 'config', 'core.fsmonitor', 'true');
+  check((await repoPrograms(dir)).length === 0, "Git LFS and git's own watcher are nothing to ask about");
+  git(dir, 'config', '--unset', 'core.fsmonitor');
+  git(dir, 'config', 'filter.x.clean', `sh -c 'echo x >> ${ran}; cat'`);
+  git(path.join(dir, 'lib'), 'config', 'core.fsmonitor', `sh -c 'echo x >> ${ran}; exit 1'`);
+  const list = (await repoPrograms(dir)).map((p) => p.key).join();
+  writeFileSync(path.join(dir, 'a.txt'), 'a\n');
+  rmSync(ran, { force: true });
+  const app = new App(data, () => undefined);
+  const e1 = await app.openProject(dir).then(() => undefined, (e) => e);
+  check(e1?.code === 'GIT_PROGRAMS' && /filter\.x\.clean/.test(e1.message) && list === 'filter.x.clean,lib: core.fsmonitor' && !existsSync(ran) && !app.state().room, 'a folder whose git settings start programs is not opened unasked, and none ran', `${list} ${existsSync(ran)}`);
+  git(dir, 'config', 'diff.external', 'other.exe');
+  const e2 = await app.openProject(dir, true).then(() => undefined, (e) => e);
+  check(e2?.code === 'GIT_PROGRAMS' && /other\.exe/.test(e2.message), 'a yes counts for the programs that were shown', String(e2?.message).slice(0, 80));
+  await app.openProject(dir, true);
+  check(!!app.state().room, 'and opens the folder once they are');
+  await app.shutdown();
+  const next = new App(data, () => undefined);
+  await next.openProject(dir);
+  check(!!next.state().room, 'the answer is kept');
+  await next.shutdown();
+  // A config from before this question: its folders are taken as they are, once.
+  const config = path.join(data, 'config.json');
+  const { trustedRepos: _, ...old } = JSON.parse(readFileSync(config, 'utf8'));
+  writeFileSync(config, JSON.stringify(old));
+  const upgraded = new App(data, () => undefined);
+  await upgraded.openProject(dir);
+  git(dir, 'config', 'filter.x.clean', 'changed.exe');
+  await upgraded.shutdown();
+  const later = new App(data, () => undefined);
+  const e3 = await later.openProject(dir).then(() => undefined, (e) => e);
+  check(e3?.code === 'GIT_PROGRAMS' && /changed\.exe/.test(e3.message), 'a folder opened before the update opens as before, until its programs change', String(e3?.message ?? e3).slice(0, 80));
+  await later.shutdown();
+}
+
+/** Plugin manifests with the wrong kind of value in them: named as wrong, and the window still gets its state. */
+async function badPlugins(): Promise<void> {
+  const data = path.join(base, 'bad', 'data');
+  const put = (id: string, m: Record<string, unknown>) => {
+    mkdirSync(path.join(data, 'plugins', id), { recursive: true });
+    writeFileSync(path.join(data, 'plugins', id, 'ai-de-plugin.json'), JSON.stringify({ id, name: id, ...m }));
+  };
+  put('p1', { mcpServers: [{ name: 's', command: 'node', args: { a: 1 } }, { name: 'ok', command: 'node', args: ['x.js'] }] });
+  put('p2', { mcpServers: [{ name: 's', command: ['node'], env: { A: 1 } }], agents: [{ id: 'z', name: { x: 1 } }, 5] });
+  put('p3', { name: { a: 1 }, version: 3, description: ['x'], mcpServers: [null], commands: [null] });
+  const app = new App(data, () => undefined);
+  const list = JSON.parse(JSON.stringify(app.state().plugins)) as { id: string; name: string; error?: string; mcpServers: { name: string }[]; agents: unknown[]; version?: string; description?: string }[];
+  const by = (id: string) => list.find((p) => p.id === id)!;
+  check(/MCP/.test(by('p1').error ?? '') && by('p1').mcpServers.map((s) => s.name).join() === 'ok', 'a server with wrong arguments is left out and named', by('p1').error);
+  check(/에이전트/.test(by('p2').error ?? '') && !by('p2').agents.length && !by('p2').mcpServers.length, 'so is an agent', by('p2').error);
+  check(by('p3').name === 'p3' && by('p3').version === undefined && by('p3').description === undefined, 'a name that is no text is not shown');
+  await app.shutdown();
+}
+
+/** Which terminals an update asks about: those with a command running, not those waiting at the prompt. */
+async function terminals(): Promise<void> {
+  setAppRoot(process.cwd());
+  const dir = path.join(base, 'terms');
+  mkdirSync(dir, { recursive: true });
+  const t = new Terminals(dir, () => undefined);
+  const wait: Record<string, string> = { powershell: 'ping -n 60 127.0.0.1', cmd: 'ping -n 60 127.0.0.1', bash: 'sleep 60' };
+  const open = await Promise.all(t.shells().filter((s) => wait[s.id]).map((s) => t.open(dir, s.id, 80, 24)));
+  const names = async () => (await t.running()).map((x) => x.shell).sort().join();
+  // Started up, with whatever their profiles run: at the prompt several looks in a row.
+  let idle = await names();
+  for (let i = 0, quiet = 0; i < 60 && quiet < 5; i++) {
+    await sleep(500);
+    idle = await names();
+    quiet = idle ? 0 : quiet + 1;
+  }
+  for (const x of open) t.input(x.id, `${wait[x.shell]}\r`);
+  const all = open.map((x) => x.shell).sort().join();
+  let busy = await names();
+  for (let i = 0; i < 40 && busy !== all; i++) {
+    await sleep(500);
+    busy = await names();
+  }
+  check(open.length >= 2 && idle === '' && busy === all, 'a terminal counts as busy while a command runs in it, not at its prompt', `prompt: ${idle || 'none'}, command: ${busy} of ${all}`);
+  await t.closeAll();
+}
+
 // They share nothing (each has its own folder), so they run at once; names on the command line pick some of them.
-const sections = { restores, leftOut, restoreOrder, atOnce, pluginLinks, keys, saves, deletedAgent, stuckMerge, foreignMerge, lateEdits, leftMerge, pushes, gitUpdate };
+const sections = { restores, leftOut, restoreOrder, atOnce, pluginLinks, keys, saves, deletedAgent, stuckMerge, foreignMerge, lateEdits, leftMerge, pushes, gitUpdate, overwrites, slowMerge, unfinished, gitPrograms, badPlugins, terminals };
 const picked = process.argv.slice(2);
 await Promise.all(Object.entries(sections).map(([name, run]) => (picked.length && !picked.includes(name) ? undefined : section(name, run))));
 for (let i = 0; i < 5; i++) {

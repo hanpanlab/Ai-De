@@ -311,6 +311,7 @@ img.lightbox { max-width: 92vw; max-height: 90vh; border-radius: 8px; box-shadow
 .diff .commentable:hover { outline: 1px solid #3a4560; }
 .diff .diff-cmt { white-space: pre-wrap; font-family: var(--sans, inherit); margin: 2px 10px 4px 24px; padding: 4px 8px; border-left: 3px solid #d8a530; background: #2a2414; color: var(--text); border-radius: 4px; display: flex; gap: 8px; align-items: flex-start; }
 .diff .diff-cmt span { flex: 1; }
+.diff .diff-rest { display: flex; align-items: center; gap: 10px; padding: 10px; text-indent: 0; font-family: var(--sans, inherit); color: var(--text-2); }
 .diff .diff-cmt.edit { flex-direction: column; align-items: stretch; }
 .diff .diff-cmt.edit textarea { width: 100%; }
 .diff .add { background: #12301f; color: #9be3b8; }

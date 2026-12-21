@@ -5,6 +5,7 @@ import type { AgentProfile, Role } from '../core/types';
 import { Chevron } from './icons';
 import { call } from './api';
 import { InstallLink, LoginChoices } from './login';
+import { useUnsaved } from './unsaved';
 import { useApp, useModalKeys } from './util';
 
 const BLANK_ACP: AgentProfile = { id: '', name: '', color: '#c792ea', enabled: true, driver: 'acp', command: '', args: [], modes: {}, model: '' };
@@ -31,6 +32,13 @@ export function AgentEditor({ id, onClose }: { id: string; onClose: () => void }
   const [envText, setEnvText] = useState(envToText(existing?.env));
   const [apiKey, setApiKey] = useState('');
   const [saving, setSaving] = useState(false);
+  const asIs = JSON.stringify([p, argsText, envText, apiKey]);
+  const [opened] = useState(asIs);
+  useUnsaved(existing ? `${existing.name} 설정` : '새 에이전트', asIs !== opened);
+  /** A click beside the window: what was changed in it is asked about first. */
+  const leave = async () => {
+    if (asIs === opened || (await confirm({ title: '저장 안 한 설정', body: '바꾼 내용을 저장하지 않고 닫을까요?', ok: '버리고 닫기', danger: true }))) onClose();
+  };
   // Call name, colour, command, mode names, environment and the like: open for a new agent or one with no command,
   // and when a check fails; folded otherwise.
   const [advanced, setAdvanced] = useState(!existing || (existing.driver === 'acp' && !existing.command));
@@ -159,7 +167,7 @@ export function AgentEditor({ id, onClose }: { id: string; onClose: () => void }
   if (registry) return <RegistryPicker onPick={pickEntry} onClose={() => setRegistry(false)} />;
 
   return (
-    <div ref={back} className="modal-back" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+    <div ref={back} className="modal-back" onMouseDown={(e) => e.target === e.currentTarget && void leave()}>
       <div className="modal">
         <h2>{existing ? `${existing.name} 설정` : '에이전트 직접 추가'}</h2>
         {p.note && <div className="note" style={{ marginBottom: 12 }}>{p.note}</div>}

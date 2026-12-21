@@ -18,6 +18,18 @@ using Microsoft.Web.WebView2.WinForms;
 [assembly: AssemblyTitle("Ai-De")]
 [assembly: AssemblyProduct("Ai-De")]
 
+/// <summary>The close button and Alt+F4 (SC_CLOSE) ask the page first. A plain WM_CLOSE, which setup sends, closes at once.</summary>
+class AppForm : Form
+{
+    const int WM_SYSCOMMAND = 0x0112, SC_CLOSE = 0xF060;
+
+    protected override void WndProc(ref Message m)
+    {
+        if (m.Msg == WM_SYSCOMMAND && ((int)m.WParam.ToInt64() & 0xFFF0) == SC_CLOSE && AppWindow.AskPage()) return;
+        base.WndProc(ref m);
+    }
+}
+
 static class AppWindow
 {
     /// <summary>--bg and --panel in src/ui/styles.css: no white flash before the page paints, and a title bar that matches.</summary>
@@ -49,7 +61,7 @@ static class AppWindow
         AppDomain.CurrentDomain.UnhandledException += delegate (object s, UnhandledExceptionEventArgs e) { Die(e.ExceptionObject as Exception); };
         Application.EnableVisualStyles();
 
-        form = new Form();
+        form = new AppForm();
         form.Text = Common.AppName;
         form.BackColor = Background;
         try { form.Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
@@ -67,6 +79,32 @@ static class AppWindow
         form.FormClosing += delegate { SaveBounds(); };
         Application.Run(form);
         return exitCode;
+    }
+
+    static Timer closeWait;
+
+    /// <summary>
+    /// The page knows what isn't saved and what is running. It answers "close", or "asking" while its question is up; one
+    /// that doesn't answer (stuck, or an error page) doesn't keep the window open. False: there is no page to ask.
+    /// </summary>
+    public static bool AskPage()
+    {
+        if (closeWait != null) return true;
+        if (view == null || view.CoreWebView2 == null) return false;
+        try { view.CoreWebView2.PostWebMessageAsString("close?"); }
+        catch { return false; }
+        closeWait = new Timer();
+        closeWait.Interval = 2000;
+        closeWait.Tick += delegate { StopCloseWait(); form.Close(); };
+        closeWait.Start();
+        return true;
+    }
+
+    static void StopCloseWait()
+    {
+        if (closeWait == null) return;
+        closeWait.Dispose();
+        closeWait = null;
     }
 
     /// <summary>A pinned taskbar button starts this exe with no page: start the app the usual way instead.</summary>
@@ -130,6 +168,8 @@ static class AppWindow
             string msg = null;
             try { msg = e.TryGetWebMessageAsString(); } catch { }
             if (msg == "focus") Ui.BringToFront(form);
+            else if (msg == "asking") StopCloseWait();
+            else if (msg == "close") { StopCloseWait(); form.Close(); }
             // The page is about to have the server open another program's window (Explorer, an editor, the updater):
             // this window has the foreground now, so it lets that one come up in front.
             else if (msg == "outside") Ui.LetNextWindowForward();

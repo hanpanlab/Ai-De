@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { RoomMode, StartSetup } from '../core/types';
 import { Icon } from './icons';
 import { call } from './api';
+import { useUnsaved } from './unsaved';
 import { useApp, useModalKeys } from './util';
 
 const MODE_LABEL: Record<RoomMode, string> = { chat: '그룹 채팅', lead: '리더 + 자문', parallel: '병렬 개발' };
@@ -25,10 +26,15 @@ function summary(s: StartSetup, names: Map<string, string>): string {
     .join(' · ');
 }
 
-function Editor({ draft, shells, onSave, onCancel }: { draft: StartSetup; shells: Shell[]; onSave: (s: StartSetup) => void; onCancel: () => void }) {
+function Editor({ draft, shells, onSave, onCancel, onChanged }: { draft: StartSetup; shells: Shell[]; onSave: (s: StartSetup) => void; onCancel: () => void; onChanged: (changed: boolean) => void }) {
   const { state } = useApp();
   const profiles = state.config?.profiles ?? [];
   const [s, setS] = useState<StartSetup>(draft);
+  const changed = JSON.stringify(s) !== JSON.stringify(draft);
+  useUnsaved('시작 구성', changed);
+  useEffect(() => {
+    onChanged(changed);
+  }, [changed]);
   const st = s.settings ?? {};
   const setSt = (patch: Partial<NonNullable<StartSetup['settings']>>) => setS({ ...s, settings: { ...st, ...patch } });
   const agents = s.agents ?? [];
@@ -161,7 +167,12 @@ export function SetupsPanel({ onClose }: { onClose: () => void }) {
   const [editing, setEditing] = useState<StartSetup | null>(null);
   const room = state.room!;
   const busy = !!room.activeAgentId || room.queue.length > 0 || room.tasks.some((t) => t.status === 'running' || t.status === 'queued' || !!t.stage);
-  useModalKeys(back, () => (editing ? setEditing(null) : onClose()));
+  const changed = useRef(false);
+  const escape = async () => {
+    if (!editing) return onClose();
+    if (!changed.current || (await confirm({ title: '저장 안 한 시작 구성', body: '바꾼 내용을 저장하지 않고 돌아갈까요?', ok: '버리기', danger: true }))) setEditing(null);
+  };
+  useModalKeys(back, () => void escape());
 
   const load = () => act<{ list: StartSetup[]; autoId?: string }>('setups.list').then((d) => d && setData(d));
   useEffect(() => {
@@ -235,7 +246,7 @@ export function SetupsPanel({ onClose }: { onClose: () => void }) {
           에이전트, 대화 방식과 승인, 터미널 명령, 미리보기 주소를 저장해 두고 한 번에 되돌려요. 「열 때 자동」을 켜면 프로젝트를 열 때마다 적용돼요.
         </div>
         {editing ? (
-          <Editor draft={editing} shells={shells} onSave={save} onCancel={() => setEditing(null)} />
+          <Editor draft={editing} shells={shells} onSave={save} onCancel={() => setEditing(null)} onChanged={(v) => (changed.current = v)} />
         ) : (
           <>
             {!data ? (

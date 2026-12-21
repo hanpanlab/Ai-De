@@ -71,6 +71,20 @@ export interface PluginInfo {
   instructions?: string;
 }
 
+const isWords = (v: unknown) => v === undefined || (Array.isArray(v) && v.every((x) => typeof x === 'string'));
+const isTable = (v: unknown) => v === undefined || (!!v && typeof v === 'object' && !Array.isArray(v) && Object.values(v).every((x) => typeof x === 'string'));
+const isWord = (v: unknown) => v === undefined || typeof v === 'string';
+
+function isServer(s: any): s is McpServerSpec {
+  if (!s || typeof s !== 'object' || typeof s.name !== 'string' || !s.name.trim()) return false;
+  return (!!s.command || !!s.url) && isWord(s.command) && isWord(s.url) && isWords(s.args) && isTable(s.env) && isTable(s.headers);
+}
+
+function isAgent(a: any): a is Partial<AgentProfile> {
+  if (!a || typeof a !== 'object' || typeof a.id !== 'string') return false;
+  return ['name', 'color', 'driver', 'command', 'model', 'apiFormat', 'baseUrl', 'apiKeyRef', 'effort', 'note', 'instructions'].every((k) => isWord(a[k])) && isWords(a.args) && isTable(a.env) && isTable(a.modes);
+}
+
 function readManifest(dir: string): { manifest?: PluginManifest; instructions: string; error?: string } {
   const file = path.join(dir, MANIFEST);
   let m: PluginManifest;
@@ -81,6 +95,8 @@ function readManifest(dir: string): { manifest?: PluginManifest; instructions: s
   }
   const problems: string[] = [];
   if (!m || typeof m !== 'object') return { instructions: '', error: '매니페스트가 객체가 아니에요' };
+  // The window shows these as they are, and something else than text there would take it down.
+  const word = (v: unknown) => (typeof v === 'string' ? v : undefined);
   if (typeof m.id !== 'string' || !ID_RE.test(m.id)) problems.push('id는 영어 소문자, 숫자, -, _ 로 48자 이내여야 해요');
   const commands: PluginCommand[] = [];
   for (const c of Array.isArray(m.commands) ? m.commands : []) {
@@ -96,7 +112,7 @@ function readManifest(dir: string): { manifest?: PluginManifest; instructions: s
   }
   const servers: McpServerSpec[] = [];
   for (const s of Array.isArray(m.mcpServers) ? m.mcpServers : []) {
-    if (!s || typeof s.name !== 'string' || !s.name.trim() || (typeof s.command !== 'string' && typeof s.url !== 'string')) {
+    if (!isServer(s)) {
       problems.push(`잘못된 MCP 서버: ${JSON.stringify(s)?.slice(0, 80)}`);
       continue;
     }
@@ -119,8 +135,13 @@ function readManifest(dir: string): { manifest?: PluginManifest; instructions: s
       }
     }
   }
+  const agents: Partial<AgentProfile>[] = [];
+  for (const a of Array.isArray(m.agents) ? m.agents : []) {
+    if (!isAgent(a)) problems.push(`잘못된 에이전트: ${JSON.stringify(a)?.slice(0, 80)}`);
+    else agents.push(a);
+  }
   return {
-    manifest: { ...m, commands, mcpServers: servers, agents: Array.isArray(m.agents) ? m.agents : [] },
+    manifest: { ...m, id: word(m.id)!, name: word(m.name)!, version: word(m.version), description: word(m.description), commands, mcpServers: servers, agents },
     instructions: instructions.trim(),
     error: problems.length ? problems.join(' / ') : undefined,
   };

@@ -1,8 +1,9 @@
-import { createContext, useContext, useEffect, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react';
+import { createContext, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react';
 import { providerOf } from '../core/providers';
 import type { AgentProfile, DiffComment, Role, RoomSettings, UsageInfo } from '../core/types';
 import { Icon, type IconName } from './icons';
 import type { Action, UiState } from './store';
+import { drafts } from './unsaved';
 
 export interface Ctx {
   state: UiState;
@@ -65,7 +66,6 @@ export const useApp = () => useContext(AppCtx);
 
 // What the user is writing (a message, a commit message, a task) outlives the place it is written in: another tab, a closed
 // panel or another project takes that place off the screen. Kept in memory, for the project it was written in.
-const drafts = new Map<string, unknown>();
 const draftListeners = new Set<() => void>();
 const onDrafts = (l: () => void) => {
   draftListeners.add(l);
@@ -184,17 +184,13 @@ function headerText(l: string): string | null {
   return l;
 }
 
-/** Splits a unified diff into rows, following file names and line numbers through each hunk. */
-function diffRows(diff: string): DiffRow[] {
+/** Splits the lines of a unified diff into rows, following file names and line numbers through each hunk. */
+function diffRows(lines: string[]): DiffRow[] {
   let file = '';
   let oldNo = 0;
   let newNo = 0;
   let inHunk = false;
-  return diff
-    .trimEnd()
-    .split('\n')
-    .slice(0, 6000)
-    .map((l) => {
+  return lines.map((l) => {
       if (l.startsWith('diff --git')) {
         inHunk = false;
         file = / b\/(.+)$/.exec(l)?.[1] ?? '';
@@ -225,14 +221,21 @@ function diffRows(diff: string): DiffRow[] {
     });
 }
 
+/** So many lines of a diff are drawn at first; a button shows the rest. */
+const DIFF_LINES = 6000;
+
 const sameLine = (a: Omit<DiffComment, 'text'>, b: Omit<DiffComment, 'text'>) => a.path === b.path && a.line === b.line && (a.side ?? 'new') === (b.side ?? 'new');
 
 /** A unified diff. With onComment, a click on a line of a file opens a box to comment on it; comments show under their lines. */
 export function DiffView({ diff, comments, onComment, onRemove }: { diff: string; comments?: DiffComment[]; onComment?: (c: DiffComment) => void; onRemove?: (c: DiffComment) => void }) {
   const [open, setOpen] = useState<number | null>(null);
   const [text, setText] = useState('');
+  const [shown, setShown] = useState(DIFF_LINES);
+  const lines = useMemo(() => diff.trimEnd().split('\n'), [diff]);
+  const rows = useMemo(() => diffRows(lines.slice(0, shown)), [lines, shown]);
   if (!diff.trim()) return <div className="hint">변경 사항이 없어요.</div>;
-  const rows = diffRows(diff);
+  const rest = lines.length - shown;
+  const restFiles = rest > 0 ? lines.slice(shown).filter((l) => l.startsWith('diff --git')).length : 0;
   const add = (at: Omit<DiffComment, 'text'>) => {
     if (!text.trim()) return;
     onComment?.({ ...at, text: text.trim() });
@@ -298,6 +301,16 @@ export function DiffView({ diff, comments, onComment, onRemove }: { diff: string
           </div>
         );
       })}
+      {rest > 0 && (
+        <div className="diff-rest">
+          <span>
+            아직 {rest.toLocaleString('ko-KR')}줄이 더 있어요{restFiles ? ` (파일 ${restFiles}개 포함)` : ''}.
+          </span>
+          <button className="btn small" onClick={() => setShown(shown + DIFF_LINES)}>
+            {Math.min(rest, DIFF_LINES).toLocaleString('ko-KR')}줄 더 보기
+          </button>
+        </div>
+      )}
     </div>
   );
 }

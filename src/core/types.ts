@@ -202,6 +202,8 @@ export interface TaskInfo {
   status: TaskStatus;
   branch: string;
   worktree: string;
+  /** The project's own folder in there, when the project is a folder inside its repository ("packages/app"). */
+  sub?: string;
   baseCommit: string;
   createdAt: number;
   createdBy: string;

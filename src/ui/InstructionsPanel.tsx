@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { useUnsaved } from './unsaved';
 import { useApp, useModalKeys } from './util';
 
 interface InstructionsData {
@@ -29,6 +30,7 @@ export function InstructionsPanel({ onClose }: { onClose: () => void }) {
   }, []);
 
   const dirty = !!data && (global !== data.global || project !== data.project);
+  useUnsaved('지침', dirty);
 
   const save = async () => {
     if (!data) return;

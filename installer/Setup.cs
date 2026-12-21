@@ -80,7 +80,7 @@ static class Setup
                 {
                     try { Install(delegate (string s) { f.BeginInvoke((Action)delegate { status.Text = s; }); }); }
                     catch (Exception e) { error = e.Message; }
-                    f.BeginInvoke((Action)delegate { f.Close(); });
+                    f.BeginInvoke((Action)delegate { Ui.EndProgress(f); });
                 });
                 t.IsBackground = true;
                 t.Start();

@@ -28,6 +28,8 @@ export interface TermInfo {
 
 interface Term {
   info: TermInfo;
+  /** Waits for the host to say how many programs run in it. */
+  counted?: (n: number) => void;
   proc: ChildProcessWithoutNullStreams;
   decoder: StringDecoder;
   /** Output kept for a window that (re)connects: the last SCROLLBACK characters. */
@@ -134,7 +136,12 @@ export class Terminals {
     if (t.typeLater) t.typeMax = setTimeout(() => this.typeNow(t), TYPE_MAX);
     proc.stdout.on('data', (d: Buffer) => this.out(t, t.decoder.write(d)));
     let err = '';
-    proc.stderr.on('data', (d: Buffer) => (err += d.toString('utf8')));
+    proc.stderr.on('data', (d: Buffer) => {
+      err = (err + d.toString('utf8')).replace(/^programs (\d+)\r?\n/gm, (_, n) => {
+        t.counted?.(Number(n));
+        return '';
+      });
+    });
     proc.stdin.on('error', () => undefined);
     proc.on('error', (e) => this.out(t, `\r\n[터미널을 시작하지 못했어요: ${e.message}]\r\n`));
     proc.on('close', (code) => {
@@ -150,6 +157,25 @@ export class Terminals {
     });
     this.emitList();
     return info;
+  }
+
+  /** The open terminals where a command is running, as opposed to a shell waiting at its prompt. */
+  async running(): Promise<TermInfo[]> {
+    const open = [...this.terms.values()].filter((t) => t.info.alive);
+    const busy = await Promise.all(open.map((t) => this.programs(t).then((n) => n === undefined || n > (t.info.shell === 'bash' ? 2 : 1))));
+    return open.filter((_, i) => busy[i]).map((t) => t.info);
+  }
+
+  /** How many programs run in a terminal, its shell included (Git Bash is two). Undefined without an answer. */
+  private programs(t: Term): Promise<number | undefined> {
+    return new Promise((resolve) => {
+      const late = setTimeout(() => resolve(undefined), 2000);
+      t.counted = (n) => {
+        clearTimeout(late);
+        resolve(n);
+      };
+      t.proc.stdin.write(frame(2, Buffer.alloc(0)));
+    });
   }
 
   private out(t: Term, s: string): void {

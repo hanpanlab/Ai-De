@@ -8,11 +8,13 @@ import { AcpDriver, type LoginMethod } from '../core/acp-driver';
 import { ApiDriver, listApiModels } from '../core/api-driver';
 import { Checkpoints } from '../core/checkpoints';
 import * as G from '../core/git';
+import { programsKey, repoPrograms } from '../core/gittrust';
+import { decodeCp949 } from '../core/textfile';
 import { isGitName, leaves, realInside, within } from '../core/paths';
 import { PROFILE_UPGRADES, upgradeSavedProfiles } from '../core/presets';
 import { killTree, nodeRuntime, programPath, resolveCommand, run, runtimeDir, setToolsDir, which } from '../core/proc';
 import { TOOL_COMMANDS, TOOLS, type ToolId } from '../core/providers';
-import { BRIDGE_SERVER, Room } from '../core/room';
+import { BRIDGE_SERVER, Room, taskDir } from '../core/room';
 import { envCheck, gitIdentity, initRepo, setGitIdentity, type EnvItem, type WindowInfo } from './envcheck';
 import type { AgentProfile, Attachment, ChatMessage, PrStatus, RoomEvent, RoomSettings, StartSetup, TaskInfo, ToolDetail } from '../core/types';
 import { acpMcpServers, BROWSER_MANIFEST, EXAMPLE_MANIFEST, expandCommand, loadPlugins, MANIFEST, pluginFingerprint, pluginInfo, type LoadedPlugin } from './plugins';
@@ -60,6 +62,11 @@ export interface AppConfig {
   plugins?: Record<string, boolean>;
   /** Project plugin key → its files' fingerprint when it was turned on; a plugin whose files changed is off again. */
   pluginApprovals?: Record<string, string>;
+  /**
+   * Folder (lower case) → the programs its repository's settings start, as the user agreed to them (gittrust's key).
+   * "before": opened by a version that never asked, so those programs have run already; taken as they are.
+   */
+  trustedRepos?: Record<string, string>;
   /** Models each agent offered when it last started or was checked, for the model picker. */
   modelLists?: Record<string, { id: string; name: string }[]>;
   /** One-time profile changes this config has had (PROFILE_UPGRADES), so each runs once. */
@@ -117,15 +124,6 @@ function isUtf8(bytes: Uint8Array): boolean {
     return true;
   } catch {
     return false;
-  }
-}
-
-/** Text that isn't UTF-8, for viewing: Korean Windows files are mostly CP949 (a superset of EUC-KR). */
-function decodeLegacy(bytes: Uint8Array): string {
-  try {
-    return new TextDecoder('euc-kr').decode(bytes);
-  } catch {
-    return Buffer.from(bytes).toString('latin1');
   }
 }
 
@@ -197,7 +195,7 @@ export class App {
     const command = dev ? room.snapshot().settings.hooks?.dev : undefined;
     if (dev && !command) throw new Error('개발 서버 명령이 없어요. 작업 탭의 「작업 준비·병합 설정」에 적어 주세요.');
     // Every task terminal knows its task, as the task's commands do. The dev command is written for PowerShell, like them.
-    return this.ptys.open(t.worktree, dev ? 'powershell' : shell, cols, rows, { label: `작업 #${t.id}${dev ? ' 개발 서버' : ''}`, command, taskId: t.id, env: room.taskEnv(t.id) });
+    return this.ptys.open(taskDir(t), dev ? 'powershell' : shell, cols, rows, { label: `작업 #${t.id}${dev ? ' 개발 서버' : ''}`, command, taskId: t.id, env: room.taskEnv(t.id) });
   }
 
   /** How this run's window was opened; set by the server's start-up. */
@@ -259,19 +257,21 @@ export class App {
     if (c) {
       const up = upgradeSavedProfiles(c.profiles, c.upgrades);
       const next: AppConfig = { ...c, profiles: up.profiles, upgrades: up.done, recentProjects: c.recentProjects ?? [] };
+      next.trustedRepos ??= Object.fromEntries(next.recentProjects.map((p) => [p.toLowerCase(), 'before']));
       // Written now so a one-time change is not run again on a later start that saves nothing.
       if (up.changed) writeFileAtomic(this.configFile, JSON.stringify(next, null, 2));
       return next;
     }
     // No agents yet: the guide or the AI 연결 window adds each one as it is connected.
-    return { profiles: [], recentProjects: [], upgrades: [...PROFILE_UPGRADES] };
+    return { profiles: [], recentProjects: [], trustedRepos: {}, upgrades: [...PROFILE_UPGRADES] };
   }
 
   private saveConfig(): void {
     writeFileAtomic(this.configFile, JSON.stringify(this.config, null, 2));
   }
 
-  private warn(text: string): void {
+  /** A notice at the top of every window, until it is dismissed. */
+  warn(text: string): void {
     if (this.warnings.includes(text)) return;
     this.warnings.push(text);
     // The constructor warns before the server sends anything; state() carries the list to windows that connect later.
@@ -319,13 +319,48 @@ export class App {
     return run;
   }
 
-  openProject(dir: string): Promise<void> {
-    return this.inTurn(() => this.openProjectNow(dir));
+  /** `trustGit`: the user was shown the programs the folder's git settings start, and opens it all the same. */
+  openProject(dir: string, trustGit = false): Promise<void> {
+    return this.inTurn(() => this.openProjectNow(dir, trustGit));
   }
 
-  private async openProjectNow(dir: string): Promise<void> {
+  /** What the user was last asked about: folder (lower case) → the programs named there. */
+  private askedRepos = new Map<string, string>();
+
+  /** Asks before the first git command in a folder whose own git settings would start a program. */
+  private async checkGitPrograms(abs: string, trustGit: boolean): Promise<void> {
+    const id = abs.toLowerCase();
+    const known = (this.config.trustedRepos ??= {});
+    const list = await repoPrograms(abs);
+    if (!list.length) {
+      // Nothing there now: what turns up later is asked about.
+      if (known[id]) {
+        delete known[id];
+        this.saveConfig();
+      }
+      return;
+    }
+    const key = programsKey(list);
+    if (known[id] === key) return;
+    if (known[id] !== 'before' && !(trustGit && this.askedRepos.get(id) === key)) {
+      this.askedRepos.set(id, key);
+      const lines = list.slice(0, 6).map((p) => `· ${p.key} = ${p.value.replace(/\s+/g, ' ').slice(0, 160)}`);
+      throw Object.assign(
+        new Error(
+          `이 폴더의 git 설정에는 폴더를 열기만 해도 실행되는 프로그램이 들어 있어요.\n${lines.join('\n')}${list.length > 6 ? `\n· 외 ${list.length - 6}개` : ''}\n\n` +
+            '직접 설정했거나 믿는 폴더일 때만 여세요. 모르는 사람에게 받은 폴더라면 열지 마세요.',
+        ),
+        { code: 'GIT_PROGRAMS' },
+      );
+    }
+    known[id] = key;
+    this.saveConfig();
+  }
+
+  private async openProjectNow(dir: string, trustGit: boolean): Promise<void> {
     const abs = path.resolve(dir);
     if (!existsSync(abs) || !statSync(abs).isDirectory()) throw new Error(`폴더가 없어요: ${abs}`);
+    await this.checkGitPrograms(abs, trustGit);
     // A turn still running would finish into the new project's conversation and files.
     if (this.room?.isBusy()) throw new Error('에이전트가 응답 중이거나 병렬 작업이 돌고 있어요. 끝나거나 중단한 뒤에 프로젝트를 바꿀 수 있어요.');
     if (this.room) {
@@ -1465,7 +1500,7 @@ export class App {
   async listFiles(): Promise<{ files: string[]; capped: boolean }> {
     const room = this.requireRoom();
     const LIMIT = 20000;
-    const r = await run('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], room.projectDir, 30000);
+    const r = await G.git(room.projectDir, ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], 30000);
     if (r.code === 0) {
       const files = [...new Set(r.stdout.split('\0').filter(Boolean))];
       return { files: files.slice(0, LIMIT), capped: files.length > LIMIT };
@@ -1524,7 +1559,7 @@ export class App {
       const body = buf.subarray(bom ? 3 : 0);
       // A cut file may end inside a character, so only a whole file is checked (cut files are read-only anyway).
       const legacy = !binary && !truncated && !isUtf8(body);
-      const text = binary ? '' : legacy ? decodeLegacy(body) : body.toString('utf8');
+      const text = binary ? '' : legacy ? decodeCp949(body) : body.toString('utf8');
       // Editors work in LF; remember the file's line ending so saving doesn't rewrite every line.
       const crlf = (text.match(/\r\n/g) ?? []).length;
       const lf = (text.match(/\n/g) ?? []).length - crlf;
@@ -1758,6 +1793,18 @@ export class App {
   /** A turn, a task, a task's command or a merge is under way. */
   busy(): boolean {
     return !!this.room?.isBusy();
+  }
+
+  /** The user's own commands a restart would end: in a terminal, or in the command tab. */
+  async userCommands(): Promise<string[]> {
+    const names = (await this.ptys.running()).map((t) => t.title);
+    return this.terms.size ? [...names, `명령 탭 (${this.terms.size}개)`] : names;
+  }
+
+  /** What stops when the app ends, for the question before its last window closes. */
+  async work(): Promise<string[]> {
+    const commands = await this.userCommands();
+    return [...(this.busy() ? ['에이전트의 응답이나 작업'] : []), ...(commands.length ? [`터미널 명령(${commands.join(', ')})`] : [])];
   }
 
   async shutdown(): Promise<void> {

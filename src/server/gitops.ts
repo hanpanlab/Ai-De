@@ -4,7 +4,7 @@ import { execFile } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { git, operationInProgress } from '../core/git';
+import { git, operationInProgress, prefixOf } from '../core/git';
 import { isBundled, programPath, which } from '../core/proc';
 import { summarizePr } from '../core/prstatus';
 import type { PrStatus } from '../core/types';
@@ -32,10 +32,14 @@ export interface GitStatus {
   hasRemote: boolean;
 }
 
+/** The project's own changes: of a folder inside a repository, only what is in that folder, with paths from it. */
 export async function gitStatus(dir: string): Promise<GitStatus> {
-  const r = await git(dir, ['status', '--porcelain=v1', '-z', '-b', '--untracked-files=all']);
+  const r = await git(dir, ['--no-optional-locks', 'status', '--porcelain=v1', '-z', '-b', '--untracked-files=all', '--', '.']);
   if (r.code !== 0) return { isRepo: false, ahead: 0, behind: 0, files: [], hasRemote: false };
   const parts = r.stdout.split('\0');
+  // git names them from the top of the repository.
+  const prefix = await prefixOf(dir);
+  const own = (p: string) => (prefix && p.startsWith(prefix) ? p.slice(prefix.length) : p);
   const out: GitStatus = { isRepo: true, ahead: 0, behind: 0, files: [], hasRemote: false };
   for (let i = 0; i < parts.length; i++) {
     const rec = parts[i];
@@ -61,9 +65,9 @@ export async function gitStatus(dir: string): Promise<GitStatus> {
       continue;
     }
     const xy = rec.slice(0, 2);
-    const file: GitFile = { xy, path: rec.slice(3) };
+    const file: GitFile = { xy, path: own(rec.slice(3)) };
     // A rename's original path is the next record.
-    if (xy[0] === 'R' || xy[0] === 'C') file.from = parts[++i];
+    if (xy[0] === 'R' || xy[0] === 'C') file.from = own(parts[++i]);
     out.files.push(file);
   }
   out.operation = await operationInProgress(dir);
@@ -284,7 +288,7 @@ export async function commitContext(dir: string, paths: string[], maxDiff = 3000
   const tracked = chosen.filter((f) => f.xy !== '??').map((f) => f.path);
   let diff = '';
   if (tracked.length && !st.unborn) {
-    const d = await git(dir, ['--literal-pathspecs', 'diff', 'HEAD', '--', ...tracked.slice(0, 200)]);
+    const d = await git(dir, ['--literal-pathspecs', 'diff', '--no-ext-diff', '--relative', 'HEAD', '--', ...tracked.slice(0, 200)]);
     diff = d.stdout;
   }
   if (diff.length > maxDiff) diff = diff.slice(0, maxDiff) + '\n… (diff 일부만)';

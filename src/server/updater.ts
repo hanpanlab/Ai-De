@@ -324,7 +324,7 @@ export class Updater {
    * `stillFree` throws when work began meanwhile that the install, the build or the restart would cut off (git mode; the
    * caller asks by itself before it starts a downloaded installer).
    */
-  async apply(beforeInstall: () => Promise<void>, stillFree: () => void): Promise<ApplyResult> {
+  async apply(beforeInstall: () => Promise<void>, stillFree: () => void | Promise<void>): Promise<ApplyResult> {
     if (this.info.applying || this.starting) throw new Error('이미 업데이트 중이에요');
     this.starting = true;
     try {
@@ -337,7 +337,7 @@ export class Updater {
   /** Asked to update, still checking what there is: a second click would download it twice. */
   private starting = false;
 
-  private async applyNow(beforeInstall: () => Promise<void>, stillFree: () => void): Promise<ApplyResult> {
+  private async applyNow(beforeInstall: () => Promise<void>, stillFree: () => void | Promise<void>): Promise<ApplyResult> {
     await this.check();
     if (this.info.mode === 'release') {
       if (this.info.error) throw new Error(this.info.error);
@@ -359,7 +359,7 @@ export class Updater {
 
   // ---------------------------------------------------------------- git mode
 
-  private async applyGit(beforeInstall: () => Promise<void>, stillFree: () => void): Promise<boolean> {
+  private async applyGit(beforeInstall: () => Promise<void>, stillFree: () => void | Promise<void>): Promise<boolean> {
     const i = this.info;
     if (!i.supported) throw new Error(i.reason ?? '자동 업데이트를 쓸 수 없어요');
     if (i.error) throw new Error(i.error);
@@ -384,7 +384,7 @@ export class Updater {
       }
 
       // Pulling took a while. Held back here, the new code waits in the folder (pendingFile) and nothing else changed.
-      stillFree();
+      await stillFree();
       if (install) {
         this.say('의존성이 바뀌어서 다시 설치하는 중… (npm ci, 1~2분)');
         await beforeInstall();
@@ -399,7 +399,7 @@ export class Updater {
       const b = await exec(process.execPath, ['scripts/build.mjs'], this.appRoot, 300000);
       if (b.code !== 0) throw new Error(`빌드 실패:\n${firstLines(b.out, 12)}`);
       // Before pendingFile goes: held back here, applying again builds once more and restarts.
-      stillFree();
+      await stillFree();
       try {
         unlinkSync(this.pendingFile);
       } catch {

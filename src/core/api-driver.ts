@@ -2,10 +2,21 @@
 // and Anthropic (official SDK).
 import Anthropic from '@anthropic-ai/sdk';
 import { describeCall, runTool, TOOL_DEFS, type ToolCtx } from './api-tools';
+import { postJson } from './longpost';
 import { cap, formatRawInput, MAX_INPUT, MAX_OUTPUT } from './tooldetail';
 import { NotSentError, type AgentDriver, type AgentProfile, type DriverEvents, type PromptExtra, type PromptImage, type PromptResult, type Role } from './types';
 
 const MAX_STEPS = 30;
+
+/** Answers that say nothing about the message itself (no key, too many requests, a server that is down): it can go again as it is. */
+const PASSING = new Set([401, 402, 403, 408, 409, 425, 429, 502, 503, 504, 529]);
+const refuses = (status: unknown) => typeof status === 'number' && status >= 400 && !PASSING.has(status);
+/** Of a message the API refused, this much stays in the history: its length may be what was refused. */
+const REFUSED_KEEP = 8000;
+
+function apiError(message: string, status?: number): Error {
+  return Object.assign(new Error(message), { status });
+}
 
 function systemPrompt(cwd: string): string {
   // Kept constant for the whole session so the conversation prefix never changes (role goes in each user turn).
@@ -30,6 +41,8 @@ export class ApiDriver implements AgentDriver {
   private client?: Anthropic;
   /** The key and address the client was made with: a key saved or changed later makes a new one. */
   private clientFor?: string;
+  /** Aborted when the role becomes advisor, which ends a command still running; a new one for the next leader. */
+  private writes = new AbortController();
 
   constructor(
     public profile: AgentProfile,
@@ -48,6 +61,8 @@ export class ApiDriver implements AgentDriver {
 
   async setRole(role: Role): Promise<void> {
     this.role = role;
+    if (role === 'advisor') this.writes.abort();
+    else if (this.writes.signal.aborted) this.writes = new AbortController();
   }
 
   private async apiKey(): Promise<string | undefined> {
@@ -59,11 +74,15 @@ export class ApiDriver implements AgentDriver {
 
   private toolCtx(ev: DriverEvents, signal: AbortSignal): ToolCtx {
     const advisor = () => this.role === 'advisor';
+    const writes = () => this.writes.signal;
     return {
       cwd: this.cwd,
       // Asked at each tool: the user may change the role while the agent answers.
       get canWrite() {
         return !advisor();
+      },
+      get writes() {
+        return writes();
       },
       signal,
       ask: async (kind, title, detail) => {
@@ -91,13 +110,29 @@ export class ApiDriver implements AgentDriver {
     this.busy = true;
     this.abort = new AbortController();
     const images = this.imagesOn() ? (extra?.images ?? []) : [];
+    const claude = this.profile.apiFormat === 'anthropic';
+    const history: any[] = claude ? this.anthropicHistory : this.openaiHistory;
+    const mark = history.length;
+    const did: string[] = [];
+    const told: DriverEvents = {
+      ...ev,
+      onTool: (t, d) => {
+        if (t.status === 'completed' && (t.kind === 'edit' || t.kind === 'execute')) did.push(t.title);
+        ev.onTool(t, d);
+      },
+    };
     try {
       await this.start();
-      return this.profile.apiFormat === 'anthropic'
-        ? await this.runAnthropic(text, ev, this.abort.signal, images)
-        : await this.runOpenAI(text, ev, this.abort.signal, images);
+      const r = claude ? await this.runAnthropic(text, told, this.abort.signal, images) : await this.runOpenAI(text, told, this.abort.signal, images);
+      if (r.stopReason === 'cancelled') closeTurn(history, mark, '사용자가 여기서 중단했어');
+      return r;
     } catch (e: any) {
-      if (this.abort.signal.aborted) return { stopReason: 'cancelled' };
+      if (this.abort.signal.aborted) {
+        closeTurn(history, mark, '사용자가 여기서 중단했어');
+        return { stopReason: 'cancelled' };
+      }
+      const why = `오류로 끝내지 못했어: ${String(e?.message ?? e).slice(0, 300)}${did.length ? `. 그 전에 한 일: ${did.slice(-20).join(', ')}` : ''}`;
+      closeTurn(history, mark, why, refuses(e?.status) ? { text, pictures: images.length } : undefined);
       throw e;
     } finally {
       this.busy = false;
@@ -120,13 +155,25 @@ export class ApiDriver implements AgentDriver {
       role: 'user',
       content: images.length ? [{ type: 'text', text }, ...images.map((i) => ({ type: 'image_url', image_url: { url: `data:${i.mime};base64,${i.data}` } }))] : text,
     });
+    const mark = this.openaiHistory.length - 1;
     const ctx = this.toolCtx(ev, signal);
     for (let step = 0; step < MAX_STEPS; step++) {
-      const body: any = { model: this.profile.model, messages: [{ role: 'system', content: systemPrompt(this.cwd) }, ...this.openaiHistory], tools };
-      if (this.profile.maxTokens) body.max_tokens = this.profile.maxTokens;
-      const res = await fetch(`${base}/chat/completions`, { method: 'POST', headers, body: JSON.stringify(body), signal });
-      if (!res.ok) throw new Error(`API 오류 ${res.status}: ${(await res.text()).slice(0, 500)}`);
-      const data: any = await res.json();
+      const body = (): any => ({
+        model: this.profile.model,
+        messages: [{ role: 'system', content: systemPrompt(this.cwd) }, ...this.openaiHistory],
+        tools,
+        ...(this.profile.maxTokens ? { max_tokens: this.profile.maxTokens } : {}),
+      });
+      let res = await postJson(`${base}/chat/completions`, headers, body(), signal);
+      // Pictures an earlier model took may be what this one refuses: once more without the old ones.
+      if (refuses(res.status) && dropPictures(this.openaiHistory, mark)) res = await postJson(`${base}/chat/completions`, headers, body(), signal);
+      if (res.status < 200 || res.status > 299) throw apiError(`API 오류 ${res.status}: ${res.text.slice(0, 500)}`, res.status);
+      let data: any;
+      try {
+        data = JSON.parse(res.text);
+      } catch {
+        throw new Error(`API가 알 수 없는 답을 보냈어요: ${res.text.trim().slice(0, 300) || '(빈 답)'}`);
+      }
       if (data?.usage) {
         turnIn += Number(data.usage.prompt_tokens ?? 0);
         turnOut += Number(data.usage.completion_tokens ?? 0);
@@ -135,14 +182,25 @@ export class ApiDriver implements AgentDriver {
       const choice = data?.choices?.[0];
       const m = choice?.message ?? {};
       const calls: any[] = Array.isArray(m.tool_calls) ? m.tool_calls : [];
-      const assistant: any = { role: 'assistant', content: m.content ?? null };
+      // No text is only allowed beside tool calls.
+      const assistant: any = { role: 'assistant', content: m.content ?? (calls.length ? null : '') };
       if (calls.length) assistant.tool_calls = calls;
       // A model that thinks between tool calls wants its thinking back with them: DeepSeek refuses the next request
       // without it. Sent as it came; an API that gives none gets none.
       for (const k of ['reasoning_content', 'reasoning_details']) if (m[k]) assistant[k] = m[k];
       this.openaiHistory.push(assistant);
       if (typeof m.content === 'string' && m.content) ev.onText(m.content + (calls.length ? '\n' : ''));
-      if (!calls.length) return { stopReason: choice?.finish_reason ?? 'stop' };
+      if (!calls.length) {
+        if (choice?.finish_reason === 'length') {
+          ev.onText('\n(출력 한도에 닿아 잘렸어요)');
+          return { stopReason: 'max_tokens' };
+        }
+        if (choice?.finish_reason === 'content_filter') {
+          ev.onText('\n(모델이 요청을 거절했어요)');
+          return { stopReason: 'refusal' };
+        }
+        return { stopReason: choice?.finish_reason ?? 'stop' };
+      }
       for (const tc of calls) {
         let args: any = {};
         let result;
@@ -206,11 +264,12 @@ export class ApiDriver implements AgentDriver {
       }
       let resp: Anthropic.Beta.BetaMessage;
       try {
-        resp = await this.client.beta.messages.create(params, { signal });
+        // Streamed, though shown whole: an answer that takes over five minutes would otherwise be cut off as no answer.
+        resp = await this.client.beta.messages.stream(params, { signal }).finalMessage();
       } catch (e) {
-        if (e instanceof Anthropic.AuthenticationError) throw new Error(`${this.profile.name}: API 키가 없거나 틀렸어요`);
-        if (e instanceof Anthropic.RateLimitError) throw new Error(`${this.profile.name}: 요청 한도에 걸렸어요. 잠시 뒤 다시 해 주세요.`);
-        if (e instanceof Anthropic.APIError) throw new Error(`${this.profile.name}: API 오류 ${e.status ?? ''} ${e.message}`);
+        if (e instanceof Anthropic.AuthenticationError) throw apiError(`${this.profile.name}: API 키가 없거나 틀렸어요`, e.status);
+        if (e instanceof Anthropic.RateLimitError) throw apiError(`${this.profile.name}: 요청 한도에 걸렸어요. 잠시 뒤 다시 해 주세요.`, e.status);
+        if (e instanceof Anthropic.APIError) throw apiError(`${this.profile.name}: API 오류 ${e.status ?? ''} ${e.message}`, e.status);
         throw e;
       }
       if (resp.usage) {
@@ -221,12 +280,19 @@ export class ApiDriver implements AgentDriver {
         ev.onUsage?.({ used: inTok + (u.output_tokens ?? 0), input: turnIn, output: turnOut });
       }
       // Append the full content (thinking/fallback blocks included) so history stays append-only.
-      this.anthropicHistory.push({ role: 'assistant', content: resp.content as Anthropic.Beta.BetaContentBlockParam[] });
+      // An answer with nothing in it (a refusal) is not taken back as it is.
+      const content = resp.content.length ? (resp.content as Anthropic.Beta.BetaContentBlockParam[]) : '(답이 없었어)';
+      this.anthropicHistory.push({ role: 'assistant', content });
       const toolUses: Anthropic.Beta.BetaToolUseBlock[] = [];
       for (const block of resp.content) {
         if (block.type === 'text') ev.onText(block.text);
         else if (block.type === 'tool_use') toolUses.push(block);
         else if (block.type === 'fallback') this.log(`${block.from.model} → ${block.to.model} (fallback)`);
+      }
+      // Cut off or refused with a tool call in it: the call is not run, but the API wants a result for each.
+      if ((resp.stop_reason === 'refusal' || resp.stop_reason === 'max_tokens') && toolUses.length) {
+        const unrun = toolUses.map((tu) => ({ type: 'tool_result' as const, tool_use_id: tu.id, content: '답이 끝까지 오지 않아서 실행하지 않았어', is_error: true }));
+        this.anthropicHistory.push({ role: 'user', content: unrun });
       }
       if (resp.stop_reason === 'refusal') {
         ev.onText(`\n(모델이 요청을 거절했어요${resp.stop_details?.category ? `: ${resp.stop_details.category}` : ''})`);
@@ -269,6 +335,32 @@ export class ApiDriver implements AgentDriver {
   async dispose(): Promise<void> {
     await this.cancel();
   }
+}
+
+/**
+ * What a turn leaves in the history goes along with every later message, so one that did not end well is closed first:
+ * the API gets an answer after the last message (some refuse a new one right after tool results), and a turn it refused
+ * stays only as text, without the picture that may have been the reason, or the end of a very long message.
+ */
+function closeTurn(history: any[], mark: number, why: string, refused?: { text: string; pictures: number }): void {
+  if (history.length <= mark) return;
+  if (refused) {
+    const text = refused.text.length > REFUSED_KEEP ? `${refused.text.slice(0, REFUSED_KEEP)}\n…(뒤는 길어서 뺐어)` : refused.text;
+    history.length = mark;
+    history.push({ role: 'user', content: text + (refused.pictures ? `\n(같이 보낸 그림 ${refused.pictures}장은 API가 받지 않아서 뺐어)` : '') });
+  } else if (history.at(-1).role === 'assistant') return;
+  history.push({ role: 'assistant', content: `(${why})` });
+}
+
+/** Takes the pictures out of the messages before `end`; false when there were none. */
+function dropPictures(history: any[], end: number): boolean {
+  let any = false;
+  for (const m of history.slice(0, end)) {
+    if (!Array.isArray(m.content) || !m.content.some((x: any) => x.type === 'image_url')) continue;
+    any = true;
+    m.content = `${m.content.filter((x: any) => x.type === 'text').map((x: any) => x.text).join('\n')}\n(같이 보냈던 그림은 뺐어)`;
+  }
+  return any;
 }
 
 /** The models an API offers, as a connection check: lists models, runs no completion (no usage). */
