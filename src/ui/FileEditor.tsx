@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { MenuButton } from './Menu';
 import { call } from './api';
 import { createEditor, type EditorHandle } from './codemirror';
 import { EmptyState } from './Mascot';
@@ -138,7 +139,7 @@ export function FileEditor({ rel }: { rel: string | null }) {
   if (!rel)
     return (
       <EmptyState pose="look" size={104}>
-        왼쪽 파일 트리에서 파일을 고르세요.
+        왼쪽 「파일」을 펼쳐서 고르거나 Ctrl+P로 찾아 주세요.
         <br />
         여기에서 바로 읽고 고칠 수 있어요.
       </EmptyState>
@@ -179,41 +180,36 @@ export function FileEditor({ rel }: { rel: string | null }) {
     <div className="file-editor">
       <div className="tab-tools">
         <b className="file-name" title={rel}>
-          {dirty && <span className="dirty-dot" title="저장 안 됨">●</span>}
           {rel}
         </b>
+        {dirty && <span className="dirty-dot" title="저장 안 됨" />}
         {editable && (
           <button className="btn small primary" disabled={!dirty || saving} onClick={() => save()} title="Ctrl+S">
             저장
           </button>
         )}
-        {editable && (
-          <button className="btn small" disabled={saving} onClick={revert} title="디스크에서 다시 읽기">
-            ↻
-          </button>
-        )}
-        <button className="btn small ghost" onClick={rename}>
-          이름
-        </button>
-        <button className="btn small ghost danger" onClick={remove}>
-          삭제
-        </button>
-        <button
-          className="btn small ghost"
-          onClick={async () => {
-            const opened = await act<boolean>('fs.openInCode', { rel });
-            if (opened === false) toast('VS Code(code 명령)를 못 찾아서 탐색기로 열었어요', 'info');
-          }}
-        >
-          VS Code
-        </button>
-        <button className="btn small ghost" onClick={() => act('fs.reveal', { rel })}>
-          탐색기
-        </button>
+        <MenuButton
+          title="파일 메뉴"
+          items={[
+            editable && { label: '디스크에서 다시 읽기', icon: 'refresh', disabled: saving, onClick: () => void revert() },
+            {
+              label: 'VS Code로 열기',
+              icon: 'external',
+              onClick: async () => {
+                const opened = await act<boolean>('fs.openInCode', { rel });
+                if (opened === false) toast('VS Code(code 명령)를 못 찾아서 탐색기로 열었어요', 'info');
+              },
+            },
+            { label: '탐색기에서 보기', icon: 'folder', onClick: () => void act('fs.reveal', { rel }) },
+            'line',
+            { label: '이름 바꾸기 / 옮기기', icon: 'pencil', onClick: () => void rename() },
+            { label: '휴지통으로', icon: 'trash', danger: true, onClick: () => void remove() },
+          ]}
+        />
       </div>
       {changedOnDisk && (
         <div className="note warn-note">
-          이 파일이 디스크에서 바뀌었어요 (에이전트가 고쳤을 수 있어요). 저장하면 덮어쓸지 물어볼게요. 디스크 내용을 보려면 ↻.
+          이 파일이 디스크에서 바뀌었어요 (에이전트가 고쳤을 수 있어요). 저장하면 덮어쓸지 물어볼게요. 디스크 내용을 보려면 ⋯ 메뉴의 「디스크에서 다시 읽기」를 눌러 주세요.
         </div>
       )}
       {loadErr ? (

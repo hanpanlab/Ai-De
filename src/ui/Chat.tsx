@@ -4,8 +4,10 @@ import remarkGfm from 'remark-gfm';
 import type { AgentProfile, Attachment, ChatMessage, PermissionRequestInfo, PlanEntry, ToolDetail, ToolEvent } from '../core/types';
 import { token } from './api';
 import { FilesChip, UserRestore } from './Checkpoints';
-import { Mascot } from './Mascot';
-import { Avatar, clearWantedMessage, DiffView, exportConversation, leaderOf, onFocusMessage, onUiCommand, takeWantedMessage, timeText, usageText, useApp } from './util';
+import { Chevron, Icon } from './icons';
+import { Mascot, MascotFace } from './Mascot';
+import { ApprovalControl, ModeControl } from './RoomControls';
+import { Avatar, clearWantedMessage, DiffView, exportConversation, leaderOf, onFocusMessage, onUiCommand, profileOf, takeWantedMessage, timeText, usageText, useApp } from './util';
 
 const KIND_LABEL: Record<string, string> = { edit: '파일 수정', execute: '명령 실행', delete: '삭제', move: '이동', read: '읽기', search: '검색', fetch: '웹', switch_mode: '모드 전환' };
 
@@ -85,7 +87,6 @@ function Elapsed({ m }: { m: ChatMessage }) {
   if (!m.streaming && ms < 1000) return null;
   return (
     <span className="time" title={m.streaming ? '답하는 중' : '답하는 데 걸린 시간'}>
-      {m.streaming ? '⏱ ' : ''}
       {durationText(ms)}
     </span>
   );
@@ -102,7 +103,7 @@ function PlanView({ plan, live }: { plan: PlanEntry[]; live: boolean }) {
   return (
     <div className="plan">
       <button className="tools-sum" onClick={() => setOpen(!shown)}>
-        <span className="chev">{shown ? '▾' : '▸'}</span> 할 일 {done}/{plan.length}
+        <Chevron open={shown} /> 할 일 {done}/{plan.length}
         {!shown && now && <span className="hint"> · {now.content.length > 60 ? now.content.slice(0, 60) + '…' : now.content}</span>}
       </button>
       {shown && (
@@ -137,8 +138,8 @@ function LongHint({ onSummarize }: { onSummarize: () => void }) {
       <button className="btn small" onClick={onSummarize}>
         요약해서 새 대화로
       </button>
-      <button className="icon-btn" title="닫기" onClick={() => setHidden(sid)}>
-        ✕
+      <button className="icon-btn" title="닫기" aria-label="닫기" onClick={() => setHidden(sid)}>
+        <Icon name="close" />
       </button>
     </div>
   );
@@ -226,8 +227,8 @@ function FindBar({ listRef, onClose }: { listRef: React.RefObject<HTMLDivElement
       <button className="icon-btn" title="다음 (Enter)" onClick={() => step(1)}>
         ↓
       </button>
-      <button className="icon-btn" title="닫기 (Esc)" onClick={onClose}>
-        ✕
+      <button className="icon-btn" title="닫기 (Esc)" aria-label="닫기" onClick={onClose}>
+        <Icon name="close" />
       </button>
     </div>
   );
@@ -241,31 +242,20 @@ function EmptyHint() {
   const names = profiles.filter((p) => p.enabled).map((p) => '@' + p.id);
   return (
     <div className="empty-chat">
-      <Mascot pose="hello" size={132} />
-      {room.settings.mode === 'chat' && (
-        <>
-          <b>그룹 채팅</b>: 멘션 없이 쓰면 {names.join(', ')} 모두가 차례로 답해요.
-          <br />
-        </>
-      )}
-      {room.settings.mode === 'lead' && (
-        <>
-          <b>리더 + 자문</b>: 메시지는 리더(@{leader})에게 가요. 리더가 다른 에이전트를 @로 부르면 의견을 받아 와요.
-          <br />
-        </>
-      )}
+      <Mascot pose="hello" size={120} />
+      <b>무엇을 함께 만들까요?</b>
+      {room.settings.mode === 'chat' && <p>그냥 쓰면 {names.join(', ')} 순서로 모두 답해요. @이름을 붙이면 그 에이전트만 답해요.</p>}
+      {room.settings.mode === 'lead' && <p>메시지는 리더 @{leader}에게 가요. 리더가 필요할 때 다른 에이전트에게 의견을 물어요.</p>}
       {room.settings.mode === 'parallel' && (
-        <>
-          <b>병렬 개발</b>: <code>/task @이름 할 일</code> 로 작업을 나누면 각자 별도 브랜치에서 작업해요. <code>/task @이름 @이름 할 일</code> 은 같은 일을 각자 따로 해서 결과를 비교해요.
+        <p>
+          <code>/task @{names[0]?.slice(1) ?? '이름'} 할 일</code>이라고 쓰면 별도 브랜치에서 작업해요. 이름을 여럿 쓰면 같은 일을 각자 해서 비교할 수 있어요.
           {!room.isGitRepo && (
             <>
               <br />이 폴더는 아직 git 저장소가 아니라서 병렬 작업은 못 해요.
             </>
           )}
-          <br />
-        </>
+        </p>
       )}
-      @이름으로 특정 에이전트를 부를 수 있고, @all 은 전원이에요.
     </div>
   );
 }
@@ -279,26 +269,43 @@ const Message = memo(function Message({ m, profile }: { m: ChatMessage; profile?
       </div>
     );
   }
-  const isUser = m.author === 'user';
-  const name = isUser ? '나' : (profile?.name ?? m.author);
-  const color = isUser ? '#3a4257' : (profile?.color ?? '#888');
+  if (m.author === 'user') {
+    return (
+      <div className={`msg user${m.kind === 'error' ? ' error' : ''}`} data-mid={m.id}>
+        <div className="body">
+          {!!m.attachments?.length && <Thumbs list={m.attachments} />}
+          {m.text && <div className="bubble">{m.text}</div>}
+          <div className="under">
+            <UserRestore m={m} />
+            <span className="time">{timeText(m.ts)}</span>
+          </div>
+        </div>
+      </div>
+    );
+  }
+  const name = profile?.name ?? m.author;
+  const color = profile?.color ?? '#888';
   return (
-    <div className={`msg ${isUser ? 'user' : ''} ${m.kind === 'error' ? 'error' : ''}`} data-mid={m.id}>
-      <Avatar name={name} color={color} size={32} />
+    <div className={`msg${m.kind === 'error' ? ' error' : ''}`} data-mid={m.id}>
+      <Avatar name={name} color={color} size={24} />
       <div className="body">
         <div className="head">
-          <span className="who" style={{ color: isUser ? undefined : color }}>
-            {name}
-          </span>
+          <span className="who">{name}</span>
           {m.taskId && <span className="task-tag">작업 #{m.taskId}</span>}
           {m.review && <span className="task-tag review" title={`@${m.review.authorId}의 변경을 자동으로 리뷰했어요`}>리뷰 · @{m.review.authorId}{m.review.taskId ? ` #${m.review.taskId}` : ''}</span>}
           {m.askedBy && <span className="task-tag ask" title={m.question}>@{m.askedBy}의 질문에 답</span>}
           <span className="time">{timeText(m.ts)}</span>
-          {!isUser && (m.streaming || m.doneTs) && <Elapsed m={m} />}
-          {!isUser && m.usage && usageText(m.usage) && <span className="time usage">{usageText(m.usage)}</span>}
-          {isUser && <UserRestore m={m} />}
+          {/* How long it took and what it used: with the pointer or focus on the message. */}
+          {m.streaming ? (
+            <Elapsed m={m} />
+          ) : (
+            <span className="more">
+              {m.doneTs && <Elapsed m={m} />}
+              {m.usage && usageText(m.usage) && <span className="time">{usageText(m.usage)}</span>}
+            </span>
+          )}
         </div>
-        {m.askedBy && m.question && <div className="asked">❓ {m.question.length > 300 ? m.question.slice(0, 300) + '…' : m.question}</div>}
+        {m.askedBy && m.question && <div className="asked">{m.question.length > 300 ? m.question.slice(0, 300) + '…' : m.question}</div>}
         {m.thought && (
           <details className="thought">
             <summary>생각 과정</summary>
@@ -309,13 +316,9 @@ const Message = memo(function Message({ m, profile }: { m: ChatMessage; profile?
         {!!m.tools?.length && <ToolList m={m} />}
         {!!m.attachments?.length && <Thumbs list={m.attachments} />}
         <div className="md">
-          {isUser ? (
-            <p style={{ whiteSpace: 'pre-wrap' }}>{m.text}</p>
-          ) : (
-            <Markdown remarkPlugins={[remarkGfm]} components={{ a: ({ href, children }) => <a href={href} target="_blank" rel="noreferrer noopener">{children}</a> }}>
-              {m.text}
-            </Markdown>
-          )}
+          <Markdown remarkPlugins={[remarkGfm]} components={{ a: ({ href, children }) => <a href={href} target="_blank" rel="noreferrer noopener">{children}</a> }}>
+            {m.text}
+          </Markdown>
           {m.streaming && <span className="cursor" />}
         </div>
         {m.files && <FilesChip m={m} />}
@@ -399,8 +402,8 @@ function Thumbs({ list, onRemove }: { list: (Attachment & { pending?: boolean })
         <div key={a.id} className={`thumb ${a.pending ? 'pending' : ''}`} title={`${a.name} · ${Math.max(1, Math.round(a.size / 1024))}KB`}>
           {a.pending ? <span className="hint">올리는 중…</span> : <img src={attUrl(a.id)} alt={a.name} onClick={() => setBig(a)} />}
           {onRemove && !a.pending && (
-            <button className="x" title="첨부 빼기" onClick={() => onRemove(a.id)}>
-              ✕
+            <button className="x" title="첨부 빼기" aria-label="첨부 빼기" onClick={() => onRemove(a.id)}>
+              <Icon name="close" size={12} />
             </button>
           )}
         </div>
@@ -466,14 +469,14 @@ function ToolList({ m }: { m: ChatMessage }) {
   return (
     <div className="tools">
       <button className="tools-sum" onClick={() => setOpen((v) => !v)} title={open ? '도구 목록 접기' : '도구 목록 펼치기'}>
-        <span className="caret">{open ? '▾' : '▸'}</span>
-        도구 {tools.length}개
+        <Chevron open={open} />
         <span className="sub">
           {[...counts].map(([k, n]) => `${k} ${n}`).join(' · ')}
           {running ? ` · 실행 중 ${running}` : ''}
           {failed ? ` · 실패 ${failed}` : ''}
         </span>
-        {(added > 0 || removed > 0) && (
+        {/* With the turn's changed files known, their count is said once, on the line for them. */}
+        {!m.files && (added > 0 || removed > 0) && (
           <span className="lines">
             <span className="add">+{added}</span> <span className="del">−{removed}</span>
           </span>
@@ -572,25 +575,55 @@ function ToolRow({ msgId, t }: { msgId: string; t: ToolEvent }) {
 function Permission({ p, profile }: { p: PermissionRequestInfo; profile?: AgentProfile }) {
   const { act } = useApp();
   const answer = (optionId: string | null) => act('perm.answer', { id: p.id, optionId });
+  // One main button: the yes that covers only this request.
+  const main = (p.options.find((o) => o.kind === 'allow_once') ?? p.options.find((o) => o.kind.startsWith('allow')))?.optionId;
   return (
     <div className="perm">
       <div className="title">
-        🔐 {profile?.name ?? p.agentId}
-        {p.taskId ? ` (작업 #${p.taskId})` : ''}이(가) 허락을 구해요: {KIND_LABEL[p.kind ?? ''] ?? p.kind ?? '도구'}
+        <Icon name="lock" /> {KIND_LABEL[p.kind ?? ''] ?? p.kind ?? '도구'} 허락 요청
+        <span className="hint">
+          {profile?.name ?? p.agentId}
+          {p.taskId ? ` · 작업 #${p.taskId}` : ''}
+        </span>
       </div>
-      <div>{p.title}</div>
+      {!p.detail?.includes(p.title) && <div>{p.title}</div>}
       {p.detail && <pre>{p.detail}</pre>}
       <div className="opts">
         {p.options.map((o) => (
-          <button key={o.optionId} className={`btn small ${o.kind.startsWith('allow') ? 'primary' : ''}`} onClick={() => answer(o.optionId)}>
+          <button
+            key={o.optionId}
+            className={`btn small ${o.optionId === main ? 'primary' : ''}`}
+            title={o.kind === 'allow_always' ? '다시 묻지 않는 범위는 에이전트가 정해요' : undefined}
+            onClick={() => answer(o.optionId)}
+          >
             {o.name}
           </button>
         ))}
-        <button className="btn small ghost" onClick={() => answer(null)}>
-          턴 취소
-        </button>
+        {/* An agent that offers no way to say no still gets one. */}
+        {!p.options.some((o) => o.kind.startsWith('reject')) && (
+          <button className="btn small" onClick={() => answer(null)}>
+            거절
+          </button>
+        )}
       </div>
     </div>
+  );
+}
+
+/** Who is answering, and how many wait their turn. */
+function BusyNote() {
+  const { state } = useApp();
+  const room = state.room!;
+  const nameOf = (id: string) => profileOf(state, id)?.name ?? id;
+  const text = room.asking ? `${nameOf(room.asking.from)} → ${nameOf(room.asking.to)}에게 묻는 중` : room.activeAgentId ? `${nameOf(room.activeAgentId)} 응답 중` : '준비 중';
+  return (
+    <span className="busy-note" role="status">
+      <MascotFace size={16} busy />
+      <span className="busy-text">
+        {text}
+        {room.queue.length > 0 && ` · 대기 ${room.queue.length}`}
+      </span>
+    </span>
   );
 }
 
@@ -701,6 +734,8 @@ function Composer({ profiles }: { profiles: AgentProfile[] }) {
 
   const ready = atts.filter((a) => !a.pending);
   const uploading = atts.length > ready.length;
+  const canSend = (!!text.trim() || ready.length > 0) && !uploading && !summarizing;
+  const busy = !!state.room?.activeAgentId || !!state.room?.queue.length || !!state.room?.asking;
   const send = async () => {
     const t = text.trim();
     if ((!t && !ready.length) || uploading || summarizing) return;
@@ -727,21 +762,21 @@ function Composer({ profiles }: { profiles: AgentProfile[] }) {
     <div className="composer">
       {summarizing ? (
         <div className="long-hint">
-          <span>대화를 요약하는 중이에요. 끝나면 새 대화가 열려요. 취소하려면 ■ 중단이나 Esc를 눌러 주세요.</span>
+          <span>대화를 요약하는 중이에요. 끝나면 새 대화가 열려요. 취소하려면 「중단」이나 Esc를 눌러 주세요.</span>
         </div>
       ) : (
         <LongHint onSummarize={() => void summarize()} />
       )}
       {noEditor && (
         <div className="long-hint">
-          <span>그룹 채팅에 「실행」으로 정한 에이전트가 없어서, 아무도 파일을 고치지 않고 의견만 내요. 왼쪽 에이전트 목록에서 고칠 에이전트의 「실행」을 체크해 주세요.</span>
+          <span>지금은 모두 의견만 내요. 파일을 고치게 하려면 왼쪽 에이전트 이름 옆의 「의견만」을 눌러 「수정 가능」으로 바꿔 주세요.</span>
         </div>
       )}
       {pop && candidates.length > 0 && (
         <div className="mention-pop">
           {candidates.map((c, i) => (
             <div key={c.id} className={i === pop.index ? 'on' : ''} onMouseDown={(e) => (e.preventDefault(), insert(c.id))}>
-              {pop.kind === '@' ? <Avatar name={c.name} color={c.color} size={20} /> : <span style={{ color: c.color }}>⌘</span>}
+              {pop.kind === '@' ? <Avatar name={c.name} color={c.color} size={20} /> : <Icon name="terminal" size={14} />}
               {pop.kind}
               {c.id} <span className="hint">{c.name}</span>
             </div>
@@ -769,7 +804,7 @@ function Composer({ profiles }: { profiles: AgentProfile[] }) {
           className="composer-input"
           value={text}
           rows={2}
-          placeholder="메시지를 입력하세요. @이름으로 부르고, /로 명령을 골라요."
+          placeholder="할 일이나 질문을 적어 주세요. @로 에이전트, /로 명령을 골라요."
           onPaste={(e) => {
             const files = [...e.clipboardData.files].filter((f) => f.type.startsWith('image/'));
             if (!files.length) return;
@@ -809,8 +844,8 @@ function Composer({ profiles }: { profiles: AgentProfile[] }) {
           }}
         />
         <div className="composer-foot">
-          <button className="icon-btn" title="이미지 첨부 (붙여넣기·끌어 놓기도 돼요)" onClick={() => fileRef.current?.click()}>
-            📎
+          <button className="icon-btn" title="이미지 첨부 (붙여넣기·끌어 놓기도 돼요)" aria-label="이미지 첨부" onClick={() => fileRef.current?.click()}>
+            <Icon name="clip" />
           </button>
           <input
             ref={fileRef}
@@ -823,11 +858,21 @@ function Composer({ profiles }: { profiles: AgentProfile[] }) {
               e.target.value = '';
             }}
           />
-          <span className="composer-keys">Enter 보내기 · Shift+Enter 줄바꿈 · /task 병렬 작업 · Ctrl+/ 단축키</span>
+          <ModeControl profiles={profiles} />
+          <ApprovalControl />
           <div className="spacer" />
-          <button className="btn primary small" disabled={(!text.trim() && !ready.length) || uploading || summarizing} onClick={send}>
-            보내기
-          </button>
+          {busy && <BusyNote />}
+          {busy && (
+            <button className="btn danger" onClick={() => act('room.stop')} title="진행 중인 답과 대기열을 모두 멈춰요 (Esc)">
+              <Icon name="stop" size={14} />
+              중단
+            </button>
+          )}
+          {(!busy || canSend) && (
+            <button className="btn primary" disabled={!canSend} onClick={send} title="보내기 (Enter) · 줄바꿈은 Shift+Enter">
+              {busy ? '이어서 보내기' : '보내기'}
+            </button>
+          )}
         </div>
       </div>
     </div>

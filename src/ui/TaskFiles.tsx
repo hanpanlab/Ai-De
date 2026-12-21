@@ -1,6 +1,7 @@
 // A read-only look into a parallel task's folder: its files as the agent left them, including ones not committed.
 import { useEffect, useRef, useState } from 'react';
 import type { TaskInfo } from '../core/types';
+import { Icon } from './icons';
 import { useApp, useEscClose } from './util';
 
 interface Entry {
@@ -63,8 +64,8 @@ export function TaskFiles({ task, onClose }: { task: TaskInfo; onClose: () => vo
           <div className="tf-list">
             {dir && (
               <button className="fp-item" onClick={() => setDir(up)}>
-                <span className="fp-icon">↑</span>
-                <span className="fp-name">..</span>
+                <Icon name="send" />
+                <span className="fp-name">위 폴더로</span>
               </button>
             )}
             {entries === null ? (
@@ -78,7 +79,7 @@ export function TaskFiles({ task, onClose }: { task: TaskInfo; onClose: () => vo
             ) : (
               entries.map((e) => (
                 <button key={e.rel} className={`fp-item ${file?.rel === e.rel ? 'on' : ''}`} onClick={() => open(e)} title={e.rel}>
-                  <span className="fp-icon">{e.dir ? '📁' : '📄'}</span>
+                  <Icon name={e.dir ? 'folder' : 'file'} />
                   <span className="fp-name">{e.name}</span>
                 </button>
               ))

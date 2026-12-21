@@ -4,6 +4,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { LoginMethod } from '../core/acp-driver';
 import type { AgentProfile, RoomMode } from '../core/types';
+import { Icon } from './icons';
 import { call } from './api';
 import { InstallLink, LoginChoices } from './login';
 import { Mascot } from './Mascot';
@@ -206,8 +207,8 @@ export function Guide({ hidden, onClose, onAway }: { hidden: boolean; onClose: (
   return (
     <div ref={back} className={hidden ? 'guide-hidden' : 'modal-back'}>
       <div className="modal guide" role="dialog" aria-label="처음 설정 안내">
-        <button className="icon-btn guide-x" title="닫기 (Esc)" onClick={onClose}>
-          ✕
+        <button className="icon-btn guide-x" title="닫기 (Esc)" aria-label="닫기" onClick={onClose}>
+          <Icon name="close" />
         </button>
         <ol className="guide-steps">
           {STEPS.map((s, n) => (
@@ -254,10 +255,10 @@ export function Guide({ hidden, onClose, onAway }: { hidden: boolean; onClose: (
               </div>
             ) : (
               <button className="btn primary" onClick={() => void openFolder()}>
-                📁 폴더 고르기
+                폴더 고르기
               </button>
             )}
-            {room && !room.isGitRepo && <div className="hint">이 폴더는 아직 git 저장소가 아니에요. 병렬 개발을 쓰려면 위쪽 🩺 환경 점검에서 저장소로 만들 수 있어요.</div>}
+            {room && !room.isGitRepo && <div className="hint">이 폴더는 아직 git 저장소가 아니에요. 병렬 개발을 쓰려면 오른쪽 위 ⋯ 메뉴의 「환경 점검」에서 저장소로 만들 수 있어요.</div>}
           </div>
         )}
 
@@ -279,7 +280,7 @@ export function Guide({ hidden, onClose, onAway }: { hidden: boolean; onClose: (
             <h2>커밋에 남길 이름</h2>
             <p>변경 탭에서 직접 커밋할 때 작성자로 남는 이름과 이메일이에요. 에이전트 로그인 계정과는 따로예요. 직접 커밋하지 않을 거면 건너뛰어도 돼요.</p>
             {git === undefined && <div className="hint">확인하는 중…</div>}
-            {git === null && <div className="guide-note bad">git을 찾지 못했어요. 위쪽 🩺 환경 점검을 열어 확인해 주세요.</div>}
+            {git === null && <div className="guide-note bad">git을 찾지 못했어요. 오른쪽 위 ⋯ 메뉴의 「환경 점검」에서 확인해 주세요.</div>}
             {git && !gitEdit && (done.git ? (
               <div className="guide-done">
                 ✓ {git.name} &lt;{git.email}&gt;
@@ -308,7 +309,7 @@ export function Guide({ hidden, onClose, onAway }: { hidden: boolean; onClose: (
           <div className="guide-body">
             <Mascot pose="star" size={140} />
             <h2>준비 끝! 이제 말을 걸어 보세요</h2>
-            <p>아래 대화창에 하고 싶은 일을 적으면 돼요. 대화 방식은 위쪽에서 언제든 바꿀 수 있어요{room ? '. 여기서 골라도 돼요.' : '.'}</p>
+            <p>아래 대화창에 하고 싶은 일을 적으면 돼요. 대화 방식은 대화창 아래에서 언제든 바꿀 수 있어요{room ? '. 여기서 골라도 돼요.' : '.'}</p>
             <div className="guide-modes">
               {MODES.map((m) => (
                 <button key={m.id} className={`guide-mode ${room?.settings.mode === m.id ? 'on' : ''}`} disabled={!room} onClick={() => void act('room.settings', { patch: { mode: m.id } })}>
@@ -317,7 +318,7 @@ export function Guide({ hidden, onClose, onAway }: { hidden: boolean; onClose: (
                 </button>
               ))}
             </div>
-            <div className="hint">이 안내는 위쪽 「안내」 버튼으로 다시 볼 수 있어요.</div>
+            <div className="hint">이 안내는 오른쪽 위 ⋯ 메뉴의 「처음 설정 안내」로 다시 볼 수 있어요.</div>
           </div>
         )}
 

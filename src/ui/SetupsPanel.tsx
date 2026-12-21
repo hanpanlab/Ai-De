@@ -2,6 +2,7 @@
 // commands, the preview page — applied with one click, or whenever the project opens.
 import { useEffect, useRef, useState } from 'react';
 import type { RoomMode, StartSetup } from '../core/types';
+import { Icon } from './icons';
 import { call } from './api';
 import { useApp, useEscClose } from './util';
 
@@ -35,7 +36,7 @@ function Editor({ draft, shells, onSave, onCancel }: { draft: StartSetup; shells
   // Saved with the setup (from the room as it was) but not edited here: shown, so applying holds no surprise.
   const more = [
     st.leaderId ? `리더 ${name(st.leaderId)}` : '',
-    st.executorIds ? `실행 에이전트 ${st.executorIds.map(name).join(', ') || '없음'}` : '',
+    st.executorIds ? `수정 가능 ${st.executorIds.map(name).join(', ') || '없음'}` : '',
     st.reviewerId ? `리뷰어 ${name(st.reviewerId)}` : '',
     st.maxConcurrentTasks !== undefined ? `동시 작업 ${st.maxConcurrentTasks}개` : '',
     st.maxHops !== undefined ? `에이전트끼리 최대 ${st.maxHops}턴` : '',
@@ -77,10 +78,10 @@ function Editor({ draft, shells, onSave, onCancel }: { draft: StartSetup; shells
             ))}
           </select>
           <label className="chk">
-            <input type="checkbox" checked={!!st.autoApproveEdits} onChange={(e) => setSt({ autoApproveEdits: e.target.checked })} /> 편집 자동 승인
+            <input type="checkbox" checked={!!st.autoApproveEdits} onChange={(e) => setSt({ autoApproveEdits: e.target.checked })} /> 파일 수정 자동 승인
           </label>
           <label className="chk">
-            <input type="checkbox" checked={!!st.autoApproveCommands} onChange={(e) => setSt({ autoApproveCommands: e.target.checked })} /> 명령 자동 승인
+            <input type="checkbox" checked={!!st.autoApproveCommands} onChange={(e) => setSt({ autoApproveCommands: e.target.checked })} /> 명령 실행 자동 승인
           </label>
           <label className="chk">
             <input type="checkbox" checked={!!st.autoReview} onChange={(e) => setSt({ autoReview: e.target.checked })} /> 자동 리뷰
@@ -112,14 +113,14 @@ function Editor({ draft, shells, onSave, onCancel }: { draft: StartSetup; shells
               value={t.command}
               onChange={(e) => setS({ ...s, terminals: s.terminals.map((x, j) => (j === i ? { ...x, command: e.target.value } : x)) })}
             />
-            <button className="icon-btn" title="빼기" onClick={() => setS({ ...s, terminals: s.terminals.filter((_, j) => j !== i) })}>
-              ✕
+            <button className="icon-btn" title="빼기" aria-label="빼기" onClick={() => setS({ ...s, terminals: s.terminals.filter((_, j) => j !== i) })}>
+              <Icon name="close" />
             </button>
           </div>
         ))}
         {s.terminals.length < 6 && (
           <button className="btn small ghost" style={{ marginTop: 4, alignSelf: 'flex-start' }} onClick={() => setS({ ...s, terminals: [...s.terminals, { shell: shells[0]?.id ?? 'powershell', command: '' }] })}>
-            ＋ 터미널
+            터미널 더하기
           </button>
         )}
       </div>
@@ -140,6 +141,7 @@ function Editor({ draft, shells, onSave, onCancel }: { draft: StartSetup; shells
         </label>
       </div>
       <div className="modal-foot">
+        <div className="spacer" />
         <button className="btn ghost" onClick={onCancel}>
           취소
         </button>
@@ -230,7 +232,7 @@ export function SetupsPanel({ onClose }: { onClose: () => void }) {
       <div className="modal wide setups">
         <h2>시작 구성</h2>
         <div className="hint" style={{ marginBottom: 10 }}>
-          이 프로젝트를 시작할 때의 상태를 저장해 두고 한 번에 되돌려요: 켤 에이전트, 대화방 모드와 승인, 터미널과 그 안에서 돌릴 명령(개발 서버 등), 미리보기 주소. 「열 때 자동」을 켜 둔 구성은 이 프로젝트를 열 때마다 적용돼요.
+          에이전트, 대화 방식과 승인, 터미널 명령, 미리보기 주소를 저장해 두고 한 번에 되돌려요. 「열 때 자동」을 켜면 프로젝트를 열 때마다 적용돼요.
         </div>
         {editing ? (
           <Editor draft={editing} shells={shells} onSave={save} onCancel={() => setEditing(null)} />
@@ -266,11 +268,12 @@ export function SetupsPanel({ onClose }: { onClose: () => void }) {
               ))
             )}
             <div className="modal-foot">
+              <div className="spacer" />
               <button className="btn ghost" onClick={onClose}>
                 닫기
               </button>
               <button className="btn primary" onClick={async () => setEditing(await fromNow())}>
-                ＋ 지금 상태로 새로 만들기
+                지금 상태로 새로 만들기
               </button>
             </div>
           </>

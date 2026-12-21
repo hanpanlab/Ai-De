@@ -170,9 +170,7 @@ export function EnvPanel({ onClose }: { onClose: () => void }) {
       <div className="modal wide env">
         <h2>환경 점검</h2>
         <div className="hint" style={{ marginBottom: 10 }}>
-          이 컴퓨터에서 앱이 쓰는 도구와 설정을 확인해요: git, GitHub CLI, Node.js, 켜진 에이전트(시작만 해 보고 프롬프트는 보내지 않아요), 앱 창, 터미널, 작업
-          명령, 데이터 폴더
-          {room ? ', 이 프로젝트의 git 상태' : ''}. 바꾸는 건 아래 버튼을 눌렀을 때만이에요.
+          앱이 쓰는 도구와 설정, 프로젝트의 git 상태를 확인해요. 에이전트는 켜지는지만 보고, 무엇이든 버튼을 눌렀을 때만 바꿔요.
         </div>
         <div className="env-body">
           {!items && !running ? (

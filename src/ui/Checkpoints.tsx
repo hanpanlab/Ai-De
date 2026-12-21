@@ -2,6 +2,7 @@
 import { useEffect, useState } from 'react';
 import type { ChatMessage, FileChange, KeptFile, TurnFiles } from '../core/types';
 import { editorGuard } from './FileEditor';
+import { Icon } from './icons';
 import { bumpFs, DiffView, useApp, type Ctx } from './util';
 
 const STATUS_LABEL: Record<string, string> = { A: '추가', M: '수정', D: '삭제' };
@@ -17,7 +18,7 @@ function turnBusy(ctx: Ctx): boolean {
 /** Shows what restoring would change, asks, restores. */
 export async function restoreTo(ctx: Ctx, id: string, title: string): Promise<void> {
   if (turnBusy(ctx)) {
-    ctx.toast('에이전트가 답하는 중에는 되돌릴 수 없어요. 끝나거나 ■ 중단한 뒤에 해 주세요.');
+    ctx.toast('에이전트가 답하는 중에는 되돌릴 수 없어요. 끝나거나 중단한 뒤에 해 주세요.');
     return;
   }
   const p = await ctx.act<{ changes: FileChange[]; kept?: KeptFile[] }>('checkpoint.preview', { id });
@@ -60,7 +61,8 @@ export function UserRestore({ m }: { m: ChatMessage }) {
   if (!m.checkpoint || ctx.state.room?.checkpointsOff) return null;
   return (
     <button className="msg-act" title="이 메시지를 보내기 전의 파일 상태로 되돌려요" onClick={() => restoreTo(ctx, m.checkpoint!, '이 메시지 전으로 되돌리기')}>
-      ↶ 되돌리기
+      <Icon name="undo" size={14} />
+      이 메시지 전으로
     </button>
   );
 }
@@ -80,28 +82,29 @@ export function FilesChip({ m }: { m: ChatMessage }) {
   return (
     <>
       <div className="files-row">
-        <button className="files-chip" onClick={() => setOpen(true)} title="바뀐 파일과 변경 내용 보기">
-          📄 파일 {f.total}개 {isRestore ? '되돌림' : '변경'}
-          {summary && <span className="sub"> ({summary})</span>}
+        <button className="files-chip" onClick={() => setOpen(true)} title={`바뀐 파일과 변경 내용 보기${summary ? ` (${summary})` : ''}`}>
+          <Icon name="diff" size={14} />
+          파일 {f.total}개 {isRestore ? '되돌림' : '변경'}
           {(f.added ?? 0) + (f.removed ?? 0) > 0 && (
             <span className="lines">
-              {' '}
               <span className="add">+{f.added}</span> <span className="del">−{f.removed}</span>
             </span>
           )}
         </button>
         {!isRestore && !ctx.state.room?.checkpointsOff && (
-          <button className="msg-act" title="이 턴이 시작되기 전의 파일 상태로 되돌려요" onClick={() => restoreTo(ctx, f.before, '이 턴 전으로 되돌리기')}>
-            ↶ 이 턴 전으로
+          <button className="msg-act" title="이 답변이 시작되기 전의 파일 상태로 되돌려요. 먼저 무엇이 바뀌는지 보여 줘요." onClick={() => restoreTo(ctx, f.before, '이 답변 전으로 되돌리기')}>
+            <Icon name="undo" size={14} />
+            이 답변 전으로
           </button>
         )}
         {isRestore && m.undo && (
           <button className="msg-act" title="되돌리기 직전 상태로 다시 돌아가요" onClick={() => restoreTo(ctx, m.undo!, '되돌리기 취소')}>
-            ↷ 되돌리기 취소
+            <Icon name="redo" size={14} />
+            되돌리기 취소
           </button>
         )}
       </div>
-      {open && <FilesModal files={f} title={isRestore ? '되돌린 파일' : '이 턴이 바꾼 파일'} onClose={() => setOpen(false)} />}
+      {open && <FilesModal files={f} title={isRestore ? '되돌린 파일' : '이 답변이 바꾼 파일'} onClose={() => setOpen(false)} />}
     </>
   );
 }

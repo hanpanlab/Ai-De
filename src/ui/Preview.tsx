@@ -1,6 +1,7 @@
 // A web page the agents are building, served by a dev server on this computer, shown beside the chat.
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { EmptyState } from './Mascot';
+import { Icon } from './icons';
 import { useApp } from './util';
 
 /**
@@ -125,11 +126,11 @@ export function Preview({ hidden }: { hidden: boolean }) {
         <button className="btn small" type="submit">
           열기
         </button>
-        <button className="icon-btn" type="button" title="새로고침" disabled={!url} onClick={() => url && (setNonce((n) => n + 1), probe(url))}>
-          ↻
+        <button className="icon-btn" type="button" title="새로고침" aria-label="새로고침" disabled={!url} onClick={() => url && (setNonce((n) => n + 1), probe(url))}>
+          <Icon name="refresh" />
         </button>
-        <button className="icon-btn" type="button" title="기본 브라우저에서 열기" disabled={!url} onClick={() => url && window.open(url, '_blank', 'noopener')}>
-          ↗
+        <button className="icon-btn" type="button" title="기본 브라우저에서 열기" aria-label="기본 브라우저에서 열기" disabled={!url} onClick={() => url && window.open(url, '_blank', 'noopener')}>
+          <Icon name="external" />
         </button>
       </form>
       <div className="preview-opts">

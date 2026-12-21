@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { ALL_PRESETS } from '../core/presets';
 import { profileFromEntry, type RegistryEntry } from '../core/acp-registry';
 import type { AgentProfile, Role } from '../core/types';
+import { Chevron } from './icons';
 import { call } from './api';
 import { InstallLink, LoginChoices } from './login';
 import { useApp } from './util';
@@ -125,7 +126,7 @@ export function AgentEditor({ id, onClose }: { id: string; onClose: () => void }
       if (r.terminal) {
         // The window stays (it may hold changes not saved yet); the terminal tab is ready behind it.
         showTab('term');
-        setLogin((l) => ({ ...l, busy: undefined, done: `오른쪽 터미널 탭에서 로그인 명령을 실행했어요. 이 창을 닫고 터미널의 안내를 따라 주세요. 끝나면 「로그인」을 다시 눌러 확인할 수 있어요.` }));
+        setLogin((l) => ({ ...l, busy: undefined, done: `오른쪽 「터미널」 탭에서 로그인 명령을 실행했어요. 이 창을 닫고 터미널의 안내를 따라 주세요. 끝나면 「로그인」을 다시 눌러 확인할 수 있어요.` }));
         return;
       }
       if (r.notYet) {
@@ -204,7 +205,8 @@ export function AgentEditor({ id, onClose }: { id: string; onClose: () => void }
           <textarea className="inp" value={p.instructions ?? ''} onChange={(e) => set('instructions', e.target.value)} placeholder="이 에이전트에게만 주는 지침 (예: 리뷰할 때 보안 문제를 먼저 봐)" />
           <div className="full">
             <button className="btn small ghost" onClick={() => setAdvanced((x) => !x)}>
-              {advanced ? '고급 설정 접기 ▾' : '고급 설정 ▸'}
+              <Chevron open={advanced} />
+              고급 설정
             </button>
             {!advanced && <span className="hint"> {p.driver === 'api' ? '호출 이름, 색, API 형식·주소, 키 이름, 최대 토큰, 이미지, 메모' : '호출 이름, 색, 실행 명령, 인자, 모드 이름, 환경 변수, 메모'}</span>}
           </div>
@@ -280,6 +282,22 @@ export function AgentEditor({ id, onClose }: { id: string; onClose: () => void }
             </>
           )}
         </div>
+        <div className="row agent-try">
+          {checking ? (
+            <button className="btn small" onClick={stopCheck}>
+              확인 멈추기
+            </button>
+          ) : (
+            <button className="btn small" title="저장하기 전에 이 설정으로 에이전트가 뜨는지 확인해요. 메시지는 보내지 않아서 사용량이 들지 않아요." onClick={runCheck}>
+              연결 확인
+            </button>
+          )}
+          {p.driver === 'acp' && (
+            <button className="btn small" disabled={!!login && !login.info && !login.error} title="이 에이전트가 알려 주는 로그인 방법을 보여 줘요. 메시지는 보내지 않아요." onClick={() => void loadLogin()}>
+              로그인
+            </button>
+          )}
+        </div>
         {check && (
           <div className={`check-result ${check.error ? 'bad' : check.result ? 'good' : ''}`}>
             {checking && <>확인 중이에요… 에이전트를 띄워서 세션을 만들어 보고 바로 끌게요. 메시지는 보내지 않아요.</>}
@@ -337,27 +355,6 @@ export function AgentEditor({ id, onClose }: { id: string; onClose: () => void }
           </div>
         )}
         <div className="modal-foot">
-          <button className="btn primary" disabled={saving || !p.id} onClick={save}>
-            저장
-          </button>
-          <button className="btn" onClick={onClose}>
-            취소
-          </button>
-          {checking ? (
-            <button className="btn" onClick={stopCheck}>
-              확인 멈추기
-            </button>
-          ) : (
-            <button className="btn" title="저장하기 전에 이 설정으로 에이전트가 뜨는지 확인해요. 메시지는 보내지 않아서 사용량이 들지 않아요." onClick={runCheck}>
-              연결 확인
-            </button>
-          )}
-          {p.driver === 'acp' && (
-            <button className="btn" disabled={!!login && !login.info && !login.error} title="이 에이전트가 알려 주는 로그인 방법을 보여 줘요. 메시지는 보내지 않아요." onClick={() => void loadLogin()}>
-              로그인
-            </button>
-          )}
-          <div className="spacer" />
           {existing ? (
             <button className="btn danger" onClick={remove}>
               삭제
@@ -375,6 +372,13 @@ export function AgentEditor({ id, onClose }: { id: string; onClose: () => void }
               기본 목록 복원
             </button>
           )}
+          <div className="spacer" />
+          <button className="btn" onClick={onClose}>
+            취소
+          </button>
+          <button className="btn primary" disabled={saving || !p.id} onClick={save}>
+            저장
+          </button>
         </div>
       </div>
     </div>

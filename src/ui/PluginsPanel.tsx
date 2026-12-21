@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import type { PluginInfo } from '../server/plugins';
+import { MenuButton } from './Menu';
 import { call } from './api';
 import { EmptyState } from './Mascot';
 import { useApp } from './util';
@@ -62,7 +63,7 @@ export function PluginsPanel({ onClose }: { onClose: () => void }) {
         <button className={`toggle ${p.enabled ? 'on' : ''}`} title={p.enabled ? '끄기' : '켜기'} disabled={!!p.error && !p.enabled && !p.commands.length && !p.instructions} onClick={() => toggle(p)} />
       </div>
       {p.description && <div className="c-sub">{p.description}</div>}
-      {p.error && <div className="c-sub" style={{ color: 'var(--err)' }}>⚠ {p.error}</div>}
+      {p.error && <div className="c-sub" style={{ color: 'var(--err)' }}>{p.error}</div>}
       {p.changed && <div className="c-sub" style={{ color: 'var(--warn)' }}>켜 둔 뒤에 플러그인 파일이 바뀌어서(pull, 브랜치 전환 등) 꺼 뒀어요. 내용을 확인하고 다시 켜 주세요.</div>}
       <div className="c-sub">
         {[
@@ -77,49 +78,45 @@ export function PluginsPanel({ onClose }: { onClose: () => void }) {
     </div>
   );
 
+  const addExample = async () => {
+    if (await act('plugins.example')) toast('예제 플러그인을 만들었어요. /review, /explain 명령이 생겨요.', 'info');
+  };
+  const addBrowserCheck = async () => {
+    const r = await act<{ restarted: boolean | null }>('plugins.browser');
+    if (!r) return;
+    toast(
+      r.restarted === false
+        ? '브라우저 검증 플러그인을 추가했어요. 에이전트가 일하는 중이라, 지금 턴이 끝나고 새 대화를 시작하거나 플러그인을 껐다 켜면 playwright 도구가 생겨요.'
+        : '브라우저 검증 플러그인을 추가했어요. 에이전트의 다음 세션부터 playwright 도구와 /browser-check 명령을 쓸 수 있어요.',
+      'info',
+    );
+  };
+
   return (
     <div className="modal-back" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div className="modal wide">
         <h2>플러그인</h2>
-        <div className="row" style={{ marginBottom: 12, flexWrap: 'wrap' }}>
+        <div className="row" style={{ marginBottom: 12 }}>
           <button className="btn primary" onClick={install}>
             폴더에서 설치…
           </button>
-          <button className="btn" onClick={() => act('plugins.openDir', { scope: 'global' })}>
-            플러그인 폴더 열기
-          </button>
-          {!global.some((p) => p.id === 'example') && (
-            <button className="btn" onClick={() => act('plugins.example').then((r) => r && toast('예제 플러그인을 만들었어요. /review, /explain 명령이 생겨요.', 'info'))}>
-              예제 만들기
-            </button>
-          )}
-          {!global.some((p) => p.id === 'browser-check') && (
-            <button
-              className="btn"
-              title="Playwright MCP 서버로 에이전트가 Edge를 화면 없이 띄워 페이지를 열고 스크린샷을 찍게 해요. 처음 쓸 때 npx가 @playwright/mcp를 받아요."
-              onClick={() =>
-                act<{ restarted: boolean | null }>('plugins.browser').then(
-                  (r) =>
-                    r &&
-                    toast(
-                      r.restarted === false
-                        ? '브라우저 검증 플러그인을 추가했어요. 에이전트가 일하는 중이라, 지금 턴이 끝나고 새 대화를 시작하거나 플러그인을 껐다 켜면 playwright 도구가 생겨요.'
-                        : '브라우저 검증 플러그인을 추가했어요. 에이전트의 다음 세션부터 playwright 도구와 /browser-check 명령을 쓸 수 있어요.',
-                      'info',
-                    ),
-                )
-              }
-            >
-              브라우저 검증 추가
-            </button>
-          )}
-          <button className="btn ghost" onClick={() => act('plugins.reload')}>
-            ↻ 다시 읽기
-          </button>
           <div className="spacer" />
-          <button className="btn ghost" onClick={() => setHelp((v) => !v)}>
-            {help ? '형식 닫기' : '플러그인 형식'}
-          </button>
+          <MenuButton
+            title="플러그인 메뉴"
+            items={[
+              !global.some((p) => p.id === 'browser-check') && {
+                label: '브라우저 검증 추가',
+                icon: 'external',
+                title: 'Playwright MCP 서버로 에이전트가 Edge를 화면 없이 띄워 페이지를 열고 스크린샷을 찍게 해요. 처음 쓸 때 npx가 @playwright/mcp를 받아요.',
+                onClick: () => void addBrowserCheck(),
+              },
+              !global.some((p) => p.id === 'example') && { label: '예제 만들기', icon: 'plus', onClick: () => void addExample() },
+              'line',
+              { label: '플러그인 폴더 열기', icon: 'folder', onClick: () => void act('plugins.openDir', { scope: 'global' }) },
+              { label: '다시 읽기', icon: 'refresh', onClick: () => void act('plugins.reload') },
+              { label: help ? '플러그인 형식 닫기' : '플러그인 형식', icon: 'help', onClick: () => setHelp((v) => !v) },
+            ]}
+          />
         </div>
         {help && <PluginHelp />}
         <div className="plain-list">

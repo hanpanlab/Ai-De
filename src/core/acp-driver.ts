@@ -36,7 +36,7 @@ function saysAuth(e: any): boolean {
 
 /** Not sent: the agent did nothing with the prompt, so the room keeps its messages for the next turn. */
 function loginNeeded(name: string, e: any): Error {
-  const err: NotSentError & { code?: string } = new NotSentError(`${name}: 로그인이 필요해요. 에이전트 설정 창(왼쪽 에이전트 칸의 이름)의 '로그인'에서 로그인한 뒤 다시 보내 주세요. (${String(e?.message ?? e)})`);
+  const err: NotSentError & { code?: string } = new NotSentError(`${name}: 로그인이 필요해요. 왼쪽 에이전트 이름을 누르고 「설정」의 「로그인」에서 로그인한 뒤 다시 보내 주세요. (${String(e?.message ?? e)})`);
   err.code = 'auth_required';
   return err;
 }

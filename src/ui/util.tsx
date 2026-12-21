@@ -1,5 +1,6 @@
-import { createContext, useContext, useEffect, useRef, useState, type RefObject } from 'react';
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import type { AgentProfile, DiffComment, Role, RoomSettings, UsageInfo } from '../core/types';
+import { Icon } from './icons';
 import type { Action, UiState } from './store';
 
 export interface Ctx {
@@ -108,6 +109,16 @@ interface DiffRow {
   at?: Omit<DiffComment, 'text'>;
 }
 
+/** What a line of git's header above the first hunk says to a reader; null when the file name says it already. */
+function headerText(l: string): string | null {
+  if (/^(index |--- |\+\+\+ |similarity index |rename to |$)/.test(l)) return null;
+  if (l.startsWith('new file mode')) return '새 파일';
+  if (l.startsWith('deleted file mode')) return '삭제된 파일';
+  if (l.startsWith('rename from ')) return `이전 이름: ${l.slice(12)}`;
+  if (/^(Binary files |GIT binary patch)/.test(l)) return '글자가 아닌 파일이라 내용은 보여 드릴 수 없어요';
+  return l;
+}
+
 /** Splits a unified diff into rows, following file names and line numbers through each hunk. */
 function diffRows(diff: string): DiffRow[] {
   let file = '';
@@ -115,13 +126,14 @@ function diffRows(diff: string): DiffRow[] {
   let newNo = 0;
   let inHunk = false;
   return diff
+    .trimEnd()
     .split('\n')
     .slice(0, 6000)
     .map((l) => {
       if (l.startsWith('diff --git')) {
         inHunk = false;
         file = / b\/(.+)$/.exec(l)?.[1] ?? '';
-        return { text: l, cls: 'file' };
+        return { text: file || l, cls: 'file' };
       }
       if (l.startsWith('@@')) {
         const m = /^@@ -(\d+)(?:,\d+)? \+(\d+)/.exec(l);
@@ -134,7 +146,9 @@ function diffRows(diff: string): DiffRow[] {
       }
       if (!inHunk) {
         if (l.startsWith('+++ b/')) file = l.slice(6);
-        return { text: l, cls: '' };
+        // The name is in the line above; what is left says something only for a new, removed, renamed or binary file.
+        const said = headerText(l);
+        return { text: said ?? '', cls: said === null ? 'skip' : 'sub' };
       }
       if (l.startsWith('+')) return { text: l, cls: 'add', at: { path: file, line: newNo++, side: 'new', code: l.slice(1) } };
       if (l.startsWith('-')) return { text: l, cls: 'del', at: { path: file, line: oldNo++, side: 'old', code: l.slice(1) } };
@@ -164,6 +178,7 @@ export function DiffView({ diff, comments, onComment, onRemove }: { diff: string
     <div className="diff">
       {rows.map((r, i) => {
         const can = !!onComment && !!r.at?.path;
+        if (r.cls === 'skip') return null;
         const here = r.at && comments ? comments.filter((c) => sameLine(c, r.at!)) : [];
         return (
           <div key={i} className="diff-row">
@@ -183,10 +198,10 @@ export function DiffView({ diff, comments, onComment, onRemove }: { diff: string
             </div>
             {here.map((c, k) => (
               <div key={k} className="diff-cmt">
-                <span>💬 {c.text}</span>
+                <span>{c.text}</span>
                 {onRemove && (
-                  <button className="btn small ghost" onClick={() => onRemove(c)} title="코멘트를 지워요">
-                    ✕
+                  <button className="icon-btn" onClick={() => onRemove(c)} title="코멘트를 지워요" aria-label="코멘트를 지워요">
+                    <Icon name="close" size={14} />
                   </button>
                 )}
               </div>
@@ -218,6 +233,19 @@ export function DiffView({ diff, comments, onComment, onRemove }: { diff: string
           </div>
         );
       })}
+    </div>
+  );
+}
+
+/** This folder is not a git repository yet: why that matters here, and the check that can make it one. */
+export function NoRepo({ children }: { children: ReactNode }) {
+  const { openPanel } = useApp();
+  return (
+    <div className="note no-repo">
+      <span>{children} 환경 점검에서 이 폴더를 저장소로 만들 수 있어요.</span>
+      <button className="btn small" onClick={() => openPanel('env')}>
+        환경 점검
+      </button>
     </div>
   );
 }
