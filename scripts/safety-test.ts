@@ -877,10 +877,13 @@ async function slowMerge(): Promise<void> {
     writeFileSync(`${small}.cs`, `class P { static int Main() { string l = System.Environment.CommandLine; int at = l[0] == '"' ? l.IndexOf('"', 1) + 1 : l.IndexOf(' '); var p = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(@"${real}", l.Substring(at).TrimStart()) { UseShellExecute = false }); p.WaitForExit(); return p.ExitCode; } }`);
     execFileSync(path.join(process.env.WINDIR ?? 'C:\\Windows', 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe'), ['/nologo', `/out:${small}`, `${small}.cs`], { stdio: 'ignore' });
     const mark = path.join(base, 'slow', 'went-on').replace(/\\/g, '/');
-    git(cut, 'config', 'alias.slow', `!sleep 4 && echo x > '${mark}'`);
+    // It leaves a mark again and again for a minute: stopping it takes some seconds itself on a busy computer.
+    git(cut, 'config', 'alias.slow', `!for i in $(seq 200); do echo x > '${mark}'; sleep 0.3; done`);
     const r = await run(small, ['slow'], cut, 1500);
-    await sleep(4500);
-    check(!!r.killed && !existsSync(mark), 'what a git program started is stopped with it', JSON.stringify(r).slice(0, 160));
+    const ran = existsSync(mark);
+    rmSync(mark, { force: true });
+    await sleep(2500);
+    check(!!r.killed && ran && !existsSync(mark), 'what a git program started is stopped with it', `${ran} ${JSON.stringify(r).slice(0, 160)}`);
   }
   const late = make('late');
   const hook = path.join(late, '.git', 'hooks', 'post-merge');
