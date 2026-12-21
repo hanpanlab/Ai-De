@@ -22,9 +22,9 @@ function check(ok: boolean, what: string, detail = ''): void {
   if (!ok) failures++;
 }
 
-function make(mode: string, role: Role = 'leader', mcp?: any[], env?: Record<string, string>) {
+function make(mode: string, role: Role = 'leader', mcp?: any[], env?: Record<string, string>, more: Partial<AgentProfile> = {}) {
   const logs: string[] = [];
-  const profile: AgentProfile = { ...DEFAULT_PROFILES.find((p) => p.id === 'claude')!, id: 'f', name: 'Fake', command: '$node', args: [FAKE, mode], model: '', env };
+  const profile: AgentProfile = { ...DEFAULT_PROFILES.find((p) => p.id === 'claude')!, id: 'f', name: 'Fake', command: '$node', args: [FAKE, mode], model: '', env, ...more };
   const d = new AcpDriver(profile, root, (l) => logs.push(l), mcp && (() => mcp));
   let text = '';
   const ev: DriverEvents = { onText: (c) => (text += c), onTool: () => undefined, onPermission: async () => null };
@@ -233,6 +233,77 @@ for (const mode of ['nomode', 'modefail']) {
   const ok = await t.d.prompt('lead', t.ev).then((x) => x.stopReason, (e) => e.message);
   check(ok === 'end_turn', `the leader role still works (${mode})`, ok);
   await t.d.dispose();
+}
+
+// What a permission request is about reaches the user, whichever way the agent tells it.
+{
+  const asked = async (mode: string) => {
+    const t = make(mode, 'leader');
+    await t.ready;
+    let ask: any;
+    await t.d.prompt('go', { ...t.ev, onPermission: async (a) => ((ask = a), 'yes') });
+    await t.d.dispose();
+    return ask;
+  };
+  const [bare, text, vague, moved, batch, where] = await Promise.all(['askbare', 'asktext', 'askvague', 'askmoved', 'askbatch', 'askwhere'].map(asked));
+  check(batch.paths?.join() === 'src/a.ts,a.ts,.git/config,src/b.ts,.env-local' && batch.detail.endsWith('파일:\na.ts') && /"count":1/.test(JSON.parse(batch.raw).join()) && /Two files/.test(batch.detail) && /config/.test(batch.detail), 'every file of a batch of edits counts, and a later word about the call does not hide its input', JSON.stringify(batch));
+  check(where.detail === '파일:\nsrc/a.ts' && where.raw === undefined, 'a request that tells only its file shows that', JSON.stringify(where));
+  check(bare.title === 'Editing a.txt' && bare.kind === 'edit' && bare.detail === 'path: a.txt\ntext: new\n\n파일:\nC:\\p\\a.txt' && bare.paths?.join() === 'C:\\p\\a.txt,a.txt', 'a request that only names its call is shown with what the call said', JSON.stringify(bare));
+  check(text.title === 'Bash' && text.kind === 'execute' && text.detail === 'npm test', 'a command told as text is shown', JSON.stringify(text));
+  check(vague.detail === 'command: npm publish\n\nDo you want to proceed?', 'a request that only says "proceed?" shows the command it is about', JSON.stringify(vague));
+  check(moved.paths?.join() === '.git/config,src/a.ts' && moved.detail === 'file_path: .git/config\n\n파일:\nsrc/a.ts', 'a file named only in the input counts, beside the one told before', JSON.stringify(moved));
+}
+
+// A request that comes after the stop gets no yes, and a stopped turn's change of mode can't overtake the next turn's.
+{
+  const t = make('asklate');
+  await t.ready;
+  const p = t.d.prompt('go', { ...t.ev, onPermission: async () => 'yes' });
+  for (let i = 0; i < 100 && !t.text().includes('received'); i++) await sleep(50);
+  await t.d.cancel();
+  await p;
+  check(t.text().endsWith('told cancelled'), 'asked after the stop, the agent hears cancelled', t.text());
+  await t.d.dispose();
+
+  const s = make('slowmode', 'advisor');
+  await s.ready;
+  await s.d.start();
+  void s.d.setRole('leader');
+  await sleep(50);
+  await s.d.setRole('advisor');
+  await s.d.prompt('look', s.ev);
+  check(s.text().endsWith('in plan'), "an advisor's prompt waits for a change of mode still on its way, and undoes it", `${s.text()} | ${s.logs.filter((l) => l.startsWith('모드')).join(' | ')}`);
+  await s.d.dispose();
+}
+
+// Made an advisor while it answers: it stops there, and goes on only once it is in the advisor's mode.
+{
+  const run = async (mode: string) => {
+    const t = make(mode, 'leader');
+    await t.ready;
+    const p = t.d.prompt('work', t.ev).then((x) => x.stopReason, (e) => e.message);
+    for (let i = 0; i < 100 && !t.text().includes('received'); i++) await sleep(20);
+    const t0 = Date.now();
+    await t.d.setRole('advisor');
+    const how = await p;
+    const again = mode === 'hang' ? '' : await t.d.prompt('look', t.ev).then((x) => x.stopReason, (e) => e.message);
+    await t.d.dispose();
+    return { how, again, text: t.text(), ms: Date.now() - t0 };
+  };
+  const [slow, fail, hang] = await Promise.all(['slowmode', 'modefail', 'hang'].map(run));
+  check(slow.how === 'end_turn' && slow.text.startsWith('prompt 1 receivedprompt 2 received in plan') && slow.again === 'end_turn', 'made an advisor half way, an agent stops and goes on in the mode for it', JSON.stringify(slow));
+  check(fail.how === 'cancelled' && /prompt 1 received\n\n\(자문용 모드로/.test(fail.text) && !fail.text.includes('prompt 2') && /자문용 모드/.test(fail.again), 'when that mode is refused, it stays stopped', JSON.stringify(fail));
+  // Added by hand with a mode for the leader only: as an advisor it goes back to the one it began in.
+  const own = make('slowmode', 'leader', undefined, undefined, { modes: { leader: 'default' } });
+  await own.ready;
+  await own.d.prompt('work', own.ev);
+  const p = own.d.prompt('more', own.ev);
+  for (let i = 0; i < 100 && !own.text().includes('prompt 2 received'); i++) await sleep(20);
+  await own.d.setRole('advisor');
+  await p;
+  await own.d.dispose();
+  check(own.text() === 'prompt 1 received in defaultprompt 2 receivedprompt 3 received in auto', "without a mode for advisors the agent's first one is used, not the leader's", own.text());
+  check(hang.how === 'cancelled' && hang.ms > 9000 && hang.ms < 20000, 'one that does not stop is ended', JSON.stringify(hang));
 }
 
 // Some agents end their turn when a request is refused (Grok Build): an advisor, refused by the app itself, is asked to go on.

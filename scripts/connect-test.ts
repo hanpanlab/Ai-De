@@ -11,7 +11,7 @@ import path from 'node:path';
 import { AcpDriver } from '../src/core/acp-driver';
 import { listApiModels } from '../src/core/api-driver';
 import { ALL_PRESETS, DEFAULT_PROFILES } from '../src/core/presets';
-import { cliProgram, missingProgram, resolveCommand, setAppRoot, setToolsDir, tooOld } from '../src/core/proc';
+import { cliProgram, missingProgram, resolveCommand, setAppRoot, setToolsDir, tooOld, which } from '../src/core/proc';
 import { agentOf, chatModels, connectedProfile, providerOf, PROVIDERS, recommendModel, TOOL_COMMANDS, TOOLS, usesWay, withProfile, type ToolId } from '../src/core/providers';
 import { Room } from '../src/core/room';
 import type { AgentProfile } from '../src/core/types';
@@ -55,7 +55,7 @@ const way = (id: string, kind: string) => of(id).ways.find((w) => w.kind === kin
 {
   check(PROVIDERS.filter((p) => !p.more).map((p) => p.id).join() === 'claude,gpt,gemini,grok,deepseek,kimi,local', 'the first list has Claude, GPT, Gemini, Grok, DeepSeek, Kimi and a local AI');
   const account = PROVIDERS.filter((p) => p.ways.some((w) => w.kind === 'cli'));
-  check(account.map((p) => p.id).join() === 'claude,gpt,gemini,grok,kimi' && account.every((p) => p.ways[0].kind === 'cli' && p.ways.at(-1)!.kind === 'api'), "where the maker has a program, that is the first way and the API the last", account.map((p) => `${p.id}: ${p.ways.map((w) => w.kind)}`).join(' / '));
+  check(account.map((p) => p.id).join() === 'claude,gpt,gemini,grok,kimi,qwen' && account.every((p) => p.ways[0].kind === 'cli' && p.ways.at(-1)!.kind === 'api'), "where the maker has a program, that is the first way and the API the last", account.map((p) => `${p.id}: ${p.ways.map((w) => w.kind)}`).join(' / '));
   check(account.every((p) => p.ways.some((w) => w.kind === 'app') === (p.id !== 'gemini')), "between them, the app's own copy, where npm has one");
   const cli = account.flatMap((p) => p.ways).filter((w) => w.kind !== 'api');
   check(cli.every((w) => w.tool === 'agy' || (TOOL_COMMANDS[w.connection.command!]?.id === w.tool && !!TOOL_COMMANDS[w.connection.command!].app === (w.kind === 'app'))), 'each runs the program it installs');
@@ -68,6 +68,7 @@ const way = (id: string, kind: string) => of(id).ways.find((w) => w.kind === kin
   check(pick('gpt', ['gpt-4o', 'gpt-5.2', 'gpt-6-mini', 'gpt-6', 'gpt-image-2', 'gpt-realtime-3', 'o3']) === 'gpt-6', 'the newest main GPT is picked, not a small, image or voice one');
   check(pick('grok', ['grok-3', 'grok-4', 'grok-4.5', 'grok-imagine-2']) === 'grok-4.5' && pick('kimi', ['kimi-k2.5', 'kimi-k3', 'kimi-latest']) === 'kimi-k3' && pick('deepseek', ['deepseek-v4-pro', 'deepseek-flash']) === 'deepseek-flash', 'Grok, Kimi and DeepSeek get a model of theirs');
   check(pick('gemini', ['gemini-embedding-1', 'gemini-2.5-pro', 'gemini-3-pro', 'gemini-4-flash']) === 'gemini-3-pro' && pick('claude', ['claude-haiku-5-5', 'claude-opus-5-5']) === 'claude-opus-5-5', 'so do Gemini and Claude');
+  check(pick('claude', ['claude-opus-4-20250514', 'claude-opus-4-1-20250805', 'claude-opus-4-6']) === 'claude-opus-4-6' && pick('qwen', ['qwen-plus-2025-07-28', 'qwen3.6-plus', 'qwen3-coder-plus-2025-09-23']) === 'qwen3.6-plus', 'a date in a name is not its version');
   check(pick('openrouter', ['a/b', 'c/d']) === undefined && chatModels(['x', 'text-embedding-3', 'whisper-1']).join() === 'x', 'nothing known: the user picks, out of the chat models');
 
   const gpt = connectedProfile([], of('gpt'), way('gpt', 'cli'));
@@ -113,13 +114,14 @@ const last = () => seen.at(-1)!;
   check(!tools.list().codex.cli && !tools.list().codex.app && not.every((t) => /Codex.*AI 연결/.test(t)) && not[0] !== not[1], 'before it is installed, running Codex says where to install it', not.join(' / '));
   tools.install('codex', true);
   tools.install('codex', true);
-  check(seen.length === 1 && seen[0].state === 'running', 'asked twice, it installs once');
+  const other = thrown(() => tools.install('codex'));
+  check(seen.length === 1 && seen[0].state === 'running' && /앱 전용으로 설치하는 중/.test(other), 'asked twice, it installs once; asked the other way meanwhile, it says so', other);
   await ended('codex');
   check(last().state === 'done' && last().app === true && tools.list().codex.app === '1.0.0' && !tools.list().codex.cli, "the app's own Codex is installed from npm", JSON.stringify(last()));
-  process.env.CODEX_PATH = 'C:\\elsewhere\\codex.exe';
+  process.env.Codex_Path = 'C:\\elsewhere\\codex.exe';
   const rc = resolveCommand('$codex-app', ['a b']);
-  delete process.env.CODEX_PATH;
-  check(!('CODEX_PATH' in rc.env), 'it runs its own Codex, whatever the PC names');
+  delete process.env.Codex_Path;
+  check(!Object.keys(rc.env).some((k) => k.toUpperCase() === 'CODEX_PATH'), 'it runs its own Codex, whatever the PC names');
   check(rc.file === process.execPath && execFileSync(rc.file, rc.args, { encoding: 'utf8' }).trim() === 'codex 1.0.0 a b', 'and runs with the app\'s own Node', rc.args.join(' '));
   const files = readdirSync(path.join(toolsDir, 'codex'));
   check(files.length === 2 && !existsSync(path.dirname(path.dirname(path.join(toolsDir, 'codex', files.find((f) => f !== 'current.json')!, 'x'))) + '\\.npm-cache') && !readdirSync(path.join(toolsDir, 'codex', files.find((f) => f !== 'current.json')!)).includes('.npm-cache'), 'the download is not kept', files.join());
@@ -234,7 +236,10 @@ if (process.platform === 'win32') {
     const t = (await tools.look()).claude;
     check(resolveCommand('$claude').env.CLAUDE_CODE_EXECUTABLE === path.join(pkg, file) && t.version === version && !!t.old === (version === '2.0.1'), `a Claude Code installed with npm is found behind its command file (${file})`, `${resolveCommand('$claude').env.CLAUDE_CODE_EXECUTABLE} ${JSON.stringify(t)}`);
   }
+  process.env.PATH = '.';
+  const near = which('package.json');
   process.env.PATH = before;
+  check(near === undefined && existsSync('package.json'), 'a "." on PATH does not make a file of the open folder a program', near);
   renameSync(away, at);
 
   // The old Python Kimi CLI has the same name on PATH.
@@ -244,6 +249,35 @@ if (process.platform === 'win32') {
   mkdirSync(path.dirname(kimiAt), { recursive: true });
   copyFileSync(exe('kimi', '2.10.1'), kimiAt);
   check(legacy.old === true && !(await tools.look()).kimi.old && resolveCommand('$kimi', ['acp']).file === kimiAt, "the old Python Kimi CLI is not taken for Kimi Code", JSON.stringify(legacy));
+
+  // Qwen Code is a .cmd that starts the program beside it: an update changes only that one.
+  const qwenAt = path.join(home, 'AppData', 'Local', 'qwen-code', 'bin', 'qwen.cmd');
+  mkdirSync(path.dirname(qwenAt), { recursive: true });
+  const says = path.join(path.dirname(qwenAt), 'version.txt');
+  writeFileSync(qwenAt, '@type "%~dp0version.txt"\r\n');
+  writeFileSync(says, '0.20.0\r\n');
+  const oldQwen = (await tools.look()).qwen;
+  writeFileSync(says, '0.31.1\r\n');
+  const byHand = (await tools.look()).qwen;
+  check(oldQwen.version === '0.20.0' && byHand.version === '0.31.1' && !byHand.old, 'so is one the user made outside the app', JSON.stringify([oldQwen, byHand]));
+  writeFileSync(says, '0.20.0\r\n');
+  scripts.qwen = `Set-Content -Path '${says}' -Value '0.31.0'`;
+  tools.install('qwen');
+  await ended('qwen');
+  check(oldQwen.old === true && last().state === 'done' && tools.list().qwen.version === '0.31.0' && !(await tooOld('$qwen')), 'an update behind a .cmd that stays the same is seen', JSON.stringify([oldQwen, last(), tools.list().qwen]));
+  // Stopped while the app asks the new program for its version, after the installer itself is through.
+  const asked = path.join(path.dirname(qwenAt), 'asked.txt');
+  scripts.qwen = `Set-Content -Path '${qwenAt}' -Value '@echo 1 > "%~dp0asked.txt"','@ping -n 4 127.0.0.1 >nul','@type "%~dp0version.txt"'`;
+  tools.install('qwen');
+  await until(() => existsSync(asked), 30000);
+  await tools.cancel('qwen');
+  await ended('qwen', 2);
+  check(last().state === 'cancelled', 'stopped at the very end of an install, it is not taken for done', JSON.stringify(last()));
+  writeFileSync(qwenAt, '@type "%~dp0version.txt"\r\n');
+  await tools.look();
+  const qw = resolveCommand('$qwen', ['--acp'], { QWEN_CODE_SYSTEM_DEFAULTS_PATH: 'C:\\mine.json' });
+  const rules = JSON.parse(readFileSync(qw.env.QWEN_CODE_SYSTEM_DEFAULTS_PATH!, 'utf8'));
+  check(qw.plain?.file === qwenAt && ['Edit', 'WriteFile', 'NotebookEdit'].every((x) => rules.permissions.ask.includes(x)), "Qwen Code starts with the app's rule to ask before edits, which an advisor's role rests on", JSON.stringify([qw.plain, rules]));
 
   const grok = path.join(home, '.grok', 'bin', 'grok.exe');
   mkdirSync(path.dirname(grok), { recursive: true });

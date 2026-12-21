@@ -190,7 +190,7 @@ try {
   check(st.result?.warnings?.length === 2, 'the window is told about both', JSON.stringify(st.result?.warnings));
   check(JSON.stringify(JSON.parse(readFileSync(path.join(data, 'config.json'), 'utf8')).profiles) === '[]', 'a fresh config.json is written whole, with no AI until one is connected');
   // Whether the makers' programs are on this PC is as it is; the app has no copies of its own here.
-  check(Object.keys(st.result?.tools ?? {}).sort().join() === 'agy,claude,codex,grok,kimi' && Object.values<any>(st.result.tools).every((t) => typeof t.cli === 'boolean' && !t.app) && st.result.installs?.length === 0, 'the window learns which agent programs are here', JSON.stringify(st.result?.tools));
+  check(Object.keys(st.result?.tools ?? {}).sort().join() === 'agy,claude,codex,grok,kimi,qwen' && Object.values<any>(st.result.tools).every((t) => typeof t.cli === 'boolean' && !t.app) && st.result.installs?.length === 0, 'the window learns which agent programs are here', JSON.stringify(st.result?.tools));
   const evil = await api('tools.install', { tool: '../evil' });
   check(!evil.ok && !existsSync(path.join(data, 'tools')), 'a program that is not on the list is not installed', evil.error);
   const dismissed = await api('warnings.dismiss', {});

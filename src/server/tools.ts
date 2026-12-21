@@ -6,7 +6,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, mkdirSync, promises as fsp, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { listApiModels } from '../core/api-driver';
-import { appCopy, cleanEnv, cliProgram, killTree, nodeRuntime, olderThan, programPath, programVersion, which, type ToolRecord } from '../core/proc';
+import { appCopy, cleanEnv, cliProgram, forgetVersions, killTree, nodeRuntime, olderThan, programPath, programVersion, which, type ToolRecord } from '../core/proc';
 import { chatModels, LOCAL_SERVERS, TOOLS, type ToolId } from '../core/providers';
 import type { AgentProfile } from '../core/types';
 import { writeFileAtomic } from './files';
@@ -94,6 +94,8 @@ export class Tools {
 
   /** Asks the programs that need a lowest version for theirs, and says what there is. */
   async look(): Promise<ToolState> {
+    // One updated outside the app meanwhile starts by the same .cmd as before.
+    forgetVersions(true);
     await Promise.all(
       (Object.keys(TOOLS) as ToolId[]).map(async (id) => {
         const file = TOOLS[id].min ? cliProgram(id) : undefined;
@@ -111,7 +113,11 @@ export class Tools {
   install(id: ToolId, app = false): void {
     const npm = Object.hasOwn(TOOLS, id) ? TOOLS[id].npm : undefined;
     if (!Object.hasOwn(TOOLS, id) || (app && !npm)) throw new Error('앱이 설치하는 프로그램이 아니에요');
-    if (this.runs.get(id)?.info.state === 'running') return;
+    const now = this.runs.get(id)?.info;
+    if (now?.state === 'running') {
+      if (!!now.app === app) return;
+      throw new Error(`${TOOLS[id].name}를 ${now.app ? '앱 전용으로' : '공식 설치 프로그램으로'} 설치하는 중이에요. 끝나거나 멈춘 뒤에 다시 눌러 주세요.`);
+    }
     const run: Run = { info: { tool: id, app: app || undefined, state: 'running', startedAt: Date.now() } };
     this.runs.set(id, run);
     this.changed(run.info);
@@ -121,7 +127,7 @@ export class Tools {
       this.changed(run.info);
     };
     run.over = (app ? this.fromNpm(id, npm!.pkg, npm!.bin, run) : this.official(id, run)).then(
-      () => end('done'),
+      () => end(run.cancelled ? 'cancelled' : 'done'),
       (e: any) => (run.cancelled ? end('cancelled') : end('failed', String(e?.message ?? e))),
     );
   }
@@ -151,6 +157,7 @@ export class Tools {
       throw new Error(`${e?.message ?? e}\n직접 설치하려면 PowerShell에서 이 줄을 실행하고 다시 와 주세요: irm ${url} | iex`);
     }
     if (!cliProgram(id)) throw new Error(`설치 프로그램은 끝났는데 ${name}가 보이지 않아요. 백신이 막았을 수 있어요.`);
+    forgetVersions();
     const now = (await this.look())[id];
     if (now.old) throw new Error(`설치 프로그램은 끝났는데 ${name}가 아직 ${now.version}이에요 (필요한 버전 ${min} 이상). 켜져 있는 ${name}를 모두 닫고 다시 해 주세요.`);
   }
@@ -175,6 +182,7 @@ export class Tools {
       const meta = JSON.parse(readFileSync(path.join(at, 'package.json'), 'utf8'));
       const rel = typeof meta.bin === 'string' ? meta.bin : meta.bin?.[bin];
       if (!rel || !existsSync(path.join(at, rel))) throw new Error(`${pkg}에 실행할 파일이 없어요`);
+      if (run.cancelled) throw new Error('멈췄어요');
       const rec: ToolRecord = { dir: name, entry: path.relative(dir, path.join(at, rel)), version: String(meta.version ?? '') };
       writeFileAtomic(path.join(home, 'current.json'), JSON.stringify(rec, null, 2));
     } catch (e) {
@@ -224,6 +232,8 @@ export class Tools {
       });
       child.on('close', (code) => {
         clearTimeout(limit);
+        // Its number may belong to another program from now on.
+        run.child = undefined;
         if (late) reject(new Error(`${LIMIT_MS / 60000}분 안에 끝나지 않아서 멈췄어요. 인터넷 연결을 확인하고 다시 해 주세요.`));
         else if (code === 0 && !run.cancelled) resolve();
         else reject(new Error(whatFailed(out)));

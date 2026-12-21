@@ -11,6 +11,9 @@ cpSync('installer/ai-de.ico', 'dist/ui/favicon.ico');
 // Pictures (the mascot), served from /assets/.
 cpSync('src/ui/assets', 'dist/ui/assets', { recursive: true });
 
+// The settings the app starts Qwen Code with (core/providers.ts).
+cpSync('src/core/qwen-settings.json', 'dist/qwen-settings.json');
+
 // The commit this build came from: Ai-De.cmd rebuilds when it differs from HEAD, and open windows reload when it changes.
 let buildId;
 try {

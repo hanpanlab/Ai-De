@@ -179,6 +179,8 @@ export interface PermissionOption {
   optionId: string;
   name: string;
   kind: string;
+  /** What it covers, shown on hover. */
+  hint?: string;
 }
 
 export interface PermissionRequestInfo {
@@ -400,6 +402,10 @@ export interface PermissionAsk {
   title: string;
   kind?: string;
   detail?: string;
+  /** The files it is about, when the agent says so. */
+  paths?: string[];
+  /** What the agent sent, whole, to tell apart requests that look alike in `detail`; none when it told no more than a title and files. */
+  raw?: string;
   options: PermissionOption[];
   /** MCP server the tool belongs to, when the agent says so. */
   mcpServer?: string;

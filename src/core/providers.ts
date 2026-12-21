@@ -5,7 +5,7 @@ import { AGY_COMMAND, DEFAULT_PROFILES, EXTRA_PRESETS } from './presets';
 import type { AgentProfile } from './types';
 
 /** A maker's agent program. None comes with the app: each is installed when its AI is connected. */
-export type ToolId = 'claude' | 'codex' | 'agy' | 'grok' | 'kimi';
+export type ToolId = 'claude' | 'codex' | 'agy' | 'grok' | 'kimi' | 'qwen';
 
 export interface Tool {
   name: string;
@@ -25,6 +25,8 @@ export interface Tool {
   login?: string[];
   /** Runs its commands with the bash.exe beside the git on PATH. */
   bash?: boolean;
+  /** Settings of the app's own it starts with: the variable that names them, and their file in the app. */
+  settings?: { variable: string; file: string };
 }
 
 export const TOOLS: Record<ToolId, Tool> = {
@@ -72,6 +74,19 @@ export const TOOLS: Record<ToolId, Tool> = {
     login: ['login'],
     bash: true,
   },
+  qwen: {
+    name: 'Qwen Code',
+    from: 'Alibaba',
+    installer: 'https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/installation/install-qwen-standalone.ps1',
+    file: '%LOCALAPPDATA%\\qwen-code\\bin\\qwen.cmd',
+    command: 'qwen',
+    // The version its rules below were tried with; lower ones are not tried.
+    min: '0.30.9',
+    npm: { pkg: '@qwen-code/qwen-code', bin: 'qwen', size: '약 190MB' },
+    // An "always allow" in the user's or the project's own Qwen settings wins over its plan mode, and an advisor would
+    // write files. A rule to ask wins over that one.
+    settings: { variable: 'QWEN_CODE_SYSTEM_DEFAULTS_PATH', file: 'dist/qwen-settings.json' },
+  },
 };
 
 /** The commands a profile runs an agent program by: the maker's on this PC, or the app's own copy (-app). */
@@ -80,10 +95,12 @@ export const TOOL_COMMANDS: Record<string, { id: ToolId; app?: boolean }> = {
   $codex: { id: 'codex' },
   $grok: { id: 'grok' },
   $kimi: { id: 'kimi' },
+  $qwen: { id: 'qwen' },
   '$claude-app': { id: 'claude', app: true },
   '$codex-app': { id: 'codex', app: true },
   '$grok-app': { id: 'grok', app: true },
   '$kimi-app': { id: 'kimi', app: true },
+  '$qwen-app': { id: 'qwen', app: true },
 };
 
 type Connection = Pick<AgentProfile, 'driver'> & Partial<Pick<AgentProfile, 'command' | 'args' | 'modes' | 'model' | 'apiFormat' | 'baseUrl' | 'apiKeyRef' | 'maxTokens' | 'effort' | 'note'>>;
@@ -253,6 +270,7 @@ export const PROVIDERS: Provider[] = [
     ],
   },
   {
+    // Its own program (Mistral Vibe) has no mode that only reads, and its Windows install goes through another maker's.
     id: 'mistral',
     name: 'Mistral',
     color: '#fa520f',
@@ -264,9 +282,16 @@ export const PROVIDERS: Provider[] = [
     id: 'qwen',
     name: 'Qwen',
     color: '#7a5cff',
-    hint: 'Alibaba Cloud · API 키',
+    hint: 'Alibaba · Qwen 계정이나 API 키',
     more: true,
     ways: [
+      ...program({
+        label: 'Qwen 계정으로 연결',
+        about: 'Alibaba의 Qwen Code로 연결돼요. Qwen 유료 구독(Plus, Pro)이나 Alibaba Cloud의 요금제로 로그인해요.',
+        tool: 'qwen',
+        // Set for each role: without a mode it starts in "auto", where it decides by itself what needs no asking.
+        connection: { driver: 'acp', command: '$qwen', args: ['--acp'], modes: { advisor: 'plan', leader: 'default', worker: 'default' }, model: '', note: '이 PC의 Qwen Code로 연결돼 있어요.' },
+      }),
       api({
         about: 'Alibaba Cloud Model Studio(해외 리전)의 API에 바로 연결돼요.',
         keyUrl: 'https://modelstudio.console.alibabacloud.com/',
@@ -333,9 +358,9 @@ export function withProfile(profiles: AgentProfile[], p: AgentProfile): AgentPro
 const NOT_CHAT = /embed|whisper|tts|speech|image|imagine|dall-e|sora|video|moderation|realtime|audio|transcri|rerank|ocr|guard|aqa|instruct-0/i;
 export const chatModels = (ids: string[]): string[] => ids.filter((id) => !NOT_CHAT.test(id));
 
-/** The newest first: by the numbers in the name, then the shorter name (gpt-6 before gpt-6-mini). */
+/** The newest first: by the version numbers in the name (a date is none), then the shorter name (gpt-6 before gpt-6-mini). */
 function newestFirst(a: string, b: string): number {
-  const nums = (s: string) => (s.match(/\d+/g) ?? []).map(Number);
+  const nums = (s: string) => (s.replace(/20\d\d-\d\d-\d\d|\d{4,}/g, '').match(/\d+/g) ?? []).map(Number);
   const [x, y] = [nums(a), nums(b)];
   for (let i = 0; i < Math.max(x.length, y.length); i++) {
     const d = (y[i] ?? 0) - (x[i] ?? 0);

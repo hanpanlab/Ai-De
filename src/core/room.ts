@@ -5,6 +5,8 @@ import path from 'node:path';
 import type { Checkpoints } from './checkpoints';
 import * as G from './git';
 import { cleanHooks, copyIntoTask, failText, runHook, type HookResult } from './hooks';
+import { realInside, within } from './paths';
+import { MAX_INPUT } from './tooldetail';
 import {
   DEFAULT_SETTINGS,
   type AgentDriver,
@@ -16,6 +18,7 @@ import {
   type FileChange,
   type KeptFile,
   type PermissionAsk,
+  type PermissionOption,
   type PermissionRequestInfo,
   type PromptImage,
   type Role,
@@ -36,6 +39,24 @@ import {
 
 /** Name of Ai-De's own MCP server (ask_agent, list_agents) given to ACP agents. */
 export const BRIDGE_SERVER = 'ai-de';
+
+/** The app's own "always allow" among an agent's answers to a permission request. */
+export const ALWAYS = 'ai-de:always';
+
+/** A file in the folder, with no link leading out of it, and nothing on its way named with a dot (.git, .mcp.json …). */
+function plainFile(root: string, file: string): boolean {
+  // Also what a program may take for another place: ~/x, file:///x, C:x.
+  if (file.length > 500 || /[\0-\x1f]|^~|^\w[\w+.-]+:|^\w:(?![\\/])/.test(file)) return false;
+  const abs = path.resolve(root, file);
+  try {
+    // Neither the name asked for nor the file a link leads to.
+    const rel = path.relative(realInside(root, root), realInside(root, abs));
+    const asked = path.relative(root, abs);
+    return within(root, abs) && !!rel && ![rel, asked.startsWith('..') ? '' : asked].some((r) => r.split(/[\\/]/).some((s) => s.startsWith('.')));
+  } catch {
+    return false;
+  }
+}
 
 export interface RoomOptions {
   projectDir: string;
@@ -172,6 +193,8 @@ function keptNote(kept: KeptFile[]): string {
 /** One main-room turn. stop() marks it and wakes whatever the turn is waiting on. */
 interface Turn {
   stopped: boolean;
+  /** It began as the leader's: made an advisor meanwhile, the agent is one from then on. */
+  leads?: boolean;
   /** Resolves when the turn is stopped; race slow steps against it. */
   wake: Promise<void>;
   stop(): void;
@@ -328,6 +351,8 @@ export class Room {
   private persistTimer?: NodeJS.Timeout;
   private gitRepo = false;
   private warned = new Set<string>();
+  /** What the user allowed for the rest of the conversation or task (alwaysOf). */
+  private allowed = new Set<string>();
   /** The user message that started the current round; gets the checkpoint taken before the first turn. */
   private roundUser?: ChatMessage;
   private reviewsLeft = 0;
@@ -608,6 +633,11 @@ export class Room {
   async updateProfiles(profiles: AgentProfile[]): Promise<void> {
     this.checkProfiles(profiles);
     const { restart, model } = this.changedAgents(profiles);
+    // What was allowed was for the program that asked.
+    for (const old of this.profiles) {
+      const now = profiles.find((p) => p.id === old.id);
+      if (!now?.enabled || processKey({ ...now, model: undefined }) !== processKey({ ...old, model: undefined })) this.forgetAllowed(old.id);
+    }
     this.profiles = profiles;
     const changed = [...restart];
     for (const id of model) {
@@ -634,7 +664,14 @@ export class Room {
   updateSettings(patch: Partial<RoomSettings>): RoomSettings {
     if (patch.hooks !== undefined) patch = { ...patch, hooks: cleanHooks(patch.hooks) };
     if (patch.schedules !== undefined) patch = { ...patch, schedules: cleanSchedules(patch.schedules, this.settings.schedules ?? [], this.now()) };
+    const leading = this.turn?.leads && this.active && this.roleOf(this.active);
     this.settings = { ...this.settings, ...patch };
+    // Made an advisor while it answers: what it asked is refused now, and it goes on in the mode of its new role.
+    if (leading && this.roleOf(this.active!) !== leading) {
+      const id = this.active!;
+      if (leading === 'leader') this.dropPermissions((p) => p.agentId === id && !p.taskId, true);
+      void this.activeDriver?.setRole(this.roleOf(id)).catch(() => undefined);
+    }
     this.emit({ type: 'settings', settings: this.settings });
     this.schedulePersist();
     return this.settings;
@@ -746,9 +783,7 @@ export class Room {
     void this.activeDriver?.cancel();
     this.askAbort?.abort();
     void this.askDriver?.cancel();
-    for (const [, p] of this.permissions) p.resolve(null);
-    this.permissions.clear();
-    this.emitPermissions();
+    this.dropPermissions(() => true);
     this.emitStatus();
     if (this.active || dropped) this.system('중단했어요.');
   }
@@ -822,6 +857,7 @@ export class Room {
     for (const [, d] of this.drivers) await d.dispose();
     this.drivers.clear();
     for (const p of this.profiles) this.resetSession(p.id);
+    this.allowed.clear();
     return true;
   }
 
@@ -881,14 +917,32 @@ export class Room {
     this.drivers.clear();
     this.messages = [];
     this.sent.clear();
+    this.allowed.clear();
     for (const p of this.profiles) this.resetSession(p.id, 0);
     this.emit({ type: 'messages-reset', messages: [] });
     this.schedulePersist();
   }
 
+  /** Takes back cards nobody has to answer any more: refused, or left without an answer. */
+  private dropPermissions(which: (p: PermissionRequestInfo) => boolean, refuse = false): void {
+    const gone = [...this.permissions].filter(([, p]) => which(p.info));
+    if (!gone.length) return;
+    for (const [id, p] of gone) {
+      this.permissions.delete(id);
+      p.resolve((refuse && p.info.options.find((o) => o.kind === 'reject_once')?.optionId) || null);
+    }
+    this.emitPermissions();
+  }
+
+  /** "Always allow" ends for an agent, or for its one task. */
+  private forgetAllowed(agentId: string, taskId?: string): void {
+    const who = taskId === undefined ? `${agentId}\0` : `${agentId}\0${taskId}\0`;
+    for (const k of this.allowed) if (k.startsWith(who)) this.allowed.delete(k);
+  }
+
   answerPermission(id: string, optionId: string | null): void {
     const p = this.permissions.get(id);
-    if (!p) return;
+    if (!p || (optionId !== null && !p.info.options.some((o) => o.optionId === optionId))) return;
     this.permissions.delete(id);
     p.resolve(optionId);
     this.emitPermissions();
@@ -1073,6 +1127,9 @@ export class Room {
     const role: Role = item.review ? 'advisor' : this.roleOf(profile.id);
     const driver = this.mainDriver(profile);
     const turn = newTurn();
+    turn.leads = role === 'leader';
+    // An advisor's turn stays one; a leader's may become an advisor's (updateSettings).
+    const roleNow = (): Role => (turn.leads ? this.roleOf(profile.id) : role);
     this.turn = turn;
     this.active = profile.id;
     this.activeDriver = driver;
@@ -1090,7 +1147,7 @@ export class Room {
       await Promise.race([driver.start(), turn.wake]);
       if (!turn.stopped) {
         this.syncSession(profile.id, driver);
-        await Promise.race([driver.setRole(role), turn.wake]);
+        await Promise.race([driver.setRole(roleNow()), turn.wake]);
       }
     } catch (e) {
       startError = e;
@@ -1103,7 +1160,7 @@ export class Room {
     // A review is an extra turn: the room's new messages are context only and stay unread for the reviewer's own turn.
     const prompt = item.review
       ? this.buildPrompt(profile, role, { history: [], fresh: delta.fresh.slice(-8) }, extra, true)
-      : this.buildPrompt(profile, role, delta, extra);
+      : this.buildPrompt(profile, roleNow(), delta, extra);
     // Images go with the messages they came in; history and reference-only messages carry just the file path.
     const images = item.review ? [] : this.imagesOf(delta.fresh);
     const msg = this.addMessage({
@@ -1129,11 +1186,11 @@ export class Room {
         },
         onTool: (t, d) => {
           this.trackTool(msg, t, d);
-          this.checkAdvisorTool(profile, role, t);
+          this.checkAdvisorTool(profile, roleNow(), t);
           this.emitMessage(msg);
         },
         ...this.progressEvents(msg),
-        onPermission: (ask) => this.decidePermission(profile, role, ask),
+        onPermission: (ask) => this.decidePermission(profile, roleNow(), ask),
       }, images.length ? { images } : undefined);
       notSent = !!r.notSent;
       ended = r.stopReason;
@@ -1160,7 +1217,8 @@ export class Room {
         if (at >= 0) this.cursor.set(profile.id, at + 1);
       }
     }
-    // A question the agent asked mid-turn must not outlive the turn (it would hold the other agent's session).
+    // Nothing it asked outlives the turn: a card would have nobody to answer, a question would hold the other agent's session.
+    this.dropPermissions((p) => p.agentId === profile.id && !p.taskId);
     await this.endAsk(profile.id);
     // Record what the turn changed on disk, even when it failed or was stopped, so it can be undone.
     const after = before ? await this.snap(`@${profile.id} 차례 뒤`) : null;
@@ -1178,7 +1236,7 @@ export class Room {
     }
     if (failed || turn.stopped) return;
     if (msg.files && this.settings.autoReview && !item.review) this.enqueueReview({ authorId: profile.id, before: msg.files.before, after: msg.files.after });
-    this.route(profile, role, msg.text, item, msg);
+    this.route(profile, roleNow(), msg.text, item, msg);
   }
 
   // ---------------------------------------------------------------- checkpoints
@@ -1475,8 +1533,32 @@ export class Room {
     this.system(`⚠ ${profile.name}은(는) 자문 역할인데 ${kind === 'execute' ? '명령 실행' : '파일 수정'} 도구를 썼어요: ${title}`);
   }
 
+  /**
+   * What "always allow" would cover for a request, or undefined when it can't be offered: the edits of files in the
+   * working folder (but not .git, an agent's own settings and the like), else the very same request. The app keeps
+   * it, and tells the agent only "this once": an agent that is told "always" keeps that for its whole session, and
+   * would go on without asking as an advisor too (Grok Build and Kimi Code ran commands so in their plan mode).
+   */
+  private alwaysOf(profile: AgentProfile, ask: PermissionAsk, taskId?: string): { key: string; option: PermissionOption } | undefined {
+    // Two ways to say yes, or a change of the agent's mode: a choice, not a permission.
+    if (ask.kind === 'switch_mode' || ask.options.filter((o) => o.kind === 'allow_once').length !== 1) return undefined;
+    if (ask.options.some((o) => o.optionId === ALWAYS)) return undefined;
+    const who = `${profile.id}\0${taskId ?? ''}\0`;
+    const until = `${taskId ? '이 작업이 끝나거나' : '새 대화를 시작하거나'} 앱을 끄면 다시 물어요. 자문일 때는 허용하지 않아요.`;
+    const option = (name: string, hint: string): PermissionOption => ({ optionId: ALWAYS, name, kind: 'allow_always', hint: `${hint} ${until}` });
+    if (ask.kind === 'edit') {
+      const root = taskId ? this.tasks.find((t) => t.id === taskId)?.worktree : this.projectDir;
+      if (!root || !ask.paths?.length || !ask.paths.every((p) => plainFile(root, p))) return undefined;
+      return { key: `${who}edit`, option: option('파일 수정은 계속 허용', '이 에이전트가 작업 폴더의 파일을 고칠 때 묻지 않아요(이름이 점으로 시작하는 건 빼고요).') };
+    }
+    // Only where the agent offers it too. Without its details, or with them cut short, another request could look the same.
+    if (!ask.options.some((o) => o.kind === 'allow_always') || !ask.raw || !ask.detail || ask.detail.length > MAX_INPUT) return undefined;
+    return { key: who + JSON.stringify([ask.kind, ask.title, ask.detail, ask.raw, ask.paths, ask.mcpServer]), option: option('똑같은 요청은 계속 허용', '이 에이전트가 이것과 똑같은 요청을 할 때 묻지 않아요.') };
+  }
+
   private async decidePermission(profile: AgentProfile, role: Role, ask: PermissionAsk, taskId?: string): Promise<string | null> {
-    const allow = ask.options.find((o) => o.kind === 'allow_once') ?? ask.options.find((o) => o.kind.startsWith('allow'));
+    // Never the agent's own "always": how far that goes is the agent's to say, so only the user can choose it.
+    const allow = ask.options.find((o) => o.kind === 'allow_once');
     const reject = ask.options.find((o) => o.kind === 'reject_once') ?? ask.options.find((o) => o.kind.startsWith('reject'));
     // Ai-De's own tools (ask_agent, list_agents) only talk to the room; any role may use them.
     if (ask.mcpServer === BRIDGE_SERVER && allow) return allow.optionId;
@@ -1488,9 +1570,19 @@ export class Room {
     if (allow && ['read', 'search', 'fetch', 'think'].includes(kind)) return allow.optionId;
     if (allow && kind === 'edit' && this.settings.autoApproveEdits) return allow.optionId;
     if (allow && kind === 'execute' && this.settings.autoApproveCommands) return allow.optionId;
+    const always = this.alwaysOf(profile, ask, taskId);
+    if (allow && always && this.allowed.has(always.key)) return allow.optionId;
+    // The agent's own "always" is left out where there is a "once" to give instead.
+    const options = allow && kind !== 'switch_mode' ? ask.options.filter((o) => o.kind !== 'allow_always') : [...ask.options];
+    if (always) options.splice(options.indexOf(allow!) + 1, 0, always.option);
     const id = randomUUID();
-    const info: PermissionRequestInfo = { id, agentId: profile.id, taskId, title: ask.title, kind: ask.kind, detail: ask.detail, options: ask.options };
-    return new Promise<string | null>((resolve) => {
+    const info: PermissionRequestInfo = { id, agentId: profile.id, taskId, title: ask.title, kind: ask.kind, detail: ask.detail, options };
+    return new Promise<string | null>((done) => {
+      const resolve = (choice: string | null) => {
+        if (choice !== ALWAYS || !always) return done(choice);
+        this.allowed.add(always.key);
+        done(allow!.optionId);
+      };
       this.permissions.set(id, { info, resolve });
       this.emitPermissions();
     });
@@ -1786,7 +1878,8 @@ export class Room {
         },
         ...this.progressEvents(msg),
         onPermission: (ask) => this.decidePermission(profile, 'worker', ask, task.id),
-      });
+        // A card it left has nobody to answer any more, while its work is committed.
+      }).finally(() => this.dropPermissions((p) => p.taskId === task.id));
       if (taskEnded(task)) return;
       // A conflict left unresolved would go into the branch as it is, markers and all.
       if (f?.sync) {
@@ -1838,6 +1931,8 @@ export class Room {
       this.setupKeep.delete(task.id);
       const d = this.taskDrivers.get(task.id);
       this.taskDrivers.delete(task.id);
+      // A follow-up is a new session: it asks again.
+      this.forgetAllowed(profile.id, task.id);
       await d?.dispose();
       // A follow-up on a done task that didn't finish leaves the task done, as its last commit has it.
       if (f?.from === 'done' && !this.discarding.has(task.id) && (failure !== undefined || (task.status as TaskInfo['status']) === 'cancelled')) await this.backToDone(task, f, failure);
@@ -2196,13 +2291,7 @@ export class Room {
     this.taskHooks.get(id)?.abort.abort();
     const d = this.taskDrivers.get(id);
     await d?.cancel();
-    for (const [pid, p] of this.permissions) {
-      if (p.info.taskId === id) {
-        p.resolve(null);
-        this.permissions.delete(pid);
-      }
-    }
-    this.emitPermissions();
+    this.dropPermissions((p) => p.taskId === id);
     this.emitTasks();
     // A follow-up on a done task says so itself when its run has ended (the task is done again).
     if (f?.from !== 'done') this.system(`작업 #${id}을 중단했어요. 작업 탭에서 폐기하면 worktree가 지워져요.`);

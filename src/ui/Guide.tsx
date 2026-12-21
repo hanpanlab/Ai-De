@@ -3,6 +3,7 @@
 // the ⋯ menu after that. Pictures: src/ui/assets/guide (drawn with Gemini) and the mascot.
 import { useEffect, useRef, useState } from 'react';
 import type { RoomMode } from '../core/types';
+import type { GitStatus } from '../server/gitops';
 import { AiConnect } from './AiConnect';
 import { call } from './api';
 import { GitHubConnect, GitIdentity, useGitInit } from './GitSetup';
@@ -33,6 +34,10 @@ export function Guide({ hidden, onClose, onAway }: { hidden: boolean; onClose: (
   const [gitEdit, setGitEdit] = useState(false);
   /** The answer to "how will you use git": with GitHub, or only on this computer. */
   const [gitWay, setGitWay] = useState<'github' | 'local' | null>(null);
+  /** The project is a repository without a commit: parallel tasks still need the first one. */
+  const [unborn, setUnborn] = useState(false);
+  /** Logged in to GitHub, and the commit name looked up after that. */
+  const [online, setOnline] = useState(false);
   const gitInit = useGitInit();
   const room = state.room;
   const on = (state.config?.profiles ?? []).filter((p) => p.enabled);
@@ -42,6 +47,10 @@ export function Guide({ hidden, onClose, onAway }: { hidden: boolean; onClose: (
   useEffect(() => {
     if (step === 'git' && git === undefined) void loadGit();
   }, [step]);
+  const loadRepo = () => call<GitStatus>('git.status').then((s) => setUnborn(!!s.unborn), () => setUnborn(false));
+  useEffect(() => {
+    if (step === 'git' && room) void loadRepo();
+  }, [step, room?.projectDir]);
 
   const named = !!git?.name && !!git?.email;
   const done: Record<StepId, boolean> = { hello: true, folder: !!room, ai: on.length > 0, git: named, done: false };
@@ -136,7 +145,7 @@ export function Guide({ hidden, onClose, onAway }: { hidden: boolean; onClose: (
             </div>
             {!gitWay && pic('git')}
             {git === null && <div className="guide-note bad">git을 찾지 못했어요. 오른쪽 위 ⋯ 메뉴의 「환경 점검」에서 확인해 주세요.</div>}
-            {gitWay === 'github' && <GitHubConnect onDone={() => void loadGit()} />}
+            {gitWay === 'github' && <GitHubConnect onDone={() => void loadGit().then(() => setOnline(true))} />}
             {gitWay && git && (named && !gitEdit ? (
               <div className="guide-done">
                 <span className="guide-ok">✓ 커밋에 남길 이름</span>
@@ -147,24 +156,27 @@ export function Guide({ hidden, onClose, onAway }: { hidden: boolean; onClose: (
                   바꾸기
                 </button>
               </div>
-            ) : gitWay === 'local' || gitEdit ? (
-              <GitIdentity
-                start={git}
-                done={(x) => {
-                  setGit(x);
-                  setGitEdit(false);
-                }}
-              />
+            ) : gitWay === 'local' || gitEdit || online ? (
+              <>
+                {gitWay === 'github' && <div className="hint">커밋에 남길 이름과 이메일을 정해 주세요.</div>}
+                <GitIdentity
+                  start={git}
+                  done={(x) => {
+                    setGit(x);
+                    setGitEdit(false);
+                  }}
+                />
+              </>
             ) : null)}
-            {gitWay && git && room && !room.isGitRepo && (
+            {gitWay && git && room && (!room.isGitRepo || unborn) && (
               <div className="ai-row">
-                <span className="hint">지금 연 폴더는 아직 git 저장소가 아니에요.</span>
-                <button className="btn" onClick={() => void gitInit()}>
-                  저장소 만들기
+                <span className="hint">{room.isGitRepo ? '저장소는 있는데 첫 커밋이 아직 없어요. 병렬 작업을 하려면 필요해요.' : '지금 연 폴더는 아직 git 저장소가 아니에요.'}</span>
+                <button className="btn" onClick={() => void gitInit().then(loadRepo)}>
+                  {room.isGitRepo ? '첫 커밋 만들기' : '저장소 만들기'}
                 </button>
               </div>
             )}
-            {gitWay && room?.isGitRepo && <div className="hint">✓ 지금 연 폴더는 git 저장소예요.</div>}
+            {gitWay && room?.isGitRepo && !unborn && <div className="hint">✓ 지금 연 폴더는 git 저장소예요.</div>}
           </div>
         )}
 

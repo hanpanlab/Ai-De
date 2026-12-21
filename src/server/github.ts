@@ -1,8 +1,9 @@
 // Signing in to GitHub from the app, through GitHub CLI's own login (gh auth login): gh gives a one-time code, the window
 // shows it, the user enters it on GitHub's page, and gh keeps the token (Windows' credential store). The app never sees it.
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import os from 'node:os';
-import { killTree, programPath, which } from '../core/proc';
+import { killTree, programPath } from '../core/proc';
 import { gitIdentity, setGitIdentity } from './envcheck';
 
 export interface GitHubLogin {
@@ -47,8 +48,11 @@ async function account(): Promise<{ login: string; name: string; id: number } | 
   }
 }
 
+/** The gh this app runs: the program itself, not a script of that name. */
+const ghThere = (): boolean => existsSync(programPath('gh'));
+
 export async function githubStatus(): Promise<GitHubStatus> {
-  if (!which('gh')) return { gh: false };
+  if (!ghThere()) return { gh: false };
   return { gh: true, login: (await account())?.login };
 }
 
@@ -66,7 +70,7 @@ export class GitHub {
   /** Starts gh's login and returns at once; `changed` brings the code, then the end. */
   start(): void {
     if (this.child) return;
-    if (!which('gh')) throw new Error('GitHub CLI(gh)가 없어요. 먼저 설치해 주세요: winget install --id GitHub.cli');
+    if (!ghThere()) throw new Error('GitHub CLI(gh)가 없어요. 먼저 설치해 주세요: winget install --id GitHub.cli');
     // Without a console gh asks nothing: it prints the code and the page, and waits for the user to finish there.
     const child = spawn(programPath('gh'), ['auth', 'login', '--hostname', 'github.com', '--git-protocol', 'https', '--web', '--skip-ssh-key'], {
       cwd: os.homedir(),
@@ -84,7 +88,11 @@ export class GitHub {
       this.set({ state: 'code', code, url: /https:\/\/github\.com\/login\/device\S*/.exec(out)?.[0] ?? DEVICE_URL });
     };
     for (const s of [child.stdout, child.stderr]) s.setEncoding('utf8').on('data', read);
-    const limit = setTimeout(() => void killTree(child.pid), LIMIT_MS);
+    let late = false;
+    const limit = setTimeout(() => {
+      late = true;
+      void killTree(child.pid);
+    }, LIMIT_MS);
     const end = async (code: number | null, error?: string) => {
       clearTimeout(limit);
       // Cancelled, or another login started since.
@@ -92,7 +100,7 @@ export class GitHub {
       if (code !== 0) {
         this.child = undefined;
         const last = out.split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !/one-time code|Open this URL/i.test(l)).slice(-3).join('\n');
-        return this.set({ state: 'failed', error: error ?? (last || '15분 안에 끝나지 않았어요. 다시 해 주세요.') });
+        return this.set({ state: 'failed', error: error ?? (late ? '15분 안에 끝나지 않았어요. 다시 해 주세요.' : last || 'GitHub CLI가 이유를 알려 주지 않고 끝났어요. 다시 해 주세요.') });
       }
       const u = await account();
       const identity = u && (await this.fillIdentity(u).catch(() => undefined));

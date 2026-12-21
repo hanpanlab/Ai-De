@@ -10,8 +10,9 @@ import { useApp } from './util';
 export function GitHubConnect({ onDone }: { onDone: (login?: string) => void }) {
   const { state, act, toast } = useApp();
   const [status, setStatus] = useState<GitHubStatus | null>(null);
-  const [asked, setAsked] = useState(false);
   const g = state.github;
+  // Opened again while a login started here goes on, or after it failed: how it ends is this one's answer.
+  const [asked, setAsked] = useState(!!g && g.state !== 'done');
   useEffect(() => {
     call<GitHubStatus>('github.status').then(setStatus, () => setStatus({ gh: true }));
   }, []);
@@ -58,7 +59,15 @@ export function GitHubConnect({ onDone }: { onDone: (login?: string) => void }) 
         </div>
       </div>
     );
-  if (g?.state === 'starting') return <div className="hint">GitHub에서 코드를 받는 중…</div>;
+  if (g?.state === 'starting')
+    return (
+      <div className="ai-row">
+        <span className="hint">GitHub에서 코드를 받는 중…</span>
+        <button className="btn small ghost" onClick={() => void act('github.cancel')}>
+          그만두기
+        </button>
+      </div>
+    );
   return (
     <>
       {asked && g?.state === 'failed' && <div className="guide-note bad">로그인하지 못했어요.{g.error ? `\n${g.error}` : ''}</div>}

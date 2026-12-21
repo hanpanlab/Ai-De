@@ -2060,6 +2060,121 @@ if (mine()) {
   await t.room.dispose();
 }
 
+// "Always allow" stays with the app: the agent hears "this once", so the same agent as an advisor can't go on without asking.
+if (mine()) {
+  const dir = path.join(base, 'always', 'proj');
+  mkdirSync(path.join(dir, '.git'), { recursive: true });
+  let cards: any[] = [];
+  const room = new Room({ projectDir: dir, profiles, settings: { autoApproveEdits: false, autoApproveCommands: false }, worktreeRoot: path.join(base, 'always', 'wt'), createDriver: () => { throw new Error('no'); }, onEvent: (ev) => { if (ev.type === 'permissions') cards = ev.permissions; } });
+  const options = [{ optionId: 'ever', name: 'Always, this session', kind: 'allow_always' }, { optionId: 'once', name: 'Yes', kind: 'allow_once' }, { optionId: 'no', name: 'No', kind: 'reject_once' }];
+  /** What the agent hears, and the names on the card (none: not asked). `pick`: the name of the answer the user gives. */
+  const ask = async (req: any, pick = 'No', role: Role = 'leader', who = profiles[0]) => {
+    const answer = (room as any).decidePermission(who, role, { title: 't', options, ...req });
+    const names = cards.map((c) => c.options.map((o: any) => o.name).join('/')).join();
+    for (const c of cards) room.answerPermission(c.id, c.options.find((o: any) => o.name === pick)?.optionId ?? null);
+    return `${names} → ${await answer}`;
+  };
+  const edit = (f: string) => ({ kind: 'edit', title: `Edit ${f}`, detail: f, paths: [path.isAbsolute(f) ? f : path.join(dir, f)] });
+  const run = (detail?: string) => ({ kind: 'execute', title: 'Bash', detail, raw: detail });
+  const [editing, same] = ['파일 수정은 계속 허용', '똑같은 요청은 계속 허용'];
+  const first = await ask(edit('a.txt'), editing);
+  const later = await ask(edit('src/b.txt'));
+  check(first === `Yes/${editing}/No → once` && later === ' → once', "always allowing edits is the app's own answer: the agent hears only yes to this one, and the next edit isn't asked", `${first} | ${later}`);
+  mkdirSync(path.join(dir, 'plain'));
+  symlinkSync(path.join(dir, 'plain'), path.join(dir, '.linked'), 'junction');
+  const out = [await ask(edit('.linked/a.json')), await ask(edit('.git/config')), await ask(edit('.mcp.json')), await ask(edit(path.join(base, 'x.txt'))), await ask({ ...edit('a.txt'), paths: undefined }), await ask({ ...edit('a.txt'), paths: [dir] }), await ask({ ...edit('a.txt'), paths: [path.join(dir, 'a.txt'), 'b\nc.txt'] }), await ask({ ...edit('a.txt'), paths: ['d/'.repeat(300)] }), await ask({ ...edit('a.txt'), paths: ['~/a.txt'] }), await ask({ ...edit('a.txt'), paths: ['file:///C:/a.txt'] }), await ask({ ...edit('a.txt'), paths: ['C:a.txt'] })];
+  check(out.every((x) => x === 'Yes/No → no'), "but one of .git, of an agent's own settings, outside the folder, of the whole folder, of an odd path or of a file not told is", out.join(' | '));
+  const cmd = [await ask(run('npm test'), same), await ask(run('npm test')), await ask(run('npm publish')), await ask(run()), await ask(run('x'.repeat(5000)))];
+  check(cmd.join('|') === [`Yes/${same}/No → once`, ' → once', `Yes/${same}/No → no`, 'Yes/No → no', 'Yes/No → no'].join('|'), 'always allowing a command covers that very command; one not told whole gets no such answer', cmd.join(' | '));
+  const vague = [await ask({ ...run('파일:\nsrc'), raw: undefined }), await ask({ ...run('npm run x'), options: [options[0], { optionId: 'ai-de:always', name: 'Yes', kind: 'allow_once' }, options[2]] })];
+  check(vague.join() === 'Yes/No → no,Yes/No → no', "nor does one that tells only its files, or uses the app's own name for that answer", vague.join(' | '));
+  const adv = [await ask(edit('a.txt'), '', 'advisor'), await ask(run('npm test'), '', 'advisor')];
+  check(adv.every((x) => x === ' → no'), 'as an advisor the same agent is refused both', adv.join(' | '));
+  const others = [await ask(run('npm test'), 'No', 'leader', profiles[1]), await ask({ kind: 'switch_mode' }, 'Always, this session')];
+  check(others[0] === `Yes/${same}/No → no` && others[1] === 'Always, this session/Yes/No → ever', "it covers that agent only, and a change of the agent's mode is left to the agent", others.join(' | '));
+  const alike = [await ask({ ...run('value: 1'), raw: '{"value":1}' }, same), await ask({ ...run('value: 1'), raw: '{"value":"1"}' }), await ask({ ...run('value: 1'), raw: '{"value":1}', mcpServer: 'docs' }), await ask({ ...run('value: 1'), raw: '{"value":1}' })];
+  check(alike.map((x) => x.startsWith(' ')).join() === 'false,false,false,true', "a request that only looks the same, or is another server's, is asked", alike.join(' | '));
+  room.updateSettings({ autoApproveCommands: true });
+  const only = await ask({ ...run('npm test'), options: [options[0], options[2]] });
+  room.updateSettings({ autoApproveCommands: false });
+  check(only === 'Always, this session/No → no', "an agent that offers only its own always doesn't get that by itself", only);
+  await room.updateProfiles(profiles.map((p) => (p.id === 'a' ? { ...p, command: '$other' } : p)));
+  check((await ask(run('npm test'))) === `Yes/${same}/No → no`, 'connected another way, the agent asks again');
+  await ask(run('npm test'), same);
+  await room.clear();
+  check((await ask(run('npm test'))) === `Yes/${same}/No → no`, 'a new conversation asks again');
+  await room.dispose();
+}
+
+// "Always allow" in a task ends with its run: a follow-up is a new session and asks again.
+if (mine()) {
+  let cards: any[] = [];
+  const names: string[] = [];
+  const gone: string[] = [];
+  const t = await makeRoom('taskallow', { mode: 'parallel', leaderId: 'a', autoApproveCommands: false }, {
+    b: async (_p, _r, _n, { ev, cwd }) => {
+      const ask = { title: 'Bash', kind: 'execute', detail: 'npm test', raw: 'npm test', options: [{ optionId: 'once', name: 'Yes', kind: 'allow_once' }, { optionId: 'ever', name: 'Always', kind: 'allow_always' }, { optionId: 'no', name: 'No', kind: 'reject_once' }] };
+      const got = `${await ev.onPermission(ask)},${await ev.onPermission(ask)}`;
+      void ev.onPermission({ ...ask, title: 'left', detail: 'left', raw: 'left' });
+      writeFileSync(path.join(cwd, 'out.txt'), `${names.length}`);
+      return got;
+    },
+  }, {
+    git: true,
+    onEvent: (ev) => {
+      if (ev.type !== 'permissions') return;
+      if (cards.some((c) => c.title === 'left') && !ev.permissions.length) gone.push(t.room.snapshot().tasks[0].status);
+      cards = ev.permissions;
+      for (const c of cards.filter((x) => x.title !== 'left')) names.push(c.title), queueMicrotask(() => t.room.answerPermission(c.id, c.options.find((o: any) => o.name === '똑같은 요청은 계속 허용').optionId));
+    },
+  });
+  const task = (await t.room.createTask('b', 'test it', 'user'))!;
+  const done = () => t.room.snapshot().tasks.find((x) => x.id === task.id)?.status === 'done';
+  await until(done, 'the task');
+  const first = names.length;
+  await t.room.followUpTask(task.id, 'once more');
+  await until(() => names.length > first && done(), 'the follow-up');
+  check(gone.join() === 'running,running', 'a card it leaves goes away as it ends, before its work is committed', gone.join());
+  check(first === 1 && names.length === 2, 'in a task it is asked once, and once again in its follow-up', `${first} then ${names.length}`);
+  await t.room.dispose();
+}
+
+// A card belongs to its turn, and to the role the agent has now.
+if (mine()) {
+  let cards: any[] = [];
+  const ask = (title: string) => ({ title, kind: 'execute', detail: title, raw: title, options: [{ optionId: 'once', name: 'Yes', kind: 'allow_once' }, { optionId: 'ever', name: 'Always', kind: 'allow_always' }, { optionId: 'no', name: 'No', kind: 'reject_once' }] });
+  const t = await makeRoom('rolenow', { mode: 'chat', executorIds: ['a'], autoApproveCommands: false }, {
+    a: async (_p, _r, n, { ev }) => {
+      if (n === 2) return void ev.onPermission(ask('left')), 'bye';
+      const got = [await ev.onPermission(ask('one')), await ev.onPermission(ask('two')), await ev.onPermission(ask('two'))];
+      return got.join();
+    },
+  }, { onEvent: (ev) => { if (ev.type === 'permissions') cards = ev.permissions; } });
+  const turn = t.post('@a go');
+  await until(() => cards[0]?.title === 'one', 'the first card');
+  t.room.answerPermission(cards[0].id, 'once');
+  await until(() => cards[0]?.title === 'two', 'the second card');
+  t.room.updateSettings({ executorIds: [] });
+  await turn;
+  check(t.agentMsgs().at(-1)?.text === 'once,no,no' && !cards.length, 'made an advisor while a card waits, the agent is refused that and what follows', `${t.agentMsgs().at(-1)?.text} | cards ${cards.length}`);
+  check((t.drivers.a as any).role === 'advisor', "and its session is told to take the advisor's mode");
+  t.room.updateSettings({ executorIds: ['a'] });
+  await t.post('@a again');
+  await t.settled();
+  check(t.agentMsgs().at(-1)?.text === 'bye' && !cards.length && !t.room.snapshot().permissions.length, 'a card left when the turn ends goes away');
+  // Changed while the session starts: the turn runs in the new role.
+  const start = gate();
+  t.drivers.a.startGate = start.wait;
+  const third = t.post('@a third');
+  await until(() => (t.room as any).activeDriver === t.drivers.a, 'the third turn');
+  await sleep(50);
+  t.room.updateSettings({ executorIds: [] });
+  start.open();
+  await third;
+  check(t.drivers.a.roles.at(-1) === 'advisor' && /자문 - 수정 금지/.test(t.drivers.a.prompts.at(-1)!), 'made an advisor while its session starts, it is asked as one', `${t.drivers.a.roles.join()} ${t.drivers.a.prompts.at(-1)?.slice(-60)}`);
+  await t.room.dispose();
+}
+
 // A project opened for the first time (no saved settings): the first agent that is on edits in group chat, so a first
 // request to change something isn't answered with opinions only. Saved settings are left as they are.
 if (mine()) {

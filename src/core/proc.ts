@@ -68,7 +68,21 @@ const ADAPTERS: Partial<Record<ToolId, { file: () => string | undefined; variabl
   codex: { file: () => findAppFile('vendor/codex-acp/codex-acp.mjs'), variable: 'CODEX_PATH' },
 };
 
+/** The app's own settings a program starts with, as the variable that names them. */
+function ownSettings(id: ToolId): Record<string, string> {
+  const s = TOOLS[id].settings;
+  if (!s) return {};
+  const file = findAppFile(s.file);
+  // They hold an advisor to its role: without them it doesn't start.
+  if (!file) throw new Error(`${TOOLS[id].name}의 앱 설정 파일을 찾지 못했어요. 앱을 다시 설치해 주세요.`);
+  return { [s.variable]: file };
+}
+
 const versions = new Map<string, Promise<string | undefined>>();
+/** After an install, or before a new look: the same file may start another version now. That is so for a .cmd, mostly. */
+export function forgetVersions(scriptsOnly = false): void {
+  for (const k of versions.keys()) if (!scriptsOnly || /\.(cmd|bat)\b/i.test(k)) versions.delete(k);
+}
 /** What a program says to --version, asked again only when its file changed. */
 export function programVersion(file: string): Promise<string | undefined> {
   let key = file;
@@ -85,8 +99,8 @@ export function programVersion(file: string): Promise<string | undefined> {
       execFile(c.file, c.args, { env: c.env, shell: c.shell, windowsHide: true, timeout: 20000, encoding: 'utf8' }, (_, out) => resolve(/\d+\.\d+\.\d+/.exec(out ?? '')?.[0]));
     });
     versions.set(key, v);
-    // No answer is no version: asked again next time.
-    void v.then((x) => x || versions.delete(key));
+    // No answer is no version: asked again next time. A .cmd only starts the program, whose update doesn't change it.
+    void v.then((x) => (!x ? versions.delete(key) : /\.(cmd|bat)$/i.test(file) && setTimeout(() => versions.get(key) === v && versions.delete(key), 60000).unref()));
   }
   return v;
 }
@@ -268,7 +282,8 @@ export function which(cmd: string): string | undefined {
   // On Windows try PATHEXT first: npm bin folders hold an extensionless sh script next to foo.cmd.
   const exts = process.platform === 'win32' ? [...(process.env.PATHEXT ?? '.EXE;.CMD;.BAT;.COM').split(';').filter(Boolean).map((e) => e.toLowerCase()), ''] : [''];
   for (const dir of (process.env.PATH ?? '').split(path.delimiter)) {
-    if (!dir) continue;
+    // A relative entry (".") would be the working folder.
+    if (!path.isAbsolute(dir)) continue;
     for (const ext of exts) {
       const cand = path.join(dir, cmd + ext);
       try {
@@ -304,8 +319,9 @@ export function resolveCommand(command: string, args: string[] = [], extraEnv?: 
     const { id, app } = TOOL_COMMANDS[command];
     const adapter = ADAPTERS[id];
     const rt = nodeRuntime();
+    const own = ownSettings(id);
     const script = (file: string, set: Record<string, string> = {}): ResolvedCommand => {
-      const env = cleanEnv({ ...rt.env, ...set, ...extraEnv });
+      const env = cleanEnv({ ...rt.env, ...set, ...extraEnv, ...own });
       return { file: rt.file, args: [file, ...expandedArgs], env: TOOLS[id].bash ? withBashTools(env) : env, set, shell: false };
     };
     if (app) {
@@ -313,13 +329,13 @@ export function resolveCommand(command: string, args: string[] = [], extraEnv?: 
       if (!copy) throw new Error(`앱 전용 ${TOOLS[id].name}가 설치돼 있지 않아요. 「AI 연결」에서 이 AI를 누르면 앱이 설치해 줘요.`);
       const c = script(copy.file);
       // It brings its own program, whatever the PC's variable names.
-      if (adapter && !extraEnv?.[adapter.variable]) delete c.env[adapter.variable];
+      if (adapter && !extraEnv?.[adapter.variable]) for (const k of Object.keys(c.env)) if (k.toUpperCase() === adapter.variable) delete c.env[k];
       return c;
     }
     const file = cliProgram(id);
     if (!file) throw new Error(`이 PC에 ${TOOLS[id].name}가 설치돼 있지 않아요. 「AI 연결」에서 이 AI를 누르면 앱이 설치해 줘요.`);
     if (!adapter) {
-      const c = resolveCommand(file, args, extraEnv);
+      const c = resolveCommand(file, args, { ...extraEnv, ...own });
       return TOOLS[id].bash ? { ...c, env: withBashTools(c.env) } : c;
     }
     const entry = adapter.file();

@@ -618,7 +618,7 @@ function Permission({ p, profile }: { p: PermissionRequestInfo; profile?: AgentP
           <button
             key={o.optionId}
             className={`btn small ${o.optionId === main ? 'primary' : ''}`}
-            title={o.kind === 'allow_always' ? '다시 묻지 않는 범위는 에이전트가 정해요' : undefined}
+            title={o.hint ?? (o.kind === 'allow_always' ? '다시 묻지 않는 범위는 에이전트가 정해요' : undefined)}
             onClick={() => answer(o.optionId)}
           >
             {o.name}

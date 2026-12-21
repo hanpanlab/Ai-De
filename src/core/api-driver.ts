@@ -58,9 +58,13 @@ export class ApiDriver implements AgentDriver {
   }
 
   private toolCtx(ev: DriverEvents, signal: AbortSignal): ToolCtx {
+    const advisor = () => this.role === 'advisor';
     return {
       cwd: this.cwd,
-      canWrite: this.role !== 'advisor',
+      // Asked at each tool: the user may change the role while the agent answers.
+      get canWrite() {
+        return !advisor();
+      },
       signal,
       ask: async (kind, title, detail) => {
         const choice = await ev.onPermission({
