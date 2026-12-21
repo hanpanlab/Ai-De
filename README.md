@@ -10,17 +10,17 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/heekwankim0401-collab/Ai-De/releases/latest"><img alt="최신 릴리스" src="https://img.shields.io/github/v/release/heekwankim0401-collab/Ai-De?label=release&color=4285f4"></a>
+  <a href="https://github.com/hanpanlab/Ai-De/releases/latest"><img alt="최신 릴리스" src="https://img.shields.io/github/v/release/hanpanlab/Ai-De?label=release&color=4285f4"></a>
   <img alt="Windows 데스크톱 앱" src="https://img.shields.io/badge/platform-Windows-0078d4">
   <a href="LICENSE"><img alt="MIT 라이선스" src="https://img.shields.io/badge/license-MIT-2ea44f"></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/heekwankim0401-collab/Ai-De/releases/latest"><b>설치 파일 받기</b></a>
+  <a href="https://github.com/hanpanlab/Ai-De/releases/latest"><b>설치 파일 받기</b></a>
   &nbsp;·&nbsp; <a href="#빠른-시작">빠른 시작</a>
   &nbsp;·&nbsp; <a href="#쓰는-법">쓰는 법</a>
   &nbsp;·&nbsp; <a href="#보안과-개인정보">보안과 개인정보</a>
-  &nbsp;·&nbsp; <a href="https://github.com/heekwankim0401-collab/Ai-De/releases">바뀐 점</a>
+  &nbsp;·&nbsp; <a href="https://github.com/hanpanlab/Ai-De/releases">바뀐 점</a>
   &nbsp;·&nbsp; <a href="docs/DESIGN.md">설계 메모</a>
 </p>
 
@@ -63,7 +63,7 @@
 
 ## 빠른 시작
 
-1. [최신 릴리스](https://github.com/heekwankim0401-collab/Ai-De/releases/latest)에서 `Ai-De-Setup-<버전>.exe`를 받아 실행하세요. 관리자 권한은 필요 없어요. Gemini를 쓰려면 [Antigravity CLI](https://antigravity.google/docs/getting-started/?tab=cli)도 설치하세요.
+1. [최신 릴리스](https://github.com/hanpanlab/Ai-De/releases/latest)에서 `Ai-De-Setup-<버전>.exe`를 받아 실행하세요. 관리자 권한은 필요 없어요. Gemini를 쓰려면 [Antigravity CLI](https://antigravity.google/docs/getting-started/?tab=cli)도 설치하세요.
 2. 처음 뜨는 설정 안내를 따라 프로젝트 폴더를 열고, 쓸 에이전트(Claude, Gemini)에 로그인하세요.
 3. 아래 대화창에 하고 싶은 일을 적으세요. 여러 에이전트의 의견을 들으려면 그룹 채팅, 일을 나눠 맡기려면 병렬 개발로 바꾸세요. 병렬 개발은 커밋이 하나 이상 있는 git 저장소에서 돼요(없으면 🩺 환경 점검에서 만들 수 있어요).
 
@@ -83,7 +83,7 @@
 
 ## 설치 (설치 파일)
 
-[최신 릴리스](https://github.com/heekwankim0401-collab/Ai-De/releases/latest)에서 `Ai-De-Setup-<버전>.exe`를 받으세요.
+[최신 릴리스](https://github.com/hanpanlab/Ai-De/releases/latest)에서 `Ai-De-Setup-<버전>.exe`를 받으세요.
 
 받은 exe를 실행하면 `%LOCALAPPDATA%\Programs\Ai-De`에 설치하고 시작 메뉴와 바탕 화면에 바로 가기를 만들어요. 관리자 권한은 필요 없어요. Node 런타임과 npm·npx, git(MinGit), Claude Code(Claude ACP 어댑터)가 들어 있어요. Gemini 에이전트가 쓰는 Antigravity CLI(`agy`)만 따로 설치하세요([설치 방법](https://antigravity.google/docs/getting-started/?tab=cli)). Windows 설치 스크립트는 `%LOCALAPPDATA%\agy\bin`에 깔고, 다른 곳에 깔았으면 앱이 PATH에서 찾아요. 이 컴퓨터에 git이나 Node.js가 따로 깔려 있으면, 이름으로 부르는 명령(git, 작업 명령, 플러그인의 `npx` 등)은 그쪽을 먼저 써요(앱 것은 PATH 맨 뒤에 붙어요). 앱 서버와 Claude 에이전트는 앱에 든 Node로 돌아요.
 
@@ -94,7 +94,7 @@
 ## 설치 (git 폴더, 개발용)
 
 ```
-git clone https://github.com/heekwankim0401-collab/Ai-De.git
+git clone https://github.com/hanpanlab/Ai-De.git
 ```
 
 `Ai-De.cmd`를 더블클릭하세요. 처음이면 의존성을 설치하고 빌드한 뒤 앱 창을 띄워요. Node.js 22 이상과 git이 필요해요.
