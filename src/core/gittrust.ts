@@ -60,7 +60,12 @@ export async function repoPrograms(dir: string): Promise<RepoProgram[]> {
   for (let i = 0; i < todo.length && i < MAX_REPOS; i++) {
     const { top, name } = todo[i];
     // "scope NUL key LF value NUL": the user's own settings (global, system) are theirs, those in the repository are asked about.
-    const r = await git(top, ['config', '--list', '--includes', '--show-scope', '-z']);
+    // The one hook that a status can start comes last.
+    const [r, h, subs] = await Promise.all([
+      git(top, ['config', '--list', '--includes', '--show-scope', '-z']),
+      git(top, ['rev-parse', '--git-path', 'hooks/post-index-change']),
+      gitlinks(top),
+    ]);
     const rec = r.stdout.split('\0');
     for (let j = 0; j + 1 < rec.length; j += 2) {
       if (rec[j] !== 'local' && rec[j] !== 'worktree') continue;
@@ -69,11 +74,9 @@ export async function repoPrograms(dir: string): Promise<RepoProgram[]> {
       const value = lf < 0 ? '' : rec[j + 1].slice(lf + 1);
       if (runs(key, value)) out.push({ key: name + key, value });
     }
-    // The one hook that a status can start.
-    const h = await git(top, ['rev-parse', '--git-path', 'hooks/post-index-change']);
     const hook = path.resolve(top, h.stdout.trim());
     if (h.code === 0 && h.stdout.trim() && existsSync(hook)) out.push({ key: `${name}hooks/post-index-change`, value: readHook(hook) });
-    for (const sub of await gitlinks(top)) {
+    for (const sub of subs) {
       const at = path.join(top, sub);
       if (existsSync(path.join(at, '.git'))) todo.push({ top: at, name: `${name}${sub}: ` });
     }

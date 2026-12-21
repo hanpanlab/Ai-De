@@ -5,9 +5,14 @@ import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import Markdown from 'react-markdown';
+import remarkGfm from 'remark-gfm';
 import { Checkpoints } from '../src/core/checkpoints';
 import * as G from '../src/core/git';
 import { mcpServerOf } from '../src/core/acp-driver';
+import { mdParts } from '../src/core/mdparts';
 import { runTool } from '../src/core/api-tools';
 import { leaves, within } from '../src/core/paths';
 import { AGY_COMMAND, ALL_PRESETS, DEFAULT_PROFILES, EXTRA_PRESETS, upgradeSavedProfiles } from '../src/core/presets';
@@ -2267,6 +2272,40 @@ if (mine()) {
   old.reactAsUser('x', '👍');
   check(old.snapshot().messages.map((m) => m.n).join() === '1,9,10' && marks(old.snapshot().messages[0]) === '👍user', 'messages without a number get one', old.snapshot().messages.map((m) => m.n).join());
   await old.dispose();
+}
+
+if (mine()) {
+  console.log('\nA long answer drawn in parts');
+  const draw = (t: string) => renderToStaticMarkup(createElement(Markdown, { remarkPlugins: [remarkGfm] }, t));
+  const words = '긴 글을 채우는 말이야. '.repeat(20);
+  const pieces = [
+    `## 제목\n\n${words}\n\n`,
+    `- 하나\n\n- 느슨한 목록\n\n  이어지는 문단\n\n`,
+    '1. 단계\n   ```bash\n   npm i\n\n   npm t\n   ```\n2. 다음\n\n',
+    `\`\`\`ts\nconst a = 1;\n\n# 제목이 아님\n\n${words}\n\n끝\n\`\`\`\n\n`,
+    '| a | b |\n|---|---|\n| 1 | 2 |\n\n> 인용\n\n',
+    '````md\n```\n\n안쪽\n\n```\n````\n\n',
+  ];
+  const long = Array.from({ length: 24 }, () => pieces.join('')).join('');
+  const parts = mdParts(long);
+  check(parts.length > 4 && parts.join('') === long && parts.map(draw).join('\n') === draw(long), 'looks the same as drawn whole', `${parts.length} parts of ${long.length}`);
+  let again = 0;
+  let seen: string[] = [];
+  for (let n = 0; n <= long.length; n += 50) {
+    const now = mdParts(long.slice(0, n));
+    now.forEach((p, i) => p !== seen[i] && (again += p.length));
+    seen = now;
+  }
+  check(again < (long.length * long.length) / 50 / 2 / 3, 'while it comes in, only its end is read again', `${again} letters`);
+  const t0 = Date.now();
+  for (const x of ['\n', '- ', '[', '[\n', '> ', '1. ', ' \n', '<', '-']) mdParts(x.repeat(20_000) + 'end');
+  check(Date.now() - t0 < 1500, 'odd text takes no longer to look through', `${Date.now() - t0} ms`);
+  // Where a cut could change the meaning there is none.
+  const whole = (t: string) => mdParts(t).length === 1;
+  const fill = Array.from({ length: 12 }, () => words).join('\n\n');
+  check(!whole(fill) && whole(`${fill}\n\n[링크]: http://a.b`) && whole(`${fill}\n\n[^1]: 주석`) && whole(`<!-- ${fill} -->`) && whole(`\`\`\`\n${fill}`) && whole(`- \`\`\`\n${fill}`), 'link addresses, notes, comments and open code blocks keep an answer whole');
+  const tabbed = `~~~\n${fill}\n\t~~~\n\n# not a heading\n\n${fill}\n~~~\n\n${fill}\n\u00a0\nthe same paragraph\n\n${fill}`;
+  check(mdParts(tabbed).map(draw).join('\n') === draw(tabbed) && whole(`\ufeff\`\`\`\n${fill}`), 'tabs and hard spaces are not taken for spaces');
 }
 
 rmSync(base, { recursive: true, force: true });

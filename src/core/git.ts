@@ -8,8 +8,8 @@ import { run } from './proc';
  * Every git command the app runs in a project. core.fsmonitor stays off: it names a program that git starts whenever it
  * looks at the files, and a folder from someone else brings its own settings along (see gittrust).
  */
-export async function git(cwd: string, args: string[], timeoutMs = 60000) {
-  return run('git', ['-c', 'core.fsmonitor=false', ...args], cwd, timeoutMs);
+export async function git(cwd: string, args: string[], timeoutMs = 60000, input?: string) {
+  return run('git', ['-c', 'core.fsmonitor=false', ...args], cwd, timeoutMs, input);
 }
 
 /** Where a folder lies in its repository, with a slash at the end ("packages/app/"); '' at the top, or outside one. */
@@ -29,8 +29,7 @@ export async function headCommit(dir: string): Promise<string | undefined> {
 }
 
 async function identityArgs(dir: string, agentName: string): Promise<string[]> {
-  const email = await git(dir, ['config', 'user.email']);
-  const name = await git(dir, ['config', 'user.name']);
+  const [email, name] = await Promise.all([git(dir, ['config', 'user.email']), git(dir, ['config', 'user.name'])]);
   const args: string[] = [];
   if (!email.stdout.trim()) args.push('-c', 'user.email=ai-de@localhost');
   if (!name.stdout.trim()) args.push('-c', `user.name=Ai-De (${agentName})`);
@@ -309,8 +308,10 @@ export async function namesBetween(repo: string, a: string, b: string): Promise<
 
 /** Files a working tree has changed against a commit: committed or not, and new ones git doesn't know yet. */
 export async function namesInFolder(dir: string, base: string): Promise<string[]> {
-  const d = await git(dir, ['--no-optional-locks', 'diff', '--name-only', '-z', '--no-renames', base], LONG_MS);
-  const o = await git(dir, ['--no-optional-locks', 'ls-files', '--others', '--exclude-standard', '-z'], LONG_MS);
+  const [d, o] = await Promise.all([
+    git(dir, ['--no-optional-locks', 'diff', '--name-only', '-z', '--no-renames', base], LONG_MS),
+    git(dir, ['--no-optional-locks', 'ls-files', '--others', '--exclude-standard', '-z'], LONG_MS),
+  ]);
   return [...new Set([...(d.code === 0 ? zList(d.stdout) : []), ...(o.code === 0 ? zList(o.stdout) : [])])];
 }
 
@@ -400,14 +401,15 @@ export async function wouldOverwrite(dir: string, commit: string): Promise<strin
     if (r.code !== 0) throw new Error(`병합이 덮어쓸 파일을 확인하지 못해서 병합하지 않았어요: ${gitError(r, LONG_MS)}`);
     for (const x of zList(r.stdout)) tracked.add(x.toLowerCase());
   }
-  const out: string[] = [];
-  for (const [p, blob] of found) {
-    if (tracked.has(p.toLowerCase())) continue;
-    // As git would store it (line endings, filters): the same bytes are no loss.
-    if (blob && (await git(top, ['hash-object', '--', p])).stdout.trim() === blob) continue;
-    out.push(p);
+  const left = [...found].filter(([p]) => !tracked.has(p.toLowerCase()));
+  const same = new Set<string>();
+  for (const batch of batches(left.filter(([, blob]) => blob).map(([p]) => p))) {
+    // As git would store it (line endings, filters): the same bytes are no loss. One it can't read ends the list there;
+    // that one and those after it count as not the same.
+    const ids = (await git(top, ['hash-object', '--', ...batch], LONG_MS)).stdout.split(/\r?\n/);
+    batch.forEach((p, i) => ids[i] && ids[i] === found.get(p) && same.add(p));
   }
-  return out.sort();
+  return left.map(([p]) => p).filter((p) => !same.has(p)).sort();
 }
 
 /** True when the working tree has edits or untracked files that are not committed. */
@@ -430,28 +432,35 @@ export async function diffRange(repo: string, base: string, ref: string): Promis
  * Uncommitted changes of a working tree, including untracked files listed as new. Of a folder inside a repository, only
  * its own, with paths from that folder.
  */
-export async function workingDiff(dir: string): Promise<{ diff: string; status: string }> {
-  const hasHead = (await headCommit(dir)) !== undefined;
-  const d = await git(dir, ['--no-optional-locks', 'diff', '--no-ext-diff', '--relative', hasHead ? 'HEAD' : '--cached']);
+export async function workingDiff(dir: string): Promise<{ diff: string; status: string; isRepo: boolean }> {
+  // "true" and the commit; without a commit yet, "true" and an error.
+  const [inside, head] = (await git(dir, ['rev-parse', '--is-inside-work-tree', 'HEAD'])).stdout.split(/\r?\n/);
+  if (inside !== 'true') return { diff: '', status: '', isRepo: false };
+  const hasHead = /^[0-9a-f]{40,64}$/.test(head ?? '');
+  const diff = git(dir, ['--no-optional-locks', 'diff', '--no-ext-diff', '--relative', hasHead ? 'HEAD' : '--cached']);
   // --short, not --porcelain: only that one gives paths from this folder.
-  const s = await git(dir, ['--no-optional-locks', '-c', 'color.status=false', '-c', 'status.relativePaths=true', 'status', '--short', '--no-branch', '--untracked-files=all', '--', '.']);
-  return { diff: d.stdout, status: s.stdout };
+  const status = git(dir, ['--no-optional-locks', '-c', 'color.status=false', '-c', 'status.relativePaths=true', 'status', '--short', '--no-branch', '--untracked-files=all', '--', '.']);
+  const [d, s] = await Promise.all([diff, status]);
+  return { diff: d.stdout, status: s.stdout, isRepo: true };
 }
 
 /** A merge, rebase, cherry-pick or revert the user has under way in the repository, or undefined. */
 export async function operationInProgress(repo: string): Promise<string | undefined> {
-  for (const [ref, name] of [
+  // Two programs at once instead of five in a row: starting one takes longer than what it does here.
+  const refs = [
     ['MERGE_HEAD', '병합(merge)'],
     ['CHERRY_PICK_HEAD', 'cherry-pick'],
     ['REVERT_HEAD', 'revert'],
-  ]) {
-    if ((await git(repo, ['rev-parse', '-q', '--verify', ref])).code === 0) return name;
-  }
-  for (const dir of ['rebase-merge', 'rebase-apply']) {
-    const p = await git(repo, ['rev-parse', '--git-path', dir]);
-    if (p.code === 0 && existsSync(path.resolve(repo, p.stdout.trim()))) return 'rebase';
-  }
-  return undefined;
+  ];
+  const [found, dirs] = await Promise.all([
+    // A line for each, in order: "<id> commit", or "MERGE_HEAD missing".
+    git(repo, ['cat-file', '--batch-check=%(objectname) %(objecttype)'], undefined, refs.map(([r]) => r + '\n').join('')),
+    git(repo, ['rev-parse', '--git-path', 'rebase-merge', '--git-path', 'rebase-apply']),
+  ]);
+  const lines = found.stdout.split(/\r?\n/);
+  const at = refs.findIndex((_, i) => / commit$/.test(lines[i] ?? ''));
+  if (at >= 0) return refs[at][1];
+  return dirs.code === 0 && dirs.stdout.split(/\r?\n/).some((d) => d && existsSync(path.resolve(repo, d))) ? 'rebase' : undefined;
 }
 
 /**

@@ -60,6 +60,7 @@ hr { border: 0; border-top: 1px solid var(--line-2); margin: 5px 0; }
 .count { flex: none; min-width: 17px; padding: 0 5px; border-radius: 9px; background: var(--panel-2); color: var(--text-2); font-size: 11px; line-height: 17px; text-align: center; }
 .head-btn:hover .count { background: var(--line-2); }
 .spacer { flex: 1; }
+/* On and off, not a fade: a fade is drawn 60 times a second, and with the mascot that was most of what the window used while an agent thinks. */
 @keyframes pulse { 50% { opacity: .35; } }
 .btn { display: inline-flex; align-items: center; justify-content: center; gap: 5px; background: var(--panel-2); border: 1px solid var(--line-2); border-radius: 6px; padding: 4px 11px; color: var(--text); white-space: nowrap; }
 .btn:hover { border-color: #46506a; }
@@ -131,7 +132,7 @@ select.sel:focus, input.inp:focus, textarea.inp:focus { border-color: var(--acce
 .agent.off .agent-name { opacity: .5; }
 .agent-name .who { position: relative; flex: none; }
 .agent-name .chev { color: var(--text-3); }
-.live { position: absolute; right: -4px; bottom: -3px; width: 10px; height: 10px; border: 2px solid var(--panel); border-radius: 50%; background: var(--ok); animation: pulse 1.2s infinite; }
+.live { position: absolute; right: -4px; bottom: -3px; width: 10px; height: 10px; border: 2px solid var(--panel); border-radius: 50%; background: var(--ok); animation: pulse 1.2s step-end infinite; }
 .live.wait { background: var(--warn); animation: none; }
 .role { flex: none; padding: 1px 7px; border: 1px solid transparent; border-radius: 9px; background: none; color: var(--text-3); font-size: 11.5px; line-height: 16px; white-space: nowrap; }
 .role.on { background: #22314d; color: #9ec5ff; }
@@ -165,6 +166,7 @@ button.role:hover { border-color: #46506a; color: var(--text); }
 .messages { flex: 1; overflow-y: auto; overflow-x: hidden; padding: 20px 24px 8px; font-size: 14px; line-height: 1.6; }
 /* A reading width: the lines stay short when the right panel is closed. */
 .messages > * { max-width: 780px; margin-inline: auto; }
+.messages > .older { display: flex; margin-bottom: 18px; }
 .perm-stack, .composer { width: 100%; max-width: 828px; margin-inline: auto; }
 .msg { display: grid; grid-template-columns: 24px minmax(0, 1fr); gap: 10px; margin-bottom: 20px; }
 .msg .head { display: flex; align-items: center; gap: 8px; min-height: 24px; margin-bottom: 2px; }
@@ -195,7 +197,7 @@ button.role:hover { border-color: #46506a; color: var(--text); }
 .md th, .md td { border: 1px solid var(--line-2); padding: 3px 8px; }
 .md h1, .md h2, .md h3 { font-size: 1.05em; margin: 10px 0 6px; }
 .md blockquote { margin: 4px 0; padding-left: 10px; border-left: 3px solid var(--line-2); color: var(--text-2); }
-.cursor { display: inline-block; width: 7px; height: 14px; background: var(--text-2); vertical-align: -2px; animation: pulse 1s infinite; margin-left: 2px; }
+.cursor { display: inline-block; width: 7px; height: 14px; background: var(--text-2); vertical-align: -2px; animation: pulse 1s step-end infinite; margin-left: 2px; }
 .tools { margin: 0 0 4px; }
 .tools-sum { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; padding: 1px 6px 1px 0; border: 0; border-radius: 6px; background: none; color: var(--text-3); max-width: 100%; }
 .tools-sum:hover { color: var(--text); }
@@ -210,7 +212,7 @@ button.role:hover { border-color: #46506a; color: var(--text); }
 .tool-line .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--text-3); flex: none; }
 .tool-row.completed .dot { background: var(--ok); }
 .tool-row.failed .dot { background: var(--err); }
-.tool-row.in_progress .dot, .tool-row.pending .dot { background: var(--warn); animation: pulse 1s infinite; }
+.tool-row.in_progress .dot, .tool-row.pending .dot { background: var(--warn); animation: pulse 1s step-end infinite; }
 .tool-line .kind { color: var(--text-3); flex: none; font-size: 11.5px; }
 .tool-line .t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 0 1 auto; min-width: 0; }
 .tool-line .brief { font: 11.5px var(--mono); color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1 1 0; min-width: 0; }
@@ -281,7 +283,7 @@ img.lightbox { max-width: 92vw; max-height: 90vh; border-radius: 8px; box-shadow
 .modal .empty-state { padding: 14px 12px; background: var(--bg); border: 1px dashed var(--line); border-radius: 8px; }
 .mascot { display: block; width: auto; flex: none; user-select: none; pointer-events: none; }
 .mascot-face { display: inline-block; flex: none; }
-.mascot-face.busy { animation: mascot-bob 1.1s ease-in-out infinite; }
+.mascot-face.busy { animation: mascot-bob 1.1s steps(3) infinite; will-change: transform; }
 @keyframes mascot-bob { 50% { transform: translateY(-2px); } }
 @media (prefers-reduced-motion: reduce) { .mascot-face.busy { animation: none; } }
 /* A short window keeps the words, not the picture. */

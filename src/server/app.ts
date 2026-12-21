@@ -1681,18 +1681,27 @@ export class App {
   }
 
   async gitDiff(): Promise<{ diff: string; status: string; isRepo: boolean }> {
-    const room = this.requireRoom();
-    const isRepo = await G.isGitRepo(room.projectDir);
-    if (!isRepo) return { diff: '', status: '', isRepo };
-    return { ...(await G.workingDiff(room.projectDir)), isRepo };
+    return G.workingDiff(this.requireRoom().projectDir);
   }
 
   // ---------------------------------------------------------------- terminal (non-interactive command runner)
 
   // ---------------------------------------------------------------- git workflow
 
+  /** The header and the changes tab ask at the same moment: one look answers both. Only one that hasn't begun: what it sees is never older than the question. */
+  private nextStatus?: { dir: string; run: ReturnType<typeof gitStatus> };
   gitStatus() {
-    return gitStatus(this.requireRoom().projectDir);
+    const dir = this.requireRoom().projectDir;
+    if (this.nextStatus?.dir === dir) return this.nextStatus.run;
+    const next = {
+      dir,
+      run: new Promise((r) => setTimeout(r, 20)).then(() => {
+        if (this.nextStatus === next) this.nextStatus = undefined;
+        return gitStatus(dir);
+      }),
+    };
+    this.nextStatus = next;
+    return next.run;
   }
 
   /** Git changes the files agents work on: not while a turn runs. */

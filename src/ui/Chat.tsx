@@ -1,6 +1,7 @@
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import Markdown from 'react-markdown';
+import { memo, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
+import Markdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import { mdParts } from '../core/mdparts';
 import { QUICK_EMOJI, shownSoFar } from '../core/reactions';
 import type { AgentProfile, Attachment, ChatMessage, PermissionRequestInfo, PlanEntry, ReplyTo, ToolDetail, ToolEvent } from '../core/types';
 import { token } from './api';
@@ -22,6 +23,12 @@ interface MessageActs {
   name: (author: string) => string;
 }
 
+/**
+ * Messages drawn to begin with, from the newest back; the older ones come as the reader goes up. With a long conversation
+ * drawn whole, every letter typed below it took three times as long, and the window twice the memory.
+ */
+const DRAWN = 60;
+
 export function Chat() {
   const { state, act, toast } = useApp();
   const room = state.room!;
@@ -29,17 +36,62 @@ export function Chat() {
   const listRef = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
 
+  const [finding, setFinding] = useState(false);
+  const [wanted, setWanted] = useState<string | null>(takeWantedMessage());
+
+  // The first message drawn, by id: the list grows at one end and is cut at the other.
+  const top = useRef<string | undefined>(undefined);
+  const last = useRef<string | undefined>(undefined);
+  const [, redraw] = useReducer((n: number) => n + 1, 0);
+  const all = room.messages;
+  let start = all.findIndex((m) => m.id === top.current);
+  // Gone: the oldest of a very long conversation were dropped, or this is another conversation, which opens at its end.
+  const other = start < 0 && !all.some((m) => m.id === last.current);
+  if (start < 0) start = other ? all.length : 0;
+  if (other || (stick.current && all.length - start > 2 * DRAWN)) start = Math.max(0, all.length - DRAWN);
+  const goal = wanted ? all.findIndex((m) => m.id === wanted) : -1;
+  if (goal >= 0 && goal < start) start = Math.max(0, goal - 10);
+  // Find looks through what is drawn.
+  if (finding) start = 0;
+  /** How far the view was from the end when older messages were put before it: it stays there. */
+  const fromEnd = useRef<number | undefined>(undefined);
+  const older = () => {
+    const el = listRef.current;
+    if (!el || !start) return;
+    fromEnd.current = el.scrollHeight - el.scrollTop;
+    stick.current = false;
+    top.current = all[Math.max(0, start - (all.length - start))].id;
+    redraw();
+  };
+
   const onScroll = () => {
     const el = listRef.current;
-    if (el) stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+    if (!el) return;
+    stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+    if (!stick.current && el.scrollTop < 600) older();
   };
   useLayoutEffect(() => {
+    top.current = all[start]?.id;
+    last.current = all.at(-1)?.id;
+    if (other) stick.current = true;
     const el = listRef.current;
-    if (el && stick.current) el.scrollTop = el.scrollHeight;
-  }, [room.messages, room.permissions]);
+    if (!el) return;
+    if (fromEnd.current !== undefined) el.scrollTop = el.scrollHeight - fromEnd.current;
+    else if (stick.current) el.scrollTop = el.scrollHeight;
+    fromEnd.current = undefined;
+  }, [room.messages, room.permissions, start]);
+  // The composer grows when a turn ends, over the end of the answer: follow that too.
+  useEffect(() => {
+    const el = listRef.current;
+    if (!el) return;
+    const o = new ResizeObserver(() => {
+      if (stick.current) el.scrollTop = el.scrollHeight;
+    });
+    o.observe(el);
+    return () => o.disconnect();
+  }, []);
 
   const byId = useMemo(() => new Map(profiles.map((p) => [p.id, p])), [profiles]);
-  const [finding, setFinding] = useState(false);
   useEffect(() => onUiCommand((c) => c === 'find' && setFinding(true)), []);
 
   const [, setReply] = useReplyDraft();
@@ -59,7 +111,6 @@ export function Chat() {
   );
 
   // A search result, or the message a reply answers: scroll to the message once it is in the list and flash it.
-  const [wanted, setWanted] = useState<string | null>(takeWantedMessage());
   useEffect(() => onFocusMessage(setWanted), []);
   useEffect(() => {
     if (!wanted) return;
@@ -78,7 +129,12 @@ export function Chat() {
       {finding && <FindBar listRef={listRef} onClose={() => setFinding(false)} />}
       <div className="messages" ref={listRef} onScroll={onScroll}>
         {room.messages.length === 0 && <EmptyHint />}
-        {room.messages.map((m) => (
+        {start > 0 && (
+          <button type="button" className="btn small older" onClick={older}>
+            이전 메시지 {start}개 더 보기
+          </button>
+        )}
+        {(start ? all.slice(start) : all).map((m) => (
           <Message key={m.id} m={m} profile={byId.get(m.author)} acts={acts} />
         ))}
       </div>
@@ -361,6 +417,21 @@ function Quote({ r, acts }: { r: ReplyTo; acts: MessageActs }) {
   );
 }
 
+const MD_PLUGINS = [remarkGfm];
+const MD_COMPONENTS: Components = { a: ({ href, children }) => <a href={href} target="_blank" rel="noreferrer noopener">{children}</a> };
+
+/** Part of an answer, read again only when its own text changes: a long answer read whole with every bit of text took a processor core and more. */
+const MdPart = memo(function MdPart({ text, next }: { text: string; next: boolean }) {
+  return (
+    <>
+      {next && '\n'}
+      <Markdown remarkPlugins={MD_PLUGINS} components={MD_COMPONENTS}>
+        {text}
+      </Markdown>
+    </>
+  );
+});
+
 const Message = memo(function Message({ m, profile, acts }: { m: ChatMessage; profile?: AgentProfile; acts: MessageActs }) {
   if (m.kind === 'system') {
     return (
@@ -423,9 +494,9 @@ const Message = memo(function Message({ m, profile, acts }: { m: ChatMessage; pr
         {!!m.attachments?.length && <Thumbs list={m.attachments} />}
         {m.reacted && <div className="reacted">{m.reacted.join(' ')} 로 반응했어요</div>}
         <div className="md">
-          <Markdown remarkPlugins={[remarkGfm]} components={{ a: ({ href, children }) => <a href={href} target="_blank" rel="noreferrer noopener">{children}</a> }}>
-            {m.streaming ? shownSoFar(m.text) : m.text}
-          </Markdown>
+          {mdParts(m.streaming ? shownSoFar(m.text) : m.text).map((part, i) => (
+            <MdPart key={i} text={part} next={i > 0} />
+          ))}
           {m.streaming && <span className="cursor" />}
         </div>
         {m.files && <FilesChip m={m} />}

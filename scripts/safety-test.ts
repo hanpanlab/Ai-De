@@ -95,6 +95,80 @@ async function restores(): Promise<void> {
 }
 
 /** Files left out of the checkpoints for a while (over 20MB, a link, a repository of their own) and saved again since. */
+async function manyNew(): Promise<void> {
+  const dir = path.join(base, 'many', 'proj');
+  mkdirSync(path.join(dir, 'src'), { recursive: true });
+  const at = (f: string) => path.join(dir, f);
+  writeFileSync(at('.gitattributes'), '*.txt text=auto\n');
+  for (let i = 0; i < 150; i++) writeFileSync(at(`src/f${i}.txt`), `line ${i}\r\nmore\r\n`);
+  const store = path.join(base, 'many', 'cp.git');
+  const cp = new Checkpoints(dir, store);
+  const packs = () => readdirSync(path.join(store, 'objects', 'pack')).filter((f) => !f.endsWith('.idx') && !f.endsWith('.rev'));
+  const loose = () => readdirSync(path.join(store, 'objects')).filter((d) => d.length === 2).length;
+  const s0 = await cp.take('s0');
+  check(!!s0.id && packs().length === 1 && loose() < 10, 'many new files are saved in one pack', `${packs()} ${loose()} folders of single files`);
+  mkdirSync(at('more'));
+  for (let i = 0; i < 150; i++) writeFileSync(at(`more/g${i}.txt`), `other ${i}\n`);
+  for (const f of ['whole.db', 'part.db']) writeFileSync(at(f), 'x'.repeat(5000));
+  // One file nobody else may open, one with a part locked, as SQLite does.
+  const open = (f: string, share: string) => `[IO.File]::Open('${at(f)}', 'Open', 'ReadWrite', '${share}')`;
+  const hold = async () => {
+    const holder = spawn(programPath('powershell'), ['-NoProfile', '-Command', `$a = ${open('whole.db', 'None')}; $b = ${open('part.db', 'ReadWrite')}; $b.Lock(100, 2000); 'ready'; Start-Sleep 120`], { windowsHide: true });
+    let said = '';
+    holder.stdout.on('data', (d) => (said += d));
+    await until(() => said.includes('ready'), 'the other program');
+    return async () => {
+      holder.kill();
+      await new Promise((r) => (holder.exitCode !== null || holder.signalCode ? r(0) : holder.on('exit', r)));
+    };
+  };
+  let letGo = await hold();
+  const s1 = await cp.take('s1');
+  check(!!s1.id && s1.skipped.sort().join() === 'part.db,whole.db', 'files another program holds, whole or in part, are left out of a snapshot, not the snapshot', JSON.stringify(s1));
+  check(packs().length === 1 && loose() > 50, 'the others are saved one by one then, and no half pack stays', `${packs()} ${loose()}`);
+  await letGo();
+  rmSync(at('src/f7.txt'));
+  rmSync(at('more/g7.txt'));
+  writeFileSync(at('src/f8.txt'), 'changed\n');
+  const s2 = await cp.take('s2');
+  check(!!s2.id && !s2.skipped.length, 'they are in the next one', JSON.stringify(s2));
+  check((await cp.take('again')).id === s2.id, 'nothing changed: the same snapshot');
+  // Saved by an editor while the restore works out what to do: the backup must have it before it is written over.
+  const late = cp as unknown as { planRestore: (a: string, b: string) => Promise<unknown> };
+  const plan = late.planRestore.bind(cp);
+  let plans = 0;
+  late.planRestore = async (a, b) => {
+    const p = await plan(a, b);
+    if (++plans === 1) writeFileSync(at('src/f8.txt'), 'just saved\n');
+    return p;
+  };
+  const r = await cp.restore(s1.id!);
+  const back = readFileSync(at('src/f8.txt'), 'utf8');
+  // And one that something writes all the time stays as it is.
+  let n = 0;
+  late.planRestore = async (a, b) => {
+    const p = await plan(a, b);
+    writeFileSync(at('src/f8.txt'), `log ${++n}\n`);
+    return p;
+  };
+  const busy = await cp.restore(r.backup);
+  check(n === 3 && readFileSync(at('src/f8.txt'), 'utf8') === 'log 3\n' && busy.kept.some((k) => k.path === 'src/f8.txt' && k.why === 'locked') && existsSync(at('more')), 'a file written all the time is left alone by a restore', JSON.stringify([n, busy.kept]));
+  late.planRestore = plan;
+  await cp.restore(r.backup);
+  check(plans === 2 && back === 'line 8\r\nmore\r\n' && readFileSync(at('src/f8.txt'), 'utf8') === 'just saved\n', 'a file saved during a restore is in its backup', `${plans} ${back}`);
+  await cp.restore(s2.id!);
+  // Changed and held, then as it was: the files are those of s2 all along, but only the later snapshot is sure of it.
+  writeFileSync(at('part.db'), 'y'.repeat(5000));
+  letGo = await hold();
+  const s3 = await cp.take('s3');
+  await letGo();
+  writeFileSync(at('part.db'), 'x'.repeat(5000));
+  const s4 = await cp.take('s4');
+  check(s3.skipped.includes('part.db') && !!s4.id && !s4.skipped.length && s4.id !== s3.id && (await new Checkpoints(dir, store).take('s5')).id === s4.id, 'a snapshot that left files out never stands for one that has them all', JSON.stringify([s2, s3, s4]));
+  await cp.restore(s1.id!);
+  check(readFileSync(at('src/f7.txt'), 'utf8') === 'line 7\r\nmore\r\n' && readFileSync(at('src/f8.txt'), 'utf8') === 'line 8\r\nmore\r\n' && readFileSync(at('more/g7.txt'), 'utf8') === 'other 7\n' && existsSync(at('part.db')), 'and files come back from the pack as they were');
+}
+
 async function leftOut(): Promise<void> {
   const dir = path.join(base, 'leftout', 'proj');
   const outside = path.join(base, 'leftout', 'outside');
@@ -680,8 +754,8 @@ async function slowMerge(): Promise<void> {
     return dir;
   };
   const cut = make('cut');
-  git(cut, 'config', 'filter.slow.smudge', "sh -c 'sleep 12; cat'");
-  // Without this, a git whose filter is stopped a moment before itself may still finish the merge.
+  git(cut, 'config', 'filter.slow.smudge', "sh -c 'sleep 12 && cat'");
+  // Without this (and with a ";" above), a git whose filter is stopped a moment before itself may still finish the merge.
   git(cut, 'config', 'filter.slow.required', 'true');
   // Another program has the lock open until some seconds after git was stopped, as a virus scanner may: Windows doesn't
   // delete it then.
@@ -875,7 +949,7 @@ async function terminals(): Promise<void> {
 }
 
 // They share nothing (each has its own folder), so they run at once; names on the command line pick some of them.
-const sections = { restores, leftOut, restoreOrder, atOnce, pluginLinks, keys, saves, deletedAgent, stuckMerge, foreignMerge, lateEdits, leftMerge, pushes, gitUpdate, overwrites, slowMerge, unfinished, gitPrograms, badPlugins, terminals };
+const sections = { restores, leftOut, manyNew, restoreOrder, atOnce, pluginLinks, keys, saves, deletedAgent, stuckMerge, foreignMerge, lateEdits, leftMerge, pushes, gitUpdate, overwrites, slowMerge, unfinished, gitPrograms, badPlugins, terminals };
 const picked = process.argv.slice(2);
 await Promise.all(Object.entries(sections).map(([name, run]) => (picked.length && !picked.includes(name) ? undefined : section(name, run))));
 for (let i = 0; i < 5; i++) {

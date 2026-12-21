@@ -2708,7 +2708,9 @@ export class Room {
     this.overlapHead = head;
     const open = this.tasks.filter((t) => (t.status === 'running' || t.status === 'done' || t.status === 'failed' || t.status === 'cancelled') && !this.discarding.has(t.id) && existsSync(t.worktree));
     const files = new Map<string, Set<string>>();
-    for (const t of open) files.set(t.id, new Set(await this.taskFiles(t)));
+    for (let i = 0; i < open.length; i += 3) await Promise.all(open.slice(i, i + 3).map(async (t) => files.set(t.id, new Set(await this.taskFiles(t)))));
+    // Tasks mostly start from the same commit: what the project changed since is looked up once for them all.
+    const since = new Map<string, Set<string>>();
     let changed = false;
     for (const t of this.tasks) {
       const mine = files.get(t.id);
@@ -2721,7 +2723,8 @@ export class Room {
           .filter((o) => o.files.length);
         let project: string[] = [];
         if (head && head !== t.baseCommit) {
-          const moved = new Set(await G.namesBetween(this.projectDir, t.baseCommit, head));
+          const moved = since.get(t.baseCommit) ?? new Set(await G.namesBetween(this.projectDir, t.baseCommit, head));
+          since.set(t.baseCommit, moved);
           project = [...mine].filter((f) => moved.has(f)).slice(0, 20);
         }
         if (tasks.length || project.length) overlap = { tasks, project };

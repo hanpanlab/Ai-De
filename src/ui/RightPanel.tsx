@@ -215,8 +215,13 @@ function GitFlow({ onReady, onDone, onReload }: { onReady: () => void; onDone: (
 function WorkingDiff() {
   const { state, act } = useApp();
   const [data, setData] = useState<{ diff: string; status: string; isRepo: boolean } | null>(null);
-  const load = () => act<{ diff: string; status: string; isRepo: boolean }>('git.diff').then((r) => r && setData(r));
-  // The list above comes a moment later than the diff: shown together, nothing jumps.
+  // A commit may be made while the first is still being read: only the latest counts.
+  const asked = useRef(0);
+  const load = () => {
+    const mine = ++asked.current;
+    return act<{ diff: string; status: string; isRepo: boolean }>('git.diff').then((r) => r && mine === asked.current && setData(r));
+  };
+  // Both are asked for at once, and the diff waits for the list above it: nothing jumps.
   const [ready, setReady] = useState(false);
   const lastActive = useRef<string | undefined>(undefined);
   useEffect(() => {
@@ -230,8 +235,7 @@ function WorkingDiff() {
     }
     lastActive.current = state.room?.activeAgentId;
   }, [state.room?.activeAgentId]);
-  if (!data) return <div className="hint">불러오는 중…</div>;
-  if (!data.isRepo) return <NoRepo>바뀐 내용은 git 저장소에서만 볼 수 있어요.</NoRepo>;
+  if (data && !data.isRepo) return <NoRepo>바뀐 내용은 git 저장소에서만 볼 수 있어요.</NoRepo>;
   return (
     <>
       <GitFlow
@@ -242,7 +246,7 @@ function WorkingDiff() {
           bumpGit();
         }}
       />
-      {!ready ? (
+      {!ready || !data ? (
         <div className="hint">불러오는 중…</div>
       ) : data.diff.trim() ? (
         <DiffView diff={data.diff} />

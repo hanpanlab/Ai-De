@@ -33,7 +33,8 @@ function unreadable(stderr: string): string[] | undefined {
       out.push(m[1]);
       continue;
     }
-    if (/^error: (open|read)\(".*"\)|^error: (short read|read error)/.test(l)) continue;
+    // The last: a file with a part locked, as SQLite does with a database in use.
+    if (/^error: (open|read)\(".*"\)|^error: (short read|read error)|^error: .+: failed to insert into database$/.test(l)) continue;
     return undefined;
   }
   return out.length ? out : undefined;
@@ -43,6 +44,8 @@ const MAX_NEW_FILES = 30_000;
 const MAX_NEW_BYTES = 1024 * 1024 * 1024;
 /** Bigger files are left out of snapshots (and so never restored), instead of copying them into the app data folder. */
 const MAX_FILE_BYTES = 20 * 1024 * 1024;
+/** From this many new files on, they are saved in one pack. */
+const PACK_FROM = 100;
 const SHA_RE = /^[0-9a-f]{40}$/;
 
 interface GitResult {
@@ -61,8 +64,15 @@ const IDENTITY = {
 
 export class Checkpoints {
   private chain: Promise<unknown> = Promise.resolve();
-  private last?: { tree: string; commit: string };
+  /** `whole`: known to leave no file out. A checkpoint that did must not stand for a later one that has them all. */
+  private last?: { tree: string; commit: string; whole: boolean };
+  /** Checkpoints seen to be in the store; nothing is ever taken out of it. */
+  private readonly known = new Set<string>();
   private ready = false;
+  /** New files the next `add` will save, as counted just before it. */
+  private newFiles = 0;
+  /** The last checkpoint holds what the index does. Not known at the start, or after one that failed or left files out. */
+  private settled = false;
   /** Why checkpoints are off for this project (set once, shown to the user once). */
   disabled?: string;
 
@@ -138,7 +148,7 @@ export class Checkpoints {
     if (head.code === 0) {
       const commit = head.stdout.trim();
       const tree = await this.run(['rev-parse', `${commit}^{tree}`]);
-      if (tree.code === 0) this.last = { commit, tree: tree.stdout.trim() };
+      if (tree.code === 0) this.last = { commit, tree: tree.stdout.trim(), whole: !(await this.skippedIn(commit)).length };
     }
     this.ready = true;
   }
@@ -255,40 +265,54 @@ export class Checkpoints {
    * Leaves out link folders and huge files, and stops for folders that would copy too much (e.g. node_modules without
    * a .gitignore).
    */
-  private async guardNewFiles(): Promise<boolean> {
+  private async guardNewFiles(): Promise<'off' | 'same' | 'changed'> {
     this.dropOldExcludes();
     const env = { GIT_INDEX_FILE: this.indexFile() };
-    const r = await this.run(['ls-files', '--others', '--exclude-standard', '-z'], { env, timeoutMs: 120000 });
+    const started = Date.now();
+    // Each with a letter: "H" saved, "?" new, "C" changed, "R" gone. A saved file that changed comes twice.
+    const r = await this.run(['ls-files', '-t', '-z', '--cached', '--others', '--modified', '--deleted', '--exclude-standard'], { env, timeoutMs: 120000 });
     if (r.timedOut) {
       this.disabled = '프로젝트 파일이 너무 많아서 목록을 읽는 데 시간이 너무 걸려요';
-      return false;
+      return 'off';
     }
-    if (r.code !== 0) return true;
-    const entries = r.stdout.split('\0').filter(Boolean);
+    if (r.code !== 0) return 'changed';
+    // Files only touched (a branch switched there and back) are read again each time until an `add` notes their new
+    // times: when that takes long, let it.
+    let same = Date.now() - started < 1000;
+    const entries: string[] = [];
+    const trackedFiles: string[] = [];
+    for (const rec of r.stdout.split('\0')) {
+      if (!rec) continue;
+      const file = rec.slice(2);
+      if (rec[0] === '?') entries.push(file);
+      else if (rec[0] === 'H') trackedFiles.push(file);
+      if (rec[0] !== 'H') same = false;
+    }
     // Link folders: the new files under them, and files saved before this check existed (they would keep being updated).
     const cache = new Map<string, boolean>();
-    const tracked = existsSync(env.GIT_INDEX_FILE) ? await this.run(['ls-files', '--cached', '-z'], { env, timeoutMs: 120000 }) : undefined;
-    const trackedFiles = tracked?.code === 0 ? tracked.stdout.split('\0').filter(Boolean) : [];
     const links = new Set<string>();
     for (const f of [...entries, ...trackedFiles]) {
       const l = this.linkOn(f, cache);
       if (l) links.add(l);
     }
     if (links.size) {
+      same = false;
       this.addExcludes([...links].map((l) => l + '/'));
       const drop = trackedFiles.filter((f) => this.linkOn(f, cache));
       if (drop.length) await this.run(['update-index', '--force-remove', '-z', '--stdin'], { env, input: drop.join('\0') + '\0' });
     }
     // A rename that only changes case (readme.md -> README.md): drop the old spelling so `add` records the new one.
     const recased = await this.renamedCase(trackedFiles.filter((f) => !this.linkOn(f, cache)));
+    if (recased.length) same = false;
     if (recased.length) await this.run(['update-index', '--force-remove', '-z', '--stdin'], { env, input: recased.join('\0') + '\0' });
     const outside = (f: string) => !!this.linkOn(f, cache);
     // Nested repositories show up as "dir/": git can't snapshot them as files, and they have their own history.
     const nested = entries.filter((f) => f.endsWith('/') && !outside(f));
     const files = entries.filter((f) => !f.endsWith('/') && !outside(f));
+    this.newFiles = files.length;
     if (files.length > MAX_NEW_FILES) {
       this.disabled = `새 파일이 ${files.length}개라서 너무 많아요 (.gitignore에 node_modules 같은 폴더를 넣어 주세요)`;
-      return false;
+      return 'off';
     }
     let total = 0;
     const big: string[] = [];
@@ -303,10 +327,30 @@ export class Checkpoints {
     }
     if (total > MAX_NEW_BYTES) {
       this.disabled = `새 파일이 ${Math.round(total / 1048576)}MB라서 너무 커요 (.gitignore에 빌드 결과 폴더를 넣어 주세요)`;
-      return false;
+      return 'off';
     }
     this.addExcludes([...big, ...nested]);
-    return true;
+    return same ? 'same' : 'changed';
+  }
+
+  /** Those of these files that are not (or no longer) as the last snapshot has them. */
+  private async savedSince(changes: FileChange[]): Promise<FileChange[]> {
+    if (!changes.length) return [];
+    const r = await this.run(['ls-files', '-z', '--others', '--modified', '--deleted', '--exclude-standard'], { env: { GIT_INDEX_FILE: this.indexFile() }, timeoutMs: 60000 });
+    if (r.code !== 0) throw new Error('되돌리기 전에 지금 파일 상태를 확인하지 못했어요');
+    const now = new Set(r.stdout.split('\0').map((f) => f.toLowerCase()));
+    return changes.filter((c) => now.has(c.path.toLowerCase()));
+  }
+
+  /** What a git that gave up on a pack, or was stopped, leaves behind. */
+  private dropHalfPack(): void {
+    try {
+      rmSync(this.indexFile() + '.lock', { force: true });
+      const dir = path.join(this.store, 'objects', 'pack');
+      for (const f of readdirSync(dir)) if (f.startsWith('tmp_')) rmSync(path.join(dir, f), { force: true });
+    } catch {
+      /* it only takes up space */
+    }
   }
 
   private async snapshotInner(label: string): Promise<string | null> {
@@ -319,17 +363,25 @@ export class Checkpoints {
     await this.init();
     if (this.disabled) return fail(this.disabled);
     const env = { GIT_INDEX_FILE: this.indexFile() };
-    if (!(await this.guardNewFiles())) return fail(this.disabled || '새 파일 목록을 읽지 못했어요');
+    const seen = await this.guardNewFiles();
+    if (seen === 'off') return fail(this.disabled || '새 파일 목록을 읽지 못했어요');
+    // Most often nothing changed since the last one: then that is the checkpoint, and three more programs need not start.
+    if (seen === 'same' && this.settled && this.last) return { id: this.last.commit, skipped: [] };
+    this.settled = false;
     const first = !existsSync(env.GIT_INDEX_FILE);
     // A file another program holds open (a database, a log) can't be read; save everything else instead of nothing.
-    const add = await this.run(['add', '-A', '--ignore-errors', '--', '.'], { env, timeoutMs: first ? 180000 : 90000 });
+    const args = ['add', '-A', '--ignore-errors', '--', '.'];
+    const timeoutMs = first ? 180000 : 90000;
+    // Files over this "big file" size go into one pack instead of a file each: with 1,500 files a ninth of the time and
+    // CPU, as Windows and its virus scanner look at every file made. git gives up on all of them when one can't be read
+    // (a database in use): then nothing is saved yet, and the usual way, which leaves out just that one, does it all.
+    const packed = this.newFiles >= PACK_FROM ? await this.run(['-c', 'core.bigFileThreshold=1', ...args], { env, timeoutMs }) : undefined;
+    const usual = !packed || (packed.code !== 0 && !packed.timedOut);
+    if (packed && usual) this.dropHalfPack();
+    const add = usual ? await this.run(args, { env, timeoutMs }) : packed;
     const skipped = add.code === 1 ? unreadable(add.stderr) : undefined;
     if (add.code !== 0 && !skipped) {
-      try {
-        unlinkSync(env.GIT_INDEX_FILE + '.lock');
-      } catch {
-        /* no stale lock */
-      }
+      this.dropHalfPack();
       if (add.timedOut) this.disabled = '파일을 저장하는 데 시간이 너무 걸려요';
       return fail(add.timedOut ? '파일을 저장하는 데 시간이 너무 걸려요' : add.stderr.trim().split(/\r?\n/).slice(-2).join(' ').slice(0, 300) || `git add 실패 (코드 ${add.code})`);
     }
@@ -337,16 +389,21 @@ export class Checkpoints {
     if (wt.code !== 0) return fail(wt.stderr.trim().slice(0, 300) || 'write-tree 실패');
     const tree = wt.stdout.trim();
     const locked = skipped ?? [];
-    if (this.last?.tree === tree && !locked.length) return { id: this.last.commit, skipped: [] };
+    if (this.last?.tree === tree && this.last.whole && !locked.length) {
+      this.settled = true;
+      return { id: this.last.commit, skipped: [] };
+    }
     // Skipped files keep an older copy (or none) in this checkpoint; the list tells restore to leave them alone.
     const message = locked.length ? `${label}\n\n${SKIPPED_TAG}${JSON.stringify(locked)}` : label;
-    const args = ['commit-tree', tree, '-m', message];
-    if (this.last) args.push('-p', this.last.commit);
-    const ct = await this.run(args);
+    const commitArgs = ['commit-tree', tree, '-m', message];
+    if (this.last) commitArgs.push('-p', this.last.commit);
+    const ct = await this.run(commitArgs);
     if (ct.code !== 0) return fail(ct.stderr.trim().slice(0, 300) || 'commit-tree 실패');
     const commit = ct.stdout.trim();
     await this.run(['update-ref', 'refs/heads/main', commit]);
-    this.last = { tree, commit };
+    this.last = { tree, commit, whole: !locked.length };
+    this.settled = !locked.length;
+    this.known.add(commit);
     return { id: commit, skipped: locked };
   }
 
@@ -394,7 +451,10 @@ export class Checkpoints {
   private async valid(id: string): Promise<boolean> {
     if (!SHA_RE.test(id)) return false;
     await this.init();
-    return (await this.run(['cat-file', '-e', `${id}^{commit}`])).code === 0;
+    if (this.known.has(id)) return true;
+    if ((await this.run(['cat-file', '-e', `${id}^{commit}`])).code !== 0) return false;
+    this.known.add(id);
+    return true;
   }
 
   /** Files that differ between two checkpoints. */
@@ -544,9 +604,26 @@ export class Checkpoints {
   restore(target: string): Promise<{ backup: string; changes: FileChange[]; kept: KeptFile[]; errors: string[] }> {
     return this.lock(async () => {
       if (!(await this.valid(target))) throw new Error('없는 체크포인트예요. 오래돼서 지워졌을 수 있어요.');
-      const backup = await this.snapshotInner('되돌리기 전');
-      if (!backup) throw new Error(this.disabled ? `되돌리기가 꺼져 있어요: ${this.disabled}` : '지금 파일 상태를 저장하지 못했어요');
-      const { changes, kept } = await this.planRestore(backup, target);
+      // Made ready first, so that nothing slow stands between the last look at the files and writing them.
+      const env = { GIT_INDEX_FILE: path.join(this.store, 'restore-index') };
+      const rt = await this.run(['read-tree', target], { env });
+      if (rt.code !== 0) throw new Error(rt.stderr.trim());
+      let backup: string | null;
+      let changes: FileChange[];
+      let kept: KeptFile[];
+      // Working out what to do takes a second: a file saved in that time isn't in the backup, so it is made again. One
+      // that something writes all the time (a log) is left alone in the end.
+      for (let i = 0; ; i++) {
+        backup = await this.snapshotInner('되돌리기 전');
+        if (!backup) throw new Error(this.disabled ? `되돌리기가 꺼져 있어요: ${this.disabled}` : '지금 파일 상태를 저장하지 못했어요');
+        ({ changes, kept } = await this.planRestore(backup, target));
+        const saved = await this.savedSince(changes);
+        if (!saved.length) break;
+        if (i < 2) continue;
+        changes = changes.filter((c) => !saved.includes(c));
+        kept.push(...saved.map((c): KeptFile => ({ path: c.path, why: 'locked' })));
+        break;
+      }
       const errors: string[] = [];
       // Deletions first, so a folder that becomes a file (or the reverse) has room.
       for (const c of changes.filter((x) => x.status === 'D')) {
@@ -573,19 +650,13 @@ export class Checkpoints {
           return false;
         });
       if (write.length) {
-        const env = { GIT_INDEX_FILE: path.join(this.store, 'restore-index') };
-        try {
-          const rt = await this.run(['read-tree', target], { env });
-          if (rt.code !== 0) throw new Error(rt.stderr.trim());
-          const co = await this.run(['checkout-index', '-f', '-z', '--stdin'], { env, input: write.join('\0') + '\0', timeoutMs: 180000 });
-          if (co.code !== 0) errors.push(co.stderr.trim().slice(0, 1000));
-        } finally {
-          try {
-            unlinkSync(env.GIT_INDEX_FILE);
-          } catch {
-            /* not written */
-          }
-        }
+        const co = await this.run(['checkout-index', '-f', '-z', '--stdin'], { env, input: write.join('\0') + '\0', timeoutMs: 180000 });
+        if (co.code !== 0) errors.push(co.stderr.trim().slice(0, 1000));
+      }
+      try {
+        unlinkSync(env.GIT_INDEX_FILE);
+      } catch {
+        /* written over next time */
       }
       // The next turn's "before" should be the restored state.
       await this.snapshotInner('되돌린 뒤');

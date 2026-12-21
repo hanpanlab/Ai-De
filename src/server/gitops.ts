@@ -34,11 +34,15 @@ export interface GitStatus {
 
 /** The project's own changes: of a folder inside a repository, only what is in that folder, with paths from it. */
 export async function gitStatus(dir: string): Promise<GitStatus> {
-  const r = await git(dir, ['--no-optional-locks', 'status', '--porcelain=v1', '-z', '-b', '--untracked-files=all', '--', '.']);
+  const [r, prefix, operation, remotes] = await Promise.all([
+    git(dir, ['--no-optional-locks', 'status', '--porcelain=v1', '-z', '-b', '--untracked-files=all', '--', '.']),
+    prefixOf(dir),
+    operationInProgress(dir),
+    git(dir, ['remote']),
+  ]);
   if (r.code !== 0) return { isRepo: false, ahead: 0, behind: 0, files: [], hasRemote: false };
   const parts = r.stdout.split('\0');
   // git names them from the top of the repository.
-  const prefix = await prefixOf(dir);
   const own = (p: string) => (prefix && p.startsWith(prefix) ? p.slice(prefix.length) : p);
   const out: GitStatus = { isRepo: true, ahead: 0, behind: 0, files: [], hasRemote: false };
   for (let i = 0; i < parts.length; i++) {
@@ -70,8 +74,7 @@ export async function gitStatus(dir: string): Promise<GitStatus> {
     if (xy[0] === 'R' || xy[0] === 'C') file.from = own(parts[++i]);
     out.files.push(file);
   }
-  out.operation = await operationInProgress(dir);
-  const remotes = await git(dir, ['remote']);
+  out.operation = operation;
   out.hasRemote = remotes.code === 0 && !!remotes.stdout.trim();
   return out;
 }

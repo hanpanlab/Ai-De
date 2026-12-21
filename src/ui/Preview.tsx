@@ -57,6 +57,7 @@ export function Preview({ hidden }: { hidden: boolean }) {
 
   // Addresses the agents mentioned lately (a dev server they started), newest first.
   const seen = useMemo(() => {
+    if (hidden) return [];
     const out: string[] = [];
     for (const m of [...room.messages].reverse().slice(0, 60)) {
       const texts = [m.text, ...(m.tools ?? []).map((t) => `${t.title} ${t.brief ?? ''}`)];
@@ -68,7 +69,7 @@ export function Preview({ hidden }: { hidden: boolean }) {
       if (out.length >= 5) break;
     }
     return out.slice(0, 5);
-  }, [room.messages]);
+  }, [hidden || room.messages]);
 
   // Only the latest probe answers; one that waits for a dev server asks again every 2 s until `until`.
   const probeSeq = useRef(0);
@@ -107,11 +108,16 @@ export function Preview({ hidden }: { hidden: boolean }) {
   }, []);
 
   // A finished turn may have changed the page: load it again.
+  // Behind another tab it waits until it is looked at: loading it runs the user's whole page.
   const lastActive = useRef(room.activeAgentId);
+  const stale = useRef(false);
   useEffect(() => {
-    if (lastActive.current && !room.activeAgentId && autoReload && url) setNonce((n) => n + 1);
+    if (lastActive.current && !room.activeAgentId) stale.current = true;
     lastActive.current = room.activeAgentId;
-  }, [room.activeAgentId]);
+    if (hidden || !stale.current) return;
+    stale.current = false;
+    if (autoReload && url) setNonce((n) => n + 1);
+  }, [room.activeAgentId, hidden]);
 
   return (
     <div className="preview" style={hidden ? { display: 'none' } : undefined}>
