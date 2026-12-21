@@ -137,6 +137,7 @@ export function reducer(state: UiState, action: Action): UiState {
           github: ev.state.github,
         };
       }
+      if (ev.type === 'tools') return { ...state, tools: ev.tools };
       if (ev.type === 'install') return { ...state, tools: ev.tools, installs: [...state.installs.filter((x) => x.tool !== ev.info.tool), ev.info] };
       if (ev.type === 'github') return { ...state, github: ev.login ?? undefined };
       if (ev.type === 'update') return { ...state, update: ev.update };

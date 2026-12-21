@@ -1,8 +1,8 @@
 import type { AgentProfile } from './types';
 
-const CLAUDE_NOTE = '앱에 들어 있는 Claude Code로 연결돼 있어요.';
+const CLAUDE_NOTE = '이 PC의 Claude Code로 연결돼 있어요.';
 const AGY_NOTE = 'Google의 Antigravity CLI(agy)로 연결돼 있어요.';
-const CODEX_NOTE = 'OpenAI의 Codex로 연결돼 있어요.';
+const CODEX_NOTE = '이 PC의 Codex로 연결돼 있어요.';
 /** The notes 0.6.0 to 0.7.0 saved, when each agent was logged in from its settings and agy was installed by hand. */
 const CLAUDE_NOTE_070 = 'Claude Code가 앱에 들어 있어요. 처음 쓸 때 에이전트 설정의 「로그인」에서 Claude 계정이나 Anthropic Console로 로그인해 주세요.';
 const AGY_NOTE_070 = 'Antigravity CLI(agy)를 따로 설치해야 해요. 처음 쓸 때 에이전트 설정의 「로그인」에서 구글 계정으로 로그인해 주세요.';
@@ -13,9 +13,8 @@ const OLD_AGY_NOTE = 'Antigravity CLI(agy)를 따로 설치하고 구글 로그�
 export const AGY_COMMAND = '%LOCALAPPDATA%\\agy\\bin\\agy.exe';
 
 /**
- * Claude and Gemini as connecting them with an account makes them (providers.ts): Claude Code, which comes with the app
- * (through its ACP adapter), and Antigravity CLI (agy), which the app installs when Gemini is connected. A new config
- * has no agents: each is added when its AI is connected.
+ * Claude and Gemini as connecting them with an account makes them (providers.ts): Claude Code and Antigravity CLI (agy),
+ * as their makers' installers put them on the PC. A new config has no agents: each is added when its AI is connected.
  */
 export const DEFAULT_PROFILES: AgentProfile[] = [
   {
@@ -24,7 +23,7 @@ export const DEFAULT_PROFILES: AgentProfile[] = [
     color: '#d97757',
     enabled: true,
     driver: 'acp',
-    command: '$claude-acp',
+    command: '$claude',
     args: [],
     modes: { advisor: 'plan', leader: 'default', worker: 'acceptEdits' },
     model: '',
@@ -136,10 +135,10 @@ export function refreshDefaultNote(p: AgentProfile): AgentProfile {
 
 /**
  * One-time changes to saved profiles, by name. A config records the ones it has had, so each runs once: gemini-agy
- * (0.6.2, Gemini back on agy) and no-gemini-cli (0.6.3, the bundled Gemini CLI removed), done in one pass, and
- * codex-tool (0.8.0, Codex on its adapter's new package, installed by the app).
+ * (0.6.2, Gemini back on agy) and no-gemini-cli (0.6.3, the bundled Gemini CLI removed), done in one pass, codex-tool
+ * (0.8.0, Codex through the app's own adapter) and claude-cli (0.8.0, the bundled Claude Code removed).
  */
-export const PROFILE_UPGRADES = ['gemini-agy', 'no-gemini-cli', 'codex-tool'] as const;
+export const PROFILE_UPGRADES = ['gemini-agy', 'no-gemini-cli', 'codex-tool', 'claude-cli'] as const;
 
 /**
  * Saved profiles as this version reads them. Note wording is refreshed every time; each upgrade runs once per config,
@@ -153,6 +152,8 @@ export function upgradeSavedProfiles(list: AgentProfile[], done: string[] | unde
   let profiles = list.map(refreshDefaultNote);
   if (missing.includes('gemini-agy') || missing.includes('no-gemini-cli')) profiles = dropGeminiCli(profiles);
   if (missing.includes('codex-tool')) profiles = codexTool(profiles);
+  // Claude Code came with the app until 0.7.0; the one on the PC reads the same login and settings.
+  if (missing.includes('claude-cli')) profiles = profiles.map((p) => (p.driver === 'acp' && p.command === '$claude-acp' ? { ...p, command: '$claude' } : p));
   return { profiles, done: [...had, ...missing], changed: true };
 }
 

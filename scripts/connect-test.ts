@@ -1,15 +1,17 @@
 // Connecting AIs and GitHub: the provider list, installing agent programs (from a made-up npm registry on this computer
-// and a made-up agy installer), finding local model servers, and GitHub's login with a fake gh. Nothing goes to the
+// and made-up installers), finding local model servers, and GitHub's login with a fake gh. Nothing goes to the
 // internet and no real agent, account or git setting is touched. Usage: npx tsx scripts/connect-test.ts
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
+import { createRequire } from 'node:module';
 import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import { AcpDriver } from '../src/core/acp-driver';
 import { listApiModels } from '../src/core/api-driver';
 import { ALL_PRESETS, DEFAULT_PROFILES } from '../src/core/presets';
-import { installedTool, missingProgram, resolveCommand, setAppRoot, setToolsDir } from '../src/core/proc';
+import { cliProgram, missingProgram, resolveCommand, setAppRoot, setToolsDir, tooOld } from '../src/core/proc';
 import { agentOf, chatModels, connectedProfile, providerOf, PROVIDERS, recommendModel, TOOL_COMMANDS, TOOLS, usesWay, withProfile, type ToolId } from '../src/core/providers';
 import { Room } from '../src/core/room';
 import type { AgentProfile } from '../src/core/types';
@@ -52,8 +54,11 @@ const of = (id: string) => PROVIDERS.find((p) => p.id === id)!;
 const way = (id: string, kind: string) => of(id).ways.find((w) => w.kind === kind)!;
 {
   check(PROVIDERS.filter((p) => !p.more).map((p) => p.id).join() === 'claude,gpt,gemini,grok,deepseek,kimi,local', 'the first list has Claude, GPT, Gemini, Grok, DeepSeek, Kimi and a local AI');
-  const cli = PROVIDERS.flatMap((p) => p.ways).filter((w) => w.kind === 'cli');
-  check(cli.every((w) => (w.tool ? w.tool === 'agy' || TOOL_COMMANDS[w.connection.command!] === w.tool : w.connection.command === '$claude-acp')), 'each account way runs the program it installs');
+  const account = PROVIDERS.filter((p) => p.ways.some((w) => w.kind === 'cli'));
+  check(account.map((p) => p.id).join() === 'claude,gpt,gemini,grok,kimi' && account.every((p) => p.ways[0].kind === 'cli' && p.ways.at(-1)!.kind === 'api'), "where the maker has a program, that is the first way and the API the last", account.map((p) => `${p.id}: ${p.ways.map((w) => w.kind)}`).join(' / '));
+  check(account.every((p) => p.ways.some((w) => w.kind === 'app') === (p.id !== 'gemini')), "between them, the app's own copy, where npm has one");
+  const cli = account.flatMap((p) => p.ways).filter((w) => w.kind !== 'api');
+  check(cli.every((w) => w.tool === 'agy' || (TOOL_COMMANDS[w.connection.command!]?.id === w.tool && !!TOOL_COMMANDS[w.connection.command!].app === (w.kind === 'app'))), 'each runs the program it installs');
   check(cli.every((w) => w.connection.modes?.advisor && w.connection.modes.leader && w.connection.modes.worker), "each account way sets a mode for every role: the agent's own settings may say never to ask", JSON.stringify(cli.map((w) => w.connection.modes)));
   const api = PROVIDERS.flatMap((p) => p.ways).filter((w) => w.kind === 'api');
   check(api.every((w) => w.keyUrl?.startsWith('https://') && w.connection.baseUrl?.startsWith('https://') && !!w.connection.apiKeyRef), 'each API way has a page to make a key, an address and a name for the key');
@@ -67,6 +72,8 @@ const way = (id: string, kind: string) => of(id).ways.find((w) => w.kind === kin
 
   const gpt = connectedProfile([], of('gpt'), way('gpt', 'cli'));
   check(gpt.id === 'gpt' && gpt.enabled && gpt.command === '$codex' && gpt.modes?.advisor === 'read-only', 'connecting an AI makes its agent, on', JSON.stringify(gpt));
+  const copy = connectedProfile([gpt], of('gpt'), way('gpt', 'app'));
+  check(copy.command === '$codex-app' && copy.modes?.advisor === 'read-only' && usesWay(copy, way('gpt', 'app')) && !usesWay(copy, way('gpt', 'cli')) && !usesWay(gpt, way('gpt', 'app')), "the app's own copy is another way, with the same modes", JSON.stringify(copy));
   const mine: AgentProfile = { ...structuredClone(DEFAULT_PROFILES[0]), enabled: false, name: '클로드', model: 'opus', instructions: '짧게' };
   const again = connectedProfile([mine], of('claude'), way('claude', 'cli'));
   check(JSON.stringify(again) === JSON.stringify({ ...mine, enabled: true }), 'one that is there already is only switched on');
@@ -80,7 +87,10 @@ const way = (id: string, kind: string) => of(id).ways.find((w) => w.kind === kin
   check(usesWay({ ...DEFAULT_PROFILES[1], command: 'C:\\x\\agy.exe' }, way('gemini', 'cli')) && usesWay({ ...toApi, apiFormat: 'openai', baseUrl: 'http://localhost:1234/v1' }, way('local', 'local')), 'agy elsewhere and a local server at another port are known');
 }
 
-// ---------------------------------------------------------------- installing from npm
+// ---------------------------------------------------------------- the app's own copies, from npm
+// Only the programs this test makes are found: this PC may have the real ones.
+const realPath = process.env.PATH;
+process.env.PATH = [path.join(process.env.WINDIR ?? 'C:\\Windows', 'System32'), path.dirname(process.execPath)].join(';');
 const toolsDir = path.join(base, 'tools');
 setToolsDir(toolsDir);
 const CODEX = TOOLS.codex.npm!.pkg;
@@ -91,54 +101,62 @@ const npm = await fakeNpm(packages, slow);
 process.env.npm_config_registry = npm.url;
 const seen: InstallInfo[] = [];
 const agyLog = path.join(base, 'agy-installer.txt');
-const tools = new Tools(toolsDir, (i) => seen.push(i), `Set-Content -LiteralPath '${agyLog}' ran; New-Item -ItemType Directory -Force "$env:LOCALAPPDATA\\agy\\bin" | Out-Null; Copy-Item "$env:SystemRoot\\System32\\where.exe" "$env:LOCALAPPDATA\\agy\\bin\\agy.exe"`);
+// What each maker's installer does here.
+const scripts: Partial<Record<ToolId, string>> = {
+  agy: `Set-Content -LiteralPath '${agyLog}' ran; New-Item -ItemType Directory -Force "$env:LOCALAPPDATA\\agy\\bin" | Out-Null; Copy-Item "$env:SystemRoot\\System32\\where.exe" "$env:LOCALAPPDATA\\agy\\bin\\agy.exe"`,
+};
+const tools = new Tools(toolsDir, (i) => seen.push(i), (id) => scripts[id] ?? `throw 'no installer for ${id}'`);
 const ended = (id: ToolId, n = 1) => until(() => seen.filter((i) => i.tool === id && i.state !== 'running').length >= n, 90000);
 const last = () => seen.at(-1)!;
 {
-  check(!tools.list().codex.installed && /Codex.*AI 연결/.test(thrown(() => resolveCommand('$codex'))), 'before it is installed, running Codex says where to install it', thrown(() => resolveCommand('$codex')));
-  tools.install('codex');
-  tools.install('codex');
+  const not = ['$codex', '$codex-app'].map((c) => thrown(() => resolveCommand(c)));
+  check(!tools.list().codex.cli && !tools.list().codex.app && not.every((t) => /Codex.*AI 연결/.test(t)) && not[0] !== not[1], 'before it is installed, running Codex says where to install it', not.join(' / '));
+  tools.install('codex', true);
+  tools.install('codex', true);
   check(seen.length === 1 && seen[0].state === 'running', 'asked twice, it installs once');
   await ended('codex');
-  check(last().state === 'done' && tools.list().codex.version === '1.0.0', 'Codex is installed from npm', JSON.stringify(last()));
-  const rc = resolveCommand('$codex', ['a b']);
+  check(last().state === 'done' && last().app === true && tools.list().codex.app === '1.0.0' && !tools.list().codex.cli, "the app's own Codex is installed from npm", JSON.stringify(last()));
+  process.env.CODEX_PATH = 'C:\\elsewhere\\codex.exe';
+  const rc = resolveCommand('$codex-app', ['a b']);
+  delete process.env.CODEX_PATH;
+  check(!('CODEX_PATH' in rc.env), 'it runs its own Codex, whatever the PC names');
   check(rc.file === process.execPath && execFileSync(rc.file, rc.args, { encoding: 'utf8' }).trim() === 'codex 1.0.0 a b', 'and runs with the app\'s own Node', rc.args.join(' '));
   const files = readdirSync(path.join(toolsDir, 'codex'));
   check(files.length === 2 && !existsSync(path.dirname(path.dirname(path.join(toolsDir, 'codex', files.find((f) => f !== 'current.json')!, 'x'))) + '\\.npm-cache') && !readdirSync(path.join(toolsDir, 'codex', files.find((f) => f !== 'current.json')!)).includes('.npm-cache'), 'the download is not kept', files.join());
   check(!existsSync(path.join(home, 'AppData', 'Local', 'npm-cache', '_cacache')), "nor left in the user's npm cache");
 
   packages[CODEX] = say('1.1.0');
-  tools.install('codex');
+  tools.install('codex', true);
   await ended('codex', 2);
-  check(tools.list().codex.version === '1.1.0' && existsSync(rc.args[0]), 'installing again updates it, and an agent running from the old copy keeps its files', JSON.stringify(last()));
+  check(tools.list().codex.app === '1.1.0' && existsSync(rc.args[0]), 'installing again updates it, and an agent running from the old copy keeps its files', JSON.stringify(last()));
   mkdirSync(path.join(toolsDir, 'kimi', 'vcutoff'), { recursive: true });
   await tools.sweep();
-  check(tools.list().codex.version === '1.1.0' && readdirSync(path.join(toolsDir, 'codex')).length === 2 && !existsSync(path.join(toolsDir, 'kimi', 'vcutoff')), 'the next start removes the old copy, and one cut off half way');
+  check(tools.list().codex.app === '1.1.0' && readdirSync(path.join(toolsDir, 'codex')).length === 2 && !existsSync(path.join(toolsDir, 'kimi', 'vcutoff')), 'the next start removes the old copy, and one cut off half way');
 
   packages[CODEX] = { ...say('1.2.0'), bin: undefined };
-  tools.install('codex');
+  tools.install('codex', true);
   await ended('codex', 3);
-  check(last().state === 'failed' && tools.list().codex.version === '1.1.0', 'an update that fails leaves the one that works', JSON.stringify(last()));
+  check(last().state === 'failed' && tools.list().codex.app === '1.1.0', 'an update that fails leaves the one that works', JSON.stringify(last()));
 
   packages[CODEX] = say('1.3.0');
   slow.delay = 20000;
-  tools.install('codex');
+  tools.install('codex', true);
   await until(() => npm.hits.some((h) => h.includes('1.3.0')));
   const t0 = Date.now();
   await tools.cancel('codex');
   await ended('codex', 4);
-  check(last().state === 'cancelled' && Date.now() - t0 < 10000 && tools.list().codex.version === '1.1.0' && readdirSync(path.join(toolsDir, 'codex')).length === 2, 'stopped half way, nothing of it stays', `${JSON.stringify(last())} ${readdirSync(path.join(toolsDir, 'codex')).join()}`);
+  check(last().state === 'cancelled' && Date.now() - t0 < 10000 && tools.list().codex.app === '1.1.0' && readdirSync(path.join(toolsDir, 'codex')).length === 2, 'stopped half way, nothing of it stays', `${JSON.stringify(last())} ${readdirSync(path.join(toolsDir, 'codex')).join()}`);
   slow.delay = 0;
 
-  tools.install('grok');
+  tools.install('grok', true);
   await ended('grok');
-  check(last().state === 'failed' && !tools.list().grok.installed && /404|not found/i.test(last().error ?? ''), "a package that isn't there says so", last().error);
+  check(last().state === 'failed' && !tools.list().grok.app && /404|not found/i.test(last().error ?? ''), "a package that isn't there says so", last().error);
   process.env.npm_config_registry = 'http://127.0.0.1:9/';
   process.env.npm_config_fetch_retries = '0';
-  tools.install('kimi');
+  tools.install('kimi', true);
   await ended('kimi');
   check(last().state === 'failed' && /인터넷 연결/.test(last().error ?? ''), 'no connection is told in plain words', last().error);
-  check(/설치하는 프로그램이 아니/.test(thrown(() => tools.install('../x' as ToolId))) && /설치하는 프로그램이 아니/.test(thrown(() => tools.install('constructor' as ToolId))), 'only programs on the list are installed');
+  check(/설치하는 프로그램이 아니/.test(thrown(() => tools.install('../x' as ToolId))) && /설치하는 프로그램이 아니/.test(thrown(() => tools.install('constructor' as ToolId))) && /설치하는 프로그램이 아니/.test(thrown(() => tools.install('agy', true))), 'only programs on the list are installed');
   // The app's own git: a bash.exe in usr\bin, and none in bin that would put ls and grep on PATH.
   const git = path.join(base, 'mingit');
   for (const f of ['cmd\\git.exe', 'usr\\bin\\bash.exe']) {
@@ -151,32 +169,100 @@ const last = () => seen.at(-1)!;
   const pathWas = process.env.PATH;
   process.env.PATH = path.join(git, 'cmd') + ';' + pathWas;
   const first = (c: string) => Object.entries(resolveCommand(c).env).find(([k]) => k.toUpperCase() === 'PATH')?.[1]?.split(';')[0];
-  const [kimi, codex] = [first('$kimi'), first('$codex')];
+  const [kimi, codex] = [first('$kimi-app'), first('$codex-app')];
   mkdirSync(path.join(git, 'bin'));
   writeFileSync(path.join(git, 'bin', 'bash.exe'), '');
-  check(kimi === path.join(git, 'usr', 'bin') && codex === path.join(git, 'cmd') && first('$kimi') === path.join(git, 'cmd'), "Kimi Code finds ls and grep in the app's own git; a full Git Bash brings them itself", `${kimi} / ${codex} / ${first('$kimi')}`);
+  check(kimi === path.join(git, 'usr', 'bin') && codex === path.join(git, 'cmd') && first('$kimi-app') === path.join(git, 'cmd'), "Kimi Code finds ls and grep in the app's own git; a full Git Bash brings them itself", `${kimi} / ${codex} / ${first('$kimi-app')}`);
   process.env.PATH = pathWas;
-  const own = path.join(home, '.grok', 'bin');
-  mkdirSync(own, { recursive: true });
-  writeFileSync(path.join(own, 'grok.exe'), '');
-  check(resolveCommand('$grok', ['agent', 'stdio']).file === path.join(own, 'grok.exe'), "a Grok installed with xAI's own installer is used");
 }
 
-// ---------------------------------------------------------------- agy, with its own installer
-{
+// ---------------------------------------------------------------- the makers' programs on this PC, with their installers
+if (process.platform === 'win32') {
+  // Stand-ins that say a version, as `claude --version` does.
+  const exe = (name: string, v: string) => {
+    const f = path.join(base, `${name}-${v}.exe`);
+    writeFileSync(`${f}.cs`, `class P { static void Main() { System.Console.WriteLine("${v} (${name})"); } }`);
+    execFileSync(path.join(process.env.WINDIR ?? 'C:\\Windows', 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe'), ['/nologo', `/out:${f}`, `${f}.cs`], { stdio: 'ignore' });
+    return f;
+  };
+  const min = TOOLS.claude.min!;
+  const [older, newer] = [exe('claude', '2.1.304'), exe('claude', '2.1.1000')];
+  const at = path.join(home, '.local', 'bin', 'claude.exe');
+  mkdirSync(path.dirname(at), { recursive: true });
+  copyFileSync(older, at);
+  const old = (await tools.look()).claude;
+  const said = await tooOld('$claude');
+  check(old.cli && old.version === '2.1.304' && old.old === true && !!said?.includes('2.1.304') && said.includes(min) && /AI 연결/.test(said), 'a Claude Code too old for the app is told, with the version it needs', `${JSON.stringify(old)} ${said}`);
+  const driver = new AcpDriver({ ...DEFAULT_PROFILES[0] }, base, () => undefined);
+  const start = await driver.start().then(() => '', (e) => e.message);
+  await driver.dispose();
+  check(start === said, 'and it is not started', start);
+  scripts.claude = `Copy-Item -Force '${older}' '${at}'`;
+  tools.install('claude');
+  await ended('claude');
+  check(last().state === 'failed' && /2\.1\.304/.test(last().error ?? ''), 'an installer that leaves the old one has failed', last().error);
+  scripts.claude = `Copy-Item -Force '${newer}' '${at}'`;
+  tools.install('claude');
+  await ended('claude', 2);
+  const now = tools.list().claude;
+  check(last().state === 'done' && !last().app && now.version === '2.1.1000' && !now.old && !now.app && !(await tooOld('$claude')), 'the installer run again updates it (1000 is newer than 327)', JSON.stringify([last(), now]));
+  const rc = resolveCommand('$claude', [], { X: '1' });
+  check(rc.file === process.execPath && /claude-agent-acp[\\/]dist[\\/]index\.js$/.test(rc.args[0]) && rc.env.CLAUDE_CODE_EXECUTABLE === at && rc.set?.CLAUDE_CODE_EXECUTABLE === at && rc.env.X === '1', "Claude Code on this PC runs through the app's adapter", `${rc.args[0]} ${rc.env.CLAUDE_CODE_EXECUTABLE}`);
+  check(resolveCommand('$claude', [], { CLAUDE_CODE_EXECUTABLE: 'C:\\mine.exe' }).env.CLAUDE_CODE_EXECUTABLE === 'C:\\mine.exe', "the agent's own setting of it wins");
+
+  const bin = path.join(base, 'onpath');
+  mkdirSync(bin);
+  copyFileSync(exe('codex-cli', '0.200.0'), path.join(bin, 'codex.exe'));
+  process.env.PATH = `${process.env.PATH};${bin}`;
+  const cx = resolveCommand('$codex');
+  check((await tools.look()).codex.version === '0.200.0' && cx.env.CODEX_PATH === path.join(bin, 'codex.exe') && /codex-acp\.mjs$/.test(cx.args[0]) && existsSync(cx.args[0]), 'a Codex elsewhere on PATH is used, through its adapter', `${cx.args[0]} ${cx.env.CODEX_PATH}`);
+  check(!cx.shell && (await tooOld('$codex')) === undefined, 'and one new enough is started');
+
+  // npm's own command file on PATH, as npm writes it.
+  const npmBin = path.join(base, 'npm-global');
+  const pkg = path.join(npmBin, 'node_modules', '@anthropic-ai', 'claude-code');
+  mkdirSync(pkg, { recursive: true });
+  const cmdShim = createRequire(path.join(path.dirname(process.execPath), 'node_modules', 'npm', 'package.json'))('cmd-shim');
+  copyFileSync(newer, path.join(pkg, 'claude.exe'));
+  writeFileSync(path.join(pkg, 'cli.js'), '#!/usr/bin/env node\nconsole.log("2.0.1 (Claude Code)");\n');
+  const away = `${at}.away`;
+  renameSync(at, away);
+  const before = process.env.PATH;
+  process.env.PATH = `${before};${npmBin}`;
+  for (const [file, version] of [['claude.exe', '2.1.1000'], ['cli.js', '2.0.1']]) {
+    await cmdShim(path.join(pkg, file), path.join(npmBin, 'claude'));
+    const t = (await tools.look()).claude;
+    check(resolveCommand('$claude').env.CLAUDE_CODE_EXECUTABLE === path.join(pkg, file) && t.version === version && !!t.old === (version === '2.0.1'), `a Claude Code installed with npm is found behind its command file (${file})`, `${resolveCommand('$claude').env.CLAUDE_CODE_EXECUTABLE} ${JSON.stringify(t)}`);
+  }
+  process.env.PATH = before;
+  renameSync(away, at);
+
+  // The old Python Kimi CLI has the same name on PATH.
+  copyFileSync(exe('kimi', '1.52.0'), path.join(bin, 'kimi.exe'));
+  const legacy = (await tools.look()).kimi;
+  const kimiAt = path.join(home, '.kimi-code', 'bin', 'kimi.exe');
+  mkdirSync(path.dirname(kimiAt), { recursive: true });
+  copyFileSync(exe('kimi', '2.10.1'), kimiAt);
+  check(legacy.old === true && !(await tools.look()).kimi.old && resolveCommand('$kimi', ['acp']).file === kimiAt, "the old Python Kimi CLI is not taken for Kimi Code", JSON.stringify(legacy));
+
+  const grok = path.join(home, '.grok', 'bin', 'grok.exe');
+  mkdirSync(path.dirname(grok), { recursive: true });
+  writeFileSync(grok, '');
+  check(resolveCommand('$grok', ['agent', 'stdio']).file === grok && resolveCommand('$grok', ['agent', 'stdio']).args.join(' ') === 'agent stdio', "Grok Build is run as it is where xAI's installer puts it");
+
   const gone = missingProgram('Gemini', resolveCommand(DEFAULT_PROFILES[1].command!, ['acp']));
-  // A real agy on PATH would answer here.
-  if (!installedTool('agy')) check(/AI 연결.*Gemini/.test(gone ?? ''), 'without agy, Gemini says where to install it', gone);
+  check(/AI 연결.*Gemini/.test(gone ?? ''), 'without agy, Gemini says where to install it', gone);
   tools.install('agy');
   await ended('agy');
-  check(last().state === 'done' && existsSync(agyLog) && installedTool('agy')?.file.toLowerCase() === path.join(home, 'AppData', 'Local', 'agy', 'bin', 'agy.exe').toLowerCase(), "agy's installer runs, and agy is found where it puts it", JSON.stringify(last()));
+  check(last().state === 'done' && existsSync(agyLog) && cliProgram('agy')?.toLowerCase() === path.join(home, 'AppData', 'Local', 'agy', 'bin', 'agy.exe').toLowerCase(), "agy's installer runs, and agy is found where it puts it", JSON.stringify(last()));
   const bad: InstallInfo[] = [];
-  const other = new Tools(toolsDir, (i) => bad.push(i), `throw 'The remote name could not be resolved'`);
+  const other = new Tools(toolsDir, (i) => bad.push(i), () => `throw 'The remote name could not be resolved'`);
   other.install('agy');
   await until(() => bad.at(-1)?.state !== 'running', 60000);
-  check(bad.at(-1)?.state === 'failed' && /인터넷 연결/.test(bad.at(-1)?.error ?? ''), 'its failure is told', JSON.stringify(bad.at(-1)));
+  check(bad.at(-1)?.state === 'failed' && /인터넷 연결/.test(bad.at(-1)?.error ?? '') && bad.at(-1)!.error!.includes(`irm ${TOOLS.agy.installer} | iex`), 'its failure is told, with how to do it by hand', JSON.stringify(bad.at(-1)));
 }
 npm.close();
+process.env.PATH = realPath;
 
 // ---------------------------------------------------------------- models on this computer, and wrong keys
 {

@@ -28,7 +28,7 @@
 - **agy(Antigravity CLI 1.6.0)** 는 `agy acp`로 ACP(Agent Client Protocol) 서버가 돼. 세션, 스트리밍, 모드(default / accept-edits / auto / plan), 모델 선택을 지원해.
   - default 모드: 작업 폴더 안 파일은 권한 요청 없이 바로 써.
   - plan 모드: 작업 폴더를 건드리지 않아. 계획 파일은 자기 폴더(`~/.gemini/antigravity-cli/brain`)에 쓰고 승인을 기다려.
-- **Claude** 는 `@agentclientprotocol/claude-agent-acp`(ACP 어댑터)로 붙고, 구독 로그인(API 키 없음)으로 동작해.
+- **Claude** 는 PC에 깔린 Claude Code를 `@agentclientprotocol/claude-agent-acp`(ACP 어댑터)로 붙여 쓰고, 구독 로그인(API 키 없음)으로 동작해.
   - 기본 모드가 auto라서 권한을 묻지 않아. `session/set_mode`로 `default`(Manual)를 주면 `session/request_permission`이 IDE로 오고, 거부도 먹혀.
 - `claude -p --output-format stream-json`도 동작하지만, 권한 처리와 확장성 때문에 CLI 연결은 **ACP 하나로 통일**해.
 - agy를 `-p`(print) 모드로 쓰면 plan 모드에서 대답 대신 계획 파일을 만들어서, 대화용으로는 쓰지 않아.
@@ -400,7 +400,7 @@ Node 로컬 서버 (src/server, 127.0.0.1 전용)
 - 설치 폴더(`%LOCALAPPDATA%\Programs\Ai-De`): `Ai-De.exe`, `runtime\`(node.exe는 빌드한 PC의 Node, 지금 v24), `tools\`(앱이 받은 AI 프로그램, 설치 뒤에 생겨), `app\`(dist, package.json, 운영용 node_modules, `RELEASE.json`, `bin\Ai-De.Pty.exe`), `window\`(앱 창), `install.ini`.
 - 관리자 권한 없이 현재 사용자 범위에만 설치해: HKCU 제거 항목, 시작 메뉴·바탕 화면 바로 가기.
 - 파일 교체는 `.staging`에 푼 뒤 `app`·`runtime` 폴더를 통째로 바꿔(실패하면 원래대로 되돌려). `window` 폴더는 `BUILD`나 파일 크기가 달라졌을 때만 바꿔. 그때는 열린 앱 창을 닫기 버튼처럼 닫고(5초 안에 안 닫히면 강제로) 바꾼 뒤, 새 서버가 창을 다시 열어(`--no-open`을 빼고 실행). 안 바뀌었으면 창이 열린 채로 새 서버에 다시 연결돼. 서버가 스스로 끝나지 않아 설치 프로그램이 프로세스 트리째 끝내면 앱 창도 같이 끝날 수 있어(서버가 띄운 창이 그 트리에 있고, 모든 창이 WebView2 브라우저 프로세스 하나를 같이 써서 다른 실행에서 연 창도 따라 끝나). 그래서 시작할 때 앱 창이 있었는데 다시 띄울 때 하나도 없으면, 이유와 상관없이 새 서버가 창을 열어. 설치·제거는 앱 창을 먼저 닫고 서버를 끝내. 앱 창은 설치 폴더 경로로만 찾아서, 다른 폴더의 설치본 창은 건드리지 않아. 0.3.4 이하에서 업데이트하면 열려 있던 Edge 창이 그대로 다시 연결되고, 다음 실행부터 앱 창으로 떠. 되돌릴 때 새 폴더를 지우지 못하면 `.failed-<시각>`으로 옮겨 두고(나중에 지움) 옛 폴더를 제자리로 가져와. 예전에는 지우기가 실패하면 옛 폴더를 되돌리는 것까지 건너뛰어서 앱이 안 떴어. 설치 폴더의 node.exe로 돌고 있는 서버가 있으면 먼저 끝내.
-- 크기: 운영용 node_modules가 약 360MB(그중 Claude 에이전트 SDK의 Windows 실행 파일이 약 300MB)라서 설치 파일도 크게 나와.
+- 크기: 0.7.0까지는 Claude Code 실행 파일(약 300MB, 압축 약 150MB)이 들어 있어서 설치 파일이 273MB였어. 이제 넣지 않아(`npm ci --omit=optional`, 들어가면 `release.mjs`가 멈춰). Codex 어댑터는 `vendor/codex-acp`(npm 패키지의 파일 하나, 2.4MB, 해시 고정)를 `app\vendor`에 넣어. 같은 방법으로 잰 새 크기는 125.7MB, 설치한 폴더는 331MB야.
 - 서명하지 않았어. SmartScreen 경고가 뜨고, 스마트 앱 컨트롤이 켜진 PC에서는 막혀.
 - 검증 (2026-12-18, 임시 폴더에 `/S /dir= /shortcuts= /noreg`로 설치, 분리된 데이터 폴더):
   - 설치 약 60초. 설치본(번들 Node, 운영용 node_modules)에서 Claude 턴 정상, 예전 대화 유지.
@@ -420,17 +420,23 @@ Node 로컬 서버 (src/server, 127.0.0.1 전용)
 ### AI 연결 (`src/core/providers.ts`, `src/ui/AiConnect.tsx`, 2026-12-21, 0.8.0 예정)
 - 사용자 요청: 최대한 단순하고 연동도 쉽게. Gemini는 Antigravity CLI로 연결된다는 걸 알린 뒤 앱이 설치하고, 처음부터 Claude와 Gemini 말고 다른 대표 AI도 고를 수 있게.
 - 아이콘은 앱에서 직접 그린 그림이야(`icons.tsx`, AI와 짝짓는 건 `util.tsx`의 `AI_ICONS`). 사용자가 글자 대신 각 AI 아이콘을 원했는데, 공식 로고는 Anthropic(trademark-guidelines), OpenAI(openai.com/brand), Google(제품 아이콘), DeepSeek(약관 5.2), Ollama(약관 7)가 허가를 받으라고 하고 Kimi와 LM Studio는 규정을 못 찾았고 xAI와 Qwen은 확인하지 못해서, 사용자가 직접 그린 쪽을 골랐어(2026-12-21). 그래서 일부러 로고를 닮지 않게 그렸어. 어느 AI인지는 이름이 아니라 연결 방법으로 정하고(`providerOf`), 사용자가 직접 만든 에이전트는 이름 첫 글자야.
-- `PROVIDERS`가 목록이야: Claude, GPT, Gemini, Grok, DeepSeek, Kimi, 로컬 AI, 접힌 곳에 Mistral, Qwen, OpenRouter. AI마다 연결 방법(`Way`)이 하나나 둘이고, 첫 방법을 바로 보여 주고 다른 방법은 아래 작은 버튼이야. 방법은 세 가지: `cli`(회사의 에이전트 프로그램에 계정으로 로그인), `api`(키), `local`(이 컴퓨터의 서버).
+- `PROVIDERS`가 목록이야: Claude, GPT, Gemini, Grok, DeepSeek, Kimi, 로컬 AI, 접힌 곳에 Mistral, Qwen, OpenRouter. AI마다 연결 방법(`Way`)이 하나에서 셋이고, 첫 방법을 바로 보여 주고 나머지는 아래 작은 버튼이야. 순서는 늘 `cli`(PC에 깔린 그 회사의 CLI에 계정으로 로그인) → `app`(같은 프로그램을 앱 폴더에만 설치) → `api`(키)야. `local`은 이 컴퓨터의 서버.
+- **공식 CLI가 기본, 나머지는 차선책** (사용자 결정, 2026-12-21): 앱이 자기 것을 따로 받는 대신 PC의 프로그램을 써. 터미널에서 해 둔 로그인과 설정이 그대로 이어지고, 업데이트는 그 프로그램이 스스로 하고, 설치 파일에 남의 프로그램을 넣지 않아도 돼. 어느 쪽으로 도는지는 저장된 명령에 드러나: `$claude`·`$codex`·`$grok`·`$kimi`(와 agy 경로)는 PC의 것, 뒤에 `-app`이 붙으면 앱 전용(`TOOL_COMMANDS`). 하나가 없다고 다른 쪽으로 몰래 바꾸지 않아.
 - **새 설정에는 에이전트가 없어**(`profiles: []`). 연결한 AI만 켜진 채 들어가. 예전엔 Claude와 Gemini가 처음부터 켜져 있어서, 안 쓰는 쪽을 꺼야 했어. 저장된 설정은 그대로 둬. `기본 목록 복원`(`agents.reset`)은 뺐어. 프로젝트를 연 채로 처음 연결한 AI는 `수정 가능`이 돼(`Room.updateProfiles`, 에이전트가 하나도 켜진 적이 없고 `executorIds`가 비어 있을 때만). 아니면 전원이 `의견만`이라 아무도 파일을 못 고쳐.
 - 이미 그 AI의 에이전트가 있으면(`agentOf`: id나, 같은 방법으로 도는 것) 새로 만들지 않고 켜기만 해. 다른 방법으로 연결하면 연결 부분만 바꾸고 이름·색·지침은 둬(`connectedProfile`).
-- `cli` 흐름: 프로그램이 없으면 무엇을 어디서 받는지 보여 줌 → `설치하고 연결하기` → 설치 → `agents.loginInfo` → 로그인돼 있으면 바로 켜고, 아니면 추천 로그인 → 켜기. 누르는 건 처음 한 번과 브라우저 로그인뿐이야. Claude 어댑터는 로그아웃이어도 세션을 열어서 `auth/status`를 보고, 그게 없는 에이전트는 `agents.check`로 프롬프트 없이 세션을 열어 봐. 기다리는 로그인은 `loginId`로 멈출 수 있어.
+- `cli`·`app` 흐름: 프로그램이 없거나 버전이 낮으면 무엇을 어디서 받는지 보여 줌 → `설치하고 연결하기`(또는 `업데이트하고 연결하기`) → 설치 → `agents.loginInfo` → 로그인돼 있으면 바로 켜고, 아니면 추천 로그인 → 켜기. 누르는 건 처음 한 번과 브라우저 로그인뿐이야. Claude 어댑터는 로그아웃이어도 세션을 열어서 `auth/status`를 보고, 그게 없는 에이전트는 `agents.check`로 프롬프트 없이 세션을 열어 봐. 기다리는 로그인은 `loginId`로 멈출 수 있어.
 - `api` 흐름: 키 → `agents.check`(모델 목록) → 회사별 정규식 순서(`prefer`)로 모델을 고르고(`recommendModel`: 맞는 첫 정규식에서 버전이 가장 높은 것) 저장. 모르면 사용자가 골라. 키가 틀릴 때 Gemini(호환 주소)와 xAI는 401이 아니라 400으로 답하고, OpenRouter는 모델 목록을 키 없이도 줘서 `/key`를 먼저 봐(가짜 키로 확인).
 - DeepSeek처럼 생각하는 모델은 도구 호출과 함께 온 `reasoning_content`를 다음 요청에 돌려보내야 해. API 드라이버가 받은 그대로 기록에 남겨(`reasoning_details`도).
-- 앱이 설치하는 프로그램(`src/server/tools.ts`):
-  - Codex(`@agentclientprotocol/codex-acp`), Grok Build(`@xai-official/grok`), Kimi Code(`@moonshot-ai/kimi-code`)는 앱의 npm으로 `<설치 폴더>\tools\<이름>\v<시각>\`에 받아(git 폴더 실행과 `AI_DE_DATA_DIR`은 `<데이터 폴더>\tools`). 다 받은 뒤 `current.json`을 한 번에 바꿔서, 실패하거나 멈춘 설치는 쓰던 걸 건드리지 않아. 옛 폴더는 돌고 있는 에이전트가 쓸 수 있어서 앱이 다음에 켜질 때 지워(`sweep`). npm 캐시는 그 폴더 안에 두고 지워. 명령은 `$codex`, `$grok`, `$kimi`로 저장하고 앱의 Node로 실행해.
-  - agy는 Google의 `install.ps1`을 숨긴 PowerShell로 돌려(관리자 권한 없음, SHA512는 그 스크립트가 확인). `%LOCALAPPDATA%\agy`에 깔려서 앱을 지워도 남아.
+- PC의 CLI 찾기(`cliProgram`): 공식 설치 프로그램이 까는 자리(`TOOLS[id].file`)를 먼저 보고, 없으면 PATH에서 이름으로 찾아. 연결 창을 열 때마다 다시 봐(`tools.look`). npm으로 깐 Claude Code는 PATH에 `.cmd`만 있는데 어댑터가 그걸 못 켜서, 그 안에 적힌 프로그램을 찾아 써(`npmTarget`).
+- **Claude Code와 Codex에는 ACP가 없어서 어댑터가 필요해.** 앱에 든 어댑터를 앱의 Node로 켜고, 어느 프로그램을 쓸지 변수로 알려 줘: Claude는 `CLAUDE_CODE_EXECUTABLE`, Codex는 `CODEX_PATH`. 에이전트의 환경 변수에 직접 적으면 그게 먼저야. 터미널 로그인에도 같은 변수를 넣어서 같은 프로그램에 로그인해. agy, Grok Build, Kimi Code는 스스로 ACP를 해서 바로 켜.
+- **가장 낮은 버전**(`TOOLS[id].min`): Claude Code 2.1.327(어댑터 문서가 정한 값), Codex 0.178.0(어댑터가 맞춰진 버전. 더 낮은 게 되는지는 안 해 봤어), Kimi Code 2.0.0(1.x는 이름만 같은 옛 Python판 Kimi CLI야. 지원이 끝났어). Claude Code 2.1.304로 해 보니 대화는 되는데 앱의 도구(다른 에이전트에게 묻기 등)가 조용히 빠졌어. 그래서 낮으면 켜지 않고 그렇게 알려(`tooOld`). 버전은 `--version`으로 묻고 파일이 바뀔 때만 다시 물어.
+- 설치(`src/server/tools.ts`):
+  - 기본: 그 회사의 공식 `install.ps1`을 숨긴 PowerShell로 돌려(스크립트들이 사용자 폴더와 사용자 PATH만 써). 다시 돌리면 최신으로 올라가서 업데이트도 같은 버튼이야. 끝난 뒤에도 프로그램이 없거나 버전이 그대로면 실패로 알리고, 실패하면 직접 돌릴 한 줄을 보여 줘. 앱을 지워도 남아.
+    - 스크립트를 읽고 맞춘 것(2026-12-21): Codex는 질문을 하는데 `CODEX_NON_INTERACTIVE=1`이면 모두 "아니오"야. 그래서 아주 옛 방식으로 깐 Codex 폴더가 있으면 바꾸지 않고 멈춰서, 사용자가 직접 돌려야 해. Kimi는 옛 Python판을 묻지 않고 `kimi-legacy`로 바꾸거나 지워서 먼저 알려(`updateNote`). Claude는 PATH를 안 바꿔서 전체 경로로 찾아.
+    - Grok은 공식 스크립트가 둘이야. GitHub 설명은 `x.ai/cli/install.ps1`, 문서는 `x.ai/cli/unified/install.ps1`(해시와 서명까지 확인해). 역할 제한이 `--permission-mode`에 기대는데, 그걸 시험한 프로그램은 앞쪽이고 새 문서에는 그 옵션이 안 보여서 앞쪽을 골랐어. 뒤쪽을 깐 사람은 그 옵션이 없으면 켜질 때 오류가 나거나, 자문 모드를 못 정해서 차례를 보내지 않아(파일은 안전해).
+  - 앱 전용: `@agentclientprotocol/claude-agent-acp`, `@agentclientprotocol/codex-acp`, `@xai-official/grok`, `@moonshot-ai/kimi-code`를 앱의 npm으로 `<설치 폴더>\tools\<이름>\v<시각>\`에 받아(git 폴더 실행과 `AI_DE_DATA_DIR`은 `<데이터 폴더>\tools`). agy는 npm에 없어서 이 방법이 없어. 다 받은 뒤 `current.json`을 한 번에 바꿔서, 실패하거나 멈춘 설치는 쓰던 걸 건드리지 않아. 옛 폴더는 돌고 있는 에이전트가 쓸 수 있어서 앱이 다음에 켜질 때 지워(`sweep`). npm 캐시는 그 폴더 안에 두고 지워. PC에 설정된 `CLAUDE_CODE_EXECUTABLE`·`CODEX_PATH`는 무시하고 자기 것을 써.
   - 설치 프로그램은 `tools`를 건드리지 않고(업데이트 때 유지), 제거할 때는 런처가 지워.
-  - 0.7.0까지의 Codex 프리셋(`npx -y @zed-industries/codex-acp`)은 옮겨 간 새 패키지로 바꿔(`upgrades`에 `codex-tool`, 한 번만). 인자를 고친 건 그대로 둬.
+  - 저장된 설정은 한 번만 옮겨(`upgrades`): `codex-tool`은 0.7.0까지의 Codex 프리셋(`npx -y @zed-industries/codex-acp`)을 `$codex`로(인자를 고친 건 그대로), `claude-cli`는 `$claude-acp`를 `$claude`로. Claude의 로그인은 원래 PC의 `~/.claude`를 같이 써서 이어져.
 - Grok Build와 Kimi Code의 로그인은 ACP에 없어서 프로젝트 터미널에서 `login` 명령을 실행해(`own-login`). Grok은 저장된 로그인을 `cached_token` 방법으로 골라야 세션을 열어 준다고 문서에 있어서, 인증이 필요하다고 하면 한 번 골라 보고 다시 열어.
 - **계정 연결은 역할마다 모드를 꼭 정해**(`modes`, `test:connect`가 확인). 처음엔 Grok과 Kimi의 모드 이름을 몰라서 비워 뒀는데, 실제 프로그램으로 해 보니 구멍이었어: 사용자가 그 프로그램 자체 설정을 "묻지 않고 실행"(Grok `[ui] permission_mode = "always-approve"`, Kimi `default_permission_mode = "yolo"`)으로 해 뒀으면 앱에 승인을 묻지 않아서, 자문 역할도 파일을 고치고 명령을 실행했어. 모드를 정하면 그 설정보다 우선해.
   - Kimi: `default`, `plan`, `auto`, `yolo`가 있어. 자문은 `plan`, 나머지는 `default`.
@@ -439,8 +445,9 @@ Node 로컬 서버 (src/server, 127.0.0.1 전용)
 - Codex와 Grok은 승인을 거절당하면 답 없이 차례를 끝내(`cancelled`. 사람이 "대신 이렇게 해"라고 말해 주길 기다리는 거야). 자문의 요청은 앱이 자동으로 거부하니 말해 줄 사람이 없어서 `(빈 응답)`만 남았어. 이제 드라이버가 "그 작업 없이 이어서 답해 줘"라고 한 차례에 최대 3번 보내(`GO_ON`). 리더는 사용자가 직접 거절한 거라 거기서 끝내고 그렇게 알려.
 - Kimi Code는 명령을 Git Bash로 실행하고, PATH에 있는 git 옆에서 `bash.exe`를 찾아. MinGit에는 `sh.exe`만 있는데 정식 Git for Windows에서도 둘은 같은 파일이라, 설치 파일을 만들 때 그 이름으로 한 번 더 복사해 둬. 그래서 Git for Windows를 따로 깔지 않아도 돼.
   - 정식 Git Bash의 `bin\bash.exe`는 `ls`, `grep` 같은 도구를 PATH에 올려 주는데 MinGit의 `usr\bin\bash.exe`는 안 그래. 그래서 앱의 git이 쓰일 때만 Kimi Code의 PATH 맨 앞에 그 폴더를 넣어(`withBashTools`). 다른 에이전트와 터미널의 PATH는 그대로야.
-- **Claude Code를 앱에 넣는 조건** (code.claude.com/docs/en/legal-and-compliance, 2026-12-21에 읽음): 바이너리를 고치지 않고, 들어 있는 로그인 방법을 막지 않고, 사용자가 각자 자기 계정이나 키로 쓰고(앱 만든 사람이 사용량을 대신 내거나 되팔지 않음), 제품 이름·로고에 Claude를 쓰거나 Anthropic이 보증하는 것처럼 보이지 않아야 하고, Commercial Terms에 동의해야 해. 회색 지대가 하나 있어: 같은 문서가 다른 개발자의 앱이 claude.ai 로그인을 제공하는 건 막고(Agent SDK 문서도 승인 없이는 안 된다고 해), 고치지 않은 Claude Code에 사용자가 자기 구독으로 로그인하는 건 그걸 담은 플랫폼에서도 막지 않는다고 해. 이 앱은 Claude Code의 로그인을 그대로 띄우고 자격 증명을 보지 않으니 뒤쪽이라고 읽었어. 무료 MIT 앱을 따로 말하지는 않고, 법률 판단도 아니야(추측). 확실히 하려면 Anthropic에 물어야 해. API 키 연결은 이 문제와 상관없어. 실제 불편은 둘: 설치 파일이 커지고(약 300MB), 버전이 앱 업데이트 때만 바뀌어.
-- 확인 안 한 것: 실제 agy 설치, 각 회사의 실제 로그인과 키, 로그인한 뒤의 실제 답(실제 프로그램은 이 컴퓨터의 가짜 모델로만 돌려 봤어. 5절).
+- **Claude Code를 앱에서 뺀 이유** (2026-12-21): 0.7.0까지는 앱에 들어 있었어. 설치 파일의 절반이 넘었고, 버전이 앱 업데이트 때만 바뀌었고, 남의 제품에 넣어 돌리려면 Commercial Terms에 동의해야 해(code.claude.com/docs/en/legal-and-compliance). 사용자가 직접 깐 Claude Code를 앱이 켜기만 하는 경우를 그 문서가 따로 말하지는 않아. 사용자가 고치지 않은 프로그램에 자기 구독으로 로그인하는 건 막지 않는다고 해서 부담이 줄었다고 봤지만, 법률 판단은 아니야(추측). 어댑터가 쓰는 `@anthropic-ai/claude-agent-sdk`의 코드(실행 파일 제외)는 아직 들어 있고 Anthropic 약관을 따라.
+- API로만 두는 곳: DeepSeek(공식 `dsh`는 개발자 프리뷰이고 웹 화면 중심, ACP에 모드가 없어), OpenRouter(Ori Code의 ACP를 확인 못 했어), Qwen(Qwen Code, `qwen --acp`)과 Mistral(Vibe, `vibe-acp`). 뒤의 둘은 CLI로 붙일 수 있어 보이는데, 역할마다 쓸 모드를 실제 프로그램으로 확인하지 않아서 아직 넣지 않았어.
+- 확인 안 한 것: 각 회사의 공식 설치 프로그램을 실제로 돌리는 것(가짜 스크립트로만), 실제 로그인과 키, 로그인한 뒤의 실제 답(실제 프로그램은 이 컴퓨터의 가짜 모델로만 돌려 봤어. 5절).
 
 ### GitHub 로그인 (`src/server/github.ts`)
 - `gh auth login --hostname github.com --git-protocol https --web --skip-ssh-key`를 콘솔 없이 돌리면 묻지 않고 일회용 코드와 주소를 표준 오류에 내고 기다려(v2.108.0 소스로 확인). 그 코드를 창에 보여 주고, 버튼이 코드를 복사하고 GitHub 페이지를 열어. 토큰은 gh가 보관하고 앱은 보지 않아.
@@ -465,7 +472,7 @@ Node 로컬 서버 (src/server, 127.0.0.1 전용)
   - 이미 갖고 있던 에이전트(꺼진 Codex·API 등)는 지우지 않고, 사이드바가 켜진 에이전트만 보여 주고 꺼진 건 `꺼진 에이전트 N개` 한 줄에 접어(사용자 결정).
   - 에이전트 설정 창은 이름, 모델, API 키, 지침만 펼쳐 두고 나머지(호출 이름, 색, 연결 방식, 실행 명령, 인자, 모드 이름, 환경 변수, API 형식·주소·키 이름·토큰·effort·이미지, 메모)는 `고급 설정`에 접어. 새 에이전트, 실행 명령이 빈 ACP 에이전트, 빈 템플릿·레지스트리를 고를 때, `연결 확인`이 실패할 때는 펼쳐.
   - 로그인은 추천 방법 하나(Claude `claude-ai-login`, Gemini `oauth-personal`, 모르는 에이전트는 첫 방법)를 버튼으로 보여 주고 나머지는 접어(`splitLogin`). 폴더가 없으면 터미널이 필요 없는 방법을 먼저 골라.
-- 로그인: initialize에 `clientCapabilities.auth.terminal = true`를 보내고 에이전트가 돌려준 `authMethods`를 걸러 내지 않고 그대로 보여 줘. `type: "terminal"`(또는 `_meta["terminal-auth"]`)은 에이전트 자신의 명령에 그 인자를 붙여 프로젝트 터미널에서 실행하고(Claude 어댑터: `--cli auth login --claudeai|--console` → 앱에 든 claude.exe의 로그인), 나머지는 `authenticate`를 보내 에이전트가 처리해(Gemini: 브라우저로 구글 로그인). 터미널 방법만 열린 프로젝트가 필요해. 터미널 명령은 PowerShell에 타이핑되니까 인자마다 작은따옴표로 감싸고 PowerShell이 작은따옴표로 읽는 `'` `‘` `’` `‚` `‛`를 모두 두 번 써(`psCall`). 줄바꿈 같은 제어 문자가 있으면 실행하지 않아. `.cmd` 에이전트는 cmd.exe용 따옴표를 붙이기 전 경로와 인자(`ResolvedCommand.plain`)를 써. 앱은 자격 증명을 보거나 저장하지 않아. Anthropic 안내는 다른 앱이 Claude.ai 로그인을 대신 제공하는 걸 막고 사용자가 고치지 않은 바이너리에 직접 로그인하는 건 허용한다고 읽었는데, 법률 판단은 아니야(추측).
+- 로그인: initialize에 `clientCapabilities.auth.terminal = true`를 보내고 에이전트가 돌려준 `authMethods`를 걸러 내지 않고 그대로 보여 줘. `type: "terminal"`(또는 `_meta["terminal-auth"]`)은 에이전트 자신의 명령에 그 인자를 붙여 프로젝트 터미널에서 실행하고(Claude 어댑터: `--cli auth login --claudeai|--console` → PC의 claude.exe의 로그인), 나머지는 `authenticate`를 보내 에이전트가 처리해(Gemini: 브라우저로 구글 로그인). 터미널 방법만 열린 프로젝트가 필요해. 터미널 명령은 PowerShell에 타이핑되니까 인자마다 작은따옴표로 감싸고 PowerShell이 작은따옴표로 읽는 `'` `‘` `’` `‚` `‛`를 모두 두 번 써(`psCall`). 줄바꿈 같은 제어 문자가 있으면 실행하지 않아. `.cmd` 에이전트는 cmd.exe용 따옴표를 붙이기 전 경로와 인자(`ResolvedCommand.plain`)를 써. 앱은 자격 증명을 보거나 저장하지 않아. Anthropic 안내는 다른 앱이 Claude.ai 로그인을 대신 제공하는 걸 막고 사용자가 고치지 않은 바이너리에 직접 로그인하는 건 허용한다고 읽었는데, 법률 판단은 아니야(추측).
 - ACP의 "인증 필요"는 -32000이지만 다른 실패에도 같은 코드를 쓰는 에이전트가 있어서 좁게 판단해. `session/new`는 MCP 서버와 함께 실패하면(MCP 서버 자신의 인증 오류일 수 있어) 먼저 MCP 없이 다시 열고, MCP 없이도 -32000이거나 오류가 로그인을 말할 때만 "에이전트 설정의 로그인에서 로그인해 달라"는 오류로 바꿔. `session/prompt`의 -32000은 오류가 로그인을 말하거나 `auth/status`가 로그아웃이라고 할 때만 바꾸고, 사용량 한도 같은 다른 오류는 원래 문구 그대로 보여 줘. 로그인 오류는 "안 보냄"(NotSentError)으로 쳐서 방이 그 메시지를 다음 차례에 다시 보내고, 프로세스는 바로 끝내서 다음 차례가 새 프로세스로 그 사이의 로그인을 읽어(로그인을 시작할 때 한 번만 읽는 에이전트가 있을 수 있어서. Claude가 그런지는 몰라). Claude 어댑터는 로그인이 없어도 세션은 만들어(확인함). 로그아웃 상태의 첫 질문에 어떤 오류가 오는지는 실제로 보내 보지 않아서 몰라.
 - 검증: 로그아웃 상태(빈 홈 폴더)로 두 에이전트의 initialize와 로그인 목록, Gemini의 인증 필요 오류를 확인했어. 실제 로그인(브라우저)은 사용자 계정 일이라 해 보지 않았어.
 
@@ -489,7 +496,8 @@ Node 로컬 서버 (src/server, 127.0.0.1 전용)
 - 앱이 전체 경로로 띄우는 건 앱이 직접 띄우는 프로그램뿐이야. 에이전트가 프로젝트 안에서 부르는 프로그램(`git` 등)은 그 에이전트와 셸의 규칙대로 찾아서, cmd처럼 작업 폴더를 먼저 찾는 셸이면 프로젝트에 든 같은 이름 프로그램이 걸릴 수 있어.
 - API 키 에이전트는 플러그인 MCP 서버를 못 써(자체 도구 루프만 있어).
 - 레지스트리나 직접 설정으로 추가한 에이전트는 자문 모드가 비어 있어. 그 프로그램 자체 설정이 "묻지 않고 실행"이면 자문 역할이어도 파일을 고칠 수 있어서(고친 뒤에 경고만 떠), 에이전트 설정에서 자문 모드를 정해야 해.
-- Codex, Grok, Kimi는 실제 프로그램으로 설치와 역할별 제한까지 봤지만 로그인은 안 해 봤어. 실제 Ollama·LM Studio는 가짜 서비스로만 시험했어(위 "AI 연결").
+- PC의 Claude Code와 Codex는 스스로 업데이트하는데 어댑터는 앱에 고정돼 있어. 새 버전이 어댑터와 안 맞게 바뀌면 앱을 업데이트할 때까지 안 될 수 있어. 그때는 `앱 전용으로 설치`(어댑터와 짝이 맞는 버전)나 API 키를 쓰면 돼.
+- Claude, Codex, Grok, Kimi는 실제 프로그램으로 연결까지(Codex, Grok, Kimi는 역할별 제한도) 봤지만 로그인은 안 해 봤어. 실제 Ollama·LM Studio는 가짜 서비스로만 시험했어(위 "AI 연결").
 
 ## 5. 실행과 검증
 - 설치·빌드: `npm install`, `npm run build` (esbuild로 `dist/server.js`, `dist/ui/` 생성). 타입 검사: `npm run typecheck`.
@@ -645,6 +653,11 @@ Node 로컬 서버 (src/server, 127.0.0.1 전용)
   - gh와 bash를 넣은 설치 파일(시험용 0.7.1, 276MB, 0.7.0은 273MB)을 저장소 복사본에서 만들어 임시 폴더에 설치했어(레지스트리와 바로 가기 없이). git, gh, Node가 PATH에 없는 상태에서 앱이 셋 다 자기 것을 찾았고, 앱 안에서 실제 Kimi Code를 설치해 가짜 모델로 한 차례 돌리니 명령이 앱의 bash에서 돌았어. 여기서 `ls`와 `grep`을 못 찾는 문제가 나와서 고치고(`withBashTools`), 설치본의 서버만 바꿔 다시 확인했어. 제거하면 `tools`까지 지워지고 설정은 남아.
   - 시험할 때 조심할 것: Codex는 `USERPROFILE`을 바꿔도 Windows에서 진짜 홈을 찾아. `CODEX_HOME`을 따로 줘야 해(처음 한 번은 그걸 몰라서 진짜 `~/.codex`로 빈 세션을 열었어. 보낸 메시지는 없고 로그인과 설정 파일은 그대로였어).
   - 확인 안 한 것: 실제 agy 설치 프로그램, 각 회사의 로그인과 키, 로그인한 뒤의 실제 답.
+- 공식 CLI를 기본으로 (2026-12-21, 0.7.0 뒤, 아직 릴리스 안 함):
+  - 여섯 시험 통과: 방 252, 서버 70, 안전 60, 연결 66, 드라이버 41, 모의 API 13(모두 502). `test:connect`에 새로 넣은 것: 공식 자리와 PATH에서 찾기, 낮은 버전 알리기와 업데이트(버전만 말하는 가짜 exe와 가짜 설치 스크립트), 어댑터에 넘기는 변수, npm으로 깐 Claude Code의 `.cmd`(npm의 `cmd-shim`으로 만든 것), 이름이 같은 옛 Kimi CLI, 앱 전용이 PC의 변수를 무시하는 것.
+  - 실제 프로그램으로 본 것(로그인 없음, 임시 홈, 이 컴퓨터의 가짜 모델): PC 자리에 둔 Claude Code 2.1.347은 대화와 앱 도구가 되고, 2.1.304는 앱 도구가 빠져. 사용자가 깐 Codex 0.179.0, 공식 자리에 둔 Grok Build 1.0.116, npm 방식으로 PATH에 둔 Kimi Code 2.10.1은 자체 설정을 "묻지 않고 실행"으로 둬도 자문이 파일을 못 만들었어.
+  - 설치 파일(저장소 복사본에서 만들어 임시 폴더에 설치, 레지스트리와 바로 가기 없이): Claude Code가 들어 있지 않고, 없을 때는 설치하라고 알리고, PC 자리에 Claude Code 2.1.347과 PATH에 Codex 0.178.0을 두면 둘 다 앱에 든 어댑터로 켜져서 로그인 방법을 알려 줬어. 제거해도 PC의 Claude Code는 남아.
+  - 확인 안 한 것: 각 회사의 공식 설치 프로그램을 실제로 돌리는 것, 공식 설치판 Kimi Code의 exe(시험한 건 npm판), Grok의 새 설치 스크립트(`cli/unified`)로 깐 프로그램, 로그인.
 
 ## 6. 이후 단계 (MVP 이후)
 - 덜 급한 것(vmux 비교에서 뺀 것): ACP 에이전트 프리셋 더(OpenCode, Qwen Code), 여러 프로젝트를 동시에 열기

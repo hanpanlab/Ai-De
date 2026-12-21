@@ -1,7 +1,6 @@
 // Process helpers: command resolution on Windows, clean env, tree kill.
 import { spawn, execFile, type SpawnOptions } from 'node:child_process';
 import { existsSync, readFileSync, statSync } from 'node:fs';
-import { createRequire } from 'node:module';
 import path from 'node:path';
 import { AGY_COMMAND } from './presets';
 import { TOOL_COMMANDS, TOOLS, type ToolId } from './providers';
@@ -15,7 +14,7 @@ export function getAppRoot(): string | undefined {
   return appRoot;
 }
 
-/** Where agent programs the app installs go (server/tools.ts). */
+/** Where the app's own copies of agent programs go (server/tools.ts). */
 let toolsDir: string | undefined;
 export function setToolsDir(dir: string): void {
   toolsDir = dir;
@@ -28,28 +27,85 @@ export interface ToolRecord {
   version: string;
 }
 
+/** The maker's own program on this PC: where its installer puts it, else on PATH. Undefined when it isn't there. */
+export function cliProgram(id: ToolId): string | undefined {
+  const file = which(expandVars(TOOLS[id].file)) ?? which(TOOLS[id].command);
+  // Claude Code's adapter can't start a .cmd, which is what npm leaves on PATH: what that one runs.
+  return id === 'claude' && file && /\.cmd$/i.test(file) ? (npmTarget(file) ?? file) : file;
+}
+
+/** The program or script an npm command file (.cmd) starts. */
+function npmTarget(cmd: string): string | undefined {
+  try {
+    const rel = /"%dp0%\\([^"]+)"\s+%\*/.exec(readFileSync(cmd, 'utf8'))?.[1];
+    const file = rel && path.join(path.dirname(cmd), rel);
+    return file && existsSync(file) ? file : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The app's own copy of an agent program, from npm: a script run with the app's Node. Undefined when there is none. */
+export function appCopy(id: ToolId): { file: string; version: string } | undefined {
+  if (!toolsDir) return undefined;
+  try {
+    const home = path.join(toolsDir, id);
+    const r: ToolRecord = JSON.parse(readFileSync(path.join(home, 'current.json'), 'utf8'));
+    const file = path.join(home, r.dir, r.entry);
+    if (existsSync(file)) return { file, version: r.version };
+  } catch {
+    /* not installed, or cut off before it finished */
+  }
+  return undefined;
+}
+
 /**
- * An agent program that is on this PC: a script of an npm package the app installed (run with the app's Node), or a
- * program its maker's own installer put in the user's folder. Undefined when it isn't there.
+ * Claude Code and Codex don't speak ACP themselves: a small adapter that comes with the app does, and starts the
+ * program named in a variable.
  */
-export function installedTool(id: ToolId): { file: string; script: boolean; version?: string } | undefined {
-  if (id === 'agy') {
-    const file = which(expandVars(AGY_COMMAND)) ?? which('agy');
-    return file ? { file, script: false } : undefined;
+const ADAPTERS: Partial<Record<ToolId, { file: () => string | undefined; variable: string }>> = {
+  claude: { file: () => findAppFile('node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js'), variable: 'CLAUDE_CODE_EXECUTABLE' },
+  codex: { file: () => findAppFile('vendor/codex-acp/codex-acp.mjs'), variable: 'CODEX_PATH' },
+};
+
+const versions = new Map<string, Promise<string | undefined>>();
+/** What a program says to --version, asked again only when its file changed. */
+export function programVersion(file: string): Promise<string | undefined> {
+  let key = file;
+  try {
+    const s = statSync(file);
+    key = `${file}\0${s.mtimeMs}\0${s.size}`;
+  } catch {
+    return Promise.resolve(undefined);
   }
-  if (toolsDir) {
-    try {
-      const home = path.join(toolsDir, id);
-      const r: ToolRecord = JSON.parse(readFileSync(path.join(home, 'current.json'), 'utf8'));
-      const file = path.join(home, r.dir, r.entry);
-      if (existsSync(file)) return { file, script: true, version: r.version };
-    } catch {
-      /* not installed, or cut off before it finished */
-    }
+  let v = versions.get(key);
+  if (!v) {
+    const c = /\.[cm]?js$/i.test(file) ? resolveCommand('$node', [file, '--version']) : resolveCommand(file, ['--version']);
+    v = new Promise((resolve) => {
+      execFile(c.file, c.args, { env: c.env, shell: c.shell, windowsHide: true, timeout: 20000, encoding: 'utf8' }, (_, out) => resolve(/\d+\.\d+\.\d+/.exec(out ?? '')?.[0]));
+    });
+    versions.set(key, v);
+    // No answer is no version: asked again next time.
+    void v.then((x) => x || versions.delete(key));
   }
-  // Grok's own installer (x.ai) puts it here.
-  const own = id === 'grok' ? path.join(process.env.USERPROFILE ?? '', '.grok', 'bin', 'grok.exe') : '';
-  return own && path.isAbsolute(own) && existsSync(own) ? { file: own, script: false } : undefined;
+  return v;
+}
+
+/** a is an earlier version than b. */
+export function olderThan(a: string, b: string): boolean {
+  const [x, y] = [a, b].map((v) => v.split('.').map(Number));
+  for (let i = 0; i < 3; i++) if ((x[i] ?? 0) !== (y[i] ?? 0)) return (x[i] ?? 0) < (y[i] ?? 0);
+  return false;
+}
+
+/** Says so when a command runs a maker's program that is too old to work with the app. */
+export async function tooOld(command: string): Promise<string | undefined> {
+  const t = Object.hasOwn(TOOL_COMMANDS, command) ? TOOL_COMMANDS[command] : undefined;
+  const min = t && !t.app && TOOLS[t.id].min;
+  const file = min && cliProgram(t.id);
+  const v = file && (await programVersion(file));
+  if (!v || !olderThan(v, min as string)) return undefined;
+  return `이 PC의 ${TOOLS[t!.id].name}는 버전이 낮아서 이 앱과 쓸 수 없어요 (지금 ${v}, 필요한 버전 ${min} 이상). 「AI 연결」에서 이 AI를 누르면 업데이트할 수 있어요.`;
 }
 
 /** The installed app's runtime\ folder (beside app\): node.exe, npm and npx, MinGit in git\ and GitHub CLI in gh\. */
@@ -190,29 +246,18 @@ export function nodeRuntime(): { file: string; env: Record<string, string> } {
   return { file: process.execPath, env: {} };
 }
 
-export function findPackageFile(pkg: string, rel: string): string | undefined {
+/** A file that comes with the app, by its path from the app's folder. */
+function findAppFile(rel: string): string | undefined {
   const bases = [appRoot, process.cwd(), path.dirname(process.argv[1] ?? '')].filter(Boolean) as string[];
   for (const base of bases) {
     let dir = path.resolve(base);
     for (let i = 0; i < 6; i++) {
-      const cand = path.join(dir, 'node_modules', pkg, rel);
+      const cand = path.join(dir, ...rel.split('/'));
       if (existsSync(cand)) return cand;
       const up = path.dirname(dir);
       if (up === dir) break;
       dir = up;
     }
-  }
-  try {
-    const req = createRequire(path.join(appRoot ?? process.cwd(), 'noop.js'));
-    const main = req.resolve(pkg);
-    let dir = path.dirname(main);
-    for (let i = 0; i < 4; i++) {
-      const cand = path.join(dir, rel);
-      if (existsSync(cand)) return cand;
-      dir = path.dirname(dir);
-    }
-  } catch {
-    /* not resolvable */
   }
   return undefined;
 }
@@ -241,6 +286,8 @@ export interface ResolvedCommand {
   args: string[];
   env: NodeJS.ProcessEnv;
   shell: boolean;
+  /** The variables the app itself added to env, for a caller that makes its own (a login in a terminal). */
+  set?: Record<string, string>;
   /** For shell: true, file and args before they were quoted for cmd.exe (for a caller that quotes for another shell). */
   plain?: { file: string; args: string[] };
 }
@@ -251,24 +298,35 @@ export function resolveCommand(command: string, args: string[] = [], extraEnv?: 
     const rt = nodeRuntime();
     return { file: rt.file, args: expandedArgs, env: cleanEnv({ ...rt.env, ...extraEnv }), shell: false };
   }
-  if (command === '$claude-acp') {
-    const entry = findPackageFile('@agentclientprotocol/claude-agent-acp', 'dist/index.js');
-    if (!entry) throw new Error('Claude ACP 어댑터(@agentclientprotocol/claude-agent-acp)를 찾지 못했어요. npm install을 확인해 주세요.');
-    const rt = nodeRuntime();
-    return { file: rt.file, args: [entry, ...expandedArgs], env: cleanEnv({ ...rt.env, ...extraEnv }), shell: false };
-  }
   // The Gemini CLI that came with the app was removed in 0.6.3; saved profiles were moved to agy then.
   if (command === '$gemini-cli') throw new Error(`앱에 들어 있던 Gemini CLI는 0.6.3부터 빠졌어요. 실행 명령을 ${AGY_COMMAND}(인자 acp)로 바꾸거나 「AI 연결」에서 Gemini를 다시 연결해 주세요.`);
   if (Object.hasOwn(TOOL_COMMANDS, command)) {
-    const id = TOOL_COMMANDS[command];
-    const tool = installedTool(id);
-    if (!tool) throw new Error(`이 PC에 ${TOOLS[id].name} 프로그램이 없어요. 「AI 연결」에서 이 AI를 누르면 앱이 설치해 줘요.`);
-    const envFor = (extra?: Record<string, string>) => (TOOLS[id].bash ? withBashTools(cleanEnv(extra)) : cleanEnv(extra));
-    if (!tool.script) return { file: tool.file, args: expandedArgs, env: envFor(extraEnv), shell: false };
+    const { id, app } = TOOL_COMMANDS[command];
+    const adapter = ADAPTERS[id];
     const rt = nodeRuntime();
-    return { file: rt.file, args: [tool.file, ...expandedArgs], env: envFor({ ...rt.env, ...extraEnv }), shell: false };
+    const script = (file: string, set: Record<string, string> = {}): ResolvedCommand => {
+      const env = cleanEnv({ ...rt.env, ...set, ...extraEnv });
+      return { file: rt.file, args: [file, ...expandedArgs], env: TOOLS[id].bash ? withBashTools(env) : env, set, shell: false };
+    };
+    if (app) {
+      const copy = appCopy(id);
+      if (!copy) throw new Error(`앱 전용 ${TOOLS[id].name}가 설치돼 있지 않아요. 「AI 연결」에서 이 AI를 누르면 앱이 설치해 줘요.`);
+      const c = script(copy.file);
+      // It brings its own program, whatever the PC's variable names.
+      if (adapter && !extraEnv?.[adapter.variable]) delete c.env[adapter.variable];
+      return c;
+    }
+    const file = cliProgram(id);
+    if (!file) throw new Error(`이 PC에 ${TOOLS[id].name}가 설치돼 있지 않아요. 「AI 연결」에서 이 AI를 누르면 앱이 설치해 줘요.`);
+    if (!adapter) {
+      const c = resolveCommand(file, args, extraEnv);
+      return TOOLS[id].bash ? { ...c, env: withBashTools(c.env) } : c;
+    }
+    const entry = adapter.file();
+    if (!entry) throw new Error(`${TOOLS[id].name}를 앱에 연결하는 파일을 찾지 못했어요. 앱을 다시 설치해 주세요.`);
+    return script(entry, { [adapter.variable]: file });
   }
-  if (command.startsWith('$')) throw new Error(`${command}는 앱에 없는 내장 명령이에요. 내장 명령은 $claude-acp, ${Object.keys(TOOL_COMMANDS).join(', ')}, $node예요.`);
+  if (command.startsWith('$')) throw new Error(`${command}는 앱에 없는 내장 명령이에요. 내장 명령은 ${Object.keys(TOOL_COMMANDS).join(', ')}, $node예요.`);
   const expanded = expandVars(command);
   // agy's installer puts it in %LOCALAPPDATA%\agy\bin; one installed some other way is found on PATH.
   const found = which(expanded) ?? (isAgy(expanded) ? which('agy') : undefined) ?? expanded;

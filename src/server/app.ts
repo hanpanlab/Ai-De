@@ -179,6 +179,7 @@ export class App {
     setToolsDir(toolsDir);
     this.tools = new Tools(toolsDir, (info) => broadcast({ type: 'install', info, tools: this.tools.list() }));
     void this.tools.sweep();
+    void this.lookTools();
     this.github = new GitHub((login) => broadcast({ type: 'github', login: login ?? null }));
     setTimeout(warmFolders, 3000).unref();
   }
@@ -1245,9 +1246,14 @@ export class App {
   /** A summary is being written for a new conversation (see summarizeToNew). */
   private summarizing = false;
 
-  /** The login command of an agent the app installs that has one of its own (Grok Build, Kimi Code). */
+  /** Looks again at which agent programs are on this PC: the user may have installed or updated one outside the app. */
+  async lookTools(): Promise<void> {
+    this.broadcast({ type: 'tools', tools: await this.tools.look() });
+  }
+
+  /** The login command of an agent program that has one of its own (Grok Build, Kimi Code). */
   private ownLogin(profile: AgentProfile): { name: string; args: string[] } | undefined {
-    const t = Object.hasOwn(TOOL_COMMANDS, profile.command ?? '') ? TOOLS[TOOL_COMMANDS[profile.command!]] : undefined;
+    const t = Object.hasOwn(TOOL_COMMANDS, profile.command ?? '') ? TOOLS[TOOL_COMMANDS[profile.command!].id] : undefined;
     return t?.login && { name: t.name, args: t.login };
   }
 

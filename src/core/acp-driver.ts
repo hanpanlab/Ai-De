@@ -2,7 +2,7 @@
 import type { ChildProcess } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { JsonRpcPeer } from './jsonrpc';
-import { killTree, missingProgram, resolveCommand, spawnResolved } from './proc';
+import { killTree, missingProgram, resolveCommand, spawnResolved, tooOld } from './proc';
 import { acpToolUpdate, formatRawInput, imagesOf } from './tooldetail';
 import { NotSentError, type AgentDriver, type AgentProfile, type DriverEvents, type PlanEntry, type PromptExtra, type PromptResult, type Role, type ToolDetail, type ToolEvent } from './types';
 
@@ -161,12 +161,12 @@ export class AcpDriver implements AgentDriver {
     const m = this.authMethods.find((x) => x?.id === methodId);
     if (!m) throw new Error(`${this.profile.name}: 로그인 방법(${methodId})이 없어요`);
     const meta = m._meta?.['terminal-auth'];
+    const own = resolveCommand(this.profile.command ?? '', this.profile.args ?? []);
     const extraEnv: Record<string, string> = {};
-    for (const [k, v] of Object.entries({ ...(this.profile.env ?? {}), ...(m.env ?? {}), ...(meta?.env ?? {}) })) if (typeof v === 'string') extraEnv[k] = v;
+    for (const [k, v] of Object.entries({ ...own.set, ...(this.profile.env ?? {}), ...(m.env ?? {}), ...(meta?.env ?? {}) })) if (typeof v === 'string') extraEnv[k] = v;
     // The terminal quotes for PowerShell, so a .cmd agent's file and args go as they are, not quoted for cmd.exe.
     if (m.type === 'terminal') {
-      const rc = resolveCommand(this.profile.command ?? '', this.profile.args ?? []);
-      const c = rc.plain ?? rc;
+      const c = own.plain ?? own;
       return { file: c.file, args: [...c.args, ...((m.args ?? []) as unknown[]).map(String)], env: extraEnv };
     }
     if (meta?.command) {
@@ -252,8 +252,9 @@ export class AcpDriver implements AgentDriver {
     if (!this.profile.command) throw new Error(`${this.profile.name}: 실행 명령이 비어 있어요`);
     // In-turn questions to another agent (ask_agent) can take minutes; Claude Code's MCP client honours this.
     const rc = resolveCommand(this.profile.command, this.profile.args ?? [], { MCP_TOOL_TIMEOUT: '1800000', ...(this.profile.env ?? {}) });
-    const missing = missingProgram(this.profile.name, rc);
+    const missing = missingProgram(this.profile.name, rc) ?? (await tooOld(this.profile.command));
     if (missing) throw new Error(missing);
+    if (this.disposed) throw new Error('이미 종료된 에이전트예요');
     const child = spawnResolved(rc, this.cwd);
     this.child = child;
     // An agent that dies while a message is still being written breaks the pipe. Its exit is reported below; unhandled,

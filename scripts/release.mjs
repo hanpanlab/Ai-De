@@ -12,7 +12,7 @@
 // %LOCALAPPDATA%\ai-de-build-cache and checked.
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { closeSync, cpSync, existsSync, mkdirSync, openSync, readFileSync, readSync, rmSync, statSync, writeFileSync, writeSync } from 'node:fs';
+import { closeSync, cpSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync, writeFileSync, writeSync } from 'node:fs';
 import path from 'node:path';
 
 const args = process.argv.slice(2);
@@ -61,6 +61,9 @@ const MINGIT = {
   file: 'MinGit-2.56.1.2-64-bit.zip',
   sha256: 'e9a9cad9be796c049d2bf709aadb728d85615011675b8e0c67548bda66f30d28',
 };
+
+/** vendor/codex-acp/codex-acp.mjs, as its README.md says. */
+const CODEX_ACP = 'a9ba016bbf8fff2ff4f070bd9937d143660838f0612133dfb73793cc47291df3';
 
 /** GitHub CLI (MIT), pinned by its release digest on GitHub: the zip holds bin\gh.exe and LICENSE. */
 const GH = {
@@ -135,9 +138,16 @@ cpSync('package.json', path.join(stage, 'app', 'package.json'));
 cpSync('package-lock.json', path.join(stage, 'app', 'package-lock.json'));
 cpSync('LICENSE', path.join(stage, 'app', 'LICENSE'));
 writeFileSync(path.join(stage, 'app', 'RELEASE.json'), JSON.stringify({ version, tag, sha, repo, builtAt: new Date().toISOString() }, null, 2));
+// --omit=optional leaves out Claude Code itself (@anthropic-ai/claude-agent-sdk-*, over half of the installer): the app
+// runs the one on the user's PC.
 const npmCli = path.join(path.dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js');
-if (existsSync(npmCli)) run(process.execPath, [npmCli, 'ci', '--omit=dev', '--no-audit', '--no-fund'], { cwd: path.join(stage, 'app') });
-else run('cmd.exe', ['/d', '/s', '/c', 'npm ci --omit=dev --no-audit --no-fund'], { cwd: path.join(stage, 'app') });
+if (existsSync(npmCli)) run(process.execPath, [npmCli, 'ci', '--omit=dev', '--omit=optional', '--no-audit', '--no-fund'], { cwd: path.join(stage, 'app') });
+else run('cmd.exe', ['/d', '/s', '/c', 'npm ci --omit=dev --omit=optional --no-audit --no-fund'], { cwd: path.join(stage, 'app') });
+if (readdirSync(path.join(stage, 'app', 'node_modules', '@anthropic-ai')).some((d) => /^claude-agent-sdk-/.test(d))) throw new Error('Claude Code가 설치 파일에 들어갔어');
+// The adapter that runs the user's Codex.
+const codexAcp = path.join('vendor', 'codex-acp', 'codex-acp.mjs');
+if (sha256Of(codexAcp) !== CODEX_ACP) throw new Error(`${codexAcp}의 해시가 달라`);
+cpSync(path.join('vendor', 'codex-acp'), path.join(stage, 'app', 'vendor', 'codex-acp'), { recursive: true });
 cpSync(process.execPath, path.join(stage, 'runtime', 'node.exe'));
 // npm and npx beside node.exe, laid out as in a Node install (npx.cmd finds node.exe and node_modules\npm next to it),
 // for agents and plugins that run through npx. The app puts runtime\ at the end of PATH.

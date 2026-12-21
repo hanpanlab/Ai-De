@@ -229,7 +229,7 @@ export function AgentEditor({ id, onClose }: { id: string; onClose: () => void }
               {p.driver === 'acp' ? (
                 <>
                   <label>실행 명령</label>
-                  <input className="inp" value={p.command ?? ''} onChange={(e) => set('command', e.target.value)} placeholder="$claude-acp 또는 실행 파일 경로" />
+                  <input className="inp" value={p.command ?? ''} onChange={(e) => set('command', e.target.value)} placeholder="$claude 또는 실행 파일 경로" />
                   <label>인자 (줄마다 하나)</label>
                   <textarea className="inp" value={argsText} onChange={(e) => setArgsText(e.target.value)} placeholder="acp" />
                   <label>자문 모드</label>
@@ -241,7 +241,7 @@ export function AgentEditor({ id, onClose }: { id: string; onClose: () => void }
                   <label>환경변수</label>
                   <textarea className="inp" value={envText} onChange={(e) => setEnvText(e.target.value)} placeholder="KEY=VALUE (줄마다 하나)" />
                   <div className="full hint">
-                    $claude-acp는 앱에 들어 있는 Claude Code, $codex·$grok·$kimi는 「AI 연결」에서 설치한 프로그램이에요. Gemini는 Antigravity CLI(%LOCALAPPDATA%\agy\bin\agy.exe, 인자 acp)를 써요. 모드 이름은 에이전트마다 달라요. 틀리면 로그 탭에 쓸 수 있는 모드 목록이 나와요.
+                    $claude·$codex·$grok·$kimi는 이 PC에 깔린 각 회사의 프로그램이고, 뒤에 -app을 붙이면(예: $claude-app) 앱 전용으로 설치한 프로그램이에요. Gemini는 Antigravity CLI(%LOCALAPPDATA%\agy\bin\agy.exe, 인자 acp)를 써요. 모드 이름은 에이전트마다 달라요. 틀리면 로그 탭에 쓸 수 있는 모드 목록이 나와요.
                   </div>
                 </>
               ) : (

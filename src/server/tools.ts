@@ -1,26 +1,38 @@
-// Agent programs the app installs when their AI is connected (core/providers.ts TOOLS): Codex, Grok Build and Kimi Code
-// from npm into a folder of the app's own, with the app's npm; Antigravity CLI (agy) with Google's own installer. One
-// install per program at a time. It goes on when the window closes and opens again, and its state rides in the app's.
+// Agent programs the app installs when their AI is connected (core/providers.ts TOOLS): the maker's own, with the maker's
+// installer, where every program on the PC finds it; or, when that one is not wanted, a copy of the app's own from npm,
+// with the app's npm. One install per program at a time. It goes on when the window closes and opens again, and its state
+// rides in the app's.
 import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, mkdirSync, promises as fsp, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { listApiModels } from '../core/api-driver';
-import { cleanEnv, installedTool, killTree, nodeRuntime, programPath, which, type ToolRecord } from '../core/proc';
+import { appCopy, cleanEnv, cliProgram, killTree, nodeRuntime, olderThan, programPath, programVersion, which, type ToolRecord } from '../core/proc';
 import { chatModels, LOCAL_SERVERS, TOOLS, type ToolId } from '../core/providers';
 import type { AgentProfile } from '../core/types';
 import { writeFileAtomic } from './files';
 
 export interface InstallInfo {
   tool: ToolId;
+  /** The app's own copy, not the maker's program. */
+  app?: boolean;
   state: 'running' | 'done' | 'failed' | 'cancelled';
   startedAt: number;
   error?: string;
 }
 
-export type ToolState = Record<ToolId, { installed: boolean; version?: string }>;
+export interface ToolStatus {
+  /** The maker's own program is on this PC. */
+  cli: boolean;
+  /** Its version, where the app needs a lowest one; `old` when it is below that. */
+  version?: string;
+  old?: boolean;
+  /** The version of the app's own copy, when there is one. */
+  app?: string;
+}
+export type ToolState = Record<ToolId, ToolStatus>;
 
-/** Google's installer for agy, as its quick start gives it. Without the progress bar PowerShell 5 downloads much faster. */
-const AGY_INSTALL = "$ProgressPreference='SilentlyContinue'; $ErrorActionPreference='Stop'; [Console]::OutputEncoding=[Text.Encoding]::UTF8; irm https://antigravity.google/cli/install.ps1 | iex";
+/** A maker's installer, as its own page gives it. Without the progress bar PowerShell 5 downloads much faster. */
+const installer = (url: string) => `$ProgressPreference='SilentlyContinue'; $ErrorActionPreference='Stop'; [Console]::OutputEncoding=[Text.Encoding]::UTF8; irm ${url} | iex`;
 const LIMIT_MS = 30 * 60000;
 
 /** npm's own script, next to the Node this runs on (the installed app's runtime\ has it too), else the one on PATH. */
@@ -61,28 +73,46 @@ export class Tools {
   constructor(
     private dir: string,
     private changed: (info: InstallInfo) => void,
-    private agyInstall = AGY_INSTALL,
+    /** The PowerShell line that installs a maker's program. */
+    private script: (id: ToolId) => string = (id) => installer(TOOLS[id].installer),
   ) {}
+
+  /** What each program said its version is, by its file. */
+  private versions = new Map<string, string | undefined>();
 
   /** Which programs are on this PC. */
   list(): ToolState {
     const out = {} as ToolState;
     for (const id of Object.keys(TOOLS) as ToolId[]) {
-      const t = installedTool(id);
-      out[id] = t ? { installed: true, version: t.version } : { installed: false };
+      const file = cliProgram(id);
+      const version = file && this.versions.get(file);
+      const min = TOOLS[id].min;
+      out[id] = { cli: !!file, version, old: (!!min && !!version && olderThan(version, min)) || undefined, app: appCopy(id)?.version };
     }
     return out;
+  }
+
+  /** Asks the programs that need a lowest version for theirs, and says what there is. */
+  async look(): Promise<ToolState> {
+    await Promise.all(
+      (Object.keys(TOOLS) as ToolId[]).map(async (id) => {
+        const file = TOOLS[id].min ? cliProgram(id) : undefined;
+        if (file) this.versions.set(file, await programVersion(file));
+      }),
+    );
+    return this.list();
   }
 
   installs(): InstallInfo[] {
     return [...this.runs.values()].map((r) => r.info);
   }
 
-  /** Starts installing (or, for one the app installed, updating) and returns at once; `changed` tells the rest. */
-  install(id: ToolId): void {
-    if (!Object.hasOwn(TOOLS, id)) throw new Error('앱이 설치하는 프로그램이 아니에요');
+  /** Starts installing or updating, the maker's program or the app's copy, and returns at once; `changed` tells the rest. */
+  install(id: ToolId, app = false): void {
+    const npm = Object.hasOwn(TOOLS, id) ? TOOLS[id].npm : undefined;
+    if (!Object.hasOwn(TOOLS, id) || (app && !npm)) throw new Error('앱이 설치하는 프로그램이 아니에요');
     if (this.runs.get(id)?.info.state === 'running') return;
-    const run: Run = { info: { tool: id, state: 'running', startedAt: Date.now() } };
+    const run: Run = { info: { tool: id, app: app || undefined, state: 'running', startedAt: Date.now() } };
     this.runs.set(id, run);
     this.changed(run.info);
     const end = (state: InstallInfo['state'], error?: string) => {
@@ -90,8 +120,7 @@ export class Tools {
       run.child = undefined;
       this.changed(run.info);
     };
-    const { npm } = TOOLS[id];
-    run.over = (npm ? this.fromNpm(id, npm.pkg, npm.bin, run) : this.agy(run)).then(
+    run.over = (app ? this.fromNpm(id, npm!.pkg, npm!.bin, run) : this.official(id, run)).then(
       () => end('done'),
       (e: any) => (run.cancelled ? end('cancelled') : end('failed', String(e?.message ?? e))),
     );
@@ -111,9 +140,19 @@ export class Tools {
     await Promise.race([Promise.all(running.map(([, r]) => r.over)), new Promise((r) => setTimeout(r, 5000).unref())]);
   }
 
-  private async agy(run: Run): Promise<void> {
-    await this.exec(run, programPath('powershell.exe'), ['-NoProfile', '-NonInteractive', '-Command', this.agyInstall], process.env.USERPROFILE ?? process.cwd(), cleanEnv());
-    if (!installedTool('agy')) throw new Error('설치 프로그램은 끝났는데 agy.exe가 보이지 않아요. 백신이 막았을 수 있어요.');
+  /** The maker's installer; run again it brings the newest version, so it updates too. */
+  private async official(id: ToolId, run: Run): Promise<void> {
+    const { name, min, installer: url } = TOOLS[id];
+    try {
+      // Codex's asks questions otherwise.
+      await this.exec(run, programPath('powershell.exe'), ['-NoProfile', '-NonInteractive', '-Command', this.script(id)], process.env.USERPROFILE ?? process.cwd(), cleanEnv({ CODEX_NON_INTERACTIVE: '1' }));
+    } catch (e: any) {
+      // It may need an answer only the user can give, such as replacing an old copy.
+      throw new Error(`${e?.message ?? e}\n직접 설치하려면 PowerShell에서 이 줄을 실행하고 다시 와 주세요: irm ${url} | iex`);
+    }
+    if (!cliProgram(id)) throw new Error(`설치 프로그램은 끝났는데 ${name}가 보이지 않아요. 백신이 막았을 수 있어요.`);
+    const now = (await this.look())[id];
+    if (now.old) throw new Error(`설치 프로그램은 끝났는데 ${name}가 아직 ${now.version}이에요 (필요한 버전 ${min} 이상). 켜져 있는 ${name}를 모두 닫고 다시 해 주세요.`);
   }
 
   /**

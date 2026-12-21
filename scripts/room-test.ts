@@ -1961,23 +1961,26 @@ if (mine()) {
   check(g.command === AGY_COMMAND && g.args?.join(' ') === 'acp' && g.model === 'gemini-4-neon-high' && g.modes?.worker === 'accept-edits' && g.note === d.note, 'from 0.6.1, a Gemini on the bundled CLI runs agy', JSON.stringify(g));
   check(g.enabled === false && g.name === 'Gemini' && g.color === '#4285f4', 'it keeps its on/off, name and colour');
   check(ids(from061.profiles) === 'claude,gemini,codex' && JSON.stringify(byId(from061.profiles, 'codex')) === JSON.stringify(codexOff), 'the untouched Antigravity duplicate goes; a switched-off Codex stays as saved', ids(from061.profiles));
-  check(from061.changed && from061.done.join() === 'gemini-agy,no-gemini-cli,codex-tool', 'the one-time upgrades are recorded', from061.done.join());
+  check(from061.changed && from061.done.join() === 'gemini-agy,no-gemini-cli,codex-tool,claude-cli', 'the one-time upgrades are recorded', from061.done.join());
   check(saved061[1].command === '$gemini-cli' && saved061.length === 4, 'the saved list itself is not changed');
 
   // 0.6.2 → 0.6.3, a PC with agy: Gemini already agy, the Gemini CLI agent 0.6.2 added is there untouched.
   const agyGemini = structuredClone(d);
   const from062 = upgradeSavedProfiles([claude, { ...agyGemini, enabled: false }, cliPreset062], ['gemini-agy']);
-  check(ids(from062.profiles) === 'claude,gemini' && from062.changed && from062.done.join() === 'gemini-agy,no-gemini-cli,codex-tool', "from 0.6.2, the untouched Gemini CLI agent goes", ids(from062.profiles));
+  check(ids(from062.profiles) === 'claude,gemini' && from062.changed && from062.done.join() === 'gemini-agy,no-gemini-cli,codex-tool,claude-cli', "from 0.6.2, the untouched Gemini CLI agent goes", ids(from062.profiles));
   // 0.6.2 → 0.6.3, a PC that had no agy: Gemini still on the Gemini CLI, Antigravity still there.
   const from062NoAgy = upgradeSavedProfiles([claude, cli061, agy061], ['gemini-agy']);
   check(byId(from062NoAgy.profiles, 'gemini')!.command === AGY_COMMAND && !byId(from062NoAgy.profiles, 'antigravity'), 'from 0.6.2 without agy, Gemini moves to agy now and the duplicate goes');
 
-  // 0.7.0 → 0.8.0: Codex moves to its adapter's new package, which the app installs. A command of the user's own stays.
+  // 0.7.0 → 0.8.0: Codex moves to the app's own adapter, and Claude from the one that came with the app to the PC's own. A
+  // command of the user's own stays.
   const codex070: AgentProfile = { ...codexOff, enabled: true, command: 'npx', args: ['-y', '@zed-industries/codex-acp'], modes: { advisor: 'read-only', leader: 'auto', worker: 'auto' }, model: 'gpt-6', note: '미검증. codex CLI 로그인이 필요해요.' };
   const ownCodex: AgentProfile = { ...codex070, id: 'codex2', args: ['-y', '@zed-industries/codex-acp@0.9.0'], note: '내 것' };
-  const from070 = upgradeSavedProfiles([claude, codex070, ownCodex, cli061], ['gemini-agy', 'no-gemini-cli']);
+  const claude070: AgentProfile = { ...claude, command: '$claude-acp', model: 'opus', instructions: '짧게', note: 'Claude Code가 앱에 들어 있어요. 처음 쓸 때 에이전트 설정의 「로그인」에서 Claude 계정이나 Anthropic Console로 로그인해 주세요.' };
+  const from070 = upgradeSavedProfiles([claude070, codex070, ownCodex, cli061], ['gemini-agy', 'no-gemini-cli']);
+  check(JSON.stringify(from070.profiles[0]) === JSON.stringify({ ...claude070, command: '$claude', note: claude.note }), 'from 0.7.0, Claude runs the Claude Code on the PC, the rest as it was', JSON.stringify(from070.profiles[0]));
   const cx = byId(from070.profiles, 'codex')!;
-  check(cx.command === '$codex' && !cx.args?.length && cx.modes?.worker === 'workspace-write' && cx.enabled && cx.model === 'gpt-6' && cx.note === codexOff.note, 'from 0.7.0, Codex runs what the app installs', JSON.stringify(cx));
+  check(cx.command === '$codex' && !cx.args?.length && cx.modes?.worker === 'workspace-write' && cx.enabled && cx.model === 'gpt-6' && cx.note === codexOff.note, 'from 0.7.0, Codex runs the one on the PC', JSON.stringify(cx));
   check(JSON.stringify(byId(from070.profiles, 'codex2')) === JSON.stringify(ownCodex) && byId(from070.profiles, 'gemini')!.command === '$gemini-cli', 'a Codex command of the user\'s own stays, and an earlier upgrade does not run again');
 
   // Only one pass, and only untouched duplicates go.
@@ -2034,7 +2037,7 @@ if (mine()) {
   } finally {
     process.env.PATH = savedPath;
   }
-  check(!missingProgram('N', resolveCommand('$node', [])) && !missingProgram('C', resolveCommand('$claude-acp', [])), 'programs that are there are not flagged');
+  check(!missingProgram('N', resolveCommand('$node', [])), 'a program that is there is not flagged');
 }
 
 // A room whose saved settings name agents that are gone (0.6.3 drops untouched duplicates) still works.

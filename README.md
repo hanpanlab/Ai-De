@@ -45,7 +45,7 @@
     <td align="center" valign="top" width="33%">
       <img src="docs/images/feature-install.png" height="140" alt=""><br>
       <b>설치는 간단하게</b><br><br>
-      git, GitHub CLI, Node.js, Claude Code가 설치 파일에 들어 있어요. 다른 AI에 필요한 프로그램은 연결할 때 앱이 먼저 알려 주고 설치해요. 처음 켜면 설정 안내가 폴더, AI 연결, git·GitHub을 차례로 도와줘요.
+      git, GitHub CLI, Node.js가 설치 파일에 들어 있어요. AI마다 필요한 프로그램은 PC에 깔려 있으면 그대로 쓰고, 없으면 연결할 때 앱이 먼저 알려 주고 설치해요. 처음 켜면 설정 안내가 폴더, AI 연결, git·GitHub을 차례로 도와줘요.
     </td>
   </tr>
 </table>
@@ -86,10 +86,10 @@
 
 [최신 릴리스](https://github.com/hanpanlab/Ai-De/releases/latest)에서 `Ai-De-Setup-<버전>.exe`를 받으세요.
 
-받은 exe를 실행하면 `%LOCALAPPDATA%\Programs\Ai-De`에 설치하고 시작 메뉴와 바탕 화면에 바로 가기를 만들어요. 관리자 권한은 필요 없어요. Node 런타임과 npm·npx, git(MinGit), GitHub CLI(gh), Claude Code(Claude ACP 어댑터)가 들어 있어요. 다른 AI에 필요한 프로그램은 「AI 연결」에서 그 AI를 고를 때만 설치해요(아래 「AI 연결」). 이 컴퓨터에 git, gh, Node.js가 따로 깔려 있으면, 이름으로 부르는 명령(git, gh, 작업 명령, 플러그인의 `npx` 등)은 그쪽을 먼저 써요(앱 것은 PATH 맨 뒤에 붙어요). 앱 서버와 Claude 에이전트는 앱에 든 Node로 돌아요.
+받은 exe를 실행하면 `%LOCALAPPDATA%\Programs\Ai-De`에 설치하고 시작 메뉴와 바탕 화면에 바로 가기를 만들어요. 관리자 권한은 필요 없어요. Node 런타임과 npm·npx, git(MinGit), GitHub CLI(gh)가 들어 있어요. AI에 필요한 프로그램은 「AI 연결」에서 그 AI를 고를 때만 설치해요(아래 「AI 연결」). 이 컴퓨터에 git, gh, Node.js가 따로 깔려 있으면, 이름으로 부르는 명령(git, gh, 작업 명령, 플러그인의 `npx` 등)은 그쪽을 먼저 써요(앱 것은 PATH 맨 뒤에 붙어요). 앱 서버와, Claude Code·Codex를 앱에 이어 주는 어댑터는 앱에 든 Node로 돌아요.
 
 - 서명하지 않은 exe라서 SmartScreen이 "Windows의 PC 보호" 창을 띄울 수 있어요. `추가 정보` → `실행`을 누르세요. 스마트 앱 컨트롤이 켜진 PC에서는 실행이 막혀요.
-- 제거: 설정 → 앱 → 설치된 앱 → Ai-De → 제거. 앱이 npm에서 받은 프로그램(Codex, Grok Build, Kimi Code)도 같이 지워요. Antigravity CLI와 각 AI의 로그인, 설정과 대화 기록(`%APPDATA%\Ai-De`)은 남겨 둬요.
+- 제거: 설정 → 앱 → 설치된 앱 → Ai-De → 제거. `앱 전용으로 설치`한 프로그램도 같이 지워요. 각 회사의 공식 설치 프로그램으로 깐 것(Claude Code, Codex, Antigravity CLI, Grok Build, Kimi Code)과 각 AI의 로그인, 설정과 대화 기록(`%APPDATA%\Ai-De`)은 남겨 둬요.
 - 설치 옵션: `/S`(묻지 않음), `/dir=경로`, `/shortcuts=none`.
 
 ## 설치 (git 폴더, 개발용)
@@ -126,24 +126,26 @@ git clone https://github.com/hanpanlab/Ai-De.git
 
 설정 안내의 `AI 연결` 단계나 사이드바 `에이전트`의 `＋`에서 AI를 고르면, 필요한 것만 차례로 해 줘요. 연결이 끝나면 그 AI가 켜진 채 목록에 들어가요. 새로 설치하면 연결된 AI가 없고, 고른 것만 들어가요.
 
-| AI | 계정으로 연결 | API 키로 연결 |
-| --- | --- | --- |
-| Claude | Claude Code (앱에 들어 있어요) | Anthropic API |
-| GPT | Codex (약 500MB, 연결할 때 설치) | OpenAI API |
-| Gemini | Antigravity CLI (연결할 때 설치) | Google AI Studio API |
-| Grok | Grok Build (약 250MB, 연결할 때 설치) | xAI API |
-| DeepSeek | - | DeepSeek API |
-| Kimi | Kimi Code (약 60MB, 연결할 때 설치) | Moonshot AI API |
-| 로컬 AI | Ollama나 LM Studio에서 켜 둔 모델 (계정도 키도 필요 없어요) | - |
-| Mistral, Qwen, OpenRouter | - | 각 회사의 API (`다른 AI 더 보기`) |
+| AI | 기본: 공식 CLI에 계정으로 | 앱 전용으로 설치 | API 키로 연결 |
+| --- | --- | --- | --- |
+| Claude | Claude Code (2.1.327 이상) | 약 310MB | Anthropic API |
+| GPT | Codex (0.178.0 이상) | 약 500MB | OpenAI API |
+| Gemini | Antigravity CLI | - | Google AI Studio API |
+| Grok | Grok Build | 약 250MB | xAI API |
+| Kimi | Kimi Code (2.0.0 이상. 옛 Kimi CLI가 아니에요) | 약 60MB | Moonshot AI API |
+| DeepSeek | - | - | DeepSeek API |
+| Mistral, Qwen, OpenRouter | - | - | 각 회사의 API (`다른 AI 더 보기`) |
+| 로컬 AI | Ollama나 LM Studio에서 켜 둔 모델 (계정도 키도 필요 없어요) | - | - |
 
-- **설치**: 필요한 프로그램이 없으면 무엇을 어디서 받는지 먼저 보여 주고, `설치하고 연결하기`를 눌러야 받아요. 관리자 권한은 쓰지 않고, 끝나면 로그인으로 이어져요. Codex, Grok Build, Kimi Code는 npm의 공식 패키지를 앱 폴더 안(`tools`)에 받고, Antigravity CLI는 Google의 공식 설치 프로그램이 `%LOCALAPPDATA%\agy`에 깔아요. 이미 깔려 있는 Antigravity CLI와 Grok Build는 그대로 써요.
+- **공식 CLI가 먼저예요**: 이 PC에 깔려 있는 각 회사의 CLI를 찾아서 그대로 써요. 터미널에서 이미 로그인해 뒀으면 앱에서도 로그인돼 있어요. 없으면 무엇을 어디서 받는지 먼저 보여 주고, `설치하고 연결하기`를 눌러야 그 회사의 공식 설치 프로그램으로 설치해요. 버전이 낮으면 `업데이트하고 연결하기`가 나와요. 관리자 권한은 쓰지 않고, 끝나면 로그인으로 이어져요. 설치가 안 되면 PowerShell에서 직접 실행할 한 줄을 알려 줘요.
+- **공식 CLI가 없거나 아직 못 붙인 곳**: DeepSeek, Mistral, Qwen, OpenRouter는 지금은 API 키로만 연결돼요.
+- **차선책**: 공식 CLI를 쓰기 어려우면 아래쪽의 작은 버튼으로 다른 방법을 골라요. `앱 전용으로 설치`는 같은 프로그램을 npm의 공식 패키지로 앱 폴더 안(`tools`)에만 받아서, PC에 깔린 것과 섞이지 않아요. 저절로 업데이트되지 않아서 `업데이트` 버튼이 따로 있어요. 나머지는 API 키예요.
 - **계정**: 로그인은 각 회사의 프로그램이 브라우저나 앱의 터미널에서 직접 해요. 어떤 플랜이 필요한지는 회사마다 달라요(Claude는 유료 플랜이나 Anthropic Console 계정이 필요해요).
 - **API 키**: `API 키 만들러 가기`로 그 회사의 페이지를 열고, 만든 키를 붙여 넣으면 키를 확인한 뒤 맞는 모델을 골라 줘요. 모델은 그 자리에서 바꿀 수 있어요. 쓴 만큼 요금이 나와요.
 - **로컬 AI**: 켜져 있는 Ollama와 LM Studio를 찾아서 모델을 고르게 해요. 도구를 쓸 줄 아는 모델이어야 파일 작업이 돼요.
 - **그 밖의 에이전트**: `다른 AI 더 보기` 아래의 `직접 설정해서 추가하기`에서 실행 명령이나 API 주소를 직접 적거나, 레지스트리에서 골라요.
-- **예전 버전에서 업데이트하면**: 쓰던 에이전트와 설정은 그대로예요. 0.7.0까지의 Codex 프리셋만 새 Codex 프로그램을 쓰게 바뀌어서, 「AI 연결」의 GPT에서 한 번 설치해야 해요.
-- GPT, Grok, Kimi는 실제 프로그램을 설치해 역할별 제한까지 확인했지만, 계정 로그인과 각 API는 아직 실제 계정으로 끝까지 시험하지 못했어요. 문제가 있으면 [이슈](https://github.com/hanpanlab/Ai-De/issues)로 알려 주세요.
+- **예전 버전에서 업데이트하면**: 쓰던 에이전트와 설정은 그대로예요. 다만 0.7.0까지는 Claude Code가 앱에 들어 있었는데 이제는 PC에 깔린 것을 써요. 깔려 있지 않으면 「AI 연결」의 Claude에서 한 번 설치해 주세요. 로그인은 그대로 이어져요. Codex 프리셋도 PC에 깔린 Codex를 쓰게 바뀌어요.
+- GPT, Grok, Kimi는 실제 프로그램으로 연결과 역할별 제한을, Claude는 연결과 앱 도구를 확인했지만, 각 회사의 공식 설치 프로그램을 앱에서 실행하는 것과 계정 로그인, 각 API는 아직 끝까지 시험하지 못했어요. 문제가 있으면 [이슈](https://github.com/hanpanlab/Ai-De/issues)로 알려 주세요.
 
 ## 업데이트
 
@@ -357,7 +359,7 @@ CLI 에이전트(Claude, Gemini)는 자기 차례 도중에 `ask_agent` 도구�
 
 보통은 「AI 연결」이 로그인까지 해 줘요. CLI(ACP) 에이전트 설정 창의 `로그인`은 에이전트를 띄워 로그인 방법을 물어보고(세션은 만들지 않고 메시지도 안 보내요) 추천 방법 하나를 버튼으로 보여 줘요. Claude는 `Claude Subscription`, Gemini는 `Continue with Google`, Codex는 ChatGPT 로그인이 추천이에요. Grok Build와 Kimi Code는 터미널에서 그 프로그램의 `login` 명령을 실행해요. 에이전트가 알려 준 나머지 방법(API 키, 회사 계정 등)은 `다른 방법 N개`를 누르면 나와요. 폴더를 열지 않았으면 터미널이 필요 없는 방법을 먼저 골라 줘요. 로그인은 에이전트가 직접 하고, 앱은 비밀번호나 토큰을 보지도 저장하지도 않아요.
 
-- 터미널 방법(Claude의 `Claude Subscription`, `Anthropic Console`, Gemini의 `Log in from the terminal`): 프로젝트 터미널 탭에서 에이전트의 로그인 명령(Claude는 앱에 든 Claude Code의 `auth login`, Gemini는 `agy acp --login`)을 실행해요. 브라우저와 터미널에서 안내를 따라 하면 돼요. 터미널이 프로젝트 폴더에서 열려서 폴더를 연 뒤에만 돼요. 설정 창은 닫히지 않으니(저장 안 한 내용도 그대로) 닫고 터미널로 가면 돼요.
+- 터미널 방법(Claude의 `Claude Subscription`, `Anthropic Console`, Gemini의 `Log in from the terminal`): 프로젝트 터미널 탭에서 에이전트의 로그인 명령(Claude는 Claude Code의 `auth login`, Gemini는 `agy acp --login`)을 실행해요. 브라우저와 터미널에서 안내를 따라 하면 돼요. 터미널이 프로젝트 폴더에서 열려서 폴더를 연 뒤에만 돼요. 설정 창은 닫히지 않으니(저장 안 한 내용도 그대로) 닫고 터미널로 가면 돼요.
 - 에이전트 방법(Gemini의 `Continue with Google` 등): 앱이 에이전트에게 로그인을 맡기고, 에이전트가 브라우저를 열어요. 폴더 없이도 돼요. 4분 안에 끝나야 해요. API 키 방법은 그 에이전트의 환경 변수에 키가 있어야 해요.
 - 에이전트가 지원하면 지금 로그인돼 있는지와 계정도 보여 줘요(Claude).
 - 대화 중에 로그인이 필요하다는 오류가 나면 같은 곳에서 로그인한 뒤 다시 보내면 돼요. 그 메시지는 에이전트에게 안 간 것으로 쳐서 다음 차례에 다시 가고, 에이전트는 새로 띄워서 새 로그인을 읽게 해요.
@@ -496,4 +498,4 @@ npm run release      # out/release/Ai-De-Setup-<버전>.exe 만들기 (--publish
 
 ## 라이선스
 
-MIT (`LICENSE`). 설치 파일에 같이 들어가는 프로그램은 각자의 라이선스를 따라요: Claude Code(`@anthropic-ai/claude-agent-sdk`)는 Anthropic 약관, MinGit(`runtime\git`, Git for Windows)은 GPLv2(같이 든 Bash는 GPLv3, 소스 위치는 `runtime\git\SOURCE.txt`), GitHub CLI(`runtime\gh`)는 MIT, npm은 Artistic-2.0, WebView2 DLL은 Microsoft 라이선스(`window\WebView2-LICENSE.txt`), Node.js 런타임은 Node.js 라이선스(`runtime\LICENSE-node.txt`), 나머지 npm 패키지는 각자의 라이선스.
+MIT (`LICENSE`). 설치 파일에 같이 들어가는 프로그램은 각자의 라이선스를 따라요: Claude Code를 이어 주는 어댑터(`@agentclientprotocol/claude-agent-acp`)와 Codex 어댑터(`vendor\codex-acp`)는 Apache-2.0, 거기에 쓰는 `@anthropic-ai/claude-agent-sdk`는 Anthropic 약관(Claude Code 프로그램은 들어 있지 않아요), MinGit(`runtime\git`, Git for Windows)은 GPLv2(같이 든 Bash는 GPLv3, 소스 위치는 `runtime\git\SOURCE.txt`), GitHub CLI(`runtime\gh`)는 MIT, npm은 Artistic-2.0, WebView2 DLL은 Microsoft 라이선스(`window\WebView2-LICENSE.txt`), Node.js 런타임은 Node.js 라이선스(`runtime\LICENSE-node.txt`), 나머지 npm 패키지는 각자의 라이선스.
