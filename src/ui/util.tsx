@@ -44,7 +44,7 @@ export interface FolderPickOpts {
   start?: string;
 }
 
-export type Panel = 'instructions' | 'plugins' | 'update' | 'setups' | 'env';
+export type Panel = 'instructions' | 'plugins' | 'update' | 'setups' | 'env' | 'report';
 
 export interface DialogOpts {
   title: string;

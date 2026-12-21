@@ -17,6 +17,7 @@ import { longDraft, unsavedForms } from './unsaved';
 import { RightPanel } from './RightPanel';
 import { SetupsPanel } from './SetupsPanel';
 import { EnvPanel } from './EnvPanel';
+import { ReportPanel } from './ReportPanel';
 import { Icon } from './icons';
 import { Sidebar } from './Sidebar';
 import { useNotifications } from './notify';
@@ -379,6 +380,7 @@ export function App() {
               { label: '알림', icon: bell.active ? 'bell' : 'bellOff', hint: bell.active ? '켜짐' : '꺼짐', title: bell.title, onClick: () => void toggleBell() },
               { label: '환경 점검', icon: 'pulse', title: 'git, GitHub CLI, Node.js, 에이전트, 터미널이 제대로 준비됐는지 확인해요', onClick: () => setPanel('env') },
               { label: '에이전트 로그', icon: 'list', title: '에이전트 프로세스의 로그 (문제 진단용)', onClick: () => ctx.showTab('logs') },
+              { label: '문제 알리기', icon: 'flag', title: '무슨 일이 있었는지 적고, 버전과 최근 로그를 모아 복사하거나 저장해요', onClick: () => setPanel('report') },
               'line',
               { label: '처음 설정 안내', icon: 'help', title: '폴더 열기, AI 연결, git과 GitHub, 대화 방식', onClick: () => setGuide('open') },
               { label: '단축키', icon: 'keyboard', hint: 'Ctrl+/', onClick: () => setKeysHelp(true) },
@@ -425,6 +427,7 @@ export function App() {
           {panel === 'plugins' && <PluginsPanel onClose={() => setPanel(null)} />}
           {panel === 'setups' && room && <SetupsPanel onClose={() => setPanel(null)} />}
           {panel === 'env' && <EnvPanel onClose={() => setPanel(null)} />}
+          {panel === 'report' && <ReportPanel onClose={() => setPanel(null)} />}
           {quickOpen && room && <QuickOpen onClose={() => setQuickOpen(false)} />}
           {keysHelp && <KeysHelp onClose={() => setKeysHelp(false)} />}
         </Boundary>
@@ -462,6 +465,26 @@ export function App() {
               ))}
             </div>
             <button className="btn" onClick={() => act('warnings.dismiss')}>
+              확인
+            </button>
+          </div>
+        )}
+        {state.lastCrash && !state.lastCrash.seen && !state.warnings.length && !newBuild && (
+          <div className="warn-banner" role="alert">
+            <div className="warn-text">
+              <div>지난번에 앱이 갑자기 꺼졌어요 ({new Date(state.lastCrash.at).toLocaleString('ko-KR', { dateStyle: 'medium', timeStyle: 'short' })}쯤).</div>
+              <div>{state.lastCrash.why ? state.lastCrash.why.split('\n')[0].slice(0, 200) : 'PC가 꺼지면서 같이 꺼진 거라면 넘어가도 돼요.'}</div>
+            </div>
+            <button
+              className="btn"
+              onClick={() => {
+                setPanel('report');
+                void act('crash.seen');
+              }}
+            >
+              기록 보기
+            </button>
+            <button className="btn ghost" onClick={() => act('crash.seen')}>
               확인
             </button>
           </div>

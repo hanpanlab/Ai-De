@@ -1,6 +1,7 @@
 // Keeps an error in one part of the window to that part: without this, React takes the whole page down with it, and the
 // app is an empty window until it is opened again.
 import { Component, type ErrorInfo, type ReactNode } from 'react';
+import { logError } from './errors';
 
 interface Props {
   /** What the part is called on the screen. None: the whole window. */
@@ -29,6 +30,7 @@ export class Boundary extends Component<Props, State> {
 
   componentDidCatch(e: unknown, info: ErrorInfo): void {
     this.setState({ where: info.componentStack ?? undefined });
+    logError(this.props.name ?? '전체', e, info.componentStack?.trim().split('\n').slice(0, 8).join('\n'));
   }
 
   componentDidUpdate(before: Props): void {

@@ -12,7 +12,7 @@ import path from 'node:path';
 import { Readable } from 'node:stream';
 import { rm, rmdir } from 'node:fs/promises';
 import { pipeline } from 'node:stream/promises';
-import { programPath } from '../core/proc';
+import { endAt, programPath } from '../core/proc';
 
 export interface ReleaseInfo {
   version: string;
@@ -104,10 +104,12 @@ function gitEnv(): NodeJS.ProcessEnv {
 
 function exec(file: string, args: string[], cwd: string, timeoutMs: number, env: NodeJS.ProcessEnv = process.env): Promise<RunResult> {
   return new Promise((resolve) => {
-    execFile(programPath(file), args, { cwd, env, windowsHide: true, timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024, encoding: 'utf8' }, (err: any, stdout, stderr) => {
+    const child = execFile(programPath(file), args, { cwd, env, windowsHide: true, maxBuffer: 16 * 1024 * 1024, encoding: 'utf8' }, (err: any, stdout, stderr) => {
+      clearTimeout(limit);
       const out = `${stdout ?? ''}${stderr ?? ''}`.trim() || String(err?.message ?? '');
       resolve({ code: err ? (typeof err.code === 'number' ? err.code : 1) : 0, out });
     });
+    const limit = endAt(child, timeoutMs);
   });
 }
 
@@ -157,6 +159,7 @@ export class Updater {
   }
 
   private say(line: string): void {
+    console.log(`업데이트: ${line}`);
     this.set({ log: [...this.info.log, line].slice(-200) });
   }
 

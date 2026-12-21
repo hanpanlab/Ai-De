@@ -1,5 +1,5 @@
 // Process helpers: command resolution on Windows, clean env, tree kill.
-import { spawn, execFile, type SpawnOptions } from 'node:child_process';
+import { spawn, execFile, type ChildProcess, type SpawnOptions } from 'node:child_process';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { AGY_COMMAND } from './presets';
@@ -399,17 +399,36 @@ export function killTree(pid: number | undefined): Promise<void> {
   });
 }
 
+/**
+ * A time limit for an execFile that ends all the program started. Its own `timeout` ends the program alone: Git for
+ * Windows' cmd\git.exe is a small one that starts the real git, and that went on, and finished, after the app had said it
+ * was stopped. Clear the timer when the program's answer comes.
+ */
+export function endAt(child: ChildProcess, ms: number, onLate?: () => void): NodeJS.Timeout {
+  return setTimeout(async () => {
+    onLate?.();
+    if (child.exitCode === null) await killTree(child.pid);
+    child.kill();
+    // Held open by something that outlived it, these would keep the answer from coming.
+    child.stdout?.destroy();
+    child.stderr?.destroy();
+  }, ms);
+}
+
 /** `killed`: stopped at the time limit (its exit code then says nothing). */
 export function run(file: string, args: string[], cwd: string, timeoutMs = 60000, input?: string): Promise<{ code: number; stdout: string; stderr: string; killed?: boolean }> {
   return new Promise((resolve) => {
-    const child = execFile(programPath(file), args, { cwd, windowsHide: true, timeout: timeoutMs, maxBuffer: 32 * 1024 * 1024, encoding: 'utf8' }, (err: any, stdout, stderr) => {
+    let late = false;
+    const child = execFile(programPath(file), args, { cwd, windowsHide: true, maxBuffer: 32 * 1024 * 1024, encoding: 'utf8' }, (err: any, stdout, stderr) => {
+      clearTimeout(limit);
       resolve({
         code: err ? (typeof err.code === 'number' ? err.code : 1) : 0,
         stdout: String(stdout ?? ''),
         stderr: String(stderr ?? (err?.message ?? '')),
-        ...(err?.killed ? { killed: true } : {}),
+        ...(err && (late || err.killed) ? { killed: true } : {}),
       });
     });
+    const limit = endAt(child, timeoutMs, () => (late = true));
     if (input === undefined) return;
     // A program that ends before it read all of this: its exit code says so.
     child.stdin?.on('error', () => undefined);

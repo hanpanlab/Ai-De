@@ -41,6 +41,11 @@ export class SecretStore {
     return r.value ?? {};
   }
 
+  /** The values read or saved in this run, for the log to leave out. */
+  known(): string[] {
+    return [...this.cache.values()];
+  }
+
   names(): string[] {
     return Object.keys(this.load());
   }

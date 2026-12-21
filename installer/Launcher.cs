@@ -34,11 +34,37 @@ static class Launcher
         // The user just started this, so it may bring a window forward; the hidden server it starts may not. Pass that on,
         // so the app window comes up in front instead of behind what is open.
         Ui.LetNextWindowForward();
-        try { Process.Start(psi); }
+        Process p;
+        try { p = Process.Start(psi); }
         catch (Exception e)
         {
             Ui.Ask(Common.AppName + "를 시작하지 못했어요: " + e.Message, Common.AppName, Ui.Kind.Error, false);
             return 1;
+        }
+        return Watch(p);
+    }
+
+    /// <summary>
+    /// Stays until the server has been up for some seconds, a minute at most: the server has no window, so one that fails
+    /// before its window is there would leave the user with nothing on the screen.
+    /// </summary>
+    static int Watch(Process p)
+    {
+        int up = 0;
+        for (int i = 0; i < 300 && up < 25; i++)
+        {
+            if (p.WaitForExit(200))
+            {
+                // 0: the app was open already, and that one shows its window.
+                if (p.ExitCode == 0) return 0;
+                string mark = Common.NoteOf(p.Id, Common.RunningMark);
+                string text = Common.AppName + "를 시작하지 못했어요 (코드 " + p.ExitCode + ").";
+                if (mark == null) Ui.Ask(text + "\n데이터 폴더(%APPDATA%\\Ai-De)의 logs 폴더에 기록이 있을 수 있어요.", Common.AppName, Ui.Kind.Error, false);
+                else if (Ui.Ask(text + "\n이유는 app.log에 적혀 있어요. 로그 폴더를 열까요?", Common.AppName, Ui.Kind.Error, true))
+                    try { Process.Start("explorer.exe", "\"" + Path.GetDirectoryName(mark) + "\""); } catch { }
+                return 1;
+            }
+            if (up > 0 || Common.NoteOf(p.Id, "server.json") != null) up++;
         }
         return 0;
     }

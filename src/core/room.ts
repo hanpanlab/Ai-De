@@ -69,6 +69,8 @@ export interface RoomOptions {
   worktreeRoot: string;
   createDriver(profile: AgentProfile, cwd: string, log: (line: string) => void, ctx?: { taskId?: string }): AgentDriver;
   onEvent(ev: RoomEvent): void;
+  /** For the app's log: that something happened and how it went, never what was said. */
+  note?(kind: string, text: string): void;
   persist?(data: { settings: RoomSettings; messages: ChatMessage[]; tasks: TaskInfo[] }): void;
   /** Lets go of a task folder about to be deleted (terminals the user opened in it). */
   releaseFolder?(dir: string): Promise<void>;
@@ -207,6 +209,9 @@ interface Turn {
   wake: Promise<void>;
   stop(): void;
 }
+
+/** An error's first part in one line: what follows may be a program's own output. */
+const logLine = (e: any): string => String(e?.message ?? e).split(/\n\s*\n/)[0].replace(/\s+/g, ' ');
 
 function newTurn(): Turn {
   let fire!: () => void;
@@ -438,6 +443,8 @@ export class Room {
       }
       return { ...x, status: 'cancelled', error: '앱이 다시 시작돼서 중단됐어요' };
     });
+    // What changes from here on is news for the log; the finished ones aren't.
+    for (const t of opts.tasks ?? []) this.taskSeen.set(t.id, t.status);
     // Fresh agent sessions after a restart get the recent context once, marked as already answered.
     for (const p of this.profiles) this.resetSession(p.id, this.messages.length);
   }
@@ -543,7 +550,20 @@ export class Room {
     this.emit({ type: 'status', activeAgentId: this.active, queue: this.queue.map((q) => q.agentId), asking: this.asking });
   }
 
+  /** Each task's state as last written to the log. */
+  private taskSeen = new Map<string, string>();
+
+  private noteTasks(): void {
+    for (const t of this.tasks) {
+      const now = t.status + (t.stage ? `/${t.stage}` : '');
+      if (this.taskSeen.get(t.id) === now) continue;
+      this.opts.note?.('작업', `#${t.id} @${t.agentId} ${this.taskSeen.get(t.id) ?? '새 작업'} → ${now}${t.status === 'failed' && t.error ? `: ${logLine(t.error)}` : ''}`);
+      this.taskSeen.set(t.id, now);
+    }
+  }
+
   private emitTasks(): void {
+    if (this.opts.note) this.noteTasks();
     this.emit({ type: 'tasks', tasks: this.tasks.map((t) => ({ ...t })) });
     this.schedulePersist();
   }
@@ -1070,7 +1090,11 @@ export class Room {
     try {
       while (this.queue.length) {
         const item = this.queue.shift()!;
+        const from = Date.now();
+        this.opts.note?.('차례', `@${item.agentId} 시작${item.review ? ' (자동 리뷰)' : ''}`);
+        this.turnEnd = '';
         await this.runTurn(item);
+        this.opts.note?.('차례', `@${item.agentId} 끝 ${((Date.now() - from) / 1000).toFixed(1)}초 ${this.turnEnd || (this.turn?.stopped ? '중단됨' : '')}`.trimEnd());
       }
     } finally {
       this.pumping = false;
@@ -1252,6 +1276,9 @@ export class Room {
     return out;
   }
 
+  /** How the last turn went, for the log. */
+  private turnEnd = '';
+
   private async runTurn(item: QueueItem): Promise<void> {
     const profile = this.profile(item.agentId);
     if (!profile || !profile.enabled) return;
@@ -1329,6 +1356,7 @@ export class Room {
       ended = r.stopReason;
     } catch (e: any) {
       failed = true;
+      this.turnEnd = `실패: ${logLine(e)}`;
       // Refused before it went out (mode not set, busy): the agent still has to get these messages.
       if (e?.notSent) notSent = true;
       msg.kind = 'error';
@@ -1336,6 +1364,7 @@ export class Room {
     } finally {
       msg.streaming = false;
       msg.doneTs = Date.now();
+      if (!failed) this.turnEnd = `${turn.stopped ? '중단됨' : ended} · 도구 ${msg.tools?.length ?? 0}개 · 답 ${msg.text.length}자`;
       if (!failed) this.applyDirectives(msg, item.review ? undefined : (delta.fresh.findLast((m) => m.author === item.askedBy) ?? delta.fresh.at(-1)));
       // Cancelled without a stop: some agents end their turn when a request is refused.
       if (!msg.text.trim() && !msg.reacted) msg.text = turn.stopped ? '(중단됨)' : ended === 'cancelled' ? '(요청이 거부돼서 여기서 멈췄어요. 대신 어떻게 할지 알려 주세요.)' : '(빈 응답)';
@@ -1389,6 +1418,7 @@ export class Room {
     }
     if (!r.id) {
       // Once per run of failures, so a broken store doesn't flood the room.
+      if (!this.snapFailed) this.opts.note?.('주의', `되돌리기 지점을 만들지 못했어요: ${r.error ?? '알 수 없는 오류'}`);
       if (!this.snapFailed) this.system(`되돌리기 지점을 만들지 못해서 이번 차례는 되돌릴 수 없어요: ${r.error ?? '알 수 없는 오류'}`);
       this.snapFailed = true;
       return null;

@@ -23,6 +23,8 @@ import { listFolders, warmFolders, type FolderListing } from './folders';
 import { parseRegistry, REGISTRY_URL, type RegistryEntry } from '../core/acp-registry';
 import { commitContext, commitFiles, createBranch, createPr, gitStatus, prForBranch, prStatus, push } from './gitops';
 import { GitHub, githubStatus } from './github';
+import type { LastCrash } from './lastrun';
+import type { AppLog } from './log';
 import { SecretStore } from './secrets';
 import { psCall, Terminals } from './terminals';
 import { findLocalServers, Tools } from './tools';
@@ -161,7 +163,14 @@ export class App {
   private unsaved = new Set<string>();
   private tidying?: NodeJS.Timeout;
 
-  constructor(dataDir: string, private broadcast: Broadcast) {
+  /** How the last run ended, when it didn't end as it should; set by the server's start-up. */
+  lastCrash?: LastCrash;
+
+  constructor(
+    dataDir: string,
+    private broadcast: Broadcast,
+    private log?: AppLog,
+  ) {
     this.dataDir = dataDir;
     mkdirSync(path.join(dataDir, 'rooms'), { recursive: true });
     this.configFile = path.join(dataDir, 'config.json');
@@ -275,6 +284,7 @@ export class App {
   /** A notice at the top of every window, until it is dismissed. */
   warn(text: string): void {
     if (this.warnings.includes(text)) return;
+    this.log?.add('주의', text);
     this.warnings.push(text);
     // The constructor warns before the server sends anything; state() carries the list to windows that connect later.
     if (this.config) setImmediate(() => this.broadcast({ type: 'state', state: this.state() }));
@@ -299,6 +309,8 @@ export class App {
       pluginDir: this.pluginDir,
       dataDir: this.dataDir,
       warnings: this.warnings,
+      // Not the log lines it holds: the report window asks for those.
+      lastCrash: this.lastCrash && { at: this.lastCrash.at, why: this.lastCrash.why, seen: this.lastCrash.seen },
       tools: this.tools.list(),
       installs: this.tools.installs(),
       github: this.github.current,
@@ -763,9 +775,14 @@ export class App {
       checkpoints: proj.checkpoints,
       canAsk: (profile) => profile.driver !== 'api' && !!this.bridge,
       onEvent: (ev: RoomEvent) => {
-        if (ev.type === 'agent-log') this.pushLog(ev.agentId, ev.line);
+        if (ev.type === 'agent-log') {
+          this.log?.agent(ev.agentId, ev.line);
+          ev = { ...ev, line: ev.line.slice(0, 500) };
+          this.pushLog(ev.agentId, ev.line);
+        }
         this.broadcast({ type: 'room', ev });
       },
+      note: (kind, text) => this.log?.add(kind, text, 600),
       persist: (d) => this.persistSession(proj, sessionId, d),
       releaseFolder: (dir) => this.ptys.closeWithin(dir),
       instructions: (profile) => this.instructionsFor(profile),
@@ -1392,6 +1409,7 @@ export class App {
         const ac = new AbortController();
         stopped.catch(() => ac.abort());
         const ref = profile.apiKeyRef?.trim();
+        this.log?.learn(apiKey);
         const key = apiKey || (ref ? (ref.startsWith('env:') ? process.env[ref.slice(4)] : await this.secrets.get(ref)) : undefined);
         const ids = await Promise.race([listApiModels(profile, key, ac.signal), stopped]);
         const models = ids.map((id) => ({ id, name: id }));
@@ -1401,7 +1419,7 @@ export class App {
       const dir = path.join(os.tmpdir(), 'ai-de-check');
       mkdirSync(dir, { recursive: true });
       const lines: string[] = [];
-      const driver = new AcpDriver(profile, dir, (l) => lines.push(l));
+      const driver = new AcpDriver(profile, dir, (l) => lines.push(l.slice(0, 500)));
       try {
         await Promise.race([driver.start(), stopped]);
         const info = driver.describe();
@@ -1435,6 +1453,14 @@ export class App {
 
   updateSettings(patch: Partial<RoomSettings>): RoomSettings {
     return this.requireRoom().updateSettings(patch);
+  }
+
+  /** What a problem report says about the settings and the open project: kinds and counts, no names or texts. */
+  reportFacts() {
+    const room = this.room?.snapshot();
+    const tasks: Record<string, number> = {};
+    for (const t of room?.tasks ?? []) tasks[t.status] = (tasks[t.status] ?? 0) + 1;
+    return { profiles: this.config.profiles, settings: room?.settings, tasks, projects: [...new Set([...(this.room ? [this.room.projectDir] : []), ...(this.config.recentProjects ?? [])])] };
   }
 
   private pushLog(agentId: string, line: string): void {

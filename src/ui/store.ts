@@ -48,6 +48,8 @@ export interface UiState {
   buildId?: string;
   /** Problems the server wants the user to see (a broken settings file was set aside). */
   warnings: string[];
+  /** The last run of the app didn't end as it should. */
+  lastCrash?: { at: number; why?: string; seen?: boolean };
   /** Agent programs the app can install: which are here, and the installs of this run. */
   tools?: ToolState;
   installs: InstallInfo[];
@@ -132,6 +134,7 @@ export function reducer(state: UiState, action: Action): UiState {
           update: ev.state.update ?? state.update,
           buildId: ev.state.buildId ?? state.buildId,
           warnings: ev.state.warnings ?? [],
+          lastCrash: ev.state.lastCrash,
           tools: ev.state.tools,
           installs: ev.state.installs ?? [],
           github: ev.state.github,

@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { git, operationInProgress, prefixOf } from '../core/git';
-import { isBundled, programPath, which } from '../core/proc';
+import { endAt, isBundled, programPath, which } from '../core/proc';
 import { summarizePr } from '../core/prstatus';
 import type { PrStatus } from '../core/types';
 
@@ -141,12 +141,16 @@ export async function createBranch(dir: string, name: string): Promise<void> {
 /** Runs a program with the user's own environment (their git credentials and gh login), no prompts. */
 function exec(file: string, args: string[], cwd: string, timeoutMs: number): Promise<{ code: number; out: string }> {
   return new Promise((resolve) => {
-    execFile(
+    const child = execFile(
       programPath(file),
       args,
-      { cwd, windowsHide: true, timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024, encoding: 'utf8', env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GH_PROMPT_DISABLED: '1' } },
-      (err: any, stdout, stderr) => resolve({ code: err ? (typeof err.code === 'number' ? err.code : 1) : 0, out: `${stdout ?? ''}${stderr ? '\n' + stderr : ''}${err && !stderr ? '\n' + (err.message ?? '') : ''}`.trim() }),
+      { cwd, windowsHide: true, maxBuffer: 8 * 1024 * 1024, encoding: 'utf8', env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GH_PROMPT_DISABLED: '1' } },
+      (err: any, stdout, stderr) => {
+        clearTimeout(limit);
+        resolve({ code: err ? (typeof err.code === 'number' ? err.code : 1) : 0, out: `${stdout ?? ''}${stderr ? '\n' + stderr : ''}${err && !stderr ? '\n' + (err.message ?? '') : ''}`.trim() });
+      },
     );
+    const limit = endAt(child, timeoutMs);
   });
 }
 

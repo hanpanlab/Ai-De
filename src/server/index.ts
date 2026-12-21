@@ -11,8 +11,12 @@ import { fileURLToPath } from 'node:url';
 import { addBundledTools, programPath, setAppRoot, startApart } from '../core/proc';
 import type { ToolId } from '../core/providers';
 import { App } from './app';
+import type { EnvItem } from './envcheck';
 import { makeFolder } from './folders';
 import { writeFileAtomic } from './files';
+import { LastRun } from './lastrun';
+import { AppLog, errorText } from './log';
+import { agentReport, makeReport } from './report';
 import { Updater } from './updater';
 
 const args = process.argv.slice(2);
@@ -63,6 +67,45 @@ function findDataDir(): string {
 const dataDir = process.env.AI_DE_DATA_DIR ?? findDataDir();
 mkdirSync(dataDir, { recursive: true });
 const lockFile = path.join(dataDir, 'server.json');
+const appVersion = String(readJsonOr(path.join(appRoot, 'package.json')).version ?? '');
+const log = new AppLog(dataDir);
+log.takeConsole();
+const lastRun = new LastRun(log.dir, appVersion);
+/** The server is set up: from then on an unexpected error ends it through shutdown(), which saves the conversations. */
+let ready = false;
+// Registered before anything that can fail, or a start that does would leave no trace: nobody sees this program.
+// A stray rejected promise is logged instead of ending the app mid-turn. A thrown exception leaves the process in an
+// unknown state, so it still ends, but through shutdown() so conversations are saved first.
+process.on('unhandledRejection', (e: any) => {
+  if (ready) return console.error('처리되지 않은 오류:', e);
+  giveUp('시작하지 못했어요', e);
+  process.exit(1);
+});
+process.on('uncaughtException', (e: any) => {
+  giveUp(ready ? '처리되지 않은 예외' : '시작하지 못했어요', e);
+  if (!ready) process.exit(1);
+  void shutdown('예상하지 못한 오류로 종료해요', 1);
+});
+process.on('exit', (code) => {
+  if (code === 0) lastRun.end();
+  log.flush();
+});
+
+let broke = false;
+/** Writes down what ends the app, for the log and for the next start. */
+function giveUp(what: string, e: any): void {
+  broke = true;
+  log.fatal(`${what}: ${errorText(e)}`);
+  lastRun.fatal(log.hide(`${what}: ${e?.message ?? e}`));
+}
+
+function readJsonOr(file: string): any {
+  try {
+    return JSON.parse(readFileSync(file, 'utf8'));
+  } catch {
+    return {};
+  }
+}
 
 function edgePath(): string | undefined {
   const cands = [
@@ -140,7 +183,12 @@ function openWindow(url: string): Promise<void> {
     // Not the app folder as working directory, as for Edge below.
     const child = spawn(host, [`--url=${url}`, `--data=${dataDir}`], { cwd: os.tmpdir(), detached: true, stdio: 'ignore' });
     child.on('error', () => finish(true));
-    child.on('exit', (code) => finish(code !== 0));
+    child.on('exit', (code) => {
+      if (code) console.error(`앱 창이 코드 ${code}로 닫혔어요`);
+      // Broken in a way its own handlers don't see (0xC0000005 and the like); setup's way to end it is 0xFFFFFFFF.
+      if (code && code >= 0xc0000000 && code < 0xffffffff) lastRun.windowDied(`코드 0x${code.toString(16)}`);
+      finish(code !== 0);
+    });
     child.unref();
   });
 }
@@ -230,7 +278,8 @@ function claimDataDir(): Promise<boolean> {
 // Another one that holds the folder is starting (it answers in a moment) or closing (the folder is free in a moment).
 // One that does neither for this long has hung: the app still has to open.
 let running = await existingInstance();
-for (const until = Date.now() + 30000; !running && !(await claimDataDir()) && Date.now() < until; ) {
+let owner = false;
+for (const until = Date.now() + 30000; !running && !(owner = await claimDataDir()) && Date.now() < until; ) {
   await new Promise((r) => setTimeout(r, 150));
   running = await existingInstance();
 }
@@ -240,6 +289,10 @@ if (running) {
   console.log(`이미 실행 중인 Ai-De를 열었어요: ${running.split('#')[0]}`);
   process.exit(0);
 }
+
+// Before the log gets this run's lines. Without the folder to itself (one that hung holds it) the marks aren't ours.
+if (owner) lastRun.begin(() => log.tail(120, 12_000), (s) => log.hide(s));
+console.log(`켜는 중: Ai-De ${appVersion}, Node ${process.version}, ${os.version()} ${os.release()}`);
 
 // ---------------------------------------------------------------- server
 
@@ -259,7 +312,11 @@ function broadcast(ev: Record<string, unknown>): void {
   for (const c of clients) c.write(data);
 }
 
-const app = new App(dataDir, broadcast);
+log.learn(token);
+log.learn(bridgeToken);
+const app = new App(dataDir, broadcast, log);
+log.known = () => app.secrets.known();
+app.lastCrash = lastRun.last;
 app.windowInfo = () => ({ host: !!windowHost(), opened: windowOpened });
 const updater = new Updater(appRoot, (update) => broadcast({ type: 'update', update }));
 const fullState = () => ({ ...app.state(), update: updater.info, buildId });
@@ -329,10 +386,12 @@ function runInstaller(file: string): void {
  * goes on as it was. `closed`: the update closed the project, for the files its agents hold.
  */
 function handOver(why: string, file: string, args: string[], opts: SpawnOptions, closed: boolean): void {
+  console.log(`넘겨줌: ${why}`);
   startApart(file, args, { ...opts, env: { ...process.env, AI_DE_TOKEN: token, AI_DE_RESTART_FROM: String(process.pid) } }).then(
     () => void shutdown(why),
     async (e) => {
       restarting = false;
+      console.error('새 버전을 시작하지 못했어요:', e);
       updater.installHeldBack(`새 버전을 시작하지 못해서 지금 버전을 계속 써요. 잠시 뒤에 다시 업데이트해 주세요. ${e.message}`);
       if (closed && app.config.lastProject) await app.openProject(app.config.lastProject).catch(() => undefined);
     },
@@ -444,6 +503,15 @@ const actions: Record<string, Handler> = {
   // Another window, or --keep-alive, keeps the app and its work going.
   'app.closing': async () => ({ work: flag('--keep-alive') || clients.size > 1 ? [] : await app.work() }),
   'agents.logs': (b) => app.agentLogs(String(b.agentId)),
+  // An error in the window's own code.
+  'log.screen': (b) => log.add('화면', `${String(b.where ?? '').slice(0, 60)}: ${String(b.text ?? '')}`),
+  'log.open': () => startApart(programPath('explorer.exe'), [log.dir]),
+  'report.make': (b) => report(b.inAppWindow === true, String(b.browser ?? '').slice(0, 300)),
+  'report.agents': () => ({ text: agentReport(log, app.reportFacts().projects) }),
+  'crash.seen': () => {
+    lastRun.seen();
+    broadcast({ type: 'state', state: app.state() });
+  },
   'secrets.set': async (b) => {
     await app.secrets.set(String(b.name), String(b.value ?? ''));
     broadcast({ type: 'state', state: app.state() });
@@ -510,11 +578,43 @@ const actions: Record<string, Handler> = {
   'term.kill': (b) => app.killCommand(String(b.id)),
 };
 
+/** For 문제 알리기. The environment check may hang on a broken tool: the report comes without it then. */
+async function report(inAppWindow: boolean, browser: string): Promise<{ text: string }> {
+  let limit: NodeJS.Timeout | undefined;
+  const env = await Promise.race([
+    app.envCheck(inAppWindow).catch((e): EnvItem[] => [{ id: 'failed', group: 'app', label: '환경 점검', status: 'err', detail: String(e?.message ?? e).slice(0, 300) }]),
+    new Promise<undefined>((r) => (limit = setTimeout(() => r(undefined), 20000))),
+  ]);
+  clearTimeout(limit);
+  const release = readJsonOr(path.join(appRoot, 'RELEASE.json'));
+  const text = makeReport({ version: appVersion, installed: !!release.version, build: String(release.sha ?? '').slice(0, 7), browser, inAppWindow, env, crash: lastRun.last, ...app.reportFacts() }, log);
+  return { text };
+}
+
+/** Asked all the time, at every key, or only to look: written down when they fail or take long. */
+const QUIET = new Set(
+  (
+    'log.screen crash.seen pty.input pty.resize pty.info attach.add fs.folders fs.files fs.list fs.read git.status git.diff ' +
+    'task.diff task.files task.read task.prStatus tool.detail agents.logs agents.registry agents.loginInfo session.search setups.list ' +
+    'instructions.get env.gitUser github.status local.find preview.probe tools.look checkpoint.preview checkpoint.diff app.closing'
+  ).split(' '),
+);
+const SLOW_MS = 5000;
+
+/** What an action came to, never what was in it. */
+function noteAction(name: string, ms: number, e?: any): void {
+  if (!e && ms < SLOW_MS && QUIET.has(name)) return;
+  // The message's first part: an agent's check adds the lines it printed below that.
+  const why = e ? ` 실패${typeof e.code === 'string' ? ` (${e.code})` : ''}: ${String(e.message ?? e).split(/\n\s*\n/)[0]}` : '';
+  log.add('동작', `${name} ${Math.round(ms)}ms${why}`, 700);
+}
+
 let port = 0;
 // A bad request (a malformed URL, say) must only fail that request: an error thrown here would otherwise end the process.
 const server = http.createServer((req, res) => {
   handle(req, res).catch((e: any) => {
-    console.error(`요청을 처리하지 못했어요 (${req.method} ${String(req.url).slice(0, 200)}):`, e?.message ?? e);
+    // Without the query: the event stream's and the pictures' addresses carry the token there.
+    console.error(`요청을 처리하지 못했어요 (${req.method} ${String(req.url).split('?')[0].slice(0, 200)}):`, e?.message ?? e);
     if (!res.headersSent) res.writeHead(e instanceof URIError || e?.code === 'ERR_INVALID_URL' ? 400 : 500).end();
     else res.destroy();
   });
@@ -570,11 +670,14 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
     const reply = (body: unknown) => {
       if (!res.writableEnded && !res.destroyed) res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' }).end(JSON.stringify(body));
     };
+    const tool = url.pathname.slice(8);
+    const from = performance.now();
     try {
       const body = await readJson(req);
-      const text = await app.bridgeCall(url.pathname.slice(8), String(body.agent ?? ''), body.args ?? {}, abort.signal);
+      const text = await app.bridgeCall(tool, String(body.agent ?? ''), body.args ?? {}, abort.signal);
       reply({ ok: true, text });
     } catch (e: any) {
+      noteAction(`도구 ${tool.slice(0, 40)}`, performance.now() - from, e ?? '알 수 없는 오류');
       reply({ ok: false, error: String(e?.message ?? e) });
     }
     return;
@@ -600,12 +703,15 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
       res.writeHead(404, { 'Content-Type': 'application/json' }).end(JSON.stringify({ error: `없는 기능: ${name}` }));
       return;
     }
+    const from = performance.now();
     try {
       const body = await readJson(req);
       if (restarting) throw new Error('새 버전으로 다시 시작하는 중이에요. 잠시 뒤에 다시 해 주세요.');
       const result = await handler(body);
+      noteAction(name, performance.now() - from);
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' }).end(JSON.stringify({ ok: true, result: result ?? null }));
     } catch (e: any) {
+      noteAction(name, performance.now() - from, e ?? '알 수 없는 오류');
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' }).end(JSON.stringify({ ok: false, error: String(e?.message ?? e), code: typeof e?.code === 'string' ? e.code : undefined }));
     }
     return;
@@ -685,24 +791,31 @@ async function shutdown(reason: string, exitCode = 0): Promise<void> {
   console.log(reason);
   try {
     await app.shutdown();
+  } catch (e) {
+    console.error('끄는 중에 문제가 있었어요:', e);
   } finally {
     try {
       if (JSON.parse(readFileSync(lockFile, 'utf8')).pid === process.pid) unlinkSync(lockFile);
     } catch {
       /* already gone */
     }
-    process.exit(exitCode);
+    // An error on the way out is one too.
+    process.exit(broke ? 1 : exitCode);
   }
 }
 process.on('SIGINT', () => void shutdown('Ctrl+C로 종료해요'));
 process.on('SIGTERM', () => void shutdown('종료 신호를 받았어요'));
-// A stray rejected promise is logged instead of ending the app mid-turn. A thrown exception leaves the process in an
-// unknown state, so it still ends, but through shutdown() so conversations are saved first.
-process.on('unhandledRejection', (e: any) => console.error('처리되지 않은 오류:', e?.stack ?? e));
-process.on('uncaughtException', (e: any) => {
-  console.error('처리되지 않은 예외:', e?.stack ?? e);
-  void shutdown('예상하지 못한 오류로 종료해요', 1);
-});
+ready = true;
+
+// A server that stands still answers nobody and can't say so: written down once it goes on.
+let tick = performance.now();
+let ticks = 0;
+setInterval(() => {
+  const late = performance.now() - tick - 5000;
+  tick = performance.now();
+  if (++ticks % 12 === 0) lastRun.beat();
+  if (late > 3000) log.add('주의', `서버가 ${(late / 1000).toFixed(0)}초 동안 멈춰 있었어요 (PC가 절전에서 깨어났을 때도 이렇게 나와요)`);
+}, 5000).unref();
 
 // A fixed address by default, so the window's saved settings (notifications on/off) and Edge's notification permission
 // carry over between runs. Taken by something else: any free port.
@@ -722,7 +835,7 @@ server.on('error', (e: any) => {
     server.listen(0, '127.0.0.1');
     return;
   }
-  console.error(`서버를 시작하지 못했어요: ${e?.message ?? e}`);
+  giveUp('서버를 시작하지 못했어요', e);
   process.exit(1);
 });
 server.listen(wantPort, '127.0.0.1');
@@ -730,7 +843,7 @@ server.on('listening', () => {
   // Startup that fails (can't write server.json, say) must still end the process: the rejection logger above would
   // otherwise leave a server nobody can find.
   onListening().catch((e: any) => {
-    console.error('시작하지 못했어요:', e?.stack ?? e);
+    giveUp('시작하지 못했어요', e);
     void shutdown('시작 중 오류로 종료해요', 1);
   });
 });
@@ -741,7 +854,8 @@ async function onListening(): Promise<void> {
   app.bridge = { url: `http://127.0.0.1:${port}`, token: bridgeToken, script: path.join(here, 'mcp-bridge.js') };
   const url = `http://127.0.0.1:${port}/#t=${token}`;
   console.log(`Ai-De 서버: http://127.0.0.1:${port}  (UI: ${uiDir ?? '빌드 없음'})`);
-  if (flag('--print-url')) console.log(`URL: ${url}`);
+  // Not through the console: that goes to the log, and the address has the token.
+  if (flag('--print-url')) log.print(`URL: ${url}`);
   const project = opt('--project') ?? app.config.lastProject;
   if (project && existsSync(project)) {
     try {

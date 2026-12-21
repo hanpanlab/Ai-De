@@ -13,7 +13,7 @@ import { Checkpoints } from '../src/core/checkpoints';
 import * as G from '../src/core/git';
 import { repoPrograms } from '../src/core/gittrust';
 import { DEFAULT_PROFILES } from '../src/core/presets';
-import { programPath, setAppRoot, startApart } from '../src/core/proc';
+import { programPath, run, setAppRoot, startApart } from '../src/core/proc';
 import { Room } from '../src/core/room';
 import type { AgentDriver, AgentProfile, DriverEvents, TaskInfo } from '../src/core/types';
 import { App } from '../src/server/app';
@@ -865,10 +865,23 @@ async function slowMerge(): Promise<void> {
     if (!said.includes('held') && (said + d).includes('held')) setTimeout(() => writeFileSync(go, ''), limit + 1500);
     said += d;
   });
-  await until(() => said.includes('ready'), 'the other program', 30_000);
+  await until(() => said.includes('ready'), 'the other program', 90_000);
   const r1 = await G.mergeBranch(cut, 'ai-de/t', 'merge it', limit);
   writeFileSync(go, '');
   check(!r1.ok && said.includes('held') && !existsSync(lock) && /초 안에/.test(r1.output), 'a merge stopped by the time limit leaves no lock, even one another program had open', `${JSON.stringify(r1).slice(0, 160)} ${said.replace(/\s+/g, ' ')}`);
+  // The git on most PCs' PATH, and the app's own, is a small program that starts the real one: that one is stopped too.
+  if (process.platform === 'win32') {
+    const small = path.join(base, 'slow', 'small', 'git.exe');
+    mkdirSync(path.dirname(small), { recursive: true });
+    const real = programPath('git');
+    writeFileSync(`${small}.cs`, `class P { static int Main() { string l = System.Environment.CommandLine; int at = l[0] == '"' ? l.IndexOf('"', 1) + 1 : l.IndexOf(' '); var p = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(@"${real}", l.Substring(at).TrimStart()) { UseShellExecute = false }); p.WaitForExit(); return p.ExitCode; } }`);
+    execFileSync(path.join(process.env.WINDIR ?? 'C:\\Windows', 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe'), ['/nologo', `/out:${small}`, `${small}.cs`], { stdio: 'ignore' });
+    const mark = path.join(base, 'slow', 'went-on').replace(/\\/g, '/');
+    git(cut, 'config', 'alias.slow', `!sleep 4 && echo x > '${mark}'`);
+    const r = await run(small, ['slow'], cut, 1500);
+    await sleep(4500);
+    check(!!r.killed && !existsSync(mark), 'what a git program started is stopped with it', JSON.stringify(r).slice(0, 160));
+  }
   const late = make('late');
   const hook = path.join(late, '.git', 'hooks', 'post-merge');
   mkdirSync(path.dirname(hook), { recursive: true });

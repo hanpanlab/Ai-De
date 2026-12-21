@@ -61,6 +61,26 @@ static class Common
         return sb.ToString();
     }
 
+    /// <summary>In the data folder while a server runs; one that is still there at the next start means it crashed (src/server/lastrun.ts).</summary>
+    public const string RunningMark = @"logs\running.json";
+
+    /// <summary>
+    /// The file the server with this process id keeps in its data folder (RunningMark, or server.json once it answers);
+    /// null when there is none. Where the data folder may be: findDataDir in src/server/index.ts.
+    /// </summary>
+    public static string NoteOf(int pid, string name)
+    {
+        string set = Environment.GetEnvironmentVariable("AI_DE_DATA_DIR");
+        string roaming = Environment.GetEnvironmentVariable("APPDATA") ?? "";
+        foreach (string dir in string.IsNullOrEmpty(set) ? new string[] { Path.Combine(roaming, "Ai-De"), Path.Combine(roaming, "agent-ide") } : new string[] { set })
+        {
+            string file = Path.Combine(dir, name);
+            try { if (File.Exists(file) && File.ReadAllText(file).StartsWith("{\"pid\":" + pid + ",", StringComparison.Ordinal)) return file; }
+            catch { /* being written */ }
+        }
+        return null;
+    }
+
     /// <summary>Stops Ai-De servers that run from this install (they hold files open). Returns how many were stopped.</summary>
     public static int StopNodeIn(string installDir)
     {
@@ -73,9 +93,12 @@ static class Common
                 string file = p.MainModule.FileName;
                 if (!string.Equals(Path.GetFullPath(file), node, StringComparison.OrdinalIgnoreCase)) continue;
                 // taskkill /T also ends the agent processes the server started.
+                int id = p.Id;
                 Process k = Process.Start(new ProcessStartInfo("taskkill.exe", "/PID " + p.Id + " /T /F") { CreateNoWindow = true, UseShellExecute = false });
                 k.WaitForExit(15000);
-                p.WaitForExit(15000);
+                // Ended on purpose: the next start must not take it for a crash.
+                string mark = p.WaitForExit(15000) ? NoteOf(id, RunningMark) : null;
+                if (mark != null) try { File.Delete(mark); } catch { }
                 n++;
             }
             catch { /* another user's process, or already gone */ }

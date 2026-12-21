@@ -22,11 +22,13 @@ using Microsoft.Web.WebView2.WinForms;
 /// <summary>The close button and Alt+F4 (SC_CLOSE) ask the page first. A plain WM_CLOSE, which setup sends, closes at once.</summary>
 class AppForm : Form
 {
-    const int WM_SYSCOMMAND = 0x0112, SC_CLOSE = 0xF060;
+    const int WM_SYSCOMMAND = 0x0112, SC_CLOSE = 0xF060, WM_ENDSESSION = 0x0016;
 
     protected override void WndProc(ref Message m)
     {
         if (m.Msg == WM_SYSCOMMAND && ((int)m.WParam.ToInt64() & 0xFFF0) == SC_CLOSE && AppWindow.AskPage()) return;
+        // Not when only this program is to close (ENDSESSION_CLOSEAPP), for someone's setup: the server goes on then.
+        if (m.Msg == WM_ENDSESSION && m.WParam != IntPtr.Zero && (m.LParam.ToInt64() & 1) == 0) AppWindow.SessionEnds();
         base.WndProc(ref m);
     }
 }
@@ -80,6 +82,18 @@ static class AppWindow
         form.FormClosing += delegate { SaveBounds(); };
         Application.Run(form);
         return exitCode;
+    }
+
+    static bool ending;
+
+    /// <summary>
+    /// Windows shuts down or the user logs off, for sure now. It ends the server without a word (a program without a
+    /// window isn't told), so this takes away the mark that would make the next start call that a crash.
+    /// </summary>
+    public static void SessionEnds()
+    {
+        ending = true;
+        try { File.Delete(Path.Combine(dataDir, Common.RunningMark)); } catch { }
     }
 
     static Timer closeWait;
@@ -177,9 +191,11 @@ static class AppWindow
         };
         core.ProcessFailed += delegate (object s, CoreWebView2ProcessFailedEventArgs e)
         {
-            Log("WebView2 프로세스 문제: " + e.ProcessFailedKind);
+            string what = "WebView2 프로세스 문제: " + e.ProcessFailedKind + ", " + e.Reason + ", 코드 " + e.ExitCode;
+            Log(what);
             if (e.ProcessFailedKind == CoreWebView2ProcessFailedKind.BrowserProcessExited)
             {
+                Crashed(what);
                 exitCode = 6;
                 form.Close();
             }
@@ -295,16 +311,24 @@ static class AppWindow
         if (dataDir == null) return;
         try
         {
-            string file = Path.Combine(dataDir, "window.log");
+            string file = Path.Combine(Directory.CreateDirectory(Path.Combine(dataDir, "logs")).FullName, "window.log");
             if (File.Exists(file) && new FileInfo(file).Length > 256 * 1024) File.Delete(file);
             File.AppendAllText(file, DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) + " " + line + Environment.NewLine);
         }
         catch { }
     }
 
+    /// <summary>For the next start, which tells the user that the window broke (src/server/lastrun.ts).</summary>
+    static void Crashed(string why)
+    {
+        if (ending) return;
+        try { File.WriteAllText(Path.Combine(dataDir, "logs", "window-crash.txt"), why); } catch { }
+    }
+
     static void Die(Exception e)
     {
         Log("창이 멈췄어요: " + e);
+        Crashed(e == null ? "알 수 없는 오류" : e.GetType().Name + ": " + e.Message);
         Environment.Exit(5);
     }
 }

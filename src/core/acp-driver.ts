@@ -16,6 +16,8 @@ export const CANCEL_GRACE_MS = 10000;
 /** What an advisor is told when it ended its turn at a refused request, and how often in one turn. */
 const GO_ON = '방금 하려던 작업은 자문 역할이라 앱이 거부했어. 그 작업은 하지 말고, 지금까지 확인한 내용으로 이어서 답해 줘.';
 const GO_ON_MAX = 3;
+/** More of a printed line than is shown: the log looks for keys in it before it cuts (src/server/log.ts). */
+const LINE_CHARS = 3000;
 /** What an agent is told when the user changed its role while it answered: an advisor from now on, or a leader after all. */
 const NOW_ADVISOR = '방금 사용자가 네 역할을 자문으로 바꿨어. 이제 파일을 고치거나 명령을 실행하지 말고, 지금까지 하고 확인한 내용을 정리해서 답해 줘.';
 const NOW_LEADER = '방금 멈춘 데서 이어서 해 줘.';
@@ -351,15 +353,21 @@ export class AcpDriver implements AgentDriver {
         if (child.stdin && !child.stdin.destroyed) child.stdin.write(line + '\n');
       },
       { onRequest: (m, p) => this.onRequest(m, p), onNotification: (m, p) => this.onNotification(m, p) },
-      (bad) => this.log(`[stdout] ${bad.slice(0, 300)}`),
+      (bad) => this.log(`[stdout] ${bad.slice(0, LINE_CHARS)}`),
     );
     this.rpc = rpc;
     child.stdout!.setEncoding('utf8');
     child.stdout!.on('data', (d: string) => rpc.feed(d));
     child.stderr!.setEncoding('utf8');
+    // Whole lines, however they arrive: the log looks for keys in each, and would miss one in two halves.
+    let rest = '';
+    const print = (line: string) => line.trim() && this.log(line.slice(0, LINE_CHARS));
     child.stderr!.on('data', (d: string) => {
-      for (const line of d.split(/\r?\n/)) if (line.trim()) this.log(line.slice(0, 500));
+      const lines = (rest + d).split(/\r?\n/);
+      rest = lines.pop()!.slice(0, LINE_CHARS);
+      lines.forEach(print);
     });
+    child.stderr!.on('end', () => print(rest));
     const exited = new Promise<never>((_, reject) => {
       child.on('error', (err) => reject(new Error(`${this.profile.name} 실행 실패: ${err.message}`)));
       child.on('exit', (code) => reject(new Error(`${this.profile.name} 프로세스가 종료됐어요 (코드 ${code})`)));
