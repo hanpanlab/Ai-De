@@ -10,17 +10,17 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/heekwankim0401-collab/agent-ide/releases/latest"><img alt="최신 릴리스" src="https://img.shields.io/github/v/release/heekwankim0401-collab/agent-ide?label=release&color=4285f4"></a>
+  <a href="https://github.com/heekwankim0401-collab/Ai-De/releases/latest"><img alt="최신 릴리스" src="https://img.shields.io/github/v/release/heekwankim0401-collab/Ai-De?label=release&color=4285f4"></a>
   <img alt="Windows 데스크톱 앱" src="https://img.shields.io/badge/platform-Windows-0078d4">
   <a href="LICENSE"><img alt="MIT 라이선스" src="https://img.shields.io/badge/license-MIT-2ea44f"></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/heekwankim0401-collab/agent-ide/releases/latest"><b>설치 파일 받기</b></a>
+  <a href="https://github.com/heekwankim0401-collab/Ai-De/releases/latest"><b>설치 파일 받기</b></a>
   &nbsp;·&nbsp; <a href="#빠른-시작">빠른 시작</a>
   &nbsp;·&nbsp; <a href="#쓰는-법">쓰는 법</a>
   &nbsp;·&nbsp; <a href="#보안과-개인정보">보안과 개인정보</a>
-  &nbsp;·&nbsp; <a href="https://github.com/heekwankim0401-collab/agent-ide/releases">바뀐 점</a>
+  &nbsp;·&nbsp; <a href="https://github.com/heekwankim0401-collab/Ai-De/releases">바뀐 점</a>
   &nbsp;·&nbsp; <a href="docs/DESIGN.md">설계 메모</a>
 </p>
 
@@ -63,7 +63,7 @@
 
 ## 빠른 시작
 
-1. [최신 릴리스](https://github.com/heekwankim0401-collab/agent-ide/releases/latest)에서 `AgentIDE-Setup-<버전>.exe`를 받아 실행하세요. 관리자 권한은 필요 없어요. Gemini를 쓰려면 [Antigravity CLI](https://antigravity.google/docs/getting-started/?tab=cli)도 설치하세요.
+1. [최신 릴리스](https://github.com/heekwankim0401-collab/Ai-De/releases/latest)에서 `Ai-De-Setup-<버전>.exe`를 받아 실행하세요. 관리자 권한은 필요 없어요. Gemini를 쓰려면 [Antigravity CLI](https://antigravity.google/docs/getting-started/?tab=cli)도 설치하세요.
 2. 처음 뜨는 설정 안내를 따라 프로젝트 폴더를 열고, 쓸 에이전트(Claude, Gemini)에 로그인하세요.
 3. 아래 대화창에 하고 싶은 일을 적으세요. 여러 에이전트의 의견을 들으려면 그룹 채팅, 일을 나눠 맡기려면 병렬 개발로 바꾸세요. 병렬 개발은 커밋이 하나 이상 있는 git 저장소에서 돼요(없으면 🩺 환경 점검에서 만들 수 있어요).
 
@@ -83,22 +83,21 @@
 
 ## 설치 (설치 파일)
 
-[최신 릴리스](https://github.com/heekwankim0401-collab/agent-ide/releases/latest)에서 `AgentIDE-Setup-<버전>.exe`를 받으세요.
+[최신 릴리스](https://github.com/heekwankim0401-collab/Ai-De/releases/latest)에서 `Ai-De-Setup-<버전>.exe`를 받으세요.
 
-받은 exe를 실행하면 `%LOCALAPPDATA%\Programs\AgentIDE`에 설치하고 시작 메뉴와 바탕 화면에 바로 가기를 만들어요. 관리자 권한은 필요 없어요. Node 런타임과 npm·npx, git(MinGit), Claude Code(Claude ACP 어댑터)가 들어 있어요. Gemini 에이전트가 쓰는 Antigravity CLI(`agy`)만 따로 설치하세요([설치 방법](https://antigravity.google/docs/getting-started/?tab=cli)). Windows 설치 스크립트는 `%LOCALAPPDATA%\agy\bin`에 깔고, 다른 곳에 깔았으면 앱이 PATH에서 찾아요. 이 컴퓨터에 git이나 Node.js가 따로 깔려 있으면, 이름으로 부르는 명령(git, 작업 명령, 플러그인의 `npx` 등)은 그쪽을 먼저 써요(앱 것은 PATH 맨 뒤에 붙어요). 앱 서버와 Claude 에이전트는 앱에 든 Node로 돌아요.
+받은 exe를 실행하면 `%LOCALAPPDATA%\Programs\Ai-De`에 설치하고 시작 메뉴와 바탕 화면에 바로 가기를 만들어요. 관리자 권한은 필요 없어요. Node 런타임과 npm·npx, git(MinGit), Claude Code(Claude ACP 어댑터)가 들어 있어요. Gemini 에이전트가 쓰는 Antigravity CLI(`agy`)만 따로 설치하세요([설치 방법](https://antigravity.google/docs/getting-started/?tab=cli)). Windows 설치 스크립트는 `%LOCALAPPDATA%\agy\bin`에 깔고, 다른 곳에 깔았으면 앱이 PATH에서 찾아요. 이 컴퓨터에 git이나 Node.js가 따로 깔려 있으면, 이름으로 부르는 명령(git, 작업 명령, 플러그인의 `npx` 등)은 그쪽을 먼저 써요(앱 것은 PATH 맨 뒤에 붙어요). 앱 서버와 Claude 에이전트는 앱에 든 Node로 돌아요.
 
 - 서명하지 않은 exe라서 SmartScreen이 "Windows의 PC 보호" 창을 띄울 수 있어요. `추가 정보` → `실행`을 누르세요. 스마트 앱 컨트롤이 켜진 PC에서는 실행이 막혀요.
-- 제거: 설정 → 앱 → 설치된 앱 → Ai-De → 제거. 설정과 대화 기록(`%APPDATA%\agent-ide`)은 남겨 둬요.
+- 제거: 설정 → 앱 → 설치된 앱 → Ai-De → 제거. 설정과 대화 기록(`%APPDATA%\Ai-De`)은 남겨 둬요.
 - 설치 옵션: `/S`(묻지 않음), `/dir=경로`, `/shortcuts=none`.
-- 예전 이름(AgentIDE, Agent 아이-데)일 때의 파일·폴더 이름(`AgentIDE.exe`, `AgentIDE-Setup-<버전>.exe`, `%LOCALAPPDATA%\Programs\AgentIDE`, `%APPDATA%\agent-ide`)과 환경변수(`AGENTIDE_DATA_DIR`)는 그대로예요. 이미 깔린 앱이 업데이트를 찾고 예전 설정과 대화를 그대로 읽게 하려는 거예요.
 
 ## 설치 (git 폴더, 개발용)
 
 ```
-git clone https://github.com/heekwankim0401-collab/agent-ide.git
+git clone https://github.com/heekwankim0401-collab/Ai-De.git
 ```
 
-`AgentIDE.cmd`를 더블클릭하세요. 처음이면 의존성을 설치하고 빌드한 뒤 앱 창을 띄워요. Node.js 22 이상과 git이 필요해요.
+`Ai-De.cmd`를 더블클릭하세요. 처음이면 의존성을 설치하고 빌드한 뒤 앱 창을 띄워요. Node.js 22 이상과 git이 필요해요.
 
 ## 실행
 
@@ -135,7 +134,7 @@ git clone https://github.com/heekwankim0401-collab/agent-ide.git
 
 ## 보안과 개인정보
 
-- **이 컴퓨터 안에서만**: 앱 서버는 `127.0.0.1`에서만 열리고, 앱 창이 받은 토큰이 있어야 쓸 수 있어요. 설정, 대화, 첨부 이미지, 되돌리기 스냅숏은 `%APPDATA%\agent-ide`에 저장돼요(환경변수 `AGENTIDE_DATA_DIR`로 바꿀 수 있어요).
+- **이 컴퓨터 안에서만**: 앱 서버는 `127.0.0.1`에서만 열리고, 앱 창이 받은 토큰이 있어야 쓸 수 있어요. 설정, 대화, 첨부 이미지, 되돌리기 스냅숏은 `%APPDATA%\Ai-De`에 저장돼요(환경변수 `AI_DE_DATA_DIR`로 바꿀 수 있어요).
 - **어디로 보내지나요**: 메시지와 에이전트가 읽은 파일·도구 결과는 그 에이전트가 쓰는 서비스(Claude는 Anthropic, Gemini는 Google, API 에이전트는 설정한 주소)로 가요. 그 밖에 앱이 직접 연결하는 곳은 업데이트(GitHub의 새 버전 확인과 설치 파일 받기), 에이전트 추가 창의 레지스트리(agentclientprotocol.com), push·PR과 작업 카드의 PR 상태 확인(git 원격, GitHub)이에요. npx·uvx로 띄우는 에이전트나 플러그인은 처음 쓸 때 패키지를 받아요. 앱은 사용 통계를 보내지 않아요.
 - **계정과 키**: CLI 에이전트의 로그인은 에이전트가 직접 하고, 앱은 비밀번호나 토큰을 보지 않아요. 앱에 넣은 API 키는 Windows DPAPI로 암호화해 저장해요.
 - **승인**: 에이전트가 파일 수정이나 명령 실행을 물어 올 때, 위쪽 `편집 자동 승인`·`명령 자동 승인`이 꺼져 있으면 대화창에서 하나씩 승인해요. 처음엔 편집은 자동 승인, 명령은 하나씩 승인이에요. 묻지 않고 고치는 모드도 있어요. Gemini(agy)의 기본 모드(`default`, 병렬 작업자는 `accept-edits`)와 Claude의 병렬 작업자 모드(`acceptEdits`)는 파일을 묻지 않고 고쳐서, 편집 자동 승인을 꺼도 승인 카드가 뜨지 않아요. 모드는 에이전트 설정의 `고급 설정`에서 바꿔요.
@@ -164,8 +163,8 @@ git clone https://github.com/heekwankim0401-collab/agent-ide.git
 - **병합 전 확인 명령**: 병합 직전에 작업 폴더에서(`npm test` 등). 실패하면 병합하지 않고 출력을 카드와 대화에 보여 줘요. `확인 실행`으로 미리 돌려 볼 수 있고, `확인 없이 병합`도 있어요.
 - **병합 후 명령**: 병합한 뒤 프로젝트 폴더에서(`npm install` 등). 뒤에서 돌고 결과를 대화에 알려요. 병합은 하나씩 차례로 해서, 그동안 다른 작업을 병합하면 카드에 `병합 대기`와 무엇을 기다리는지가 나와요. `대기 취소`나 폐기를 누르면 바로 줄에서 빠져요.
 - **커밋 안 된 수정**: 병합은 작업 브랜치에 커밋된 내용만 가져가고 작업 폴더를 지워요. 그래서 작업 폴더에 커밋하지 않은 수정(멈춘 후속 지시나 작업 폴더 터미널에서 고친 파일 등)이 남아 있으면 병합을 멈추고 그 파일 이름을 8개까지 보여 줘요. `버리고 병합`을 누르면 그 수정을 버리고 병합해요. 남기려면 후속 지시로 마무리하게 하거나 작업 폴더에서 직접 커밋하세요. `.gitignore`로 무시되는 새 파일과, 복사하거나 준비 명령이 만든 뒤 그대로인 파일은 묻지 않고 작업 폴더와 함께 지워져요.
-- **개발 서버 명령**: 작업 카드의 `개발 서버`가 작업 폴더의 PowerShell 터미널에서 실행해요(다른 명령처럼 `AGENTIDE_*` 환경 변수를 쓸 수 있어요).
-- 명령은 Windows PowerShell로 한 줄씩 실행하고, 실패한 줄(종료 코드가 0이 아니거나 오류)에서 멈춰요. 한 명령에 30분 제한. 입력을 기다리는 명령은 못 써요. 환경 변수 `AGENTIDE_PROJECT`, `AGENTIDE_TASK_DIR`, `AGENTIDE_TASK_BRANCH`, `AGENTIDE_TASK_ID`, `AGENTIDE_BASE_COMMIT`, `AGENTIDE_AGENT`를 쓸 수 있어요.
+- **개발 서버 명령**: 작업 카드의 `개발 서버`가 작업 폴더의 PowerShell 터미널에서 실행해요(다른 명령처럼 `AI_DE_*` 환경 변수를 쓸 수 있어요).
+- 명령은 Windows PowerShell로 한 줄씩 실행하고, 실패한 줄(종료 코드가 0이 아니거나 오류)에서 멈춰요. 한 명령에 30분 제한. 입력을 기다리는 명령은 못 써요. 환경 변수 `AI_DE_PROJECT`, `AI_DE_TASK_DIR`, `AI_DE_TASK_BRANCH`, `AI_DE_TASK_ID`, `AI_DE_BASE_COMMIT`, `AI_DE_AGENT`를 쓸 수 있어요.
 - 복사하거나 준비 명령이 만든 파일은 에이전트가 고치지 않는 한 작업 커밋에 들어가지 않아요. 작업 카드의 `명령 중지`로 도는 명령을 멈춰요.
 
 </details>
@@ -299,7 +298,7 @@ CLI 에이전트(Claude, Gemini)는 자기 차례 도중에 `ask_agent` 도구�
 위쪽 `지침` 버튼. 에이전트에게 처음 말을 걸 때 안내문에 붙여 보내고, 고치면 진행 중인 에이전트에게도 다음 차례에 다시 보내요.
 
 - 전체 지침: 모든 프로젝트 (앱 설정에 저장)
-- 프로젝트 지침: 프로젝트 폴더의 `AGENTIDE.md` (git으로 팀과 같이 쓸 수 있어요)
+- 프로젝트 지침: 프로젝트 폴더의 `AI-DE.md` (git으로 팀과 같이 쓸 수 있어요)
 - 에이전트별 지침: 에이전트 설정 창의 `지침`
 - 켜진 플러그인의 지침
 
@@ -361,7 +360,7 @@ CLI(ACP) 에이전트 설정 창의 `로그인`은 에이전트를 띄워 로그
 <details>
 <summary><b>플러그인</b></summary>
 
-위쪽 `플러그인` 버튼. 플러그인은 `agentide-plugin.json`이 든 폴더예요. 앱이 플러그인 코드를 실행하지는 않고, 다음을 더해요:
+위쪽 `플러그인` 버튼. 플러그인은 `ai-de-plugin.json`이 든 폴더예요. 앱이 플러그인 코드를 실행하지는 않고, 다음을 더해요:
 
 - `/명령`: 채팅에서 `/review 로그인 부분`처럼 쓰면 정해 둔 문장으로 바뀌어 보내져요
 - 지침
@@ -370,7 +369,7 @@ CLI(ACP) 에이전트 설정 창의 `로그인`은 에이전트를 띄워 로그
 
 플러그인 창의 `브라우저 검증 추가`는 `browser-check` 플러그인을 만들어요: Playwright MCP 서버(`npx -y @playwright/mcp@latest --browser msedge --headless --isolated`)로 에이전트가 Windows에 있는 Edge를 화면 없이 띄워 페이지를 열고, 눌러 보고, 스크린샷을 찍어요. 처음 쓸 때 npx가 `@playwright/mcp` 패키지를 받아요. 지침(웹 화면을 바꿨으면 직접 열어 확인)과 `/browser-check` 명령도 같이 생기고, 파일은 그 플러그인 폴더의 `output`에 남아요.
 
-설치한 플러그인은 `%APPDATA%\agent-ide\plugins`에 있고 바로 켜져요. 프로젝트 폴더의 `.agentide\plugins`에 든 플러그인은 처음엔 꺼져 있어요(MCP 서버는 프로그램을 실행하니까요). 형식은 플러그인 창의 `플러그인 형식`이나 `예제 만들기`로 볼 수 있어요.
+설치한 플러그인은 `%APPDATA%\Ai-De\plugins`에 있고 바로 켜져요. 프로젝트 폴더의 `.ai-de\plugins`에 든 플러그인은 처음엔 꺼져 있어요(MCP 서버는 프로그램을 실행하니까요). 형식은 플러그인 창의 `플러그인 형식`이나 `예제 만들기`로 볼 수 있어요.
 
 프로젝트 플러그인은 켤 때의 파일 내용으로 승인해요. 그 뒤에 파일이 바뀌면(pull, 브랜치 전환 등) 플러그인 목록을 다시 읽을 때나 에이전트가 새로 시작할 때 꺼지고, 플러그인 창에 그렇다고 알려 줘요. 내용을 확인하고 다시 켜세요.
 
@@ -469,7 +468,7 @@ npm run test:driver     # 가짜 ACP 에이전트로 중단·자문 모드 실�
 npm run test:server     # 빌드한 서버: 잘못된 URL, UTF-8이 아닌 파일, 깨진 설정, 프로젝트 밖 링크, 시작 구성, 환경 점검, 플러그인 재승인, 프로젝트의 가짜 git·PowerShell (AI 호출 없음)
 npm run test:safety     # 되돌리기가 덮지 않는 파일, 키 동시 저장, 저장 실패 알림, 지운 에이전트의 작업, 취소 못 한 병합, push, git 방식 업데이트 (AI 호출·네트워크 없음)
 npm run test:headless   # 실제 Claude·Gemini로 리더+자문 왕복 (구독 사용량 소모)
-npm run release      # out/release/AgentIDE-Setup-<버전>.exe 만들기 (--publish: GitHub 릴리스로 올리기)
+npm run release      # out/release/Ai-De-Setup-<버전>.exe 만들기 (--publish: GitHub 릴리스로 올리기)
 ```
 
 설계와 검증 범위는 [docs/DESIGN.md](docs/DESIGN.md)에 있어요.

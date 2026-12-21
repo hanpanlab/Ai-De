@@ -22,7 +22,7 @@ async function identityArgs(dir: string, agentName: string): Promise<string[]> {
   const email = await git(dir, ['config', 'user.email']);
   const name = await git(dir, ['config', 'user.name']);
   const args: string[] = [];
-  if (!email.stdout.trim()) args.push('-c', 'user.email=agentide@localhost');
+  if (!email.stdout.trim()) args.push('-c', 'user.email=ai-de@localhost');
   if (!name.stdout.trim()) args.push('-c', `user.name=Ai-De (${agentName})`);
   return args;
 }

@@ -1,5 +1,5 @@
 // Plugins: declarative folders that add instructions, chat commands, agent presets and MCP servers.
-// No plugin code runs inside AgentIDE. An MCP server is a program the agent starts, so project plugins
+// No plugin code runs inside Ai-De. An MCP server is a program the agent starts, so project plugins
 // (which arrive with a cloned repo) stay off until the user turns them on.
 import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, readlinkSync, statSync, type Dirent } from 'node:fs';
@@ -8,12 +8,12 @@ import { leaves } from '../core/paths';
 import { expandVars, nodeRuntime, which } from '../core/proc';
 import type { AgentProfile, McpServerSpec } from '../core/types';
 
-export const MANIFEST = 'agentide-plugin.json';
+export const MANIFEST = 'ai-de-plugin.json';
 const ID_RE = /^[a-z0-9][a-z0-9_-]{0,47}$/;
 const CMD_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
 const RESERVED_COMMANDS = new Set(['task']);
-/** MCP server names AgentIDE uses itself (ask_agent). */
-const RESERVED_SERVERS = new Set(['agentide']);
+/** MCP server names Ai-De uses itself (ask_agent). */
+const RESERVED_SERVERS = new Set(['ai-de']);
 
 export interface PluginCommand {
   name: string;
@@ -156,7 +156,7 @@ export function loadPlugins(opts: {
   const isEnabled = (key: string, scope: PluginScope) => opts.enabledMap[key] ?? scope === 'global';
   const list = scan(opts.globalDir, 'global', 'global:', isEnabled);
   if (opts.projectDir && opts.projectHash) {
-    for (const p of scan(path.join(opts.projectDir, '.agentide', 'plugins'), 'project', `project:${opts.projectHash}:`, isEnabled)) {
+    for (const p of scan(path.join(opts.projectDir, '.ai-de', 'plugins'), 'project', `project:${opts.projectHash}:`, isEnabled)) {
       // The project's files can change under it (a pull, a branch switch): what was turned on is what runs, or nothing.
       if (p.manifest) p.fingerprint = pluginFingerprint(p.dir);
       if (p.enabled && (!p.fingerprint || opts.approvals?.[p.key] !== p.fingerprint)) {

@@ -103,7 +103,7 @@ function previewAddress(raw: string): string {
   return u.href;
 }
 
-const PROJECT_INSTRUCTIONS_FILE = 'AGENTIDE.md';
+const PROJECT_INSTRUCTIONS_FILE = 'AI-DE.md';
 /** The file viewer reads this much; bigger files are read-only in the app. */
 const READ_LIMIT = 200_000;
 const NEW_SESSION_TITLE = '새 대화';
@@ -715,21 +715,21 @@ export class App {
     this.saveProjectData();
   }
 
-  /** AgentIDE's own MCP server for one agent's session (ask_agent, list_agents). */
+  /** Ai-De's own MCP server for one agent's session (ask_agent, list_agents). */
   private bridgeServers(profile: AgentProfile): any[] {
     const b = this.bridge;
     if (!b || !existsSync(b.script)) return [];
     const rt = nodeRuntime();
     const env = [
       ...Object.entries(rt.env).map(([name, value]) => ({ name, value })),
-      { name: 'AGENTIDE_BRIDGE_URL', value: b.url },
-      { name: 'AGENTIDE_BRIDGE_TOKEN', value: b.token },
-      { name: 'AGENTIDE_AGENT', value: profile.id },
+      { name: 'AI_DE_BRIDGE_URL', value: b.url },
+      { name: 'AI_DE_BRIDGE_TOKEN', value: b.token },
+      { name: 'AI_DE_AGENT', value: profile.id },
     ];
     return [{ name: BRIDGE_SERVER, command: rt.file, args: [b.script], env }];
   }
 
-  /** A call from an agent's AgentIDE MCP server. */
+  /** A call from an agent's Ai-De MCP server. */
   async bridgeCall(tool: string, agentId: string, args: any, signal: AbortSignal): Promise<string> {
     const room = this.room;
     if (!room) throw new Error('열린 대화방이 없어');
@@ -1063,7 +1063,7 @@ export class App {
 
   async removePlugin(key: string): Promise<void> {
     const p = this.findPlugin(key);
-    if (p.scope !== 'global') throw new Error('프로젝트 플러그인은 프로젝트 폴더의 .agentide/plugins 에서 지워 주세요. 여기서는 끌 수만 있어요.');
+    if (p.scope !== 'global') throw new Error('프로젝트 플러그인은 프로젝트 폴더의 .ai-de/plugins 에서 지워 주세요. 여기서는 끌 수만 있어요.');
     await this.recycle(p.dir);
     if (this.config.plugins) delete this.config.plugins[key];
     if (this.config.pluginApprovals) delete this.config.pluginApprovals[key];
@@ -1099,7 +1099,7 @@ export class App {
     let dir = this.pluginDir;
     if (scope === 'project') {
       if (!this.project) throw new Error('먼저 프로젝트 폴더를 열어 주세요');
-      dir = path.join(this.project.dir, '.agentide', 'plugins');
+      dir = path.join(this.project.dir, '.ai-de', 'plugins');
       mkdirSync(dir, { recursive: true });
     }
     spawn(programPath('explorer.exe'), [dir], { detached: true, stdio: 'ignore' }).unref();
@@ -1165,9 +1165,9 @@ export class App {
 
   private registry?: { at: number; src: string; list: RegistryEntry[] };
 
-  /** The ACP registry's agents (fetched at most every 10 minutes). AGENTIDE_ACP_REGISTRY may name a local file instead. */
+  /** The ACP registry's agents (fetched at most every 10 minutes). AI_DE_ACP_REGISTRY may name a local file instead. */
   async acpRegistry(force = false): Promise<RegistryEntry[]> {
-    const src = process.env.AGENTIDE_ACP_REGISTRY || REGISTRY_URL;
+    const src = process.env.AI_DE_ACP_REGISTRY || REGISTRY_URL;
     if (!force && this.registry && this.registry.src === src && Date.now() - this.registry.at < 600000) return this.registry.list;
     let body: string;
     if (/^https:\/\//.test(src)) {
@@ -1256,7 +1256,7 @@ export class App {
   }
 
   private checkDir(): string {
-    const dir = path.join(os.tmpdir(), 'agentide-check');
+    const dir = path.join(os.tmpdir(), 'ai-de-check');
     mkdirSync(dir, { recursive: true });
     return dir;
   }
@@ -1286,7 +1286,7 @@ export class App {
         this.rememberModels(profile.id, models);
         return { agent: profile.apiFormat === 'anthropic' ? 'Anthropic API' : 'OpenAI 호환 API', models, modes: [], images: profile.sendImages ?? profile.apiFormat === 'anthropic', modelFound: want ? ids.includes(want) : undefined, ms: Date.now() - started };
       }
-      const dir = path.join(os.tmpdir(), 'agentide-check');
+      const dir = path.join(os.tmpdir(), 'ai-de-check');
       mkdirSync(dir, { recursive: true });
       const lines: string[] = [];
       const driver = new AcpDriver(profile, dir, (l) => lines.push(l));
@@ -1543,12 +1543,12 @@ export class App {
     const fn = st.isDirectory() ? 'DeleteDirectory' : 'DeleteFile';
     const script =
       'Add-Type -AssemblyName Microsoft.VisualBasic; ' +
-      '$p = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($env:AGENTIDE_DEL)); ' +
+      '$p = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($env:AI_DE_DEL)); ' +
       `[Microsoft.VisualBasic.FileIO.FileSystem]::${fn}($p, 'OnlyErrorDialogs', 'SendToRecycleBin')`;
     await new Promise<void>((resolve, reject) => {
       const child = spawn(programPath('powershell.exe'), ['-NoProfile', '-NonInteractive', '-Command', script], {
         windowsHide: true,
-        env: { ...process.env, AGENTIDE_DEL: Buffer.from(abs, 'utf8').toString('base64') },
+        env: { ...process.env, AI_DE_DEL: Buffer.from(abs, 'utf8').toString('base64') },
       });
       let err = '';
       child.stderr.on('data', (d) => (err += d.toString()));

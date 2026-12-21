@@ -27,7 +27,7 @@ export function PluginsPanel({ onClose }: { onClose: () => void }) {
   };
 
   const install = async () => {
-    const dir = await pickFolder({ title: '플러그인 설치', hint: 'agentide-plugin.json이 든 플러그인 폴더를 골라 주세요.', ok: '이 폴더 설치' });
+    const dir = await pickFolder({ title: '플러그인 설치', hint: 'ai-de-plugin.json이 든 플러그인 폴더를 골라 주세요.', ok: '이 폴더 설치' });
     if (!dir) return;
     try {
       const r = await call<{ id: string }>('plugins.install', { dir });
@@ -134,7 +134,7 @@ export function PluginsPanel({ onClose }: { onClose: () => void }) {
           {state.room && (
             <>
               <div className="hint" style={{ marginTop: 8, display: 'flex', alignItems: 'center', gap: 8 }}>
-                이 프로젝트의 플러그인 (.agentide/plugins, 처음엔 꺼져 있어요)
+                이 프로젝트의 플러그인 (.ai-de/plugins, 처음엔 꺼져 있어요)
                 <button className="btn small ghost" onClick={() => act('plugins.openDir', { scope: 'project' })}>
                   폴더 열기
                 </button>
@@ -158,7 +158,7 @@ export function PluginsPanel({ onClose }: { onClose: () => void }) {
 function PluginHelp() {
   return (
     <div className="note" style={{ marginBottom: 12 }}>
-      플러그인은 <code>agentide-plugin.json</code>이 들어 있는 폴더예요. 앱이 플러그인 코드를 직접 실행하지는 않아요.
+      플러그인은 <code>ai-de-plugin.json</code>이 들어 있는 폴더예요. 앱이 플러그인 코드를 직접 실행하지는 않아요.
       <pre className="update-log" style={{ marginTop: 8 }}>{`{
   "id": "my-plugin",            // 영어 소문자, 숫자, -, _
   "name": "내 플러그인",

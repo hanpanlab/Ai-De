@@ -1,7 +1,7 @@
-// AgentIDE.Pty.exe: runs a shell in a Windows pseudo console (ConPTY) for the app's terminal tab. C# 5 (the csc.exe
+// Ai-De.Pty.exe: runs a shell in a Windows pseudo console (ConPTY) for the app's terminal tab. C# 5 (the csc.exe
 // that ships with Windows), no other dependencies.
 //
-//   AgentIDE.Pty.exe <cols> <rows> <cwd> <command line>
+//   Ai-De.Pty.exe <cols> <rows> <cwd> <command line>
 //
 // stdout: the pseudo console's output as is (UTF-8 with VT sequences).
 // stdin:  frames of [type: 1 byte][length: 4 bytes LE][payload]. Type 0 is input for the shell (UTF-8), type 1 resizes
@@ -110,7 +110,7 @@ static class Pty
     {
         if (args.Length < 4)
         {
-            Console.Error.WriteLine("usage: AgentIDE.Pty.exe <cols> <rows> <cwd> <command line>");
+            Console.Error.WriteLine("usage: Ai-De.Pty.exe <cols> <rows> <cwd> <command line>");
             return 2;
         }
         int cols, rows;

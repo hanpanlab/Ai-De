@@ -108,7 +108,7 @@ function make(mode: string, role: Role = 'leader', mcp?: any[], env?: Record<str
 
   // Logged out, the session opens and the prompt fails (Claude Code's adapter): the prompt counts as not sent, so the
   // room keeps its messages, and the next turn starts a new process, which sees the login made in between.
-  const scratch = mkdtempSync(path.join(os.tmpdir(), 'agentide-drv-'));
+  const scratch = mkdtempSync(path.join(os.tmpdir(), 'ai-de-drv-'));
   const authFile = path.join(scratch, 'authed');
   const pa = make('promptauth', 'leader', undefined, { FAKE_ACP_AUTH_FILE: authFile });
   await pa.ready;
@@ -225,7 +225,7 @@ for (const mode of ['nomode', 'modefail']) {
   await t.d.dispose();
 }
 
-// The bridge closes its call to AgentIDE when the agent cancels the tool call, so the asked agent is stopped.
+// The bridge closes its call to Ai-De when the agent cancels the tool call, so the asked agent is stopped.
 {
   let open = 0;
   let closedEarly = 0;
@@ -242,7 +242,7 @@ for (const mode of ['nomode', 'modefail']) {
   await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r));
   const port = (srv.address() as any).port;
   const child = spawn(process.execPath, [path.join(root, 'dist', 'mcp-bridge.js')], {
-    env: { ...process.env, AGENTIDE_BRIDGE_URL: `http://127.0.0.1:${port}`, AGENTIDE_BRIDGE_TOKEN: 'tok', AGENTIDE_AGENT: 'a' },
+    env: { ...process.env, AI_DE_BRIDGE_URL: `http://127.0.0.1:${port}`, AI_DE_BRIDGE_TOKEN: 'tok', AI_DE_AGENT: 'a' },
     stdio: ['pipe', 'pipe', 'inherit'],
   });
   let out = '';

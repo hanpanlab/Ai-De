@@ -1,8 +1,8 @@
-// AgentIDE server: serves the UI on 127.0.0.1 and opens it in the app's own WebView2 window (an Edge app window as fallback).
+// Ai-De server: serves the UI on 127.0.0.1 and opens it in the app's own WebView2 window (an Edge app window as fallback).
 // Usage: node dist/server.js [--no-open] [--keep-alive] [--port N] [--project DIR]
 import { spawn } from 'node:child_process';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
-import { createReadStream, existsSync, readFileSync, statSync, unlinkSync, writeFileSync, mkdirSync } from 'node:fs';
+import { createReadStream, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import type { AddressInfo } from 'node:net';
@@ -37,7 +37,28 @@ setAppRoot(appRoot);
 addBundledTools();
 const uiDir = [path.join(here, 'ui'), path.join(appRoot, 'dist', 'ui')].find((d) => existsSync(path.join(d, 'index.html')));
 
-const dataDir = process.env.AGENTIDE_DATA_DIR ?? path.join(process.env.APPDATA ?? path.join(process.env.USERPROFILE ?? '.', 'AppData', 'Roaming'), 'agent-ide');
+/**
+ * Settings and conversations. Up to 0.6.4 the folder was %APPDATA%\agent-ide: the first start under the new name moves
+ * it. It stays in use where it is while a server runs from it or it can't be moved, and while it holds task folders
+ * (git worktrees, known by their full path in the user's repository too); the next start tries again.
+ */
+function findDataDir(): string {
+  const roaming = process.env.APPDATA ?? path.join(process.env.USERPROFILE ?? '.', 'AppData', 'Roaming');
+  const dir = path.join(roaming, 'Ai-De');
+  const old = path.join(roaming, 'agent-ide');
+  if (existsSync(dir) || !existsSync(old)) return dir;
+  try {
+    const trees = path.join(old, 'worktrees');
+    if (existsSync(trees) && readdirSync(trees).some((p) => readdirSync(path.join(trees, p)).length)) return old;
+    const lock = path.join(old, 'server.json');
+    if (existsSync(lock) && pidAlive(JSON.parse(readFileSync(lock, 'utf8')).pid)) return old;
+    renameSync(old, dir);
+    return dir;
+  } catch {
+    return old;
+  }
+}
+const dataDir = process.env.AI_DE_DATA_DIR ?? findDataDir();
 mkdirSync(dataDir, { recursive: true });
 const lockFile = path.join(dataDir, 'server.json');
 
@@ -50,7 +71,7 @@ function edgePath(): string | undefined {
 }
 
 /**
- * Lets the app's own Edge profile show notifications from AgentIDE's address without a prompt: an app window has no
+ * Lets the app's own Edge profile show notifications from Ai-De's address without a prompt: an app window has no
  * address bar, so Edge's quiet permission icon would have nowhere to show. Only done while that Edge profile is closed
  * (Edge rewrites the file on exit), and never over a choice the user made.
  */
@@ -79,9 +100,9 @@ function allowNotifications(profileDir: string, origin: string): void {
   }
 }
 
-/** The app's own window, window\AgentIDE.Window.exe beside app\ in an installed copy; none in a dev checkout. */
+/** The app's own window, window\Ai-De.Window.exe beside app\ in an installed copy; none in a dev checkout. */
 function windowHost(): string | undefined {
-  const exe = path.join(path.dirname(appRoot), 'window', 'AgentIDE.Window.exe');
+  const exe = path.join(path.dirname(appRoot), 'window', 'Ai-De.Window.exe');
   return existsSync(exe) ? exe : undefined;
 }
 
@@ -143,10 +164,10 @@ function openEdge(url: string): void {
 // ---------------------------------------------------------------- restart after an update
 
 // The old server passes its token and pid so the open window can reconnect to the same port with the same token.
-const inheritedToken = process.env.AGENTIDE_TOKEN;
-const restartFrom = Number(process.env.AGENTIDE_RESTART_FROM ?? 0);
-delete process.env.AGENTIDE_TOKEN;
-delete process.env.AGENTIDE_RESTART_FROM;
+const inheritedToken = process.env.AI_DE_TOKEN;
+const restartFrom = Number(process.env.AI_DE_RESTART_FROM ?? 0);
+delete process.env.AI_DE_TOKEN;
+delete process.env.AI_DE_RESTART_FROM;
 
 function pidAlive(pid: number): boolean {
   try {
@@ -182,7 +203,7 @@ async function existingInstance(): Promise<string | undefined> {
   if (!existsSync(lockFile)) return undefined;
   try {
     const { port, token } = JSON.parse(readFileSync(lockFile, 'utf8'));
-    const r = await fetch(`http://127.0.0.1:${port}/api/ping`, { method: 'POST', headers: { 'x-agentide-token': token, 'content-type': 'application/json' }, body: '{}' });
+    const r = await fetch(`http://127.0.0.1:${port}/api/ping`, { method: 'POST', headers: { 'x-ai-de-token': token, 'content-type': 'application/json' }, body: '{}' });
     if (r.ok) return `http://127.0.0.1:${port}/#t=${token}`;
   } catch {
     /* stale lock */
@@ -201,7 +222,7 @@ if (running) {
 // ---------------------------------------------------------------- server
 
 const token = inheritedToken && /^[0-9a-f]{48}$/.test(inheritedToken) ? inheritedToken : randomBytes(24).toString('hex');
-/** For agents' AgentIDE MCP server (ask_agent); new every run, since agents restart with the server. */
+/** For agents' Ai-De MCP server (ask_agent); new every run, since agents restart with the server. */
 const bridgeToken = randomBytes(24).toString('hex');
 const clients = new Set<http.ServerResponse>();
 let everConnected = false;
@@ -263,7 +284,7 @@ function runInstaller(file: string): void {
     cwd: os.tmpdir(),
     detached: true,
     stdio: 'ignore',
-    env: { ...process.env, AGENTIDE_TOKEN: token, AGENTIDE_RESTART_FROM: String(process.pid) },
+    env: { ...process.env, AI_DE_TOKEN: token, AI_DE_RESTART_FROM: String(process.pid) },
   }).unref();
   void shutdown('업데이트를 설치하려고 종료해요');
 }
@@ -275,7 +296,7 @@ function restartServer(): void {
     detached: true,
     stdio: 'ignore',
     windowsHide: true,
-    env: { ...process.env, AGENTIDE_TOKEN: token, AGENTIDE_RESTART_FROM: String(process.pid) },
+    env: { ...process.env, AI_DE_TOKEN: token, AI_DE_RESTART_FROM: String(process.pid) },
   }).unref();
   void shutdown('업데이트를 적용하려고 다시 시작해요');
 }
@@ -474,13 +495,13 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
     return;
   }
 
-  // Calls from agents' AgentIDE MCP server (ask_agent). Not for browsers: no Origin, own token.
+  // Calls from agents' Ai-De MCP server (ask_agent). Not for browsers: no Origin, own token.
   if (url.pathname.startsWith('/bridge/')) {
     if (req.method !== 'POST' || req.headers.origin || !String(req.headers['content-type'] ?? '').startsWith('application/json')) {
       res.writeHead(403).end();
       return;
     }
-    const given = Buffer.from(String(req.headers['x-agentide-bridge'] ?? ''));
+    const given = Buffer.from(String(req.headers['x-ai-de-bridge'] ?? ''));
     const want = Buffer.from(bridgeToken);
     if (given.length !== want.length || !timingSafeEqual(given, want)) {
       res.writeHead(401).end();
@@ -514,7 +535,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
       res.writeHead(403).end('bad origin');
       return;
     }
-    if (!String(req.headers['content-type'] ?? '').startsWith('application/json') || !tokenOk(req.headers['x-agentide-token'] as string)) {
+    if (!String(req.headers['content-type'] ?? '').startsWith('application/json') || !tokenOk(req.headers['x-ai-de-token'] as string)) {
       res.writeHead(401).end();
       return;
     }

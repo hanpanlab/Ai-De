@@ -72,7 +72,7 @@ export function InstructionsPanel({ onClose }: { onClose: () => void }) {
           data.projectFile ? (
             <>
               <p className="hint">
-                이 프로젝트의 모든 에이전트에게 전달돼요. 프로젝트 폴더의 <code>AGENTIDE.md</code>에 저장되니 git으로 팀과 같이 쓸 수 있어요.
+                이 프로젝트의 모든 에이전트에게 전달돼요. 프로젝트 폴더의 <code>AI-DE.md</code>에 저장되니 git으로 팀과 같이 쓸 수 있어요.
                 {!data.projectExists && ' (아직 파일이 없어요. 내용을 쓰고 저장하면 만들어져요.)'}
               </p>
               <textarea className="inp big-text" value={project} onChange={(e) => setProject(e.target.value)} placeholder={'예)\n- 테스트는 npm test 로 돌려\n- src/legacy 폴더는 건드리지 마'} />

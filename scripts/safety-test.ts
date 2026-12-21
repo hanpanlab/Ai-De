@@ -21,7 +21,7 @@ function check(ok: boolean, what: string, detail = ''): void {
   if (!ok) failures++;
 }
 // A folder of its own, so parts can run at once in processes of their own.
-const base = mkdtempSync(path.join(os.tmpdir(), 'agentide-safety-test-'));
+const base = mkdtempSync(path.join(os.tmpdir(), 'ai-de-safety-test-'));
 // git's global settings go to a scratch file: push.default is set in it below.
 const gitGlobal = path.join(base, 'gitconfig');
 writeFileSync(gitGlobal, '[user]\n\tname = t\n\temail = t@example.com\n[core]\n\tautocrlf = false\n');

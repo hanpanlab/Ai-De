@@ -1,14 +1,14 @@
-// Builds the Windows installer: out/release/AgentIDE-Setup-<version>.exe
+// Builds the Windows installer: out/release/Ai-De-Setup-<version>.exe
 //   node scripts/release.mjs                 build only
 //   node scripts/release.mjs --publish       build, then create a GitHub release v<version> with the exe
 //   node scripts/release.mjs --version 0.1.9 build with another version number (for testing updates)
 //   node scripts/release.mjs --notes "..."   release notes (default: the commits since the last tag)
-// The installer holds a production copy of the app, the Node runtime that runs this script, AgentIDE.exe and the app
+// The installer holds a production copy of the app, the Node runtime that runs this script, Ai-De.exe and the app
 // window (window/, built with the WebView2 SDK files in vendor/webview2) and the terminal tab's pseudo console host
-// (app/bin/AgentIDE.Pty.exe, from installer/Pty.cs), and in runtime/ the build's npm and npx, Node's LICENSE (from
+// (app/bin/Ai-De.Pty.exe, from installer/Pty.cs), and in runtime/ the build's npm and npx, Node's LICENSE (from
 // the Node install, else vendor/node) and MinGit (runtime/git),
 // so the installed app needs no separate Node or git. It needs only what ships with Windows (csc.exe of .NET Framework
-// 4.x, tar.exe) plus npm and gh; MinGit is downloaded once into %LOCALAPPDATA%\agentide-build-cache and checked.
+// 4.x, tar.exe) plus npm and gh; MinGit is downloaded once into %LOCALAPPDATA%\ai-de-build-cache and checked.
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { closeSync, cpSync, existsSync, mkdirSync, openSync, readFileSync, readSync, rmSync, statSync, writeFileSync, writeSync } from 'node:fs';
@@ -63,7 +63,7 @@ const sha256Of = (file) => createHash('sha256').update(readFileSync(file)).diges
 
 /** The pinned MinGit zip, from the build cache or downloaded into it; its hash is checked either way. */
 async function minGitZip() {
-  const dir = path.join(process.env.LOCALAPPDATA ?? path.join(root, 'out'), 'agentide-build-cache');
+  const dir = path.join(process.env.LOCALAPPDATA ?? path.join(root, 'out'), 'ai-de-build-cache');
   const zip = path.join(dir, MINGIT.file);
   if (!existsSync(zip) || sha256Of(zip) !== MINGIT.sha256) {
     mkdirSync(dir, { recursive: true });
@@ -109,12 +109,12 @@ if (!existsSync(csc)) throw new Error(`csc.exe가 없어: ${csc}`);
 if (publish && git('status', '--porcelain', '--untracked-files=no')) throw new Error('커밋하지 않은 수정이 있어서 배포를 멈췄어. 먼저 커밋해 줘.');
 const repo = repoSlug();
 const sha = git('rev-parse', 'HEAD');
-console.log(`AgentIDE ${version} (${sha.slice(0, 7)}) → ${repo}`);
+console.log(`Ai-De ${version} (${sha.slice(0, 7)}) → ${repo}`);
 
 // 1. Build the app.
-run(process.execPath, ['scripts/build.mjs'], { env: { ...process.env, AGENTIDE_VERSION: version } });
+run(process.execPath, ['scripts/build.mjs'], { env: { ...process.env, AI_DE_VERSION: version } });
 
-// 2. Stage a production copy: app/ (dist + production node_modules), runtime/node.exe, window/, AgentIDE.exe.
+// 2. Stage a production copy: app/ (dist + production node_modules), runtime/node.exe, window/, Ai-De.exe.
 rmSync(outDir, { recursive: true, force: true });
 mkdirSync(path.join(stage, 'app'), { recursive: true });
 mkdirSync(path.join(stage, 'runtime'), { recursive: true });
@@ -145,11 +145,11 @@ writeFileSync(
     `License: GNU GPL v2 (see the license files in this folder)\r\n`,
 );
 
-const common = ['/nologo', '/codepage:65001', '/target:winexe', '/optimize+', '/win32manifest:installer\\app.manifest', '/win32icon:installer\\agentide.ico', '/r:System.Windows.Forms.dll'];
+const common = ['/nologo', '/codepage:65001', '/target:winexe', '/optimize+', '/win32manifest:installer\\app.manifest', '/win32icon:installer\\ai-de.ico', '/r:System.Windows.Forms.dll'];
 // The terminal tab's pseudo console host goes in app\bin, which every update replaces.
 mkdirSync(path.join(stage, 'app', 'bin'), { recursive: true });
-run(csc, ['/nologo', '/codepage:65001', '/target:exe', '/optimize+', `/out:${path.join(stage, 'app', 'bin', 'AgentIDE.Pty.exe')}`, 'installer\\Pty.cs']);
-run(csc, [...common, '/r:System.Drawing.dll', `/out:${path.join(stage, 'AgentIDE.exe')}`, 'installer\\Launcher.cs', 'installer\\Common.cs', 'installer\\Ui.cs']);
+run(csc, ['/nologo', '/codepage:65001', '/target:exe', '/optimize+', `/out:${path.join(stage, 'app', 'bin', 'Ai-De.Pty.exe')}`, 'installer\\Pty.cs']);
+run(csc, [...common, '/r:System.Drawing.dll', `/out:${path.join(stage, 'Ai-De.exe')}`, 'installer\\Launcher.cs', 'installer\\Common.cs', 'installer\\Ui.cs']);
 const stub = path.join(outDir, 'setup-stub.exe');
 run(csc, [...common, '/r:System.Drawing.dll', '/r:System.IO.Compression.dll', '/r:System.IO.Compression.FileSystem.dll', `/out:${stub}`, 'installer\\Setup.cs', 'installer\\Common.cs', 'installer\\Ui.cs']);
 
@@ -163,19 +163,19 @@ for (const [file, want] of Object.entries(WEBVIEW2)) {
 }
 const winArgs = [...common, '/platform:x64', '/r:System.Drawing.dll', '/r:vendor\\webview2\\Microsoft.Web.WebView2.Core.dll', '/r:vendor\\webview2\\Microsoft.Web.WebView2.WinForms.dll'];
 const winSources = ['installer\\Window.cs', 'installer\\Common.cs', 'installer\\Ui.cs'];
-run(csc, [...winArgs, `/out:${path.join(winDir, 'AgentIDE.Window.exe')}`, ...winSources]);
+run(csc, [...winArgs, `/out:${path.join(winDir, 'Ai-De.Window.exe')}`, ...winSources]);
 for (const file of ['Microsoft.Web.WebView2.Core.dll', 'Microsoft.Web.WebView2.WinForms.dll', 'WebView2Loader.dll']) cpSync(path.join('vendor', 'webview2', file), path.join(winDir, file));
 cpSync(path.join('vendor', 'webview2', 'LICENSE.txt'), path.join(winDir, 'WebView2-LICENSE.txt'));
 cpSync(path.join('vendor', 'webview2', 'NOTICE.txt'), path.join(winDir, 'WebView2-NOTICE.txt'));
 const winBuild = createHash('sha256').update(JSON.stringify(winArgs));
-for (const f of [...winSources, 'installer\\app.manifest', 'installer\\agentide.ico', ...Object.keys(WEBVIEW2).map((x) => path.join('vendor', 'webview2', x))]) winBuild.update(f).update(readFileSync(f));
+for (const f of [...winSources, 'installer\\app.manifest', 'installer\\ai-de.ico', ...Object.keys(WEBVIEW2).map((x) => path.join('vendor', 'webview2', x))]) winBuild.update(f).update(readFileSync(f));
 writeFileSync(path.join(winDir, 'BUILD'), `${winBuild.digest('hex')}\n`);
 
 // 3. Zip the stage and append it to the stub: [stub][zip][version: 32 bytes][zip length: int64 LE][magic].
 const zip = path.join(outDir, 'payload.zip');
 console.log('압축하는 중…');
-run(tar, ['-a', '-c', '-f', zip, '-C', stage, 'app', 'runtime', 'window', 'AgentIDE.exe']);
-const exe = path.join(outDir, `AgentIDE-Setup-${version}.exe`);
+run(tar, ['-a', '-c', '-f', zip, '-C', stage, 'app', 'runtime', 'window', 'Ai-De.exe']);
+const exe = path.join(outDir, `Ai-De-Setup-${version}.exe`);
 cpSync(stub, exe);
 const zipLen = statSync(zip).size;
 const out = openSync(exe, 'a');
@@ -190,7 +190,7 @@ closeSync(inp);
 const trailer = Buffer.alloc(48);
 trailer.write(version.slice(0, 32), 0, 'utf8');
 trailer.writeBigInt64LE(BigInt(zipLen), 32);
-trailer.write('AGIDEPK1', 40, 'ascii');
+trailer.write('AIDEPKG1', 40, 'ascii');
 writeSync(out, trailer);
 closeSync(out);
 

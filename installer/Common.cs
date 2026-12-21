@@ -1,4 +1,4 @@
-// Shared helpers for the AgentIDE launcher and installer. C# 5 (the csc.exe that ships with Windows).
+// Shared helpers for the Ai-De launcher and installer. C# 5 (the csc.exe that ships with Windows).
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -9,11 +9,10 @@ static class Common
 {
     /// <summary>The name people see: window titles, shortcuts, the installed-apps entry.</summary>
     public const string AppName = "Ai-De";
-    /// <summary>The name in paths and keys (install folder, uninstall key). Kept as is so updates find earlier installs.</summary>
-    public const string AppId = "AgentIDE";
-
-    /// <summary>Names earlier versions gave their shortcuts (AgentIDE.lnk, then "Agent 아이-데.lnk"). An update renames those to AppName.</summary>
-    public static readonly string[] OldNames = { AppId, "Agent 아이-데" };
+    /// <summary>The name in paths and keys (install folder, uninstall key).</summary>
+    public const string AppId = "Ai-De";
+    /// <summary>AppId up to 0.6.4. Setup replaces an install under this name.</summary>
+    public const string OldAppId = "AgentIDE";
 
     public static bool Has(string[] args, string flag)
     {
@@ -62,7 +61,7 @@ static class Common
         return sb.ToString();
     }
 
-    /// <summary>Stops AgentIDE servers that run from this install (they hold files open). Returns how many were stopped.</summary>
+    /// <summary>Stops Ai-De servers that run from this install (they hold files open). Returns how many were stopped.</summary>
     public static int StopNodeIn(string installDir)
     {
         string node = Path.GetFullPath(Path.Combine(installDir, "runtime", "node.exe"));
@@ -96,17 +95,20 @@ static class Common
     }
 
     /// <summary>The app's own window, in the install's window\ folder.</summary>
-    public const string WindowExe = "AgentIDE.Window.exe";
+    public const string WindowExe = "Ai-De.Window.exe";
 
     /// <summary>App windows that run from this install. Matched by path, never by name alone: another install may be open.</summary>
     static List<Process> WindowsIn(string installDir)
     {
-        string exe = Path.GetFullPath(Path.Combine(installDir, "window", WindowExe));
         List<Process> found = new List<Process>();
-        foreach (Process p in Process.GetProcessesByName(Path.GetFileNameWithoutExtension(WindowExe)))
+        foreach (string name in new string[] { WindowExe, OldAppId + ".Window.exe" })
         {
-            try { if (string.Equals(Path.GetFullPath(p.MainModule.FileName), exe, StringComparison.OrdinalIgnoreCase)) found.Add(p); }
-            catch { /* another user's process, or already gone */ }
+            string exe = Path.GetFullPath(Path.Combine(installDir, "window", name));
+            foreach (Process p in Process.GetProcessesByName(Path.GetFileNameWithoutExtension(name)))
+            {
+                try { if (string.Equals(Path.GetFullPath(p.MainModule.FileName), exe, StringComparison.OrdinalIgnoreCase)) found.Add(p); }
+                catch { /* another user's process, or already gone */ }
+            }
         }
         return found;
     }

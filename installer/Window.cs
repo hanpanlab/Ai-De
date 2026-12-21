@@ -1,7 +1,7 @@
-// window\AgentIDE.Window.exe: the app's own window. It shows the server's page in WebView2, the Edge engine that ships
+// window\Ai-De.Window.exe: the app's own window. It shows the server's page in WebView2, the Edge engine that ships
 // with Windows, so the app no longer opens as an Edge window. C# 5 (the csc.exe that ships with Windows).
-//   AgentIDE.Window.exe --url=URL --data=DIR   show URL; keep the WebView2 profile and window size in DIR
-//   AgentIDE.Window.exe                        (a taskbar pin points here) start AgentIDE.exe, which opens a window
+//   Ai-De.Window.exe --url=URL --data=DIR   show URL; keep the WebView2 profile and window size in DIR
+//   Ai-De.Window.exe                        (a taskbar pin points here) start Ai-De.exe, which opens a window
 // Exit codes: 0 closed; 3 no WebView2 Runtime; 4 WebView2 failed to start; 5 crashed; 6 WebView2's browser process ended.
 // The server opens an Edge window instead when this exits with an error soon after it starts.
 using System;
@@ -36,7 +36,7 @@ static class AppWindow
         url = Common.Opt(args, "--url=");
         if (url == null) return StartApp();
         if (!Uri.TryCreate(url, UriKind.Absolute, out origin)) return 4;
-        dataDir = Common.Opt(args, "--data=") ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "agent-ide");
+        dataDir = Common.Opt(args, "--data=") ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Ai-De");
         try { Directory.CreateDirectory(dataDir); } catch { }
 
         string runtime = null;
@@ -72,7 +72,7 @@ static class AppWindow
     /// <summary>A pinned taskbar button starts this exe with no page: start the app the usual way instead.</summary>
     static int StartApp()
     {
-        string launcher = Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "..", "AgentIDE.exe"));
+        string launcher = Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "..", "Ai-De.exe"));
         if (!File.Exists(launcher)) return 1;
         ProcessStartInfo psi = new ProcessStartInfo(launcher);
         psi.UseShellExecute = false;

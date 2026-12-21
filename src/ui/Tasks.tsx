@@ -71,8 +71,8 @@ function HookSettings() {
             <textarea className="inp mono" rows={1} placeholder="npm run dev" value={d.dev} onChange={set('dev')} />
           </label>
           <div className="hint">
-            명령은 Windows PowerShell로 한 줄씩 차례로 실행하고, 실패한 줄(종료 코드가 0이 아니거나 오류가 난 명령)에서 멈춰요. 입력을 기다리는 명령은 쓸 수 없어요. 환경 변수 AGENTIDE_PROJECT, AGENTIDE_TASK_DIR,
-            AGENTIDE_TASK_BRANCH, AGENTIDE_TASK_ID를 쓸 수 있어요. 복사하거나 준비 명령이 만든 파일은 에이전트가 고치지 않는 한 작업 커밋에 들어가지 않아요. 이 설정은 이 컴퓨터의 앱 데이터에만 저장돼요.
+            명령은 Windows PowerShell로 한 줄씩 차례로 실행하고, 실패한 줄(종료 코드가 0이 아니거나 오류가 난 명령)에서 멈춰요. 입력을 기다리는 명령은 쓸 수 없어요. 환경 변수 AI_DE_PROJECT, AI_DE_TASK_DIR,
+            AI_DE_TASK_BRANCH, AI_DE_TASK_ID를 쓸 수 있어요. 복사하거나 준비 명령이 만든 파일은 에이전트가 고치지 않는 한 작업 커밋에 들어가지 않아요. 이 설정은 이 컴퓨터의 앱 데이터에만 저장돼요.
           </div>
           <div className="t-actions">
             <button className="btn small primary" disabled={!changed} onClick={save}>
@@ -353,7 +353,7 @@ function TaskCard({ t, diff, onDiff }: { t: TaskInfo; diff: string | null; onDif
   const [follow, setFollow] = useState<string | null>(null);
   const [comments, setComments] = useState<DiffComment[]>([]);
   const terminal = async (dev = false) => {
-    const r = await act('pty.open', { shell: localStorage.getItem('agentide.shell') ?? 'powershell', cols: 80, rows: 24, taskId: t.id, dev });
+    const r = await act('pty.open', { shell: localStorage.getItem('ai-de.shell') ?? 'powershell', cols: 80, rows: 24, taskId: t.id, dev });
     if (r !== undefined) showTab('term');
   };
   const hooks = state.room!.settings.hooks ?? NO_HOOKS;

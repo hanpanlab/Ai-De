@@ -110,7 +110,7 @@ if (!(part >= 1 && part <= parts)) throw new Error('usage: room-test.ts [part/pa
 let block = 0;
 const mine = (): boolean => block++ % parts === part - 1;
 
-const base = path.join(os.tmpdir(), parts > 1 ? `agentide-room-test-${part}` : 'agentide-room-test');
+const base = path.join(os.tmpdir(), parts > 1 ? `ai-de-room-test-${part}` : 'ai-de-room-test');
 rmSync(base, { recursive: true, force: true });
 
 const profiles: AgentProfile[] = [
@@ -584,6 +584,11 @@ if (mine() && process.platform === 'win32') {
   check(p.kept.some((k) => k.path === 'app.db' && k.why === 'locked') && !p.changes.some((c) => c.path === 'app.db'), 'preview keeps the file that was locked at the checkpoint', JSON.stringify(p));
   await cp.restore(s1.id!);
   check(readFileSync(db, 'utf8') === 'v3', 'restore does not put an old copy over it');
+  // The same checkpoint as versions up to 0.6.4 wrote it, under the app's earlier name.
+  const cpGit = (...args: string[]) => execFileSync('git', ['--git-dir', path.join(base, 'locked', 'cp.git'), '-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { encoding: 'utf8' }).trim();
+  const older = cpGit('commit-tree', cpGit('rev-parse', `${s1.id}^{tree}`), '-m', 's1\n\nAgentIDE-Skipped: ["app.db"]');
+  const p0 = await cp.preview(older);
+  check(p0.kept.some((k) => k.path === 'app.db' && k.why === 'locked') && !p0.changes.some((c) => c.path === 'app.db'), 'a checkpoint of an earlier version keeps it too', JSON.stringify(p0));
   const fresh = path.join(dir, 'new.db');
   writeFileSync(fresh, 'n');
   unlock = await lock(fresh);
@@ -632,9 +637,9 @@ if (mine()) {
   check(!hooks.length, 'nothing landed in .git/hooks', hooks.join(','));
   const ok = await runTool('write_file', { path: '.github/workflows/ci.yml', content: 'x' }, ctx);
   check(ok.ok, 'names that only start with .git are fine', ok.output);
-  const shell = { toolCallId: '1', title: 'rm -rf', kind: 'execute', rawInput: { command: 'rm -rf ~', ServerName: 'agentide' } };
-  const agy = { toolCallId: '2', name: 'call_mcp_tool', kind: 'execute', rawInput: { ServerName: 'agentide', ToolName: 'ask_agent' } };
-  check(mcpServerOf(shell) === undefined && mcpServerOf(agy) === 'agentide', 'ServerName counts only on the MCP call tool', `${mcpServerOf(shell)} / ${mcpServerOf(agy)}`);
+  const shell = { toolCallId: '1', title: 'rm -rf', kind: 'execute', rawInput: { command: 'rm -rf ~', ServerName: 'ai-de' } };
+  const agy = { toolCallId: '2', name: 'call_mcp_tool', kind: 'execute', rawInput: { ServerName: 'ai-de', ToolName: 'ask_agent' } };
+  check(mcpServerOf(shell) === undefined && mcpServerOf(agy) === 'ai-de', 'ServerName counts only on the MCP call tool', `${mcpServerOf(shell)} / ${mcpServerOf(agy)}`);
 }
 
 // 16. Clearing the conversation while a turn runs: the stopped turn neither comes back nor hides the next message.
@@ -830,13 +835,13 @@ if (mine() && process.platform === 'win32') {
   git(dir, 'add', '.');
   git(dir, 'commit', '-q', '-m', 'init');
   const wt = path.join(base, 'wtleft', 'wt');
-  await G.createWorktree(dir, wt, 'agentide/t1', 'HEAD');
+  await G.createWorktree(dir, wt, 'ai-de/t1', 'HEAD');
   const ps = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', "'in'; [Console]::In.ReadLine() | Out-Null"], { cwd: wt, stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true });
   await new Promise<void>((r) => ps.stdout.once('data', () => r()));
-  const left = await G.removeWorktree(dir, wt, 'agentide/t1');
+  const left = await G.removeWorktree(dir, wt, 'ai-de/t1');
   check(left === wt && existsSync(wt), 'a folder another program sits in is reported back', String(left));
   await new Promise<void>((r) => (ps.on('exit', () => r()), ps.stdin.end('\n')));
-  const again = await G.removeWorktree(dir, wt, 'agentide/t1');
+  const again = await G.removeWorktree(dir, wt, 'ai-de/t1');
   check(again === undefined && !existsSync(wt), 'once it is free, the folder is removed');
 }
 
@@ -865,7 +870,7 @@ if (mine()) {
       copy: ['.env', 'local.json', '*.json', '../outside', 'missing.txt'],
       setup: node("require('fs').writeFileSync('setup-made.txt','x')") + '\n' + node("require('fs').writeFileSync('setup-made2.txt','x')"),
       check: node("process.exit(require('fs').existsSync('pass.flag')?0:3)"),
-      postMerge: node("require('fs').writeFileSync('post.txt',process.env.AGENTIDE_TASK_ID)"),
+      postMerge: node("require('fs').writeFileSync('post.txt',process.env.AI_DE_TASK_ID)"),
       dev: '',
     },
   });
@@ -962,7 +967,7 @@ if (mine() && process.platform === 'win32') {
   git(dir, 'commit', '-qm', 'init');
   git(dir, 'remote', 'add', 'origin', remote);
   git(dir, 'push', '-q', 'origin', 'main');
-  git(dir, 'checkout', '-qb', 'agentide/b-1');
+  git(dir, 'checkout', '-qb', 'ai-de/b-1');
   writeFileSync(path.join(dir, 'b.txt'), 'b\n');
   git(dir, 'add', '.');
   git(dir, 'commit', '-qm', 'task');
@@ -982,33 +987,33 @@ if (mine() && process.platform === 'win32') {
   process.env.PATH = `${bin};${oldPath}`;
   process.env.FAKE_GH_LOG = log;
   try {
-    const url = await prForBranch(dir, { branch: 'agentide/b-1', base: 'main', title: '작업 제목', body: '본문\n둘째 줄' });
+    const url = await prForBranch(dir, { branch: 'ai-de/b-1', base: 'main', title: '작업 제목', body: '본문\n둘째 줄' });
     const calls = readFileSync(log, 'utf8').split('\u0002').filter(Boolean).map((c) => c.split('\u0001'));
     const args = calls.at(-1) ?? [];
     const at = (k: string) => args[args.indexOf(k) + 1];
     check(url === 'https://github.com/example/repo/pull/7', 'the pull request address comes back', url);
-    check(/refs\/heads\/agentide\/b-1/.test(execFileSync('git', ['ls-remote', remote], { encoding: 'utf8' })), 'the task branch is on origin under its own name');
+    check(/refs\/heads\/ai-de\/b-1/.test(execFileSync('git', ['ls-remote', remote], { encoding: 'utf8' })), 'the task branch is on origin under its own name');
     check(git(dir, 'symbolic-ref', '--short', 'HEAD').trim() === 'main', 'the project stays on its own branch');
     check(
-      at('--head') === 'agentide/b-1' && at('--base') === 'main' && at('--title') === '작업 제목' && args.includes('BODY=본문\n둘째 줄') && !args.includes('--body'),
+      at('--head') === 'ai-de/b-1' && at('--base') === 'main' && at('--title') === '작업 제목' && args.includes('BODY=본문\n둘째 줄') && !args.includes('--body'),
       'gh gets the branch, the base, the title and the whole body (from a file)',
       JSON.stringify(args),
     );
     check(!existsSync(at('--body-file')), 'the body file is removed afterwards', at('--body-file'));
-    await prForBranch(dir, { branch: 'agentide/b-1', base: 'main', title: '긴 본문', body: '가'.repeat(40000) });
+    await prForBranch(dir, { branch: 'ai-de/b-1', base: 'main', title: '긴 본문', body: '가'.repeat(40000) });
     const long = readFileSync(log, 'utf8').split('\u0002').filter(Boolean).at(-1)!.split('\u0001');
     check(long.some((x) => x === 'BODY=' + '가'.repeat(40000)), 'a body longer than the Windows command line goes through whole');
-    git(dir, 'branch', 'agentide/b-2', 'main');
+    git(dir, 'branch', 'ai-de/b-2', 'main');
     const mainSha = git(dir, 'rev-parse', 'main').trim();
-    await prForBranch(dir, { branch: 'agentide/b-2', base: 'main', baseCommit: mainSha, title: 't', body: 'b' }).then(
+    await prForBranch(dir, { branch: 'ai-de/b-2', base: 'main', baseCommit: mainSha, title: 't', body: 'b' }).then(
       () => check(false, 'a branch with no new commits is not pushed'),
-      (e) => check(/새 커밋이 없어서/.test(e.message) && !/agentide\/b-2/.test(execFileSync('git', ['ls-remote', remote], { encoding: 'utf8' })), 'a branch with no new commits is not pushed', e.message),
+      (e) => check(/새 커밋이 없어서/.test(e.message) && !/ai-de\/b-2/.test(execFileSync('git', ['ls-remote', remote], { encoding: 'utf8' })), 'a branch with no new commits is not pushed', e.message),
     );
-    await prForBranch(dir, { branch: 'agentide/b-1', base: 'gone', title: 't', body: 'b' });
+    await prForBranch(dir, { branch: 'ai-de/b-1', base: 'gone', title: 't', body: 'b' });
     const again = readFileSync(log, 'utf8').split('\u0002').filter(Boolean).at(-1)!.split('\u0001');
     check(!again.includes('--base'), "a base origin doesn't have is left to gh's default", JSON.stringify(again));
     git(dir, 'remote', 'remove', 'origin');
-    await prForBranch(dir, { branch: 'agentide/b-1', title: 't', body: 'b' }).then(
+    await prForBranch(dir, { branch: 'ai-de/b-1', title: 't', body: 'b' }).then(
       () => check(false, 'no origin, no pull request'),
       (e) => check(/origin이 없어요/.test(e.message), 'no origin, no pull request', e.message),
     );
@@ -1518,7 +1523,7 @@ if (mine()) {
   const D = (await t.room.createTask('b', 'D 일', 'user'))!;
   await until(() => D.status === 'done', 'D done', 30000);
   const log = path.join(base, 'overlap', 'checks.log');
-  t.room.updateSettings({ hooks: { copy: [], setup: '', check: `node -e "require('fs').appendFileSync('${log.replace(/\\/g, '/')}', process.env.AGENTIDE_TASK_ID + ' ' + require('fs').existsSync('onlyC.ts') + ' ' + require('fs').existsSync('onlyD.ts') + '\\n'); setTimeout(() => {}, 1500)"`, postMerge: '', dev: '' } });
+  t.room.updateSettings({ hooks: { copy: [], setup: '', check: `node -e "require('fs').appendFileSync('${log.replace(/\\/g, '/')}', process.env.AI_DE_TASK_ID + ' ' + require('fs').existsSync('onlyC.ts') + ' ' + require('fs').existsSync('onlyD.ts') + '\\n'); setTimeout(() => {}, 1500)"`, postMerge: '', dev: '' } });
   await Promise.all([t.room.mergeTask(C.id), t.room.mergeTask(D.id)]);
   const lines = readFileSync(log, 'utf8').trim().split('\n');
   check(C.status === 'merged' && D.status === 'merged' && lines.length === 3 && lines[2].endsWith('true true') && t.systemMsgs().some((m) => m.includes('다른 병합이 들어와서')), 'when another merge gets in during a check, the second task is checked again with both changes', lines.join(' | '));
@@ -1548,7 +1553,7 @@ if (mine()) {
   git(t.dir, 'commit', '-qam', 'project moves');
   const saved = JSON.parse(JSON.stringify(t.room.snapshot().tasks)) as TaskInfo[];
   await t.room.dispose();
-  rmSync(path.join(G.worktreeGitDir(E0.worktree)!, 'agentide-keep.json'), { force: true });
+  rmSync(path.join(G.worktreeGitDir(E0.worktree)!, 'ai-de-keep.json'), { force: true });
 
   let gateOpen: (() => void) | undefined;
   const r2 = new Room({

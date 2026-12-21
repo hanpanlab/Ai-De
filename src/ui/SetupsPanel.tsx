@@ -174,7 +174,7 @@ export function SetupsPanel({ onClose }: { onClose: () => void }) {
   const fromNow = async (): Promise<StartSetup> => {
     const info = await call<{ terms: { info: { shell: string; cwd: string; alive: boolean; taskId?: string; command?: string } }[] }>('pty.info').catch(() => ({ terms: [] }));
     const st = room.settings;
-    const url = localStorage.getItem(`agentide.preview:${room.projectDir}`) ?? '';
+    const url = localStorage.getItem(`ai-de.preview:${room.projectDir}`) ?? '';
     return {
       id: '',
       name: '',

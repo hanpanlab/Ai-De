@@ -34,8 +34,8 @@ import {
   type ToolEvent,
 } from './types';
 
-/** Name of AgentIDE's own MCP server (ask_agent, list_agents) given to ACP agents. */
-export const BRIDGE_SERVER = 'agentide';
+/** Name of Ai-De's own MCP server (ask_agent, list_agents) given to ACP agents. */
+export const BRIDGE_SERVER = 'ai-de';
 
 export interface RoomOptions {
   projectDir: string;
@@ -206,7 +206,7 @@ function processKey(p: AgentProfile): string {
 const STAGE_LABEL: Record<TaskStage, string> = { setup: '작업 준비', check: '병합 전 확인', merge: '병합', postMerge: '병합 후 명령', pr: 'PR 만들기', sync: '최신 반영' };
 
 /** In a task folder's private git folder: the files its setup made, as setup left them (see Room.keepOf). */
-const KEEP_FILE = 'agentide-keep.json';
+const KEEP_FILE = 'ai-de-keep.json';
 
 /** Comments on a diff as the window sent them, checked and cut to size. */
 function cleanComments(raw: unknown): DiffComment[] {
@@ -1001,7 +1001,7 @@ export class Room {
       '- 특정 에이전트에게 말을 걸거나 의견을 물을 때만 @이름 을 써(예: @gemini). 그냥 언급할 때는 @ 없이 이름만 써. @를 쓰면 그 에이전트 차례가 돼.',
       '- 답은 짧고 핵심만, 사용자가 쓰는 언어로 해.',
       ...(cwd === this.projectDir && this.opts.canAsk?.(profile) && this.enabledProfiles().length > 1
-        ? ['- 작업하다가 다른 에이전트의 의견이 바로 필요하면 agentide MCP 서버의 ask_agent 도구로 물어봐. 답이 도구 결과로 바로 와서 턴을 끝내지 않고 이어 갈 수 있어. 짧은 확인용이고, 긴 논의는 @이름 으로 해.']
+        ? ['- 작업하다가 다른 에이전트의 의견이 바로 필요하면 ai-de MCP 서버의 ask_agent 도구로 물어봐. 답이 도구 결과로 바로 와서 턴을 끝내지 않고 이어 갈 수 있어. 짧은 확인용이고, 긴 논의는 @이름 으로 해.']
         : []),
       this.roleText(role, profile),
       '[안내 끝]',
@@ -1445,7 +1445,7 @@ export class Room {
   private async decidePermission(profile: AgentProfile, role: Role, ask: PermissionAsk, taskId?: string): Promise<string | null> {
     const allow = ask.options.find((o) => o.kind === 'allow_once') ?? ask.options.find((o) => o.kind.startsWith('allow'));
     const reject = ask.options.find((o) => o.kind === 'reject_once') ?? ask.options.find((o) => o.kind.startsWith('reject'));
-    // AgentIDE's own tools (ask_agent, list_agents) only talk to the room; any role may use them.
+    // Ai-De's own tools (ask_agent, list_agents) only talk to the room; any role may use them.
     if (ask.mcpServer === BRIDGE_SERVER && allow) return allow.optionId;
     if (role === 'advisor') {
       this.system(`${profile.name}의 요청을 자동 거부했어요(자문 역할): ${ask.title}`);
@@ -1601,7 +1601,7 @@ export class Room {
       title: description.split(/\r?\n/)[0].slice(0, 80),
       description,
       status: 'queued',
-      branch: `agentide/${agentId}-${id}`,
+      branch: `ai-de/${agentId}-${id}`,
       worktree: path.join(this.opts.worktreeRoot, id),
       baseCommit: base,
       createdAt: Date.now(),
@@ -1934,12 +1934,12 @@ export class Room {
 
   private hookEnv(t: TaskInfo): Record<string, string> {
     return {
-      AGENTIDE_PROJECT: this.projectDir,
-      AGENTIDE_TASK_ID: t.id,
-      AGENTIDE_TASK_DIR: t.worktree,
-      AGENTIDE_TASK_BRANCH: t.branch,
-      AGENTIDE_BASE_COMMIT: t.baseCommit,
-      AGENTIDE_AGENT: t.agentId,
+      AI_DE_PROJECT: this.projectDir,
+      AI_DE_TASK_ID: t.id,
+      AI_DE_TASK_DIR: t.worktree,
+      AI_DE_TASK_BRANCH: t.branch,
+      AI_DE_BASE_COMMIT: t.baseCommit,
+      AI_DE_AGENT: t.agentId,
     };
   }
 

@@ -86,7 +86,7 @@ export async function commitFiles(dir: string, message: string, paths: string[])
   const known = new Map(st.files.map((f) => [f.path, f]));
   const chosen = paths.filter((p) => known.has(p));
   if (!chosen.length) throw new Error('고른 파일에 바뀐 내용이 없어요. 목록을 새로고침해 주세요.');
-  const tmp = mkdtempSync(path.join(os.tmpdir(), 'agentide-commit-'));
+  const tmp = mkdtempSync(path.join(os.tmpdir(), 'ai-de-commit-'));
   try {
     const list = path.join(tmp, 'paths');
     const untracked = chosen.filter((p) => known.get(p)!.xy === '??');
@@ -197,7 +197,7 @@ async function ghPrCreate(dir: string, args: string[], body?: string): Promise<s
   let tmp: string | undefined;
   try {
     if (body !== undefined) {
-      tmp = mkdtempSync(path.join(os.tmpdir(), 'agentide-pr-'));
+      tmp = mkdtempSync(path.join(os.tmpdir(), 'ai-de-pr-'));
       const file = path.join(tmp, 'body.md');
       writeFileSync(file, body, 'utf8');
       args = [...args, '--body-file', file];

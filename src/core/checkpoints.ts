@@ -15,7 +15,9 @@ export interface Snapshot {
   error?: string;
 }
 
-const SKIPPED_TAG = 'AgentIDE-Skipped: ';
+const SKIPPED_TAG = 'Ai-De-Skipped: ';
+/** The tag in checkpoints made up to 0.6.4: still read, or a restore could overwrite the files it lists. */
+const OLD_SKIPPED_TAG = 'AgentIDE-Skipped: ';
 
 /**
  * The files `git add --ignore-errors` couldn't read, or undefined when it failed for another reason. Only per-file read
@@ -51,10 +53,10 @@ interface GitResult {
 }
 
 const IDENTITY = {
-  GIT_AUTHOR_NAME: 'AgentIDE',
-  GIT_AUTHOR_EMAIL: 'agentide@localhost',
-  GIT_COMMITTER_NAME: 'AgentIDE',
-  GIT_COMMITTER_EMAIL: 'agentide@localhost',
+  GIT_AUTHOR_NAME: 'Ai-De',
+  GIT_AUTHOR_EMAIL: 'ai-de@localhost',
+  GIT_COMMITTER_NAME: 'Ai-De',
+  GIT_COMMITTER_EMAIL: 'ai-de@localhost',
 };
 
 export class Checkpoints {
@@ -331,10 +333,10 @@ export class Checkpoints {
   /** Files a checkpoint couldn't save because another program had them open. */
   private async skippedIn(commit: string): Promise<string[]> {
     const r = await this.run(['cat-file', 'commit', commit]);
-    const line = r.stdout.split(/\r?\n/).find((l) => l.startsWith(SKIPPED_TAG));
+    const line = r.stdout.split(/\r?\n/).find((l) => l.startsWith(SKIPPED_TAG) || l.startsWith(OLD_SKIPPED_TAG));
     if (!line) return [];
     try {
-      const list = JSON.parse(line.slice(SKIPPED_TAG.length));
+      const list = JSON.parse(line.slice(line.indexOf(': ') + 2));
       return Array.isArray(list) ? list.filter((x): x is string => typeof x === 'string') : [];
     } catch {
       return [];

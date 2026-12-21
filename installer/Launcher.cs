@@ -1,4 +1,4 @@
-// AgentIDE.exe: starts the bundled Node server without a console window (the server opens the app window),
+// Ai-De.exe: starts the bundled Node server without a console window (the server opens the app window),
 // and removes the app with /uninstall.
 using System;
 using System.Collections.Generic;
@@ -47,13 +47,13 @@ static class Launcher
     {
         bool silent = Common.Has(args, "/S");
         string ini = Path.Combine(dir, "install.ini");
-        // Only remove a folder the installer made: never wipe wherever a copied AgentIDE.exe happens to sit.
+        // Only remove a folder the installer made: never wipe wherever a copied Ai-De.exe happens to sit.
         if (!File.Exists(ini) || !File.Exists(Path.Combine(dir, "app", "RELEASE.json")))
         {
             if (!silent) Ui.Ask("설치 폴더가 아니라서 제거할 수 없어요:\n" + dir, Common.AppName, Ui.Kind.Error, false);
             return 1;
         }
-        if (!silent && !Ui.Ask(Common.AppName + "를 제거할까요?\n" + dir + "\n\n설정과 대화 기록(%APPDATA%\\agent-ide)은 남겨 둬요.", Common.AppName + " 제거", Ui.Kind.Question, true))
+        if (!silent && !Ui.Ask(Common.AppName + "를 제거할까요?\n" + dir + "\n\n설정과 대화 기록(%APPDATA%\\Ai-De)은 남겨 둬요.", Common.AppName + " 제거", Ui.Kind.Question, true))
             return 1;
 
         Dictionary<string, string> info = Common.ReadIni(ini);
@@ -69,13 +69,13 @@ static class Launcher
 
         // This exe is running from the folder, so a short-lived cmd removes the known parts after it exits.
         string q = "\"" + dir + "\\";
-        string cmd = "/d /c ping -n 3 127.0.0.1 >nul & rmdir /s /q " + q + "app\" & rmdir /s /q " + q + "runtime\" & rmdir /s /q " + q + "window\" & del /f /q " + q + "AgentIDE.exe\" " + q + "install.ini\" & rmdir \"" + dir + "\"";
+        string cmd = "/d /c ping -n 3 127.0.0.1 >nul & rmdir /s /q " + q + "app\" & rmdir /s /q " + q + "runtime\" & rmdir /s /q " + q + "window\" & del /f /q " + q + "Ai-De.exe\" " + q + "install.ini\" & rmdir \"" + dir + "\"";
         ProcessStartInfo psi = new ProcessStartInfo("cmd.exe", cmd);
         psi.CreateNoWindow = true;
         psi.UseShellExecute = false;
         psi.WorkingDirectory = Path.GetTempPath();
         // The message first: while it is open this exe still runs from the folder, so a delete started before it would
-        // leave AgentIDE.exe and the folder behind (and the uninstall entry is already gone).
+        // leave Ai-De.exe and the folder behind (and the uninstall entry is already gone).
         if (!silent) Ui.Ask(Common.AppName + "를 제거했어요.", Common.AppName, Ui.Kind.Info, false);
         Process.Start(psi);
         return 0;

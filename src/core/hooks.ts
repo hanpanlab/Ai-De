@@ -74,7 +74,7 @@ export function runHook(
 ): Promise<HookResult> {
   const started = Date.now();
   // A script file, not -EncodedCommand: that one wraps errors and Write-Host in CLIXML. The BOM makes Windows PowerShell read it as UTF-8.
-  const file = path.join(os.tmpdir(), `agentide-hook-${randomUUID().slice(0, 8)}.ps1`);
+  const file = path.join(os.tmpdir(), `ai-de-hook-${randomUUID().slice(0, 8)}.ps1`);
   try {
     writeFileSync(file, '\ufeff' + hookScript(command), 'utf8');
   } catch (e: any) {

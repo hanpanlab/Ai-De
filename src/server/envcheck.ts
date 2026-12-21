@@ -308,7 +308,7 @@ export async function initRepo(dir: string): Promise<{ initialized: boolean; com
   const add = await G.git(dir, ['add', '-A'], 300000);
   if (add.code !== 0) throw new Error(`파일을 담지 못했어요: ${(add.stderr || add.stdout).trim()}`);
   const ident: string[] = [];
-  if (!(await G.git(dir, ['config', 'user.email'])).stdout.trim()) ident.push('-c', 'user.email=agentide@localhost');
+  if (!(await G.git(dir, ['config', 'user.email'])).stdout.trim()) ident.push('-c', 'user.email=ai-de@localhost');
   if (!(await G.git(dir, ['config', 'user.name'])).stdout.trim()) ident.push('-c', 'user.name=Ai-De');
   const c = await G.git(dir, [...ident, 'commit', '-m', '첫 커밋', '--no-verify'], 300000);
   if (c.code !== 0) throw new Error(`첫 커밋을 하지 못했어요: ${(c.stderr || c.stdout).trim()}`);

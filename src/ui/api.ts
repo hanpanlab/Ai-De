@@ -1,13 +1,13 @@
-// Talks to the local AgentIDE server. The per-launch token arrives in the URL fragment and is kept in sessionStorage.
+// Talks to the local Ai-De server. The per-launch token arrives in the URL fragment and is kept in sessionStorage.
 
 function readToken(): string {
   const fromHash = new URLSearchParams(location.hash.slice(1)).get('t');
   if (fromHash) {
-    sessionStorage.setItem('agentide-token', fromHash);
+    sessionStorage.setItem('ai-de-token', fromHash);
     history.replaceState(null, '', location.pathname);
     return fromHash;
   }
-  return sessionStorage.getItem('agentide-token') ?? '';
+  return sessionStorage.getItem('ai-de-token') ?? '';
 }
 
 export const token = readToken();
@@ -26,7 +26,7 @@ export async function call<T = any>(action: string, body: Record<string, unknown
   if (OUTSIDE.has(action)) (window as any).chrome?.webview?.postMessage('outside');
   const r = await fetch(`/api/${action}`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json', 'x-agentide-token': token },
+    headers: { 'content-type': 'application/json', 'x-ai-de-token': token },
     body: JSON.stringify(body),
   });
   if (r.status === 401) throw new Error('인증이 끝났어요. 창을 닫고 Ai-De를 다시 실행해 주세요.');

@@ -1,4 +1,4 @@
-// Interactive terminals for the right panel: a shell in a Windows pseudo console, run by AgentIDE.Pty.exe (installer/
+// Interactive terminals for the right panel: a shell in a Windows pseudo console, run by Ai-De.Pty.exe (installer/
 // Pty.cs). An installed copy ships the exe in app\bin; a dev checkout builds it with the csc.exe that comes with Windows.
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
@@ -90,14 +90,14 @@ export class Terminals {
     const root = getAppRoot();
     if (!root || process.platform !== 'win32') return undefined;
     // An installed copy has it in app\bin (app\ is swapped on every update; window\ only when the window changed).
-    const installed = path.join(root, 'bin', 'AgentIDE.Pty.exe');
+    const installed = path.join(root, 'bin', 'Ai-De.Pty.exe');
     if (existsSync(installed)) return installed;
     const src = path.join(root, 'installer', 'Pty.cs');
     const csc = path.join(process.env.WINDIR ?? 'C:\\Windows', 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe');
     if (!existsSync(src) || !existsSync(csc)) return undefined;
     const hash = createHash('sha256').update(readFileSync(src)).digest('hex').slice(0, 12);
     const dir = path.join(this.dataDir, 'bin');
-    const exe = path.join(dir, `AgentIDE.Pty-${hash}.exe`);
+    const exe = path.join(dir, `Ai-De.Pty-${hash}.exe`);
     if (existsSync(exe)) return exe;
     mkdirSync(dir, { recursive: true });
     const r = await run(csc, ['/nologo', '/codepage:65001', '/target:exe', '/optimize+', `/out:${exe}`, src], root, 120000);

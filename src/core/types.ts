@@ -1,4 +1,4 @@
-// Shared types for the AgentIDE core. No Electron imports here: core must run headless.
+// Shared types for the Ai-De core. No Electron imports here: core must run headless.
 
 export type Role = 'advisor' | 'leader' | 'worker';
 export type RoomMode = 'chat' | 'lead' | 'parallel';

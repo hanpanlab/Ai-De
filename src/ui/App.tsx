@@ -35,12 +35,12 @@ const MODES: { id: RoomMode; label: string; tip: string }[] = [
 function setupEvent(ev: any): boolean {
   if (ev.type !== 'setup-applied') return false;
   if (ev.previewUrl && ev.projectDir) {
-    localStorage.setItem(`agentide.preview:${ev.projectDir}`, ev.previewUrl);
+    localStorage.setItem(`ai-de.preview:${ev.projectDir}`, ev.previewUrl);
     // Its dev server was just started: the preview waits for it a while before saying it doesn't answer.
-    sessionStorage.setItem(`agentide.preview.wait:${ev.projectDir}`, String(Date.now() + 30000));
-    window.dispatchEvent(new CustomEvent('agentide-preview', { detail: { projectDir: ev.projectDir, url: ev.previewUrl } }));
+    sessionStorage.setItem(`ai-de.preview.wait:${ev.projectDir}`, String(Date.now() + 30000));
+    window.dispatchEvent(new CustomEvent('ai-de-preview', { detail: { projectDir: ev.projectDir, url: ev.previewUrl } }));
   }
-  window.dispatchEvent(new CustomEvent('agentide-setup', { detail: ev }));
+  window.dispatchEvent(new CustomEvent('ai-de-setup', { detail: ev }));
   return true;
 }
 
@@ -115,8 +115,8 @@ export function App() {
         setRightOpen(true);
       }
     };
-    window.addEventListener('agentide-setup', on);
-    return () => window.removeEventListener('agentide-setup', on);
+    window.addEventListener('ai-de-setup', on);
+    return () => window.removeEventListener('ai-de-setup', on);
   }, []);
 
   const [quickOpen, setQuickOpen] = useState(false);

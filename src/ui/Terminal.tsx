@@ -150,7 +150,7 @@ export function TerminalPanel({ fallback }: { fallback: React.ReactNode }) {
   const { state, act } = useApp();
   const [available, setAvailable] = useState<boolean | null>(null);
   const [shells, setShells] = useState<{ id: string; name: string }[]>([]);
-  const [shell, setShell] = useState(() => localStorage.getItem('agentide.shell') ?? 'powershell');
+  const [shell, setShell] = useState(() => localStorage.getItem('ai-de.shell') ?? 'powershell');
   const [list, setList] = useState<TermInfo[]>(lastList);
   const [current, setCurrent] = useState<string | null>(null);
   const [opening, setOpening] = useState(false);
@@ -244,7 +244,7 @@ export function TerminalPanel({ fallback }: { fallback: React.ReactNode }) {
           value={shell}
           onChange={(e) => {
             setShell(e.target.value);
-            localStorage.setItem('agentide.shell', e.target.value);
+            localStorage.setItem('ai-de.shell', e.target.value);
           }}
         >
           {shells.map((s) => (

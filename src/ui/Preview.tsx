@@ -28,13 +28,13 @@ const URL_RE = /https?:\/\/(?:localhost|127\.0\.0\.1|[a-z0-9-]+\.localhost)(?::\
 export function Preview({ hidden }: { hidden: boolean }) {
   const { state, act } = useApp();
   const room = state.room!;
-  const key = `agentide.preview:${room.projectDir}`;
+  const key = `ai-de.preview:${room.projectDir}`;
   const [input, setInput] = useState(() => localStorage.getItem(key) ?? '');
   const [url, setUrl] = useState<string | undefined>(() => previewUrl(localStorage.getItem(key) ?? '').url);
   const [error, setError] = useState<string | undefined>();
   const [reach, setReach] = useState<'ok' | 'down' | undefined>();
   const [nonce, setNonce] = useState(0);
-  const [autoReload, setAutoReload] = useState(() => localStorage.getItem('agentide.preview.auto') !== '0');
+  const [autoReload, setAutoReload] = useState(() => localStorage.getItem('ai-de.preview.auto') !== '0');
   const frame = useRef<HTMLIFrameElement>(null);
 
   // A start setup set the address for this project.
@@ -50,8 +50,8 @@ export function Preview({ hidden }: { hidden: boolean }) {
       setNonce((n) => n + 1);
       probe(v, Date.now() + 30000);
     };
-    window.addEventListener('agentide-preview', on);
-    return () => window.removeEventListener('agentide-preview', on);
+    window.addEventListener('ai-de-preview', on);
+    return () => window.removeEventListener('ai-de-preview', on);
   }, [room.projectDir]);
 
   // Addresses the agents mentioned lately (a dev server they started), newest first.
@@ -101,7 +101,7 @@ export function Preview({ hidden }: { hidden: boolean }) {
     probe(r.url);
   };
   useEffect(() => {
-    const until = Number(sessionStorage.getItem(`agentide.preview.wait:${room.projectDir}`)) || 0;
+    const until = Number(sessionStorage.getItem(`ai-de.preview.wait:${room.projectDir}`)) || 0;
     if (url) probe(url, until);
   }, []);
 
@@ -139,7 +139,7 @@ export function Preview({ hidden }: { hidden: boolean }) {
             checked={autoReload}
             onChange={(e) => {
               setAutoReload(e.target.checked);
-              localStorage.setItem('agentide.preview.auto', e.target.checked ? '1' : '0');
+              localStorage.setItem('ai-de.preview.auto', e.target.checked ? '1' : '0');
             }}
           />
           답이 끝나면 새로고침

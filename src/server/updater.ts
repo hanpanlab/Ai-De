@@ -1,7 +1,7 @@
 // In-app updates, two ways:
 // - git: the app folder is a clone of the repository. Update = fast-forward pull → `npm ci` when dependencies
 //   changed → build → restart (done by the server entry).
-// - release: the app was installed from AgentIDE-Setup.exe (app/RELEASE.json). Update = download the newest
+// - release: the app was installed from Ai-De-Setup.exe (app/RELEASE.json). Update = download the newest
 //   GitHub release's setup exe → the server entry runs it with /update and exits; the installer swaps the files
 //   and starts the new version.
 import { execFile } from 'node:child_process';
@@ -23,9 +23,9 @@ export interface ReleaseInfo {
 
 export type ApplyResult = { kind: 'none' } | { kind: 'restart' } | { kind: 'installer'; file: string };
 
-const SETUP_RE = /^AgentIDE-Setup-.*\.exe$/i;
+const SETUP_RE = /^Ai-De-Setup-.*\.exe$/i;
 /** Where release mode downloads setup files. Only the updater writes here. */
-const downloadRoot = () => path.join(os.tmpdir(), 'agentide-update');
+const downloadRoot = () => path.join(os.tmpdir(), 'ai-de-update');
 
 /**
  * The SHA256 a release gives for its setup file: GitHub's own digest of the asset, or the "SHA256: `…`" line the release
@@ -135,7 +135,7 @@ export class Updater {
 
   /** Git mode: kept in .git (not the work tree) from a successful pull until the build after it succeeds. */
   private get pendingFile(): string {
-    return path.join(this.appRoot, '.git', 'agentide-update-pending.json');
+    return path.join(this.appRoot, '.git', 'ai-de-update-pending.json');
   }
 
   private readPending(): { install: boolean } | undefined {
@@ -254,7 +254,7 @@ export class Updater {
       } else if (/release not found/i.test(gh.out)) {
         tag = '';
       } else {
-        const r = await fetch(`https://api.github.com/repos/${rel.repo}/releases/latest`, { headers: { accept: 'application/vnd.github+json', 'user-agent': 'AgentIDE-updater' } }).catch(() => null);
+        const r = await fetch(`https://api.github.com/repos/${rel.repo}/releases/latest`, { headers: { accept: 'application/vnd.github+json', 'user-agent': 'Ai-De-updater' } }).catch(() => null);
         if (!r?.ok) {
           const noGh = /ENOENT|not recognized/i.test(gh.out);
           throw new Error(
@@ -281,7 +281,7 @@ export class Updater {
         ahead: 0,
         dirty: false,
         commits: newer ? [title || tag, ...notes.split(/\r?\n/).filter((l) => l.trim())].slice(0, 30) : [],
-        error: newer && !asset ? `새 버전 ${tag}에 설치 파일(AgentIDE-Setup-*.exe)이 없어요.` : undefined,
+        error: newer && !asset ? `새 버전 ${tag}에 설치 파일(Ai-De-Setup-*.exe)이 없어요.` : undefined,
         checkedAt: Date.now(),
       });
     } catch (e: any) {
@@ -298,11 +298,11 @@ export class Updater {
     const dir = path.join(downloadRoot(), tag.replace(/[^\w.-]/g, '_'));
     mkdirSync(dir, { recursive: true });
     this.say(`${tag} 설치 파일을 내려받는 중… (200MB 안팎이라 몇 분 걸릴 수 있어요)`);
-    const gh = await exec('gh', ['release', 'download', tag, '--repo', rel.repo, '--pattern', 'AgentIDE-Setup-*.exe', '--dir', dir, '--clobber'], this.appRoot, 30 * 60000, gitEnv());
+    const gh = await exec('gh', ['release', 'download', tag, '--repo', rel.repo, '--pattern', 'Ai-De-Setup-*.exe', '--dir', dir, '--clobber'], this.appRoot, 30 * 60000, gitEnv());
     if (gh.code !== 0) {
       const url = this.latestAsset?.url;
       if (!url) throw new Error(`내려받기 실패 (gh release download):\n${firstLines(gh.out)}`);
-      const r = await fetch(url, { headers: { 'user-agent': 'AgentIDE-updater' } });
+      const r = await fetch(url, { headers: { 'user-agent': 'Ai-De-updater' } });
       if (!r.ok || !r.body) throw new Error(`내려받기 실패: HTTP ${r.status}`);
       await pipeline(Readable.fromWeb(r.body as any), createWriteStream(path.join(dir, this.latestAsset!.name)));
     }

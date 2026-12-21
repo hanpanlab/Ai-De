@@ -8,7 +8,7 @@ import path from 'node:path';
 import { ApiDriver } from '../src/core/api-driver';
 import type { AgentProfile, DriverEvents } from '../src/core/types';
 
-const dir = path.join(os.tmpdir(), 'agentide-mock-api');
+const dir = path.join(os.tmpdir(), 'ai-de-mock-api');
 mkdirSync(dir, { recursive: true });
 writeFileSync(path.join(dir, 'hello.txt'), 'hello from file\n');
 const outFile = path.join(dir, 'out.txt');
