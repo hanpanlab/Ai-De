@@ -4,6 +4,7 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { Worker } from 'node:worker_threads';
+import { oneLine } from './command';
 import { isGitName, leaves } from './paths';
 import { killTree, programPath } from './proc';
 import { cp949Codes, decodeText, encodeText } from './textfile';
@@ -19,7 +20,8 @@ export interface ToolCtx {
   cwd: string;
   canWrite: boolean;
   /** Ask the room for permission; resolves true when allowed. */
-  ask(kind: 'edit' | 'execute', title: string, detail: string): Promise<boolean>;
+  /** `about`: what the model says a command is for. */
+  ask(kind: 'edit' | 'execute', title: string, detail: string, about?: string): Promise<boolean>;
   signal?: AbortSignal;
   /** Aborted when the agent becomes an advisor: a command still running ends then, the turn goes on. */
   writes?: AbortSignal;
@@ -72,7 +74,7 @@ export const TOOL_DEFS: ToolDef[] = [
     name: 'run_command',
     kind: 'execute',
     description: 'Run a PowerShell command in the working folder and return its output. Needs permission.',
-    parameters: obj({ command: { type: 'string' }, timeout_sec: { type: 'integer', description: 'Default 120, max 600' } }, ['command']),
+    parameters: obj({ command: { type: 'string' }, description: { type: 'string', description: "What the command is for, in a few plain words, in the user's language. The user sees it when asked for permission." }, timeout_sec: { type: 'integer', description: 'Default 120, max 600' } }, ['command']),
   },
 ];
 
@@ -298,8 +300,8 @@ export async function runTool(name: string, args: any, ctx: ToolCtx): Promise<To
   if (!def) return { ok: false, output: `알 수 없는 도구: ${name}` };
   const advisorOnly = { ok: false, output: '거부됨: 지금 역할(자문)에서는 파일 수정과 명령 실행을 할 수 없어. 의견만 내 줘.' };
   /** Asks, and looks once more: the turn may have been stopped, or the role changed, while the question was up. */
-  const refusal = async (kind: 'edit' | 'execute', title: string, detail: string): Promise<ToolResult | undefined> => {
-    if (!(await ctx.ask(kind, title, detail))) return { ok: false, output: '사용자가 거부했어' };
+  const refusal = async (kind: 'edit' | 'execute', title: string, detail: string, about?: string): Promise<ToolResult | undefined> => {
+    if (!(await ctx.ask(kind, title, detail, about))) return { ok: false, output: '사용자가 거부했어' };
     if (ctx.signal?.aborted) return { ok: false, output: '취소됨' };
     return ctx.canWrite ? undefined : advisorOnly;
   };
@@ -382,7 +384,7 @@ export async function runTool(name: string, args: any, ctx: ToolCtx): Promise<To
       case 'run_command': {
         const command = String(args?.command ?? '');
         if (!command.trim()) return { ok: false, output: '명령이 비어 있어' };
-        const no = await refusal('execute', command.slice(0, 200), command);
+        const no = await refusal('execute', command.slice(0, 200), command, typeof args?.description === 'string' ? oneLine(args.description) || undefined : undefined);
         if (no) return no;
         const timeout = Math.min(600, Math.max(5, Number(args?.timeout_sec) || 120)) * 1000;
         return await runPowerShell(command, ctx.cwd, timeout, ctx.signal, ctx.writes);

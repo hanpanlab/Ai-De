@@ -2084,8 +2084,10 @@ if (mine()) {
     return `${names} → ${await answer}`;
   };
   const edit = (f: string) => ({ kind: 'edit', title: `Edit ${f}`, detail: f, paths: [path.isAbsolute(f) ? f : path.join(dir, f)] });
-  const run = (detail?: string) => ({ kind: 'execute', title: 'Bash', detail, raw: detail });
-  const [editing, same] = ['파일 수정은 계속 허용', '똑같은 요청은 계속 허용'];
+  /** A tool of the agent's that is no command. */
+  const run = (detail?: string) => ({ kind: 'other', title: 'Tool', detail, raw: detail });
+  const cmd = (command: string, about?: string) => ({ kind: 'execute', title: `\`${command}\``, detail: `command: ${command}`, raw: command, command, about });
+  const [editing, same, now] = ['파일 수정은 계속 허용', '똑같은 요청은 계속 허용', '이 답이 끝날 때까지 허용'];
   const first = await ask(edit('a.txt'), editing);
   const later = await ask(edit('src/b.txt'));
   check(first === `Yes/${editing}/No → once` && later === ' → once', "always allowing edits is the app's own answer: the agent hears only yes to this one, and the next edit isn't asked", `${first} | ${later}`);
@@ -2093,8 +2095,37 @@ if (mine()) {
   symlinkSync(path.join(dir, 'plain'), path.join(dir, '.linked'), 'junction');
   const out = [await ask(edit('.linked/a.json')), await ask(edit('.git/config')), await ask(edit('.mcp.json')), await ask(edit(path.join(base, 'x.txt'))), await ask({ ...edit('a.txt'), paths: undefined }), await ask({ ...edit('a.txt'), paths: [dir] }), await ask({ ...edit('a.txt'), paths: [path.join(dir, 'a.txt'), 'b\nc.txt'] }), await ask({ ...edit('a.txt'), paths: ['d/'.repeat(300)] }), await ask({ ...edit('a.txt'), paths: ['~/a.txt'] }), await ask({ ...edit('a.txt'), paths: ['file:///C:/a.txt'] }), await ask({ ...edit('a.txt'), paths: ['C:a.txt'] })];
   check(out.every((x) => x === 'Yes/No → no'), "but one of .git, of an agent's own settings, outside the folder, of the whole folder, of an odd path or of a file not told is", out.join(' | '));
-  const cmd = [await ask(run('npm test'), same), await ask(run('npm test')), await ask(run('npm publish')), await ask(run()), await ask(run('x'.repeat(5000)))];
-  check(cmd.join('|') === [`Yes/${same}/No → once`, ' → once', `Yes/${same}/No → no`, 'Yes/No → no', 'Yes/No → no'].join('|'), 'always allowing a command covers that very command; one not told whole gets no such answer', cmd.join(' | '));
+  const tool = [await ask(run('npm test'), same), await ask(run('npm test')), await ask(run('npm publish')), await ask(run()), await ask(run('x'.repeat(5000)))];
+  check(tool.join('|') === [`Yes/${same}/No → once`, ' → once', `Yes/${same}/No → no`, 'Yes/No → no', 'Yes/No → no'].join('|'), 'always allowing a tool covers that very request; one not told whole gets no such answer', tool.join(' | '));
+  const cmds = [await ask(cmd('npm test'), now), await ask(cmd('node b.js')), await ask(cmd('rm -rf dist')), await ask(cmd('git push')), await ask(cmd('npm install')), await ask(edit('.mcp.json')), await ask(run('npm run y')), await ask(cmd('node b.js'), 'No', 'leader', profiles[1])];
+  check(
+    cmds.join('|') === [`Yes/${now}/No → once`, ' → once', 'Yes/No → no', 'Yes/No → no', 'Yes/No → no', 'Yes/No → no', `Yes/${same}/No → no`, `Yes/${now}/No → no`].join('|'),
+    'allowed until the answer ends, other commands of that agent are not asked, but those that delete, send or install are, and so is what is no command',
+    cmds.join(' | '),
+  );
+  check((await ask(cmd('ls'), 'No', 'advisor')) === ' → no', 'nor does it help an advisor');
+  (room as any).endRunning('a');
+  check((await ask(cmd('node b.js'))) === `Yes/${now}/No → no`, 'after that it asks again');
+  const del = [await ask({ kind: 'delete', title: 'Delete a.txt', detail: 'a.txt', raw: 'a.txt', paths: [path.join(dir, 'a.txt')] }), await ask({ ...cmd('npm test'), options: options.slice(1) }), await ask({ ...cmd('npm test'), options: [{ ...options[1], optionId: 'ai-de:always' }, options[2]] })];
+  check(del.join('|') === ['Yes/No → no', `Yes/${now}/No → no`, 'Yes/No → no'].join('|'), "a deletion by a tool is asked every time; the app's answer needs no lasting one of the agent's, only its own name free", del.join(' | '));
+  // What the card says.
+  const seen = async (req: any) => {
+    const p = (room as any).decidePermission(profiles[0], 'leader', { title: 't', options, ...req });
+    const c = cards[0];
+    room.answerPermission(c.id, null);
+    await p;
+    return c;
+  };
+  const said = await seen({ ...cmd('git status; rm -rf dist', '빌드한 폴더를 지워요'), beside: 'timeout: 5' });
+  check(said.wants === '파일을 지우려고 해요' && said.about === '빌드한 폴더를 지워요' && said.said && said.careful && said.command === 'git status; rm -rf dist' && said.detail === 'timeout: 5', "a command's card has the agent's words, the command, and what the app found in it", JSON.stringify(said));
+  const unsaid = await seen(cmd('npm test'));
+  check(unsaid.about === '시험을 돌려요' && !unsaid.said && !unsaid.careful && unsaid.wants === '명령을 실행하려고 해요', "the app's words stand in where the agent gives none", JSON.stringify(unsaid));
+  (room as any).allowed.delete('a\0\0edit');
+  const files = await seen({ ...edit('a.txt'), paths: ['a.txt', path.join(dir, 'a.txt'), 'src/b.txt', 'c.txt', 'd.txt'] });
+  const far = await seen(edit(path.join(base, 'x.txt')));
+  check(files.about === `a.txt, src${path.sep}b.txt, c.txt 외 1개` && files.wants === '파일을 고치려고 해요' && !files.facts.length && far.facts[0]?.text === '작업 폴더 밖이에요', "an edit's card names the files, each once, and says when one is outside the folder", JSON.stringify([files.about, far.facts]));
+  const mcp = await seen({ ...run('q: x'), mcpServer: 'docs' });
+  check(mcp.wants === 'docs 도구를 쓰려고 해요' && mcp.about === undefined, "a server's tool is named by its server", JSON.stringify(mcp));
   const vague = [await ask({ ...run('파일:\nsrc'), raw: undefined }), await ask({ ...run('npm run x'), options: [options[0], { optionId: 'ai-de:always', name: 'Yes', kind: 'allow_once' }, options[2]] })];
   check(vague.join() === 'Yes/No → no,Yes/No → no', "nor does one that tells only its files, or uses the app's own name for that answer", vague.join(' | '));
   const adv = [await ask(edit('a.txt'), '', 'advisor'), await ask(run('npm test'), '', 'advisor')];
@@ -2104,7 +2135,7 @@ if (mine()) {
   const alike = [await ask({ ...run('value: 1'), raw: '{"value":1}' }, same), await ask({ ...run('value: 1'), raw: '{"value":"1"}' }), await ask({ ...run('value: 1'), raw: '{"value":1}', mcpServer: 'docs' }), await ask({ ...run('value: 1'), raw: '{"value":1}' })];
   check(alike.map((x) => x.startsWith(' ')).join() === 'false,false,false,true', "a request that only looks the same, or is another server's, is asked", alike.join(' | '));
   room.updateSettings({ autoApproveCommands: true });
-  const only = await ask({ ...run('npm test'), options: [options[0], options[2]] });
+  const only = await ask({ ...cmd('npm test'), options: [options[0], options[2]] });
   room.updateSettings({ autoApproveCommands: false });
   check(only === 'Always, this session/No → no', "an agent that offers only its own always doesn't get that by itself", only);
   await room.updateProfiles(profiles.map((p) => (p.id === 'a' ? { ...p, command: '$other' } : p)));
@@ -2115,16 +2146,16 @@ if (mine()) {
   await room.dispose();
 }
 
-// "Always allow" in a task ends with its run: a follow-up is a new session and asks again.
+// "Until the task ends" is until its run ends: a follow-up is a new session and asks again.
 if (mine()) {
   let cards: any[] = [];
   const names: string[] = [];
   const gone: string[] = [];
   const t = await makeRoom('taskallow', { mode: 'parallel', leaderId: 'a', autoApproveCommands: false }, {
     b: async (_p, _r, _n, { ev, cwd }) => {
-      const ask = { title: 'Bash', kind: 'execute', detail: 'npm test', raw: 'npm test', options: [{ optionId: 'once', name: 'Yes', kind: 'allow_once' }, { optionId: 'ever', name: 'Always', kind: 'allow_always' }, { optionId: 'no', name: 'No', kind: 'reject_once' }] };
-      const got = `${await ev.onPermission(ask)},${await ev.onPermission(ask)}`;
-      void ev.onPermission({ ...ask, title: 'left', detail: 'left', raw: 'left' });
+      const ask = { title: 'Bash', kind: 'execute', detail: 'npm test', raw: 'npm test', command: 'npm test', options: [{ optionId: 'once', name: 'Yes', kind: 'allow_once' }, { optionId: 'ever', name: 'Always', kind: 'allow_always' }, { optionId: 'no', name: 'No', kind: 'reject_once' }] };
+      const got = `${await ev.onPermission(ask)},${await ev.onPermission({ ...ask, command: 'npm run build' })}`;
+      void ev.onPermission({ ...ask, title: 'left', detail: 'left', raw: 'left', command: 'rm left' });
       writeFileSync(path.join(cwd, 'out.txt'), `${names.length}`);
       return got;
     },
@@ -2134,7 +2165,7 @@ if (mine()) {
       if (ev.type !== 'permissions') return;
       if (cards.some((c) => c.title === 'left') && !ev.permissions.length) gone.push(t.room.snapshot().tasks[0].status);
       cards = ev.permissions;
-      for (const c of cards.filter((x) => x.title !== 'left')) names.push(c.title), queueMicrotask(() => t.room.answerPermission(c.id, c.options.find((o: any) => o.name === '똑같은 요청은 계속 허용').optionId));
+      for (const c of cards.filter((x) => x.title !== 'left')) names.push(c.title), queueMicrotask(() => t.room.answerPermission(c.id, c.options.find((o: any) => o.name === '이 작업이 끝날 때까지 허용').optionId));
     },
   });
   const task = (await t.room.createTask('b', 'test it', 'user'))!;
@@ -2145,6 +2176,48 @@ if (mine()) {
   await until(() => names.length > first && done(), 'the follow-up');
   check(gone.join() === 'running,running', 'a card it leaves goes away as it ends, before its work is committed', gone.join());
   check(first === 1 && names.length === 2, 'in a task it is asked once, and once again in its follow-up', `${first} then ${names.length}`);
+  await t.room.dispose();
+}
+
+// "Until this answer ends": for all it asks in that answer, also what waits beside it, and not a moment longer.
+if (mine()) {
+  let cards: any[] = [];
+  const asked: string[] = [];
+  const cmd = (command: string) => ({ title: command, kind: 'execute', detail: command, raw: command, command, options: [{ optionId: 'once', name: 'Yes', kind: 'allow_once' }, { optionId: 'no', name: 'No', kind: 'reject_once' }] });
+  const t = await makeRoom('fornow', { mode: 'chat', executorIds: ['a'], autoApproveCommands: false }, {
+    a: async (_p, _r, n, { ev }) => {
+      const got = await Promise.all([ev.onPermission(cmd(`one ${n}`)), ev.onPermission(cmd('rm x')), ev.onPermission(cmd('two'))]);
+      if (n === 2) {
+        t.room.updateSettings({ executorIds: [] });
+        got.push(await ev.onPermission(cmd('as advisor')));
+        t.room.updateSettings({ executorIds: ['a'] });
+      }
+      got.push(await ev.onPermission(cmd('three')));
+      return got.join();
+    },
+  }, {
+    onEvent: (ev) => {
+      if (ev.type !== 'permissions') return;
+      for (const c of ev.permissions) if (!cards.some((x) => x.id === c.id)) asked.push(c.command!);
+      cards = ev.permissions;
+    },
+  });
+  const pick = (command: string, name: string) => t.room.answerPermission(cards.find((c) => c.command === command).id, cards.find((c) => c.command === command).options.find((o: any) => o.name === name).optionId);
+  const round = async (n: number, last?: string) => {
+    asked.length = 0;
+    const turn = t.post('@a go');
+    await until(() => cards.length === 3, 'three cards at once');
+    pick(`one ${n}`, '이 답이 끝날 때까지 허용');
+    const left = cards.map((c) => c.command).join();
+    pick('rm x', 'No');
+    if (last) await until(() => cards.some((c) => c.command === last), 'the last card'), pick(last, 'Yes');
+    await turn;
+    return `${left} | ${t.agentMsgs().at(-1)?.text} | ${asked.join()}`;
+  };
+  const first = await round(1);
+  check(first === 'rm x | once,no,once,once | one 1,rm x,two', 'the others waiting beside it are answered too, except a deletion, and later ones are not asked', first);
+  const second = await round(2, 'three');
+  check(second === 'rm x | once,no,once,no,once | one 2,rm x,two,three', 'the next answer asks again, and so does one whose agent was made an advisor in between', second);
   await t.room.dispose();
 }
 

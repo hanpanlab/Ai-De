@@ -2,10 +2,11 @@
 import type { ChildProcess } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
+import { commandIn, oneLine } from './command';
 import { JsonRpcPeer } from './jsonrpc';
 import { killTree, missingProgram, resolveCommand, spawnResolved, tooOld } from './proc';
 import { acpToolUpdate, formatRawInput, IN_TERMINAL, imagesOf } from './tooldetail';
-import { NotSentError, type AgentDriver, type AgentProfile, type DriverEvents, type PlanEntry, type PromptExtra, type PromptResult, type Role, type ToolDetail, type ToolEvent } from './types';
+import { NotSentError, type AgentDriver, type AgentProfile, type DriverEvents, type PermissionAsk, type PlanEntry, type PromptExtra, type PromptResult, type Role, type ToolDetail, type ToolEvent } from './types';
 
 export { formatRawInput };
 
@@ -119,6 +120,26 @@ function askedFor(tc: any, paths: string[], cwd: string, began?: ToolDetail): st
   const rest = paths.filter((p) => !said.has(path.resolve(cwd, p)));
   if (rest.length) parts.push(`파일:\n${rest.map((p) => (p.length > 300 ? `${p.slice(0, 300)}…` : p).replace(/\s+/g, ' ')).join('\n')}`);
   return parts.join('\n\n') || undefined;
+}
+
+/**
+ * The command a request is about, what the agent says it is for, and what it tells besides. From its input or, where the
+ * request only names its call, from when that began; Kimi Code tells a command as text alone.
+ */
+function commandOf(tc: any, kind: string | undefined, title: string, paths: string[], cwd: string, began?: RawCall, told?: ToolDetail): Pick<PermissionAsk, 'command' | 'about' | 'beside'> {
+  if (kind && kind !== 'execute' && kind !== 'other') return {};
+  const own = tc.rawInput ?? tc.args;
+  const found = commandIn(own) ?? (began?.input ? commandIn(JSON.parse(began.input)) : undefined);
+  if (!found) {
+    if (kind !== 'execute' || began?.input || (own && Object.keys(own).length) || !/^(bash|shell|powershell|terminal|command)\b/i.test(title)) return {};
+    const texts = (Array.isArray(tc.content) ? tc.content : []).map((c: any) => (c?.type === 'content' && c.content?.type === 'text' ? c.content.text : undefined));
+    return texts.length === 1 && typeof texts[0] === 'string' && texts[0].trim() ? { command: texts[0] } : {};
+  }
+  const rest = { ...tc, args: undefined, rawInput: Object.keys(found.rest).length ? found.rest : undefined };
+  const beside = askedFor(rest, paths.filter((p) => !tells(found.command, p)), cwd, told && { ...told, input: undefined });
+  // Claude's adapter tells the description once more as text.
+  const more = beside?.split('\n\n').filter((s) => oneLine(s) !== found.about && s !== found.command).join('\n\n');
+  return { command: found.command, about: found.about, beside: more || undefined };
 }
 
 export class AcpDriver implements AgentDriver {
@@ -669,14 +690,19 @@ export class AcpDriver implements AgentDriver {
       const known = id ? this.tools.get(id) : undefined;
       const began = id ? this.began.get(id) : undefined;
       const paths = [...new Set([...pathsOf(tc), ...(began?.paths ?? [])])];
+      const title = String(tc.title ?? tc.name ?? known?.title ?? '도구 실행');
+      const kind = tc.kind ?? known?.kind;
+      const told = id ? this.details.get(id) : undefined;
+      const mcpServer = mcpServerOf(tc) ?? known?.mcpServer;
       const choice = await ev.onPermission({
-        title: String(tc.title ?? tc.name ?? known?.title ?? '도구 실행'),
-        kind: tc.kind ?? known?.kind,
-        detail: askedFor(tc, paths, this.cwd, id ? this.details.get(id) : undefined),
+        title,
+        kind,
+        detail: askedFor(tc, paths, this.cwd, told),
+        ...(mcpServer ? {} : commandOf(tc, kind, title, paths, this.cwd, began?.raw, told)),
         paths,
         raw: rawKey(rawOf(tc), began?.raw),
         options,
-        mcpServer: mcpServerOf(tc) ?? known?.mcpServer,
+        mcpServer,
       });
       // Answered after a stop, or after the prompt it belongs to.
       if (this.cancelled || this.demoted || this.events !== ev) return { outcome: { outcome: 'cancelled' } };

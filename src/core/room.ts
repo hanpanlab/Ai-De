@@ -1,8 +1,10 @@
 // The Room: shared transcript, routing between agents, roles, permissions and worktree tasks.
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, promises as fsp, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, promises as fsp, readFileSync, realpathSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import type { Checkpoints } from './checkpoints';
+import { readCommand, type CommandReading } from './command';
 import * as G from './git';
 import { cleanHooks, copyIntoTask, failText, runHook, type HookResult } from './hooks';
 import { realInside, within } from './paths';
@@ -19,6 +21,7 @@ import {
   type FileChange,
   type KeptFile,
   type PermissionAsk,
+  type PermissionFact,
   type PermissionOption,
   type PermissionRequestInfo,
   type PromptImage,
@@ -42,8 +45,35 @@ import {
 /** Name of Ai-De's own MCP server (ask_agent, list_agents) given to ACP agents. */
 export const BRIDGE_SERVER = 'ai-de';
 
-/** The app's own "always allow" among an agent's answers to a permission request. */
+/** The app's own lasting yes (standing) among an agent's answers to a permission request. */
 export const ALWAYS = 'ai-de:always';
+
+/** Commands allowed until the agent's answer, or its task, ends. */
+const runKey = (agentId: string, taskId = ''): string => `${agentId}\0${taskId}\0run`;
+
+/** The temporary folder, also by its long name (TEMP often has the short one, C:\Users\HONGGI~1). */
+let temps: string[] | undefined;
+function tempDirs(): string[] {
+  if (temps) return temps;
+  temps = [os.tmpdir()];
+  try {
+    temps.push(realpathSync.native(os.tmpdir()));
+  } catch {
+    /* the one name will do */
+  }
+  return temps;
+}
+
+/** What a request wants, after the agent's name. Commands say it more closely (readCommand). */
+const WANTS: Record<string, string> = {
+  edit: '파일을 고치려고 해요',
+  delete: '파일을 지우려고 해요',
+  move: '파일을 옮기려고 해요',
+  read: '파일을 읽으려고 해요',
+  search: '파일을 찾으려고 해요',
+  fetch: '인터넷에 연결하려고 해요',
+  switch_mode: '일하는 방식을 바꾸려고 해요',
+};
 
 /** A file in the folder, with no link leading out of it, and nothing on its way named with a dot (.git, .mcp.json …). */
 function plainFile(root: string, file: string): boolean {
@@ -384,14 +414,14 @@ export class Room {
   private turn?: Turn;
   private active?: string;
   private activeDriver?: AgentDriver;
-  private permissions = new Map<string, { info: PermissionRequestInfo; resolve: (v: string | null) => void }>();
+  private permissions = new Map<string, { info: PermissionRequestInfo; resolve: (v: string | null) => void; key?: string }>();
   private emitTimers = new Map<string, NodeJS.Timeout>();
   /** What windows already have of each streaming message, so the next update sends only what was added. */
   private sent = new Map<string, { text: number; thought: number; tools: string }>();
   private persistTimer?: NodeJS.Timeout;
   private gitRepo = false;
   private warned = new Set<string>();
-  /** What the user allowed for the rest of the conversation or task (alwaysOf). */
+  /** What the user allowed for the rest of the conversation, task or answer (standing). */
   private allowed = new Set<string>();
   /** The user message that started the current round; gets the checkpoint taken before the first turn. */
   private roundUser?: ChatMessage;
@@ -781,7 +811,7 @@ export class Room {
     // Made an advisor while it answers: what it asked is refused now, and it goes on in the mode of its new role.
     if (leading && this.roleOf(this.active!) !== leading) {
       const id = this.active!;
-      if (leading === 'leader') this.dropPermissions((p) => p.agentId === id && !p.taskId, true);
+      if (leading === 'leader') this.dropPermissions((p) => p.agentId === id && !p.taskId, true), this.endRunning(id);
       void this.activeDriver?.setRole(this.roleOf(id)).catch(() => undefined);
     }
     this.emit({ type: 'settings', settings: this.settings });
@@ -1065,6 +1095,11 @@ export class Room {
     for (const k of this.allowed) if (k.startsWith(who)) this.allowed.delete(k);
   }
 
+  /** "Until this answer ends" ends. */
+  private endRunning(agentId: string): void {
+    this.allowed.delete(runKey(agentId));
+  }
+
   answerPermission(id: string, optionId: string | null): void {
     const p = this.permissions.get(id);
     if (!p || (optionId !== null && !p.info.options.some((o) => o.optionId === optionId))) return;
@@ -1221,6 +1256,7 @@ export class Room {
       '- 대화방의 새 메시지는 [대화방 새 메시지] 블록으로 전달되고, 네 답은 그대로 방에 올라가.',
       '- 특정 에이전트에게 말을 걸거나 의견을 물을 때만 @이름 을 써(예: @gemini). 그냥 언급할 때는 @ 없이 이름만 써. @를 쓰면 그 에이전트 차례가 돼.',
       '- 답은 짧고 핵심만, 사용자가 쓰는 언어로 해.',
+      '- 명령을 실행할 때 설명(description)을 적을 수 있으면, 무엇을 하려는 명령인지 사용자가 쓰는 언어로 짧고 쉽게 적어. 사용자는 그 글을 보고 허락할지 정해.',
       ...(cwd === this.projectDir && this.opts.canAsk?.(profile) && this.enabledProfiles().length > 1
         ? ['- 작업하다가 다른 에이전트의 의견이 바로 필요하면 ai-de MCP 서버의 ask_agent 도구로 물어봐. 답이 도구 결과로 바로 와서 턴을 끝내지 않고 이어 갈 수 있어. 짧은 확인용이고, 긴 논의는 @이름 으로 해.']
         : []),
@@ -1383,6 +1419,7 @@ export class Room {
     }
     // Nothing it asked outlives the turn: a card would have nobody to answer, a question would hold the other agent's session.
     this.dropPermissions((p) => p.agentId === profile.id && !p.taskId);
+    this.endRunning(profile.id);
     await this.endAsk(profile.id);
     // Record what the turn changed on disk, even when it failed or was stopped, so it can be undone.
     const after = before ? await this.snap(`@${profile.id} 차례 뒤`) : null;
@@ -1700,27 +1737,57 @@ export class Room {
   }
 
   /**
-   * What "always allow" would cover for a request, or undefined when it can't be offered: the edits of files in the
-   * working folder (but not .git, an agent's own settings and the like), else the very same request. The app keeps
-   * it, and tells the agent only "this once": an agent that is told "always" keeps that for its whole session, and
-   * would go on without asking as an advisor too (Grok Build and Kimi Code ran commands so in their plan mode).
+   * What a lasting yes would cover for a request, or undefined when it can't be offered: its commands until the answer
+   * (or task) ends, the edits of files in the working folder (but not .git, an agent's own settings and the like), else
+   * the very same request. Commands that delete, send, install and the like are asked every time. The app keeps it, and
+   * tells the agent only "this once": an agent that is told "always" keeps that for its whole session, and would go on
+   * without asking as an advisor too (Grok Build and Kimi Code ran commands so in their plan mode).
    */
-  private alwaysOf(profile: AgentProfile, ask: PermissionAsk, taskId?: string): { key: string; option: PermissionOption } | undefined {
+  private standing(profile: AgentProfile, ask: PermissionAsk, read: CommandReading | undefined, taskId?: string): { key: string; option: PermissionOption } | undefined {
     // Two ways to say yes, or a change of the agent's mode: a choice, not a permission.
     if (ask.kind === 'switch_mode' || ask.options.filter((o) => o.kind === 'allow_once').length !== 1) return undefined;
-    if (ask.options.some((o) => o.optionId === ALWAYS)) return undefined;
+    if (ask.options.some((o) => o.optionId === ALWAYS) || read?.careful.length || ask.kind === 'delete') return undefined;
+    if (ask.command !== undefined)
+      return {
+        key: runKey(profile.id, taskId),
+        option: {
+          optionId: ALWAYS,
+          name: `이 ${taskId ? '작업' : '답'}이 끝날 때까지 허용`,
+          kind: 'allow_always',
+          hint: `이 ${taskId ? '작업' : '답'}이 끝날 때까지 이 에이전트의 명령을 묻지 않고 실행해요. 파일 삭제, 밖으로 보내기, 설치처럼 조심할 명령은 그때도 물어요.`,
+        },
+      };
     const who = `${profile.id}\0${taskId ?? ''}\0`;
     const until = `${taskId ? '이 작업이 끝나거나' : '새 대화를 시작하거나'} 앱을 끄면 다시 물어요. 자문일 때는 허용하지 않아요.`;
     const option = (name: string, hint: string): PermissionOption => ({ optionId: ALWAYS, name, kind: 'allow_always', hint: `${hint} ${until}` });
     if (ask.kind === 'edit') {
-      const task = taskId ? this.tasks.find((t) => t.id === taskId) : undefined;
-      const root = taskId ? task && taskDir(task) : this.projectDir;
+      const root = this.folderOf(taskId);
       if (!root || !ask.paths?.length || !ask.paths.every((p) => plainFile(root, p))) return undefined;
       return { key: `${who}edit`, option: option('파일 수정은 계속 허용', '이 에이전트가 작업 폴더의 파일을 고칠 때 묻지 않아요(이름이 점으로 시작하는 건 빼고요).') };
     }
     // Only where the agent offers it too. Without its details, or with them cut short, another request could look the same.
     if (!ask.options.some((o) => o.kind === 'allow_always') || !ask.raw || !ask.detail || ask.detail.length > MAX_INPUT) return undefined;
     return { key: who + JSON.stringify([ask.kind, ask.title, ask.detail, ask.raw, ask.paths, ask.mcpServer]), option: option('똑같은 요청은 계속 허용', '이 에이전트가 이것과 똑같은 요청을 할 때 묻지 않아요.') };
+  }
+
+  private folderOf(taskId?: string): string | undefined {
+    const task = taskId ? this.tasks.find((t) => t.id === taskId) : undefined;
+    return taskId ? task && taskDir(task) : this.projectDir;
+  }
+
+  /** What a card says of a request: what the agent wants, what for, and what the app found in it. */
+  private cardOf(ask: PermissionAsk, read: CommandReading | undefined, taskId?: string): Omit<PermissionRequestInfo, 'id' | 'agentId' | 'options'> {
+    const base = { taskId, title: ask.title, kind: ask.kind };
+    const careful = !!read?.careful.length || ask.kind === 'delete';
+    if (ask.command !== undefined && read)
+      return { ...base, detail: ask.beside, command: ask.command, wants: read.wants, about: ask.about ?? read.summary, said: !!ask.about, facts: read.facts, careful };
+    const wants = ask.mcpServer ? `${ask.mcpServer} 도구를 쓰려고 해요` : (read?.wants ?? WANTS[ask.kind ?? ''] ?? '도구를 쓰려고 해요');
+    const root = this.folderOf(taskId);
+    if (!root || !ask.paths?.length || !['edit', 'delete', 'move'].includes(ask.kind ?? '')) return { ...base, detail: ask.detail, wants, facts: read?.facts, careful };
+    const files = [...new Set(ask.paths.map((p) => path.resolve(root, p)))];
+    const names = files.map((f) => (within(root, f) && path.relative(root, f)) || f);
+    const facts: PermissionFact[] = files.some((f) => !within(root, f)) ? [{ level: 'careful', text: '작업 폴더 밖이에요' }] : [];
+    return { ...base, detail: ask.detail, wants, about: names.slice(0, 3).join(', ') + (names.length > 3 ? ` 외 ${names.length - 3}개` : ''), facts, careful };
   }
 
   private async decidePermission(profile: AgentProfile, role: Role, ask: PermissionAsk, taskId?: string): Promise<string | null> {
@@ -1737,20 +1804,24 @@ export class Room {
     if (allow && ['read', 'search', 'fetch', 'think'].includes(kind)) return allow.optionId;
     if (allow && kind === 'edit' && this.settings.autoApproveEdits) return allow.optionId;
     if (allow && kind === 'execute' && this.settings.autoApproveCommands) return allow.optionId;
-    const always = this.alwaysOf(profile, ask, taskId);
+    const whole = ask.command ?? (kind === 'execute' && !ask.mcpServer ? (ask.detail ?? ask.title) : undefined);
+    const read = whole === undefined ? undefined : readCommand(whole, this.folderOf(taskId) ?? this.projectDir, tempDirs(), ask.beside);
+    const always = this.standing(profile, ask, read, taskId);
     if (allow && always && this.allowed.has(always.key)) return allow.optionId;
     // The agent's own "always" is left out where there is a "once" to give instead.
     const options = allow && kind !== 'switch_mode' ? ask.options.filter((o) => o.kind !== 'allow_always') : [...ask.options];
     if (always) options.splice(options.indexOf(allow!) + 1, 0, always.option);
     const id = randomUUID();
-    const info: PermissionRequestInfo = { id, agentId: profile.id, taskId, title: ask.title, kind: ask.kind, detail: ask.detail, options };
+    const info: PermissionRequestInfo = { id, agentId: profile.id, ...this.cardOf(ask, read, taskId), options };
     return new Promise<string | null>((done) => {
       const resolve = (choice: string | null) => {
         if (choice !== ALWAYS || !always) return done(choice);
         this.allowed.add(always.key);
         done(allow!.optionId);
+        // Others it asked at the same time that this covers too.
+        for (const [other, p] of [...this.permissions]) if (p.key === always.key) this.answerPermission(other, ALWAYS);
       };
-      this.permissions.set(id, { info, resolve });
+      this.permissions.set(id, { info, resolve, key: always?.key });
       this.emitPermissions();
     });
   }

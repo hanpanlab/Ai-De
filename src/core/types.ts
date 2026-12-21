@@ -203,6 +203,12 @@ export interface PermissionOption {
   hint?: string;
 }
 
+/** Something the app found in a request: `careful` is asked every time, a `note` is only good to know. */
+export interface PermissionFact {
+  level: 'careful' | 'note';
+  text: string;
+}
+
 export interface PermissionRequestInfo {
   id: string;
   agentId: string;
@@ -210,6 +216,16 @@ export interface PermissionRequestInfo {
   title: string;
   kind?: string;
   detail?: string;
+  /** What the agent wants to do, after its name: "파일을 지우려고 해요". */
+  wants: string;
+  /** What it does in a few words, and whether those are the agent's own (`said`) or the app's reading. */
+  about?: string;
+  said?: boolean;
+  /** The command, when it is one: `detail` is then what the agent told next to it. */
+  command?: string;
+  facts?: PermissionFact[];
+  /** Asked every time, whatever was allowed before. */
+  careful?: boolean;
   options: PermissionOption[];
 }
 
@@ -428,6 +444,10 @@ export interface PermissionAsk {
   paths?: string[];
   /** What the agent sent, whole, to tell apart requests that look alike in `detail`; none when it told no more than a title and files. */
   raw?: string;
+  /** The command it would run, whole, what the agent says it is for, and what else it tells (the folder it runs in …). */
+  command?: string;
+  about?: string;
+  beside?: string;
   options: PermissionOption[];
   /** MCP server the tool belongs to, when the agent says so. */
   mcpServer?: string;

@@ -71,7 +71,7 @@ export function useNotifications(state: UiState) {
     const name = (id: string) => state.config?.profiles.find((p) => p.id === id)?.name ?? id;
 
     for (const p of room.permissions) {
-      if (!was.perms.has(p.id)) show(`승인이 필요해요 · ${name(p.agentId)}`, p.title, 'ai-de-perm');
+      if (!was.perms.has(p.id)) show(`승인이 필요해요 · ${name(p.agentId)}`, p.about ?? p.title, 'ai-de-perm');
     }
     for (const t of room.tasks) {
       const before = was.tasks.get(t.id);

@@ -245,7 +245,11 @@ for (const mode of ['nomode', 'modefail']) {
     await t.d.dispose();
     return ask;
   };
-  const [bare, text, vague, moved, batch, where] = await Promise.all(['askbare', 'asktext', 'askvague', 'askmoved', 'askbatch', 'askwhere'].map(asked));
+  const [bare, text, vague, moved, batch, where, claude, codex] = await Promise.all(['askbare', 'asktext', 'askvague', 'askmoved', 'askbatch', 'askwhere', 'askclaude', 'askcwd'].map(asked));
+  const told = (a: any) => JSON.stringify([a.command, a.about, a.beside]);
+  check(told(claude) === JSON.stringify(['cat a.txt\nrm b.txt', 'Clean up the test', 'timeout: 5000']), 'a command, what it is for and the rest are told apart, the description once', told(claude));
+  check(told(codex) === JSON.stringify(['git status', null, 'cwd: C:\\p\n\nNetwork: on\n\n파일:\nC:\\p\\todo.html']), 'where a command runs, and what else it asks for, comes with it', told(codex));
+  check(told(text) === JSON.stringify(['npm test', null, null]) && told(vague) === JSON.stringify(['npm publish', null, 'Do you want to proceed?']) && told(bare) === JSON.stringify([null, null, null]), 'a command told as text, or when the call began, counts; an edit is none', [text, vague, bare].map(told).join());
   check(batch.paths?.join() === 'src/a.ts,a.ts,.git/config,src/b.ts,.env-local' && batch.detail.endsWith('파일:\na.ts') && /"count":1/.test(JSON.parse(batch.raw).join()) && /Two files/.test(batch.detail) && /config/.test(batch.detail), 'every file of a batch of edits counts, and a later word about the call does not hide its input', JSON.stringify(batch));
   check(where.detail === '파일:\nsrc/a.ts' && where.raw === undefined, 'a request that tells only its file shows that', JSON.stringify(where));
   check(bare.title === 'Editing a.txt' && bare.kind === 'edit' && bare.detail === 'path: a.txt\ntext: new\n\n파일:\nC:\\p\\a.txt' && bare.paths?.join() === 'C:\\p\\a.txt,a.txt', 'a request that only names its call is shown with what the call said', JSON.stringify(bare));

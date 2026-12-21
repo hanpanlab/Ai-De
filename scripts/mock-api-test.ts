@@ -280,6 +280,15 @@ const noop = () => undefined;
   fake.close();
 }
 
+// A command is asked for with what the model says it is for.
+{
+  const asks: any[] = [];
+  const ctx = { cwd: dir, canWrite: true, ask: async (...a: any[]) => (asks.push(a), false) };
+  await runTool('run_command', { command: 'npm test', description: '시험을\n돌려요' }, ctx);
+  await runTool('run_command', { command: 'npm test', description: 3 }, ctx);
+  check('명령을 물을 때 모델이 적은 설명도 전함', JSON.stringify(asks.map((a) => [a[0], a[2], a[3] ?? null])) === JSON.stringify([['execute', 'npm test', '시험을 돌려요'], ['execute', 'npm test', null]]), JSON.stringify(asks));
+}
+
 // 7. A CP949 file stays CP949, and what can't be kept is refused.
 {
   const file = path.join(dir, 'old.cs');

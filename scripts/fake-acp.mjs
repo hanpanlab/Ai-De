@@ -9,6 +9,7 @@
 //             of a command, then asks with only "Do you want to proceed?"; askmoved asks to edit another file than told
 //   askbatch  tells of several edits in one call, then of its text only, then asks naming only that call; askwhere
 //             tells and asks no more than which file
+//   askclaude asks to run a command as Claude's adapter does, with what it is for; askcwd as Codex's does
 //   asklate   asks to run a command only when it is cancelled, and says what it was told
 //   slowmode  takes 400 ms to change its mode, and says at the end of a prompt which it is in
 //   nomode    has no "plan" mode
@@ -141,6 +142,13 @@ createInterface({ input: process.stdin }).on('line', (line) => {
       raw({ sessionUpdate: 'tool_call', toolCallId: 'c5', title: 'Edit', kind: 'edit', status: 'pending', locations: [{ path: 'src/a.ts' }, ...(batch ? [{ path: 'a.ts' }] : [])], ...(batch ? { rawInput: { count: 1, file_type: 'text', edits: [{ file_path: 'src/a.ts', file_text: '.env' }, { file_path: '.git/config' }], changes: { 'src/b.ts': 'x', '.env-local': 'y' } } } : {}) });
       if (batch) raw({ sessionUpdate: 'tool_call_update', toolCallId: 'c5', content: [{ type: 'content', content: { type: 'text', text: 'Two files' } }] }), raw({ sessionUpdate: 'tool_call_update', toolCallId: 'c5', status: 'in_progress' });
       return send({ jsonrpc: '2.0', id: 'ask', method: 'session/request_permission', params: { sessionId: 's1', toolCall: { toolCallId: 'c5' }, options: [{ optionId: 'yes', name: 'Yes', kind: 'allow_once' }] } });
+    }
+    if (mode === 'askclaude' || mode === 'askcwd') {
+      const command = 'cat a.txt\nrm b.txt';
+      const toolCall = mode === 'askclaude'
+        ? { toolCallId: 'c5', title: '`cat a.txt`', kind: 'execute', rawInput: { command, description: 'Clean  up\nthe test', timeout: 5000 }, content: [{ type: 'content', content: { type: 'text', text: 'Clean  up\nthe test' } }] }
+        : { toolCallId: 'c6', title: 'Read todo.html', kind: 'execute', rawInput: { command: ['git', 'status'], cwd: 'C:\\p' }, locations: [{ path: 'C:\\p\\todo.html' }], content: [{ type: 'content', content: { type: 'text', text: 'Network: on' } }] };
+      return send({ jsonrpc: '2.0', id: 'ask', method: 'session/request_permission', params: { sessionId: 's1', toolCall, options: [{ optionId: 'yes', name: 'Yes', kind: 'allow_once' }] } });
     }
     if (mode === 'askbare' || mode === 'asktext') {
       const call = { toolCallId: 'c1', title: 'Editing a.txt', kind: 'edit', status: 'pending', rawInput: { path: 'a.txt', text: 'new' }, locations: [{ path: 'C:\\p\\a.txt' }] };

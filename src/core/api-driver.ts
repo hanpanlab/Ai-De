@@ -90,11 +90,12 @@ export class ApiDriver implements AgentDriver {
         return writes();
       },
       signal,
-      ask: async (kind, title, detail) => {
+      ask: async (kind, title, detail, about) => {
         const choice = await ev.onPermission({
           title,
           kind,
           detail,
+          ...(kind === 'execute' ? { command: detail, about } : {}),
           options: [
             { optionId: 'allow', name: '허용', kind: 'allow_once' },
             { optionId: 'deny', name: '거부', kind: 'reject_once' },

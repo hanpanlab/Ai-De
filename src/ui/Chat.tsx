@@ -12,7 +12,7 @@ import { Chevron, Icon, type IconName } from './icons';
 import { Mascot, MascotFace } from './Mascot';
 import { PopButton } from './Menu';
 import { ApprovalControl, ModeControl } from './RoomControls';
-import { agentIcon, Avatar, clearWantedMessage, DiffView, exportConversation, leaderOf, onFocusMessage, onUiCommand, profileOf, sendUiCommand, takeWantedMessage, timeText, usageText, useApp, useDraft, useModalKeys, useOneAtATime } from './util';
+import { agentIcon, Avatar, clearWantedMessage, DiffView, exportConversation, leaderOf, onFocusMessage, onUiCommand, profileOf, sendUiCommand, subject, takeWantedMessage, timeText, usageText, useApp, useDraft, useModalKeys, useOneAtATime } from './util';
 
 const KIND_LABEL: Record<string, string> = { edit: '파일 수정', execute: '명령 실행', delete: '삭제', move: '이동', read: '읽기', search: '검색', fetch: '웹', switch_mode: '모드 전환' };
 
@@ -793,17 +793,40 @@ function Permission({ p, profile }: { p: PermissionRequestInfo; profile?: AgentP
   const answer = (optionId: string | null) => act('perm.answer', { id: p.id, optionId });
   // One main button: the yes that covers only this request.
   const main = (p.options.find((o) => o.kind === 'allow_once') ?? p.options.find((o) => o.kind.startsWith('allow')))?.optionId;
+  // A command is folded: what it is for and what to look out for tell more than its text. Not a short one, which reads
+  // as fast, nor one to be careful with that nobody described.
+  const code = p.command;
+  const short = code !== undefined && code.length <= 80 && !code.trim().includes('\n');
+  const [open, setOpen] = useState(code === undefined || short || (!!p.careful && !p.said));
+  const lines = code?.trim().split('\n').length ?? 0;
+  // The plain yes and no in the app's words; where there is more than one of a kind, the agent's names tell them apart.
+  const only = (kind: string) => p.kind !== 'switch_mode' && p.options.filter((o) => o.kind === kind).length === 1;
+  const label = (o: PermissionRequestInfo['options'][number]) => (o.kind === 'allow_once' && only(o.kind) ? '이번만 허용' : o.kind === 'reject_once' && only(o.kind) ? '거절' : o.name);
   return (
-    <div className="perm">
+    <div className={`perm${p.careful ? ' careful' : ''}`}>
       <div className="title">
-        <Icon name="lock" /> {KIND_LABEL[p.kind ?? ''] ?? p.kind ?? '도구'} 허락 요청
-        <span className="hint">
-          {profile?.name ?? p.agentId}
-          {p.taskId ? ` · 작업 #${p.taskId}` : ''}
-        </span>
+        <Icon name={p.careful ? 'alert' : 'lock'} /> {subject(profile?.name ?? p.agentId)} {p.wants}
+        {p.taskId && <span className="hint">작업 #{p.taskId}</span>}
       </div>
-      {!p.detail?.includes(p.title) && <div>{p.title}</div>}
-      {p.detail && <pre>{p.detail}</pre>}
+      <div className="about" title={p.said ? '에이전트가 적은 설명이에요. 실제 명령은 「명령 보기」에서 볼 수 있어요.' : undefined}>
+        {p.about ?? p.title}
+      </div>
+      {!!p.facts?.length && (
+        <div className="facts">
+          {p.facts.map((f) => (
+            <span key={f.text} className={f.level}>
+              {f.text}
+            </span>
+          ))}
+        </div>
+      )}
+      {code !== undefined && !(short && !p.detail) && (
+        <button type="button" className="more" aria-expanded={open} onClick={() => setOpen(!open)}>
+          <Chevron open={open} /> 명령 보기{lines > 1 ? ` (${lines}줄)` : ''}
+        </button>
+      )}
+      {open && code !== undefined && <pre>{code}</pre>}
+      {open && p.detail && <pre>{p.detail}</pre>}
       <div className="opts">
         {p.options.map((o) => (
           <button
@@ -812,7 +835,7 @@ function Permission({ p, profile }: { p: PermissionRequestInfo; profile?: AgentP
             title={o.hint ?? (o.kind === 'allow_always' ? '다시 묻지 않는 범위는 에이전트가 정해요' : undefined)}
             onClick={() => answer(o.optionId)}
           >
-            {o.name}
+            {label(o)}
           </button>
         ))}
         {/* An agent that offers no way to say no to this one request (none at all, or only "never again") still gets one. */}
