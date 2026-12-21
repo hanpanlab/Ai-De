@@ -1,6 +1,6 @@
 {
   "name": "ai-de",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "private": true,
   "license": "MIT",
   "description": "여러 AI 에이전트가 한 방에서 대화하고 함께 개발하는 데스크톱 IDE",
