@@ -2197,6 +2197,12 @@ if (mine()) {
   t.room.postUser('이건 어때?', undefined, byA.id);
   await t.settled();
   check(t.agentMsgs().at(-1)!.author === 'b' && t.systemMsgs().at(-1) === '@a에게 한 답장이지만, 지금은 이 대화에 참가하지 않아서 @b에게 보냈어요.', 'a reply to one that has left goes to the others, and says so', t.systemMsgs().at(-1));
+  const said = t.systemMsgs().length;
+  t.room.postUser('그건?', undefined, t.agentMsgs().at(-1)!.id);
+  await t.settled();
+  t.room.postUser('이것도', undefined, t.room.snapshot().messages.find((m) => m.author === 'user')!.id);
+  await t.settled();
+  check(t.systemMsgs().length === said, 'a reply to one that is here, or to the user, says nothing of the kind', t.systemMsgs().slice(said).join(' | '));
   await t.room.setMembers(['a', 'b']);
   await t.post('@a 또 왔네');
   check(t.drivers.a !== first && t.drivers.a.prompts[0].includes('A의 답'), 'back again, it starts anew with the recent conversation');
