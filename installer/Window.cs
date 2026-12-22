@@ -119,8 +119,9 @@ static class AppWindow
     static Timer closeWait;
 
     /// <summary>
-    /// The page knows what isn't saved and what is running. It answers "close", or "asking" while its question is up; one
-    /// that doesn't answer (stuck, or an error page) doesn't keep the window open. False: there is no page to ask.
+    /// The page knows what isn't saved and what is running. It answers "wait" at once, then "close", or "asking" while its
+    /// question is up; one that doesn't answer (stuck, or an error page) doesn't keep the window open. False: there is no
+    /// page to ask.
     /// "close?" is the window's close button, which the page may also answer with "hide"; "quit?" is 종료 by the clock.
     /// </summary>
     public static bool AskPage(string question)
@@ -302,6 +303,8 @@ static class AppWindow
             }
             // Its question can only be answered in a window that shows.
             else if (msg == "asking") { StopCloseWait(); ShowAgain(); }
+            // It is there, and asks the server what is running: that takes longer while the PC is busy.
+            else if (msg == "wait") { if (closeWait != null) closeWait.Interval = 10000; }
             else if (msg == "hide" || msg == "hide first") { StopCloseWait(); Hide(msg != "hide"); }
             else if (msg == "close") { StopCloseWait(); form.Close(); }
             // The server is gone for good: an icon that stays would say that the app still runs.

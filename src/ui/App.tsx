@@ -133,6 +133,8 @@ export function App() {
     const host = appWindow();
     if (!host) return;
     if (closing.current) return host.postMessage('asking');
+    // The window closes when nothing comes back in 2 s, and a hidden page's timers run up to a second late.
+    host.postMessage('wait');
     const w = await Promise.race([
       call<{ work: string[]; keep: boolean }>('app.closing', { quit }).catch(() => undefined),
       new Promise<undefined>((r) => setTimeout(() => r(undefined), 1200)),
