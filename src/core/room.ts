@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, promises as fsp, readFileSync, realpathSync } fr
 import os from 'node:os';
 import path from 'node:path';
 import type { Checkpoints } from './checkpoints';
-import { readCommand, type CommandReading } from './command';
+import { onlyReads, readCommand, type CommandReading } from './command';
 import * as G from './git';
 import { cleanHooks, copyIntoTask, failText, runHook, type HookResult } from './hooks';
 import { againBrief, jobLive, Jobs, leaderRules, liveNote, partText, planFromLines, readPlan, REDO_LIMITS, wholeBrief, wholeText, workBrief, type JobHost, type Plan } from './jobs';
@@ -1858,6 +1858,12 @@ export class Room {
     }
   }
 
+  /** Whether a command only looks at files, or isn't told yet. One cut short is not known. */
+  private looks(t: ToolEvent, cwd: string): boolean {
+    if (!t.brief) return t.status !== 'completed';
+    return !t.brief.endsWith('…') && onlyReads(t.brief, cwd);
+  }
+
   private checkAdvisorTool(profile: AgentProfile, role: Role, t: ToolEvent): void {
     const { kind, status, title } = t;
     if (role !== 'advisor') return;
@@ -2126,8 +2132,8 @@ export class Room {
       onTool: (t, d) => {
         if (!msg.tools?.some((x) => x.id === t.id)) said = msg.text.length;
         this.trackTool(msg, t, d);
-        // A review reads with commands too, and goes on out of sight: only a file it changes is worth a word in the conversation.
-        if (role === 'advisor' && t.kind !== 'execute') this.checkAdvisorTool(profile, role, t);
+        // A review reads with commands too, and goes on out of sight: one that only looks is not worth a word in the conversation.
+        if (role === 'advisor' && !(t.kind === 'execute' && this.looks(t, taskDir(task)))) this.checkAdvisorTool(profile, role, t);
         this.emitMessage(msg);
         // An edit may make this task share a file with another one.
         if (t.status === 'completed' && (t.kind === 'edit' || t.kind === 'delete' || t.kind === 'move')) this.scheduleOverlaps(3000);

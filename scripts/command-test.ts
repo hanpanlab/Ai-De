@@ -1,6 +1,6 @@
 // What the app reads in a command an agent wants to run (src/core/command.ts): which ones are asked every time, and what
 // the card says. Nothing is run and no AI is asked. Usage: npm run test:command
-import { commandIn, oneLine, readCommand, withoutShell } from '../src/core/command';
+import { commandIn, oneLine, onlyReads, readCommand, withoutShell } from '../src/core/command';
 
 let failures = 0;
 function check(ok: boolean, what: string, detail = ''): void {
@@ -91,6 +91,13 @@ const says: [string, string][] = [
 const off = says.filter(([c, s]) => read(c).summary !== s);
 check(!off.length, 'a command nobody described is told by its steps', off.map(([c]) => `${c.slice(0, 60)}: ${read(c).summary}`).join(' | '));
 check(withoutShell('powershell -NoProfile -Command ls') === 'ls' && withoutShell('npm test') === 'npm test', 'the shell around it is taken off');
+
+const looks = ['cat a.js src/b.js; cat package.json', 'git -C sub diff HEAD~1 | head -50', 'git log --oneline -3', "sed -n '1,40p' a.ts", 'for f in src/*.js; do echo "== $f =="; cat "$f"; done', 'powershell.exe -Command "Get-Content a.ts | Select-Object -First 5"',
+  'grep -rn "=>" src 2>/dev/null | wc -l', 'cd src && ls -la 2>&1', 'rg -n todo src | sort | uniq -c', 'find . -name "*.ts"'];
+const acts = ['cat a > b', 'echo x >> a.ts', "sed -i 's/a/b/' a.ts", 'sed -n "1w out" a', 'rm a.ts', 'npm test', 'node a.js', 'git commit -am x', 'git checkout -b x', 'git -c a=b add .', 'cat a | tee b', 'find . -exec touch {} +', 'cp a b', 'mkdir x', 'sort -o a a', 'zap a',
+  'bash -c "cat a > b"', 'cd x && bash -c "cat a > b"', 'bash a.sh', 'sed -n "s/a/b/w out" a', 'cat .env', 'cat ../../other/a', 'curl https://a.b', 'cat a; mv a b', 'git diff --output=x', 'Set-Content a.ts x', 'cat "$(rm a)"', ''];
+const unsure = [...looks.filter((c) => !onlyReads(c, cwd, has)), ...acts.filter((c) => onlyReads(c, cwd, has))];
+check(!unsure.length, 'a command that only looks is told from one that may change something', unsure.join(' | '));
 
 const claude = commandIn({ command: 'npm test', description: 'Run\nthe  tests', timeout: 5 });
 check(claude?.command === 'npm test' && claude.about === 'Run the tests' && JSON.stringify(claude.rest) === '{"timeout":5}', "a command's description is told on one line, apart from the rest", JSON.stringify(claude));

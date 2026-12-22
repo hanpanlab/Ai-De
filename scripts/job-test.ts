@@ -118,7 +118,9 @@ if (mine()) {
   let seen = '';
   const t = await open('happy', {
     review: (_p, { ev }) => {
-      ev.onTool({ id: 'r', title: 'cat due.ts', kind: 'execute', status: 'completed' });
+      const run = (id: string, command: string) => (ev.onTool({ id, title: 'Bash', kind: 'execute', status: 'in_progress' }), ev.onTool({ id, title: command, brief: command, kind: 'execute', status: 'completed' }));
+      run('r', 'cat due.ts | head -5');
+      run('w', "sed -i 's/a/b/' due.ts");
       return 'LGTM';
     },
     whole: (_p, { cwd }) => {
@@ -156,7 +158,10 @@ if (mine()) {
   const j = t.job();
   check(j.parts[0].result === '마감일을 고를 수 있어요.' && j.parts.every((p) => p.state === 'passed' && p.reviewer) && j.tokens === 1200 && j.size?.files === 3 && j.ms > 0 && j.since === undefined, 'the card has what came of each part, the size, time and tokens', JSON.stringify([j.parts[0], j.size, j.tokens]));
   check(read(t.dir, 'due.ts') === undefined && read(t.dir, 'main.ts') === 'export const x = 1;\n' && !(await G.hasChanges(t.dir)), "the project's files are as they were");
-  check(!t.systemMsgs().length && t.room.snapshot().messages.filter((x) => x.taskId).every((x) => x.side), 'the runs and reviews are not news in the conversation', t.systemMsgs().join(' | '));
+  const news = () => t.systemMsgs().filter((x) => !x.startsWith('⚠'));
+  const warned = t.systemMsgs().filter((x) => x.startsWith('⚠'));
+  check(!news().length && t.room.snapshot().messages.filter((x) => x.taskId).every((x) => x.side), 'the runs and reviews are not news in the conversation', news().join(' | '));
+  check(warned.length > 0 && warned.every((x) => x.includes("자문 역할인데 명령 실행 도구를 썼어요: sed -i 's/a/b/' due.ts")), 'but a review that may have changed a file is; one that only looks is not', warned.join(' | '));
   const whole = t.room.snapshot().tasks.find((x) => x.job?.whole)!;
   check(JSON.parse(seen).whole.taskId === whole.id, 'while the leader puts it together, the card knows which task to follow', seen.slice(-200));
   check(t.room.snapshot().messages.some((x) => x.text === '먼저 볼게요.\n\n**마감일**을 고를 수 있어요.\n- due.ts'), 'what is said after a step is a paragraph of its own');
@@ -167,7 +172,7 @@ if (mine()) {
   check(read(t.dir, 'due.ts') === 'export const due = 1;\n' && !!read(t.dir, 'find.ts') && read(t.dir, 'main.ts')!.includes('connected') && !(await G.hasChanges(t.dir)), 'then the project has it all');
   const s = t.room.snapshot();
   check(s.tasks.every((x) => x.status === 'merged' && !existsSync(x.worktree)) && !git(t.dir, 'branch', '--list', 'ai-de/*').trim(), 'folders and branches are gone', git(t.dir, 'branch', '--list', 'ai-de/*'));
-  check(t.systemMsgs().length === 1 && t.systemMsgs()[0].includes('「할 일 앱 다듬기」 결과를 프로젝트에 합쳤어요'), 'one notice says so', t.systemMsgs().join(' | '));
+  check(news().length === 1 && news()[0].includes('「할 일 앱 다듬기」 결과를 프로젝트에 합쳤어요'), 'one notice says so', news().join(' | '));
   await t.post('고마워');
   const now = t.kinds('main').at(-1)!.prompt;
   check(now.includes('다 됐어요') && now.includes('합쳤어요') && !now.includes('[나눠 맡긴 일]') && !now.includes('LGTM'), 'the leader hears in the conversation how it ended', now.slice(-600));

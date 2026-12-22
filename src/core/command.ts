@@ -328,6 +328,29 @@ function summaryOf(command: string): string {
   return name && name.length <= 40 ? `${name} 명령을 실행해요` : '명령을 실행해요';
 }
 
+const READERS =
+  /^(cat|type|head|tail|less|more|bat|get-content|gc|ls|dir|tree|find|fd|get-childitem|gci|pwd|get-location|cd|chdir|sl|set-location|test-path|rg|grep|egrep|findstr|select-string|sls|select-object|select|where-object|measure-object|sort-object|format-table|out-string|wc|sort|uniq|cut|tr|nl|echo|printf|write-output|write-host|true|test|which|where|get-command)$/;
+const GIT_READS = /^(status|diff|log|show|blame|ls-files|rev-parse|describe|grep|cat-file|merge-base)$/;
+
+/** Whether all a command does is look: every program in it only reads, and nothing is written to a file. Not sure is no. */
+export function onlyReads(whole: string, cwd: string, has?: (name: string) => boolean): boolean {
+  const { careful, unknown } = readCommand(whole, cwd, [], '', has);
+  // A shell further in is not a reader: what it is told to do is in quotes, which are left out below.
+  const command = withoutShell(whole);
+  if (careful.length || unknown.length || /-exec|-ok\b|-delete|-fprint|-fls|--output|--pre\b|\btee\b/i.test(command)) return false;
+  if (/>/.test(command.replace(/\d?>\s*(&\d|\/dev\/null|\$null|nul\b)/gi, '').replace(/"[^"$`]*"|'[^']*'/g, ''))) return false;
+  const { programs } = programsIn(oneLiner(command), cwd, has);
+  return (
+    !!programs.length &&
+    programs.every(({ name, args }) => {
+      if (name === 'git') return GIT_READS.test(args.find((a, i) => !a.startsWith('-') && args[i - 1] !== '-C' && args[i - 1] !== '-c') ?? '');
+      // `sed -n '1w x'` and `sort -o x` write x.
+      if (name === 'sed') return args.includes('-n') && !args.some((a) => /^-\w*i|^--in-place|(^|[^a-z])w\s*\S/i.test(a));
+      return READERS.test(name) && !(name === 'sort' && args.some((a) => /^-\w*o/.test(a)));
+    })
+  );
+}
+
 /** Longer than anyone reads, or this can in a moment. */
 const MAX_READ = 50_000;
 

@@ -584,6 +584,36 @@ if (mine()) {
   await t.room.dispose();
 }
 
+// 19b. What an agent says after a step is a paragraph of its own, in its turn and when another one asks it. A step's
+// updates, and a sub-agent's steps, break nothing.
+if (mine()) {
+  const talk = (ev: any, then: string) => {
+    const step = (id: string, status: string, parentId?: string) => ev.onTool({ id, title: 'cat a.txt', kind: 'read', status, ...(parentId ? { parentId } : {}) });
+    ev.onText('먼저 ');
+    ev.onText('볼게요.');
+    step('1', 'in_progress');
+    step('2', 'in_progress');
+    step('1', 'completed');
+    ev.onText('다 ');
+    step('2', 'completed');
+    step('3', 'completed', '1');
+    ev.onText('봤어요.\n\n');
+    step('4', 'completed');
+    return then;
+  };
+  let got = '';
+  const t = await makeRoom('steps', { mode: 'lead', leaderId: 'a' }, {
+    a: async (_p, _r, _n, { ev }) => ((got = await t.room.askAgent('a', 'b', '어때?')), talk(ev, '끝이에요.')),
+    b: (_p, _r, _n, { ev }) => talk(ev, '좋아요.'),
+  });
+  await t.post('봐 줘');
+  const texts = t.room.snapshot().messages.filter((m) => m.author === 'a' || m.author === 'b').map((m) => m.text);
+  const want = (end: string) => `먼저 볼게요.\n\n다 봤어요.\n\n${end}`;
+  check(texts.length === 2 && [want('끝이에요.'), want('좋아요.')].every((x) => texts.includes(x)), 'what is said after a step starts a new paragraph', JSON.stringify(texts));
+  check(got.includes('좋아요.'), 'and the one that asked gets the answer', got);
+  await t.room.dispose();
+}
+
 // 20. API tools: a catastrophic search pattern doesn't freeze the server; names starting with ".." are inside the folder.
 if (mine()) {
   const dir = path.join(base, 'apisearch');
