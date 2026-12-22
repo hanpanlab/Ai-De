@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ChatMessage, FileChange, KeptFile, TurnFiles } from '../core/types';
 import { editorGuard } from './FileEditor';
-import { Icon } from './icons';
+import { Icon, type IconName } from './icons';
 import { bumpFs, DiffView, LoadFailed, useApp, useModalKeys, type Ctx } from './util';
 
 const STATUS_LABEL: Record<string, string> = { A: '추가', M: '수정', D: '삭제' };
@@ -15,13 +15,15 @@ function turnBusy(ctx: Ctx): boolean {
   return !!r?.activeAgentId || (r?.queue.length ?? 0) > 0 || !!r?.asking;
 }
 
-/** Shows what restoring would change, asks, restores. */
-export async function restoreTo(ctx: Ctx, id: string, title: string): Promise<void> {
+/** Shows what restoring would change, asks, restores. `working`: what it is at, or nothing while it asks. */
+async function restoreTo(ctx: Ctx, id: string, title: string, working: (what?: string) => void): Promise<void> {
   if (turnBusy(ctx)) {
     ctx.toast('에이전트가 답하는 중에는 되돌릴 수 없어요. 끝나거나 중단한 뒤에 해 주세요.');
     return;
   }
+  working('바뀔 파일을 찾는 중…');
   const p = await ctx.act<{ changes: FileChange[]; kept?: KeptFile[] }>('checkpoint.preview', { id });
+  working();
   if (!p) return;
   const kept = p.kept ?? [];
   if (!p.changes.length) {
@@ -49,6 +51,7 @@ export async function restoreTo(ctx: Ctx, id: string, title: string): Promise<vo
     danger: true,
   });
   if (!ok) return;
+  working('되돌리는 중…');
   const r = await ctx.act<{ total: number; failed: number }>('checkpoint.restore', { id });
   if (!r) return;
   bumpFs();
@@ -56,15 +59,39 @@ export async function restoreTo(ctx: Ctx, id: string, title: string): Promise<vo
   else ctx.toast(`파일 ${r.total}개를 되돌렸어요`, 'info');
 }
 
+/** A big project takes seconds for each part of it: one at a time in the whole window. */
+let restoring = false;
+
+/** Puts the files back to a checkpoint, and says meanwhile what it is at. */
+function RestoreButton({ id, title, hint, icon, children }: { id: string; title: string; hint: string; icon: IconName; children: string }) {
+  const ctx = useApp();
+  const [working, setWorking] = useState<string>();
+  const go = async () => {
+    if (restoring) return ctx.toast('먼저 누른 되돌리기를 하고 있어요. 끝난 뒤에 다시 눌러 주세요.', 'info');
+    restoring = true;
+    try {
+      await restoreTo(ctx, id, title, setWorking);
+    } finally {
+      restoring = false;
+      setWorking(undefined);
+    }
+  };
+  return (
+    <button className="msg-act" title={hint} aria-busy={!!working} disabled={!!working} onClick={() => void go()}>
+      {working ? <span className="spin" /> : <Icon name={icon} size={14} />}
+      <span role="status">{working ?? children}</span>
+    </button>
+  );
+}
+
 /** User message: put the files back to how they were before this message. */
 export function UserRestore({ m }: { m: ChatMessage }) {
   const ctx = useApp();
   if (!m.checkpoint || ctx.state.room?.checkpointsOff) return null;
   return (
-    <button className="msg-act" title="이 메시지를 보내기 전의 파일 상태로 되돌려요" onClick={() => restoreTo(ctx, m.checkpoint!, '이 메시지 전으로 되돌리기')}>
-      <Icon name="undo" size={14} />
+    <RestoreButton id={m.checkpoint} title="이 메시지 전으로 되돌리기" hint="이 메시지를 보내기 전의 파일 상태로 되돌려요" icon="undo">
       이 메시지 전으로
-    </button>
+    </RestoreButton>
   );
 }
 
@@ -93,16 +120,14 @@ export function FilesChip({ m }: { m: ChatMessage }) {
           )}
         </button>
         {!isRestore && !ctx.state.room?.checkpointsOff && (
-          <button className="msg-act" title="이 답변이 시작되기 전의 파일 상태로 되돌려요. 먼저 무엇이 바뀌는지 보여 줘요." onClick={() => restoreTo(ctx, f.before, '이 답변 전으로 되돌리기')}>
-            <Icon name="undo" size={14} />
+          <RestoreButton id={f.before} title="이 답변 전으로 되돌리기" hint="이 답변이 시작되기 전의 파일 상태로 되돌려요. 먼저 무엇이 바뀌는지 보여 줘요." icon="undo">
             이 답변 전으로
-          </button>
+          </RestoreButton>
         )}
         {isRestore && m.undo && (
-          <button className="msg-act" title="되돌리기 직전 상태로 다시 돌아가요" onClick={() => restoreTo(ctx, m.undo!, '되돌리기 취소')}>
-            <Icon name="redo" size={14} />
+          <RestoreButton id={m.undo} title="되돌리기 취소" hint="되돌리기 직전 상태로 다시 돌아가요" icon="redo">
             되돌리기 취소
-          </button>
+          </RestoreButton>
         )}
       </div>
       {open && <FilesModal files={f} title={isRestore ? '되돌린 파일' : '이 답변이 바꾼 파일'} onClose={() => setOpen(false)} />}

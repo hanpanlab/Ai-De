@@ -99,12 +99,12 @@ static class Ui
         public override Color MenuItemSelected { get { return Panel2; } }
     }
 
-    static float Scale(Control c)
+    public static float Scale(Control c)
     {
         using (Graphics g = c.CreateGraphics()) return g.DpiX / 96f;
     }
 
-    static int Px(float s, int v) { return (int)Math.Round(v * s); }
+    public static int Px(float s, int v) { return (int)Math.Round(v * s); }
 
     static Form NewForm(string title)
     {
@@ -124,7 +124,7 @@ static class Ui
         return f;
     }
 
-    static Button NewButton(string text, bool primary, float s)
+    public static Button NewButton(string text, bool primary, float s)
     {
         Button b = new Button();
         b.Text = text;

@@ -180,7 +180,9 @@ const common = ['/nologo', '/codepage:65001', '/target:winexe', '/optimize+', '/
 // The terminal tab's pseudo console host goes in app\bin, which every update replaces.
 mkdirSync(path.join(stage, 'app', 'bin'), { recursive: true });
 run(csc, ['/nologo', '/codepage:65001', '/target:exe', '/optimize+', `/out:${path.join(stage, 'app', 'bin', 'Ai-De.Pty.exe')}`, 'installer\\Pty.cs']);
-run(csc, [...common, '/r:System.Drawing.dll', `/out:${path.join(stage, 'Ai-De.exe')}`, 'installer\\Launcher.cs', 'installer\\Common.cs', 'installer\\Ui.cs']);
+// Its small window while the app starts shows the mascot.
+const pictures = ['hello', 'look'].map((x) => `/resource:src\\ui\\assets\\mascot\\${x}.png,${x}.png`);
+run(csc, [...common, '/r:System.Drawing.dll', ...pictures, `/out:${path.join(stage, 'Ai-De.exe')}`, 'installer\\Launcher.cs', 'installer\\Loading.cs', 'installer\\Common.cs', 'installer\\Ui.cs']);
 const stub = path.join(outDir, 'setup-stub.exe');
 run(csc, [...common, '/r:System.Drawing.dll', '/r:System.IO.Compression.dll', '/r:System.IO.Compression.FileSystem.dll', `/out:${stub}`, 'installer\\Setup.cs', 'installer\\Common.cs', 'installer\\Ui.cs']);
 

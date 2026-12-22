@@ -37,6 +37,20 @@ const HIDDEN_KEY = 'ai-de.hidden';
 /** The page runs in the app's own window (installer/Window.cs), not in an Edge one. */
 const appWindow = (): { postMessage(m: string): void } | undefined => (window as any).chrome?.webview;
 
+/** What changes the whole view when its answer comes: past half a second, a thin line at the top says that it is coming. */
+const OPENING = new Set(['project.open', 'session.switch', 'session.new', 'session.delete']);
+
+/** Once there it stays for a moment: gone at once, it would be a blink. */
+function TopLine({ on }: { on: boolean }) {
+  const [shown, setShown] = useState(false);
+  useEffect(() => {
+    if (on === shown) return;
+    const t = window.setTimeout(() => setShown(on), on ? 500 : 400);
+    return () => window.clearTimeout(t);
+  }, [on, shown]);
+  return shown ? <div className="top-line" role="progressbar" aria-label="여는 중" /> : null;
+}
+
 /** Whether the right panel is open: closed the first time, then as the user left it. */
 const RIGHT_KEY = 'ai-de.right';
 
@@ -184,6 +198,12 @@ export function App() {
     [],
   );
 
+  // The app's window waits for this before it shows (installer/Window.cs): now there is something to see.
+  const drawn = !!state.config;
+  useEffect(() => {
+    if (drawn) appWindow()?.postMessage('ready');
+  }, [drawn]);
+
   // The server ended without a word while the window was hidden: nothing runs any more, so its icon goes too, unless the
   // page holds something that isn't saved. An update's restart is over long before this.
   useEffect(() => {
@@ -263,13 +283,16 @@ export function App() {
     toastTimer.current = window.setTimeout(() => setToastMsg(null), kind === 'error' ? 6000 : 2500);
   }, []);
 
+  const [opening, setOpening] = useState(0);
+
   const act = useCallback(
     async <T,>(action: string, body: Record<string, unknown> = {}): Promise<T | undefined> => {
       // Wherever a project switch starts, the open file's unsaved edits are asked about first.
       if (action === 'project.open' && !(await dropEdits('다른 프로젝트를 열까요'))) return undefined;
       for (;;) {
+        if (OPENING.has(action)) setOpening((n) => n + 1);
         try {
-          return await call<T>(action, body);
+          return await call<T>(action, body).finally(() => OPENING.has(action) && setOpening((n) => n - 1));
         } catch (e: any) {
           // A folder whose own git settings start programs: opened only when the user says so (asked again if they changed).
           if (e?.code === 'GIT_PROGRAMS') {
@@ -357,6 +380,7 @@ export function App() {
   return (
     <AppCtx.Provider value={ctx}>
       <div className="app">
+        <TopLine on={opening > 0} />
         <header className="header">
           <button className="brand" title="앱 정보와 업데이트" onClick={() => setPanel('update')}>
             <div className="dots">

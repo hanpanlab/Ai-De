@@ -506,6 +506,8 @@ export interface RoomSnapshot {
   tasks: TaskInfo[];
   permissions: PermissionRequestInfo[];
   activeAgentId?: string;
+  /** What the active agent's turn waits for, when that isn't the agent's answer. */
+  step?: TurnStep;
   queue: string[];
   isGitRepo: boolean;
   /** An in-turn question in progress: the active agent asked another agent. */
@@ -513,6 +515,9 @@ export interface RoomSnapshot {
   /** Why turn checkpoints are off for this project, if they are. */
   checkpointsOff?: string;
 }
+
+/** saving: the state of the files is being kept, before the turn or after it. starting: the agent's program is. */
+export type TurnStep = 'saving' | 'starting';
 
 export type RoomEvent =
   | { type: 'message'; message: ChatMessage }
@@ -524,7 +529,7 @@ export type RoomEvent =
   | { type: 'messages-reset'; messages: ChatMessage[] }
   | { type: 'tasks'; tasks: TaskInfo[] }
   | { type: 'permissions'; permissions: PermissionRequestInfo[] }
-  | { type: 'status'; activeAgentId?: string; queue: string[]; asking?: { from: string; to: string } }
+  | { type: 'status'; activeAgentId?: string; step?: TurnStep; queue: string[]; asking?: { from: string; to: string } }
   | { type: 'settings'; settings: RoomSettings }
   | { type: 'agent-log'; agentId: string; line: string };
 

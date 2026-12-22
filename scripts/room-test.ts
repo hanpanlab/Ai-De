@@ -2388,6 +2388,50 @@ if (mine()) {
   check(mdParts(tabbed).map(draw).join('\n') === draw(tabbed) && whole(`\ufeff\`\`\`\n${fill}`), 'tabs and hard spaces are not taken for spaces');
 }
 
+// 36. What a turn waits for before and after the answer itself, for the note beside the composer.
+if (mine()) {
+  const seen: string[] = [];
+  let ui: UiState = initialState;
+  const t = await makeRoom('steps', { mode: 'chat' }, { a: () => '답', b: () => '답' }, {
+    onEvent: (ev) => {
+      if (ev.type !== 'status') return;
+      const now = ev.activeAgentId ? `${ev.activeAgentId} ${ev.step ?? 'answers'}` : 'none';
+      if (seen.at(-1) !== now) seen.push(now);
+      ui = reducer({ ...ui, room: t.room.snapshot() }, { type: 'event', ev: { type: 'room', ev } } as never);
+    },
+  });
+  await t.post('@a @b 안녕');
+  const turn = (id: string) => [`${id} saving`, `${id} starting`, `${id} answers`, `${id} saving`];
+  check(seen.filter((x) => x !== 'none').join() === [...turn('a'), ...turn('b')].join() && seen.at(-1) === 'none', 'saving, starting, the answer, saving again', seen.join());
+  check(!t.room.snapshot().step && !ui.room?.step, 'and nothing once it is over');
+
+  // A stop while the agent's program starts.
+  seen.length = 0;
+  const g = gate();
+  t.drivers.a.startGate = g.wait;
+  const done = t.post('@a 다시');
+  await until(() => seen.at(-1) === 'a starting', 'the slow start');
+  check(t.room.snapshot().step === 'starting' && ui.room?.step === 'starting', 'a window that opens meanwhile sees it too', String(ui.room?.step));
+  t.room.stop();
+  await done;
+  g.open();
+  check(seen.at(-1) === 'none' && !t.room.snapshot().step && !seen.includes('a answers'), 'a stop during a slow start leaves no step behind', seen.join());
+
+  // One that can't start at all.
+  seen.length = 0;
+  const cant = Promise.reject(new Error('못 켜요'));
+  cant.catch(() => undefined); // it is only looked at once the turn gets there
+  t.drivers.a.startGate = cant;
+  await t.post('@a 또');
+  check(seen.at(-1) === 'none' && !t.room.snapshot().step && t.agentMsgs().at(-1)!.kind === 'error', 'nor does one that fails', seen.join());
+
+  // A question outside the conversation saves nothing.
+  t.drivers.a.startGate = undefined;
+  seen.length = 0;
+  await t.room.oneOff('a', '요약해 줘');
+  check(seen.join() === 'a starting,a answers,none', 'a question outside the conversation only starts and answers', seen.join());
+}
+
 rmSync(base, { recursive: true, force: true });
 console.log(failed() ? `\n${failed()}개 실패` : '\n모두 통과');
 process.exit(failed() ? 1 : 0);

@@ -42,6 +42,7 @@ import {
   type TaskStage,
   type ToolDetail,
   type ToolEvent,
+  type TurnStep,
 } from './types';
 
 /** Name of Ai-De's own MCP server (ask_agent, list_agents, plan_tasks) given to ACP agents. */
@@ -556,6 +557,7 @@ export class Room {
       tasks: this.tasks,
       permissions: [...this.permissions.values()].map((p) => p.info),
       activeAgentId: this.active,
+      step: this.step,
       queue: this.queue.map((q) => q.agentId),
       isGitRepo: this.gitRepo,
       asking: this.asking,
@@ -618,8 +620,16 @@ export class Room {
     else this.sent.delete(m.id);
   }
 
+  private step?: TurnStep;
+
+  private setStep(step?: TurnStep): void {
+    if (this.step === step) return;
+    this.step = step;
+    this.emitStatus();
+  }
+
   private emitStatus(): void {
-    this.emit({ type: 'status', activeAgentId: this.active, queue: this.queue.map((q) => q.agentId), asking: this.asking });
+    this.emit({ type: 'status', activeAgentId: this.active, step: this.step, queue: this.queue.map((q) => q.agentId), asking: this.asking });
   }
 
   /** Each task's state as last written to the log. */
@@ -1072,6 +1082,7 @@ export class Room {
     this.pumping = true;
     this.active = profile.id;
     this.activeDriver = driver;
+    this.step = 'starting';
     this.emitStatus();
     let out = '';
     try {
@@ -1080,6 +1091,7 @@ export class Room {
       this.syncSession(profile.id, driver);
       await Promise.race([driver.setRole('advisor'), turn.wake]);
       if (turn.stopped) throw new Error('중단했어요');
+      this.setStep();
       const r = await driver.prompt(
         `[Ai-De의 따로 묻는 요청] 대화방과 상관없는 일회성 요청이야. 파일을 고치거나 명령을 실행하지 말고, 요청한 결과만 답해. 이 답은 대화방에 올라가지 않아.\n\n${text}`,
         {
@@ -1093,6 +1105,7 @@ export class Room {
     } finally {
       this.active = undefined;
       this.activeDriver = undefined;
+      this.step = undefined;
       this.pumping = false;
       this.emitStatus();
       if (this.queue.length) void this.pump();
@@ -1263,6 +1276,7 @@ export class Room {
       this.pumping = false;
       this.active = undefined;
       this.activeDriver = undefined;
+      this.step = undefined;
       this.emitStatus();
     }
   }
@@ -1464,6 +1478,7 @@ export class Room {
     this.turn = turn;
     this.active = profile.id;
     this.activeDriver = driver;
+    this.step = 'saving';
     this.emitStatus();
     const before = await this.snap(`@${profile.id} 차례 전`);
     if (before && this.roundUser && !this.roundUser.checkpoint) {
@@ -1474,6 +1489,7 @@ export class Room {
     // Start the session before writing the prompt: a new one (after a crash, a kill or a settings change) needs the
     // introduction and recent history again. A stop during a slow start ends the turn before anything is sent.
     let startError: unknown;
+    this.setStep('starting');
     try {
       await Promise.race([driver.start(), turn.wake]);
       if (!turn.stopped) {
@@ -1484,6 +1500,7 @@ export class Room {
       startError = e;
     }
     if (turn.stopped) return;
+    this.setStep();
     const job = this.jobs.live();
     const extra = item.review
       ? await this.reviewBlock(item.review).catch((e) => `[자동 리뷰 요청] 변경 내용을 읽지 못했어 (${e?.message ?? e}). 리뷰는 건너뛰어도 돼.\n`)
@@ -1561,6 +1578,7 @@ export class Room {
     this.endRunning(profile.id);
     await this.endAsk(profile.id);
     // Record what the turn changed on disk, even when it failed or was stopped, so it can be undone.
+    if (before) this.setStep('saving');
     const after = before ? await this.snap(`@${profile.id} 차례 뒤`) : null;
     if (before && after && before !== after) {
       try {

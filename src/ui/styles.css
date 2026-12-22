@@ -63,6 +63,10 @@ hr { border: 0; border-top: 1px solid var(--line-2); margin: 5px 0; }
 .count { flex: none; min-width: 17px; padding: 0 5px; border-radius: 9px; background: var(--panel-2); color: var(--text-2); font-size: 11px; line-height: 17px; text-align: center; }
 .head-btn:hover .count { background: var(--line-2); }
 .spacer { flex: 1; }
+.top-line { position: fixed; inset: 0 0 auto; z-index: 80; height: 2px; overflow: hidden; pointer-events: none; }
+.top-line::after { content: ''; display: block; width: 30%; height: 100%; background: var(--accent); animation: top-line 1.1s ease-in-out infinite; }
+@keyframes top-line { from { transform: translateX(-100%); } to { transform: translateX(334%); } }
+@media (prefers-reduced-motion: reduce) { .top-line::after { width: 100%; animation: none; } }
 /* On and off, not a fade: a fade is drawn 60 times a second, and with the mascot that was most of what the window used while an agent thinks. */
 @keyframes pulse { 50% { opacity: .35; } }
 .btn { display: inline-flex; align-items: center; justify-content: center; gap: 5px; background: var(--panel-2); border: 1px solid var(--line-2); border-radius: 6px; padding: 4px 11px; color: var(--text); white-space: nowrap; }
@@ -431,6 +435,7 @@ img.lightbox { max-width: 92vw; max-height: 90vh; border-radius: 8px; box-shadow
 /* ---------- checkpoints, reviews, in-turn questions */
 .msg-act { display: inline-flex; align-items: center; gap: 4px; background: none; border: 0; color: var(--text-3); font-size: 12px; padding: 2px 7px; border-radius: 6px; }
 .msg-act:hover { color: var(--text); background: var(--panel-2); }
+.msg-act[aria-busy='true'] { color: var(--text-2); background: none; }
 .files-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 8px; }
 .sys .files-row { justify-content: center; }
 .files-chip { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; padding: 3px 10px; border: 0; border-radius: 7px; background: var(--panel-2); color: var(--text-2); }
@@ -447,7 +452,7 @@ img.lightbox { max-width: 92vw; max-height: 90vh; border-radius: 8px; box-shadow
 /* Reactions and replies. */
 .acts { display: inline-flex; opacity: 0; transition: opacity .12s; }
 .msg:hover .acts, .msg:focus-within .acts, .acts:has(.open) { opacity: 1; }
-.msg .under:has(.open) { opacity: 1; }
+.msg .under:has(.open), .msg .under:has([aria-busy='true']) { opacity: 1; }
 .acts .msg-act { padding: 3px 5px; }
 .emoji-pop { min-width: 0; padding: 5px; }
 .emoji-pop button { width: 36px; height: 34px; padding: 0; border: 0; border-radius: 7px; background: none; font-size: 19px; line-height: 1; }

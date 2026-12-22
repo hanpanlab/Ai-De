@@ -4,7 +4,7 @@ import remarkGfm from 'remark-gfm';
 import { isFileLink, linkedFile } from '../core/links';
 import { mdParts } from '../core/mdparts';
 import { QUICK_EMOJI, shownSoFar } from '../core/reactions';
-import type { AgentProfile, Attachment, ChatMessage, PermissionRequestInfo, PlanEntry, ReplyTo, ToolDetail, ToolEvent } from '../core/types';
+import type { AgentProfile, Attachment, ChatMessage, PermissionRequestInfo, PlanEntry, ReplyTo, ToolDetail, ToolEvent, TurnStep } from '../core/types';
 import { token } from './api';
 import { Boundary } from './Boundary';
 import { FilesChip, UserRestore } from './Checkpoints';
@@ -855,12 +855,25 @@ function Permission({ p, profile }: { p: PermissionRequestInfo; profile?: AgentP
   );
 }
 
-/** Who is answering, and how many wait their turn. */
+/** The step a turn is in once it has lasted: most are over at once, and words that change that fast only flicker. */
+function useLastingStep(step: TurnStep | undefined): TurnStep | undefined {
+  const [shown, setShown] = useState<TurnStep>();
+  useEffect(() => {
+    if (!step) return setShown(undefined);
+    const t = window.setTimeout(() => setShown(step), 300);
+    return () => window.clearTimeout(t);
+  }, [step]);
+  return step && shown;
+}
+
+/** Who is answering, or what the answer still waits for, and how many wait their turn. */
 function BusyNote() {
   const { state } = useApp();
   const room = state.room!;
+  const step = useLastingStep(room.step);
   const nameOf = (id: string) => profileOf(state, id)?.name ?? id;
-  const text = room.asking ? `${nameOf(room.asking.from)} → ${nameOf(room.asking.to)}에게 묻는 중` : room.activeAgentId ? `${nameOf(room.activeAgentId)} 응답 중` : '준비 중';
+  const answering = (id: string) => (step === 'saving' ? '파일 상태 저장 중' : `${nameOf(id)} ${step ? '켜는' : '응답'} 중`);
+  const text = room.asking ? `${nameOf(room.asking.from)} → ${nameOf(room.asking.to)}에게 묻는 중` : room.activeAgentId ? answering(room.activeAgentId) : '준비 중';
   return (
     <span className="busy-note" role="status">
       <MascotFace size={16} busy />

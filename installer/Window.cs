@@ -1,6 +1,7 @@
 // window\Ai-De.Window.exe: the app's own window. It shows the server's page in WebView2, the Edge engine that ships
 // with Windows, so the app no longer opens as an Edge window. C# 5 (the csc.exe that ships with Windows).
 //   Ai-De.Window.exe --url=URL --data=DIR   show URL; keep the WebView2 profile and window size in DIR
+//     --loading=PIPE                        and connect to PIPE once the window shows: Ai-De.exe's small one goes then (Loading.cs)
 //   Ai-De.Window.exe                        (a taskbar pin points here) start Ai-De.exe, which opens a window
 // Closing the last window hides it behind an icon by the clock (the page decides: src/ui/App.tsx, askClose), so the server
 // and its work go on. The next start then shows that window again instead of a new one.
@@ -11,6 +12,7 @@ using System.Diagnostics;
 using System.Drawing;
 using System.Globalization;
 using System.IO;
+using System.IO.Pipes;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
@@ -30,6 +32,15 @@ class AppForm : Form
 {
     const int WM_SYSCOMMAND = 0x0112, SC_CLOSE = 0xF060, WM_ENDSESSION = 0x0016;
 
+    /// <summary>Until the page has something to show, there is nothing to look at but an empty dark window.</summary>
+    public bool Held = true;
+
+    protected override void SetVisibleCore(bool value)
+    {
+        if (Held && value) value = false;
+        base.SetVisibleCore(value);
+    }
+
     protected override void WndProc(ref Message m)
     {
         if (m.Msg == WM_SYSCOMMAND && ((int)m.WParam.ToInt64() & 0xFFF0) == SC_CLOSE && AppWindow.AskPage("close?")) return;
@@ -45,9 +56,9 @@ static class AppWindow
     static readonly Color Background = Color.FromArgb(0x0f, 0x11, 0x17);
     static readonly Color Caption = Color.FromArgb(0x15, 0x19, 0x22);
 
-    static Form form;
+    static AppForm form;
     static WebView2 view;
-    static string url, dataDir;
+    static string url, dataDir, loading;
     static Uri origin;
     static int exitCode;
 
@@ -57,6 +68,7 @@ static class AppWindow
         url = Common.Opt(args, "--url=");
         if (url == null) return StartApp();
         if (!Uri.TryCreate(url, UriKind.Absolute, out origin)) return 4;
+        loading = Common.Opt(args, "--loading=");
         dataDir = Common.Opt(args, "--data=") ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Ai-De");
         try { Directory.CreateDirectory(dataDir); } catch { }
         // This page is open already, in a window that hides: that one comes back.
@@ -66,6 +78,7 @@ static class AppWindow
             Ui.LetNextWindowForward();
             hidden.Set();
             hidden.Dispose();
+            SayShown();
             return 0;
         }
 
@@ -95,13 +108,58 @@ static class AppWindow
             Common.MarkWindow(form.Handle);
         };
         // A new window comes up in front of what is open, not behind it (the hidden server starts it).
-        form.Shown += delegate { Ui.BringToFront(form); };
-        form.Load += delegate { Init(); };
+        form.Shown += delegate
+        {
+            Ui.BringToFront(form);
+            SayShown();
+        };
         form.Activated += delegate { if (view.CoreWebView2 != null) view.Focus(); };
         form.FormClosing += delegate { SaveBounds(); };
         form.FormClosed += delegate { DropTray(); };
+        // The page loads in the window before it shows, at the size it will have.
+        IntPtr handle = form.Handle;
+        form.PerformLayout();
+        ShowWithin(20000);
+        form.BeginInvoke((MethodInvoker)Init);
         Application.Run(form);
         return exitCode;
+    }
+
+    // ------------------------------------------------------------ the first look
+
+    static Timer showBy;
+
+    /// <summary>The window shows by then at the latest, whatever became of the page.</summary>
+    static void ShowWithin(int ms)
+    {
+        if (!form.Held) return;
+        if (showBy == null)
+        {
+            showBy = new Timer();
+            showBy.Tick += delegate { ShowNow(); };
+        }
+        showBy.Stop();
+        showBy.Interval = ms;
+        showBy.Start();
+    }
+
+    static void ShowNow()
+    {
+        if (showBy != null) showBy.Dispose();
+        showBy = null;
+        if (!form.Held || form.IsDisposed) return;
+        form.Held = false;
+        // Or Windows Forms picks the page as if with the Tab key, which puts a ring around its first button.
+        form.ActiveControl = view;
+        form.Show();
+    }
+
+    static void SayShown()
+    {
+        if (loading == null) return;
+        try { using (NamedPipeClientStream c = new NamedPipeClientStream(".", loading, PipeDirection.Out)) c.Connect(100); }
+        catch { /* put away by the user, or gone */ }
+        loading = null;
     }
 
     static bool ending;
@@ -296,7 +354,8 @@ static class AppWindow
             if (!SameOrigin(e.Source)) return;
             string msg = null;
             try { msg = e.TryGetWebMessageAsString(); } catch { }
-            if (msg == "focus")
+            if (msg == "ready") ShowNow();
+            else if (msg == "focus")
             {
                 if (tray != null) ShowAgain();
                 else Ui.BringToFront(form);
@@ -312,6 +371,13 @@ static class AppWindow
             // The page is about to have the server open another program's window (Explorer, an editor, the updater):
             // this window has the foreground now, so it lets that one come up in front.
             else if (msg == "outside") Ui.LetNextWindowForward();
+        };
+        // The page says "ready" itself once it has something to show. One that can't still has to be seen: WebView2's
+        // error page, or a page that broke.
+        core.NavigationCompleted += delegate (object s, CoreWebView2NavigationCompletedEventArgs e)
+        {
+            if (e.IsSuccess) ShowWithin(5000);
+            else ShowNow();
         };
         core.ProcessFailed += delegate (object s, CoreWebView2ProcessFailedEventArgs e)
         {
@@ -419,6 +485,8 @@ static class AppWindow
 
     static void SaveBounds()
     {
+        // Closed before it showed: it never had a size of its own.
+        if (form.Held) return;
         try
         {
             Rectangle r = form.WindowState == FormWindowState.Normal ? form.Bounds : form.RestoreBounds;

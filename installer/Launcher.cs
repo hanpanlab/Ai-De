@@ -1,9 +1,12 @@
-// Ai-De.exe: starts the bundled Node server without a console window (the server opens the app window),
-// and removes the app with /uninstall.
+// Ai-De.exe: starts the bundled Node server without a console window (the server opens the app window) and shows a small
+// window meanwhile (Loading.cs), and removes the app with /uninstall.
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Security.Cryptography;
+using System.Text;
+using System.Threading;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
@@ -34,39 +37,30 @@ static class Launcher
         // The user just started this, so it may bring a window forward; the hidden server it starts may not. Pass that on,
         // so the app window comes up in front instead of behind what is open.
         Ui.LetNextWindowForward();
+        // An update that restarts the server under windows that stay open: nothing is opened, so nothing is waited for.
+        bool opens = !Common.Has(args, "--no-open");
+        // A double-click on the taskbar starts this twice: the first one's window is on its way already.
+        bool first = true;
+        Mutex one = opens ? new Mutex(true, LoadingName(dir), out first) : null;
+        if (!first) return 0;
+        // Open already: its window mostly comes forward before anyone wonders, and "starting" wouldn't be true.
+        Loading loading = new Loading(!opens ? int.MaxValue : Common.AnyNodeIn(dir) ? 2000 : 0);
+        loading.Released = delegate { if (one != null) one.Dispose(); one = null; };
+        if (opens) psi.EnvironmentVariables[Loading.PipeVariable] = loading.PipeName;
         Process p;
         try { p = Process.Start(psi); }
-        catch (Exception e)
-        {
-            Ui.Ask(Common.AppName + "를 시작하지 못했어요: " + e.Message, Common.AppName, Ui.Kind.Error, false);
-            return 1;
-        }
-        return Watch(p);
+        catch (Exception e) { return loading.Fail(e.Message); }
+        int code = loading.Wait(p, opens);
+        loading.Released();
+        return code;
     }
 
-    /// <summary>
-    /// Stays until the server has been up for some seconds, a minute at most: the server has no window, so one that fails
-    /// before its window is there would leave the user with nothing on the screen.
-    /// </summary>
-    static int Watch(Process p)
+    /// <summary>One for each install and data folder.</summary>
+    static string LoadingName(string dir)
     {
-        int up = 0;
-        for (int i = 0; i < 300 && up < 25; i++)
-        {
-            if (p.WaitForExit(200))
-            {
-                // 0: the app was open already, and that one shows its window.
-                if (p.ExitCode == 0) return 0;
-                string mark = Common.NoteOf(p.Id, Common.RunningMark);
-                string text = Common.AppName + "를 시작하지 못했어요 (코드 " + p.ExitCode + ").";
-                if (mark == null) Ui.Ask(text + "\n데이터 폴더(%APPDATA%\\Ai-De)의 logs 폴더에 기록이 있을 수 있어요.", Common.AppName, Ui.Kind.Error, false);
-                else if (Ui.Ask(text + "\n이유는 app.log에 적혀 있어요. 로그 폴더를 열까요?", Common.AppName, Ui.Kind.Error, true))
-                    try { Process.Start("explorer.exe", "\"" + Path.GetDirectoryName(mark) + "\""); } catch { }
-                return 1;
-            }
-            if (up > 0 || Common.NoteOf(p.Id, "server.json") != null) up++;
-        }
-        return 0;
+        string of = (dir + "|" + Environment.GetEnvironmentVariable("AI_DE_DATA_DIR")).ToLowerInvariant();
+        using (SHA256 sha = SHA256.Create())
+            return @"Local\ai-de-loading-" + BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(of)), 0, 12).Replace("-", "").ToLowerInvariant();
     }
 
     static int Uninstall(string dir, string[] args)

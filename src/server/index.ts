@@ -151,13 +151,25 @@ function windowHost(): string | undefined {
   return existsSync(exe) ? exe : undefined;
 }
 
+/** How this run opened its window, for the environment check. */
+let windowOpened: 'app' | 'edge' | 'none' = 'none';
+
+/** The pipe of the small window Ai-De.exe shows while the app starts (installer/Loading.cs); not for agents to inherit. */
+let loadingPipe = process.env.AI_DE_LOADING;
+delete process.env.AI_DE_LOADING;
+
+/** The small window goes away. The app window tells it by itself when it shows; an Edge window can't. */
+function loadingDone(): void {
+  if (!loadingPipe) return;
+  const c = net.connect(`\\\\.\\pipe\\${loadingPipe}`, () => c.destroy());
+  c.on('error', () => undefined);
+  loadingPipe = undefined;
+}
+
 /**
  * Opens the UI in the app's own WebView2 window, or in an Edge app window where there is none or it can't start
  * (no WebView2 Runtime). Resolves once the window has stayed up for a while or the Edge window has been started.
  */
-/** How this run opened its window, for the environment check. */
-let windowOpened: 'app' | 'edge' | 'none' = 'none';
-
 function openWindow(url: string): Promise<void> {
   const host = windowHost();
   if (!host) {
@@ -181,7 +193,7 @@ function openWindow(url: string): Promise<void> {
     };
     const timer = setTimeout(() => finish(false), 15000);
     // Not the app folder as working directory, as for Edge below.
-    const child = spawn(host, [`--url=${url}`, `--data=${dataDir}`], { cwd: os.tmpdir(), detached: true, stdio: 'ignore' });
+    const child = spawn(host, [`--url=${url}`, `--data=${dataDir}`, ...(loadingPipe ? [`--loading=${loadingPipe}`] : [])], { cwd: os.tmpdir(), detached: true, stdio: 'ignore' });
     child.on('error', () => finish(true));
     child.on('exit', (code) => {
       if (code) console.error(`앱 창이 코드 ${code}로 닫혔어요`);
@@ -689,6 +701,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
     unsentSetup = undefined;
     clients.add(res);
     everConnected = true;
+    if (windowOpened === 'edge') loadingDone();
     if (idleTimer) clearTimeout(idleTimer);
     idleTimer = undefined;
     const ping = setInterval(() => res.write(': ping\n\n'), 15000);

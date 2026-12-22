@@ -106,7 +106,7 @@ function roomEvent(room: RoomSnapshot, ev: any): RoomSnapshot {
     case 'permissions':
       return { ...room, permissions: ev.permissions as PermissionRequestInfo[] };
     case 'status':
-      return { ...room, activeAgentId: ev.activeAgentId, queue: ev.queue, asking: ev.asking };
+      return { ...room, activeAgentId: ev.activeAgentId, step: ev.step, queue: ev.queue, asking: ev.asking };
     case 'settings':
       return { ...room, settings: ev.settings as RoomSettings };
     default:
