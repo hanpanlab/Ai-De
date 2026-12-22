@@ -256,6 +256,8 @@ export interface JobPart {
   reviewer?: string;
   /** What came of it, in its agent's words. */
   result?: string;
+  /** The check command it has passed, and at which commit. */
+  checked?: { command: string; commit?: string };
   /** The user takes it as it is, whatever the check or the review said. */
   asIs?: boolean;
 }
@@ -351,6 +353,10 @@ export interface TaskInfo {
   /** The whole of a job: the parts' branches it takes in before the leader works on it, and the commit that has them all. */
   takes?: { branch: string; title: string; agentId: string }[];
   joined?: string;
+  /** Files where those, or the project's latest commit, did not fit together and the leader put it right: its review is of all then. */
+  clashed?: string[];
+  /** Its setup (copied files, the command) has not finished: nothing can go on in its folder as if it had. */
+  unready?: boolean;
 }
 
 export interface TaskSpent {

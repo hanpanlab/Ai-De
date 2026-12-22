@@ -400,6 +400,14 @@ try {
     const back = await api('room.member', { id: ids[1], on: true });
     const joined = await st();
     check(back.ok && joined.room.settings.memberIds.join() === ids.join() && joined.config.profiles.every((p: any) => p.enabled), 'one that was disconnected joins connected again', JSON.stringify(back.error ?? joined.room.settings.memberIds));
+    // Another one leaves and comes back: what the user has disconnected stays so.
+    await api('agents.save', { profiles: (await st()).config.profiles.map((p: any) => ({ ...p, enabled: p.id !== ids[1] })) });
+    await api('room.member', { id: ids[0], on: false });
+    const left = (await st()).config.profiles.map((p: any) => p.enabled).join();
+    await api('room.member', { id: ids[0], on: true });
+    const still = (await st()).config.profiles.map((p: any) => p.enabled).join();
+    check(left === still && (await st()).config.profiles.find((p: any) => p.id === ids[1]).enabled === false, 'one the user disconnected is not connected by another one leaving or joining', `${left} | ${still}`);
+    await api('room.member', { id: ids[1], on: true });
     await api('room.settings', { patch: { memberIds: [], executorIds: [ids[1]] } });
     check((await members()) === ids.join(), "changing the room's settings doesn't change who takes part", await members());
     const one = joined.sessions.activeId;

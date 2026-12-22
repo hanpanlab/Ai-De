@@ -452,7 +452,7 @@ function ReadyCard({ j }: { j: Job }) {
       for (let dropUncommitted = false; ; dropUncommitted = true) {
         try {
           const r = await call<{ merged: boolean }>('job.merge', { id: j.id, dropUncommitted });
-          toast(r.merged ? '프로젝트에 합쳤어요' : '그사이 프로젝트가 바뀌어서 리더가 먼저 맞추고 있어요', 'info');
+          toast(r.merged ? '프로젝트에 합쳤어요' : '먼저 고칠 것이 있어서 아직 합치지 않았어요. 카드를 봐 주세요.', 'info');
           return;
         } catch (e: any) {
           if (e?.code !== 'UNCOMMITTED') return toast(e?.message ?? String(e));

@@ -535,10 +535,12 @@ const actions: Record<string, Handler> = {
   'local.find': () => app.findLocalServers(),
   'warnings.dismiss': () => app.dismissWarnings(),
   // Another window, or --keep-alive, keeps the app and its work going. `keep`: this is the last window, and the user
-  // wants the app to go on without one, so an app window hides instead of closing.
-  'app.closing': async () => {
+  // wants the app to go on without one, so an app window hides instead of closing. What would stop is looked up only when
+  // it may stop: a terminal can take two seconds to say what runs in it, and the window doesn't wait that long.
+  'app.closing': async (b) => {
     const last = clients.size <= 1;
-    return { work: flag('--keep-alive') || !last ? [] : await app.work(), keep: last && app.keepsRunning() };
+    const keep = last && app.keepsRunning();
+    return { work: flag('--keep-alive') || !last || (keep && b.quit !== true) ? [] : await app.work(), keep };
   },
   'app.keepRunning': (b) => app.setKeepRunning(b.on === true),
   'agents.logs': (b) => app.agentLogs(String(b.agentId)),

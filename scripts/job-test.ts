@@ -1,13 +1,13 @@
 // 「리더에게 맡기기」 with scripted fake agents (no AI calls): the leader's plan, the parts' way through check, review and
 // send-backs, what the user decides on the card, putting the parts together and the merge.
 // Usage: npx tsx scripts/job-test.ts [part/parts]   (needs git on PATH)
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import * as G from '../src/core/git';
 import { isFine, lineOf, planFromLines, readPlan, sizeOf, testsPassed } from '../src/core/jobs';
 import type { Room } from '../src/core/room';
 import type { AgentProfile, ChatMessage, DriverEvents, Job, RoomSettings } from '../src/core/types';
-import { base, check, failed, gate, git, makeRoom, mine, profiles, until, type RoomExtras, type Script } from './fake-room';
+import { base, check, failed, gate, git, makeRoom, mine, profiles, sleep, until, type RoomExtras, type Script } from './fake-room';
 
 const three: AgentProfile[] = [...profiles, { ...profiles[1], id: 'c', name: 'C' }];
 
@@ -86,12 +86,16 @@ async function open(name: string, play: Play = {}, settings: Partial<RoomSetting
   const idle = (what: string) => until(() => !room.isBusy(), what, 60000);
   return { ...t, asked, kinds, card, job, idle };
 }
+/** The whole waits for the user, for this reason. */
+const stuckWith = (j: Job, say: string): boolean => j.state === 'work' && j.whole?.state === 'stuck' && j.whole.say === say;
 /** The message of what it throws, or '' when it doesn't. */
 const refusal = (fn: () => unknown): Promise<string> => Promise.resolve().then(fn).then(() => '', (e) => String(e?.message ?? e));
 
 // 0. The helpers: a review's yes, one-line texts, test counts, sizes, plans.
 if (mine()) {
-  check(['LGTM', 'lgtm.', '**LGTM**', '통과', '통과.', ' "LGTM"\n좋아'].every(isFine) && !['LGTMish', '통과하지 못했어요', '이건 LGTM이 아니야', '고쳐 주세요'].some(isFine), 'what counts as nothing to fix');
+  const yes = ['LGTM', 'lgtm.', '**LGTM**', '통과', '통과.', ' "LGTM"\n좋아', '✅ LGTM', 'LGTM 👍', 'LGTM입니다.', 'LGTM. 완료 기준을 모두 채웠어요.', 'LGTM - 리뷰의 지적은 취향 차이예요', 'LGTM\n\n- 확인 못 한 것: 실제 화면'];
+  const no = ['LGTMish', '통과하지 못했어요', '이건 LGTM이 아니야', '고쳐 주세요', '통과 못 해요. 날짜가 저장되지 않아요.', '통과 기준을 못 채웠어요.', '통과 시키면 안 돼요', 'LGTM 아니에요.', '**LGTM** 아니에요', 'LGTM이라고 하기 어려워요', 'LGTM은 아직 일러요', 'LGTM, 다만 빈 값은 고쳐야 해요', 'LGTM\n\n다만 빈 값을 확인해 주세요.', 'LGTM, but the empty case must be handled'];
+  check(yes.every(isFine) && !no.some(isFine), 'what counts as "nothing to fix"', [...yes.filter((x) => !isFine(x)), ...no.filter(isFine)].join(' | '));
   check(lineOf('\n## **제목**\n본문') === '제목' && lineOf('- `a.ts`를 고쳐요') === 'a.ts를 고쳐요' && lineOf('가'.repeat(300)).length === 160, 'one line for the card, without Markdown');
   check(
     testsPassed(' Test Files  2 passed (2)\n      Tests  12 passed (12)\n') === 12 && testsPassed('# tests 5\n# pass 5\n# fail 0') === 5 && testsPassed('Tests: 1 skipped, 7 passed, 8 total') === 7 && testsPassed('  9 passing (12ms)') === 9 && testsPassed('> echo 12 passed\n4 passed') === 4 && testsPassed('12 passed\n3 passed') === undefined && testsPassed('ok') === undefined,
@@ -354,6 +358,8 @@ if (mine()) {
   await t.room.jobs.again(j.id, 'whole');
   await until(() => j.state === 'ready', 'ready after resolving', 90000);
   await t.idle('idle after resolving');
+  const seen = t.kinds('review').at(-1)!.prompt;
+  check(seen.includes('due find') && seen.includes('충돌이 나서 리더가 맞춘 파일: main.ts'), 'how the leader resolved it is reviewed too, not only what came after', seen.slice(-500));
   check(before[0].status === 'discarded' && t.kinds('resolve').length === 2 && t.kinds('resolve')[0].prompt.includes('main.ts'), 'it is put together afresh, and the leader resolves the conflict');
   await t.room.jobs.merge(j.id);
   check(read(t.dir, 'main.ts') === 'export const x = "due find";\n' && read(t.dir, 'app.ts')!.includes('due find') && read(t.dir, 'due.ts') === 'due\n' && read(t.dir, 'find.ts') === 'find\n', "both parts' changes are in, and what setup did is not", JSON.stringify([read(t.dir, 'main.ts'), read(t.dir, 'app.ts')]));
@@ -504,6 +510,9 @@ if (mine()) {
   check(j.dirty?.total === 2 && j.dirty.names.join() === '.env,new.ts', 'the plan names what is not committed', JSON.stringify(j.dirty));
   const no = await refusal(() => t.room.jobs.start(j.id, undefined, true));
   check(no.includes('.env') && j.state === 'plan' && git(t.dir, 'log', '--oneline').trim().split('\n').length === 1, 'a file that may hold a secret is not committed, and nothing starts', no);
+  const only = [{ at: 1, title: '검색만', work: '검색만 만들어', done: '', agentId: 'b' }];
+  await refusal(() => t.room.jobs.start(j.id, only, true));
+  check(j.parts.length === 2 && j.parts[1].title === '검색 넣기' && j.parts[1].agentId === 'c' && j.parts[1].files.join() === 'find.ts', 'a plan that did not start is as the leader made it: the next start says again what the user changed', JSON.stringify(j.parts.map((p) => [p.title, p.files])));
   check(!seen.includes('work'), 'the card stays the plan meanwhile, with what the user ticked on it', seen.join());
   put(t.dir, '.gitignore', '.env\n');
   await t.room.jobs.start(j.id, undefined, true);
@@ -533,6 +542,132 @@ if (mine()) {
   await n.room.dispose();
 }
 
-void base;
+// 10. Thrown away while it goes into the project: nothing of it gets there, or the user is told that it is too late. It never comes back to life.
+if (mine()) {
+  const slow = { hooks: { copy: [], setup: '', check: `node -e "setTimeout(()=>{},process.cwd().includes('slow')||require('fs').existsSync('other.ts')?20000:0)"`, postMerge: '', dev: '' } };
+  // When the user clicks: at once, at a step of the merge, or when git has already changed the project.
+  const cases: [string, Partial<RoomSettings>, string, (t: Awaited<ReturnType<typeof open>>) => boolean][] = [
+    ['at once', {}, '', () => true],
+    ['git takes in a commit that does not fit', {}, 'main.ts', (t) => t.room.snapshot().tasks.at(-1)!.stage === 'sync'],
+    ['the check runs', slow, 'other.ts', (t) => t.room.snapshot().tasks.at(-1)!.stage === 'check'],
+    ['it is in', {}, '', (t) => existsSync(path.join(t.dir, 'due.ts'))],
+  ];
+  for (const [i, [what, settings, file, now]] of cases.entries()) {
+    const t = await open(`drop${i}`, { resolve: (_p, { cwd }) => (put(cwd, 'main.ts', 'export const x = 3;\n'), '맞췄어요.') }, settings);
+    await t.post('나눠 줘');
+    const j = t.job();
+    await t.room.jobs.start(j.id);
+    await until(() => j.state === 'ready', 'ready', 60000);
+    await t.idle('idle');
+    if (file) {
+      put(t.dir, file, 'export const x = 2; // the user\n');
+      git(t.dir, 'add', '.');
+      git(t.dir, 'commit', '-qm', 'the user goes on');
+    }
+    const head = git(t.dir, 'rev-parse', 'HEAD');
+    const merge = refusal(() => t.room.jobs.merge(j.id));
+    await until(() => now(t), what, 60000);
+    const at = Date.now();
+    const drop = await refusal(() => t.room.jobs.drop(j.id));
+    const took = Date.now() - at;
+    const merged = await merge;
+    await t.idle('idle after it');
+    const tasks = t.room.snapshot().tasks;
+    const same = git(t.dir, 'rev-parse', 'HEAD') === head;
+    const said = `drop: ${drop || 'ok'} (${took} ms) | merge: ${merged || 'ok'} | ${j.state} | ${same ? 'not in' : 'in'} the project | ${tasks.map((x) => x.status).join()}`;
+    if (i < 3) check(!drop && !!merged && same && j.state === 'dropped' && took < 15000 && tasks.every((x) => x.status === 'discarded') && !t.kinds('resolve').length, `thrown away when ${what}: nothing gets into the project`, said);
+    else check(drop.includes('이미') && !merged && !same && j.state === 'merged' && tasks.every((x) => x.status === 'merged'), 'too late, the user is told so', said);
+    await t.room.dispose();
+  }
+}
+
+// 11. What goes in has passed the check command as it is now, at the commit that goes in; what has is not checked twice.
+if (mine()) {
+  const mode = path.join(base, 'mode.txt');
+  const ran = path.join(base, 'ran.txt');
+  const script = path.join(base, 'check.cjs');
+  const set = (m: string) => writeFileSync(mode, m);
+  const runs = () => readFileSync(ran, 'utf8').length;
+  mkdirSync(base, { recursive: true });
+  writeFileSync(ran, '');
+  set('ok');
+  writeFileSync(script, `const f = require('fs');\nconst m = f.readFileSync(${JSON.stringify(mode)}, 'utf8');\nf.appendFileSync(${JSON.stringify(ran)}, 'x');\nif (m === 'slow') setTimeout(() => {}, 20000);\nif (m === 'bad') { console.log('Error: it is bad'); process.exit(1); }\n`);
+  const hooks = (more = '') => ({ copy: [], setup: '', check: `node "${script}"${more}`, postMerge: '', dev: '' });
+  const t = await open('checked', {}, { redoLimit: 0, hooks: hooks() });
+  await t.post('나눠 줘');
+  const j = t.job();
+  const ready = async (what: string) => (await until(() => j.state === 'ready', what, 60000), await t.idle(what));
+  await t.room.jobs.start(j.id);
+  await ready('ready');
+  const whole = t.room.snapshot().tasks.at(-1)!;
+  put(t.dir, 'other.ts', 'other\n');
+  git(t.dir, 'add', '.');
+  git(t.dir, 'commit', '-qm', 'the user goes on');
+  const head = git(t.dir, 'rev-parse', 'HEAD');
+  set('slow');
+  const stopped = refusal(() => t.room.jobs.merge(j.id));
+  await until(() => whole.stage === 'check', 'the check runs', 30000);
+  await sleep(300);
+  await t.room.cancelTask(whole.id);
+  check((await stopped).includes('확인을 멈춰서') && j.state === 'ready', 'the check stopped in the tab stops the merge', await stopped);
+  set('bad');
+  check((await t.room.jobs.merge(j.id)) === false && stuckWith(j, 'Error: it is bad') && git(t.dir, 'rev-parse', 'HEAD') === head, 'the next click checks it again: a stopped check is not a passed one', JSON.stringify([j.state, j.whole]));
+  check(!!j.whole!.last?.includes('확인 명령(') && !j.whole!.last.includes('받아들였더니'), 'the leader is not told of a commit that it already had', j.whole!.last);
+  set('ok');
+  await t.room.jobs.again(j.id, 'whole');
+  await ready('ready again');
+  t.room.updateSettings({ hooks: hooks(' --other') });
+  set('bad');
+  check((await t.room.jobs.merge(j.id)) === false && stuckWith(j, 'Error: it is bad') && git(t.dir, 'rev-parse', 'HEAD') === head, 'a check command changed since then is run before the merge', JSON.stringify([j.state, j.whole]));
+  set('ok');
+  await t.room.jobs.again(j.id, 'whole');
+  await ready('ready once more');
+  const n = runs();
+  check((await t.room.jobs.merge(j.id)) === true && runs() === n && !!read(t.dir, 'due.ts'), 'what has passed goes in without another run', `${n} ${runs()}`);
+  await t.idle('idle after the merge');
+  await t.room.dispose();
+}
+
+// 12. The leader fails while it puts the parts together: it goes on where it was. A folder whose setup did not finish is made anew.
+if (mine()) {
+  const mode = path.join(base, 'setup.txt');
+  writeFileSync((mkdirSync(base, { recursive: true }), mode), 'bad');
+  const setup = `node -e "process.exit(require('fs').readFileSync(process.argv[1],'utf8')==='bad'?1:0)" "${mode}"`;
+  const t = await open(
+    'goon',
+    {
+      work: { '마감일 넣기': (_p, { cwd }) => (put(cwd, 'main.ts', 'export const x = "due";\n'), '했어요.'), '검색 넣기': (_p, { cwd }) => (put(cwd, 'main.ts', 'export const x = "find";\n'), '했어요.') },
+      resolve: (_p, { cwd }) => (put(cwd, 'main.ts', 'export const x = "due find";\n'), '풀었어요.'),
+      whole: (_p, { cwd, n }) => {
+        if (n > 1) return '다 됐어요.';
+        put(cwd, 'half.ts', 'half\n');
+        throw new Error('사용량 한도에 닿았어요');
+      },
+    },
+    { hooks: { copy: [], setup, check: '', postMerge: '', dev: '' } },
+  );
+  await t.post('나눠 줘');
+  const j = t.job();
+  await t.room.jobs.start(j.id);
+  await until(() => j.parts.every((p) => p.state === 'stuck'), 'setup fails', 60000);
+  await t.idle('idle after setup failed');
+  const first = t.room.snapshot().tasks.map((x) => x.worktree);
+  check(!t.kinds('work').length && j.parts[0].say!.includes('준비 명령이 실패'), 'a setup that fails stops the parts', j.parts[0].say);
+  writeFileSync(mode, 'ok');
+  await t.room.jobs.again(j.id, 0);
+  await t.room.jobs.again(j.id, 1);
+  await until(() => j.whole?.state === 'stuck', 'the leader fails', 90000);
+  await t.idle('idle after the leader failed');
+  check(t.kinds('work').length === 2 && t.kinds('work').every((w) => !first.includes(w.cwd)), 'once more, the setup runs again, in a new folder');
+  await t.room.jobs.again(j.id, 'whole');
+  await until(() => j.state === 'ready', 'ready after going on', 60000);
+  await t.idle('idle after going on');
+  const [a, b] = t.kinds('whole');
+  check(a.cwd === b.cwd && b.prompt.includes('이어서') && t.kinds('resolve').length === 1 && existsSync(path.join(b.cwd, 'half.ts')), 'the leader goes on in the folder with what it had done', JSON.stringify([a.cwd, b.cwd, t.kinds('resolve').length]));
+  check((await t.room.taskDiff(j.whole!.taskId!)).includes('half.ts') && t.kinds('review').at(-1)!.prompt.includes('due find'), 'its work is in the result, and all of it is reviewed');
+  await t.room.jobs.drop(j.id);
+  await t.room.dispose();
+}
+
 console.log(failed() ? `\n${failed()}개 실패` : '\n모두 통과');
 process.exit(failed() ? 1 : 0);

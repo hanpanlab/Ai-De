@@ -10,6 +10,7 @@ import { UpdatePanel } from './UpdatePanel';
 import { call, connectEvents } from './api';
 import { Boundary } from './Boundary';
 import { Chat } from './Chat';
+import { closeStep } from './closing';
 import { FolderPicker } from './FolderPicker';
 import { Guide } from './Guide';
 import { editorGuard } from './FileEditor';
@@ -133,22 +134,22 @@ export function App() {
     if (!host) return;
     if (closing.current) return host.postMessage('asking');
     const w = await Promise.race([
-      call<{ work: string[]; keep: boolean }>('app.closing').catch(() => undefined),
+      call<{ work: string[]; keep: boolean }>('app.closing', { quit }).catch(() => undefined),
       new Promise<undefined>((r) => setTimeout(() => r(undefined), 1200)),
     ]);
-    if (w?.keep && !quit) {
+    const lost = [...unsavedNow(), ...(longDraft() ? ['쓰고 있던 글'] : [])];
+    const now = live.current.state;
+    const step = closeStep({ quit, said: w, connected: now.connected, keeps: now.config?.keepRunning !== false, lost });
+    if (step.do === 'hide') {
       const told = localStorage.getItem(HIDDEN_KEY);
       localStorage.setItem(HIDDEN_KEY, '1');
       return host.postMessage(told ? 'hide' : 'hide first');
     }
-    const lost = [...unsavedNow(), ...(longDraft() ? ['쓰고 있던 글'] : [])];
-    const work = w?.work ?? [];
-    if (!lost.length && !work.length) return host.postMessage('close');
+    if (step.do === 'close') return host.postMessage('close');
     closing.current = true;
     host.postMessage('asking');
     dialog?.resolve(null);
-    const body = [lost.length ? `저장하지 않은 것: ${lost.join(', ')}` : '', work.length ? `${quit ? '끝내면' : '닫으면'} 멈추는 것: ${work.join(', ')}` : ''].filter(Boolean).join('\n');
-    const yes = await new Promise<boolean>((resolve) => ask({ title: quit ? 'Ai-De를 끝낼까요?' : '창을 닫을까요?', body, ok: quit ? '끝내기' : '닫기', danger: true, resolve: (v) => resolve(v === true) }));
+    const yes = await new Promise<boolean>((resolve) => ask({ title: quit ? 'Ai-De를 끝낼까요?' : '창을 닫을까요?', body: step.body, ok: quit ? '끝내기' : '닫기', danger: true, resolve: (v) => resolve(v === true) }));
     closing.current = false;
     if (yes) host.postMessage('close');
   };

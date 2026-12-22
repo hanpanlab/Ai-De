@@ -920,8 +920,8 @@ export class Room {
 
   // ---------------------------------------------------------------- user input
 
-  parseMentions(text: string, allowAll: boolean): string[] {
-    const ids = new Map(this.members().map((p) => [p.id.toLowerCase(), p.id]));
+  parseMentions(text: string, allowAll: boolean, among = this.members()): string[] {
+    const ids = new Map(among.map((p) => [p.id.toLowerCase(), p.id]));
     const out: string[] = [];
     // The Korean ones end by themselves, since what follows is usually a particle ("@모두에게").
     const re = /(^|[^\w@])@(모두|전원|[A-Za-z0-9][A-Za-z0-9_-]*)/g;
@@ -971,6 +971,11 @@ export class Room {
     if (!trimmed) trimmed = '(이미지)';
     const target = replyTo ? this.messages.find((m) => m.id === replyTo && m.kind !== 'system') : undefined;
     if (replyTo && !target) throw new Error('답장할 메시지가 대화에 없어요. 답장을 취소하고 보내 주세요.');
+    const withoutTasks = withoutTaskLines(trimmed);
+    const called = this.parseMentions(withoutTasks, true);
+    // Called by name, but not here: without a word the others would get what was meant for it.
+    const absent = this.parseMentions(withoutTasks, false, this.profiles.filter((p) => !this.isMember(p.id))).map((id) => `@${id}`).join(', ');
+    if (absent && !called.length) throw new Error(`이 대화에 참가하지 않는 AI예요: ${absent}. 입력창 아래의 참가자 목록에서 참가시키거나, @를 빼고 보내 주세요.`);
     this.roundUser = this.addMessage({
       author: 'user',
       kind: 'text',
@@ -986,7 +991,6 @@ export class Room {
     const missed = stripCode(trimmed).split(/\r?\n/).filter((l) => /^\s*\/task\s+@/i.test(l)).length - tasks.length;
     if (missed > 0) this.system(`시작하지 못한 /task 줄이 ${missed}개 있어요. 연결된 AI의 @이름과 할 일을 함께 적어 주세요.`);
 
-    const withoutTasks = withoutTaskLines(trimmed);
     if (!withoutTasks.trim()) return;
 
     const members = this.members();
@@ -998,12 +1002,15 @@ export class Room {
       );
       return;
     }
-    let recipients = this.parseMentions(withoutTasks, true);
+    if (absent) this.system(`${absent}에게는 보내지 않았어요. 이 대화에 참가하지 않는 AI예요.`);
+    let recipients = called;
     // A reply to an agent's message is for that agent, whatever the mode.
     if (!recipients.length && target && members.some((p) => p.id === target.author)) recipients = [target.author];
     if (!recipients.length) {
       if (this.settings.mode === 'chat') recipients = members.map((p) => p.id);
       else recipients = [this.leaderId()!];
+      if (target && target.author !== 'user')
+        this.system(`@${target.author}에게 한 답장이지만, 지금은 이 대화에 참가하지 않아서 ${recipients.map((id) => `@${id}`).join(', ')}에게 보냈어요.`);
     }
     this.hopsLeft = this.settings.maxHops;
     for (const id of recipients) this.enqueue({ agentId: id, askedBy: 'user' });
@@ -2014,7 +2021,8 @@ export class Room {
         this.queueFollowUp(t, { text: text.slice(0, 20000), by, from: t.status as TaskFollowUp['from'] });
       },
       over: (t) => this.forgetAllowed(t.agentId, t.id),
-      canGoOn: (t) => (t.status === 'failed' || t.status === 'cancelled') && existsSync(t.worktree) && !!this.keepOf(t),
+      tip: (t) => G.headCommit(t.worktree),
+      canGoOn: (t) => (t.status === 'failed' || t.status === 'cancelled') && !t.unready && existsSync(t.worktree) && !!this.keepOf(t),
       halt: async (t) => {
         await this.cancelTask(t.id);
         await this.stopTaskHook(t.id);
@@ -2035,7 +2043,7 @@ export class Room {
         }
       },
       diff: async (t) => {
-        const from = (t.takes && t.joined) || t.baseCommit;
+        const from = (t.takes && !t.clashed && t.joined) || t.baseCommit;
         return { diff: await G.diffRange(this.projectDir, from, t.branch), files: inProject(t, await G.namesBetween(this.projectDir, from, t.branch)) };
       },
       files: (t) => G.namesBetween(this.projectDir, t.baseCommit, t.branch),
@@ -2048,7 +2056,15 @@ export class Room {
         try {
           r = await this.takeLatest(t, `Ai-De: ${t.title}에 프로젝트 최신 커밋 반영`);
           // What the leader adds from here on is what its next review is about.
-          if (!r.conflicts) t.joined = await G.headCommit(t.worktree);
+          if (!r.conflicts) {
+            t.joined = await G.headCommit(t.worktree);
+            t.clashed = undefined;
+          }
+          // Thrown away meanwhile: nobody resolves it, and the folder is as it was.
+          else if (this.jobs.of(t)?.job.state !== 'ready') {
+            await this.takeBackMerge(t);
+            throw new Error('중단했어요');
+          }
         } finally {
           t.stage = undefined;
           this.emitTasks();
@@ -2056,7 +2072,7 @@ export class Room {
         if (r.conflicts) this.queueFollowUp(t, { text: '', from: 'done', sync: { head: r.head, files: r.conflicts } });
         return !r.conflicts;
       },
-      merge: (t, opts) => this.mergeTask(t.id, { ...opts, skipCheck: true }, true),
+      merge: (t, opts, begin) => this.mergeTask(t.id, { ...opts, skipCheck: true, begin }, true),
       settle: async (t) => {
         await this.runEnded(t);
         const left = await this.uncommitted(t).then((x) => x.length > 0, () => true);
@@ -2156,6 +2172,7 @@ export class Room {
    * needs the tree clean, and what setup changes would be in its way. Where two parts don't fit, the leader resolves it.
    */
   private async joinParts(t: TaskInfo, profile: AgentProfile, msg: ChatMessage): Promise<void> {
+    const clashed = new Set<string>();
     for (const x of t.takes ?? []) {
       if (taskEnded(t)) return;
       const r = await G.mergeInto(t.worktree, x.branch, `Ai-De: ${x.title} (@${x.agentId})`, profile.name);
@@ -2176,7 +2193,9 @@ export class Room {
       const left = await G.conflictMarkers(t.worktree, r.conflicts);
       if (left.length) throw new Error(`합치다가 난 충돌이 남아 있어요: ${left.join(', ')}`);
       await G.commitAll(t.worktree, `Ai-De: ${x.title} (@${x.agentId}), 충돌 해결`, profile.name, this.keepOf(t));
+      for (const f of r.conflicts) clashed.add(f);
     }
+    if (clashed.size) t.clashed = [...clashed];
     t.joined = await G.headCommit(t.worktree);
   }
 
@@ -2468,7 +2487,7 @@ export class Room {
       if (f?.sync) {
         task.baseCommit = f.sync.head;
         // A review of the whole now looks at all of it: the conflicts were in the parts' work too.
-        task.joined = undefined;
+        if (task.takes) task.clashed = f.sync.files;
       }
       // Judge by the branch, not by this commit: the agent may have committed its work itself.
       task.diffStat = await G.diffStat(this.projectDir, task.baseCommit, task.branch);
@@ -2611,6 +2630,12 @@ export class Room {
     if (dir) await fsp.writeFile(path.join(dir, KEEP_FILE), JSON.stringify(Object.fromEntries(m))).catch(() => undefined);
   }
 
+  private async dropKeep(t: TaskInfo): Promise<void> {
+    this.setupKeep.delete(t.id);
+    const dir = G.worktreeGitDir(t.worktree);
+    if (dir) await fsp.rm(path.join(dir, KEEP_FILE), { force: true });
+  }
+
   /** Sends a finished task back to its agent with a request (and comments on its diff); it works in the same folder. */
   async followUpTask(id: string, text: string, comments?: unknown): Promise<void> {
     const t = this.findTask(id);
@@ -2704,26 +2729,26 @@ export class Room {
     const h = this.settings.hooks;
     if (!h || (!h.copy.length && !h.setup)) return true;
     task.stage = 'setup';
+    task.unready = true;
     this.emitTasks();
     try {
+      // Until it is over nobody can say which files are setup's: if the app ends now there is no list, and so no follow-up
+      // that would commit a copied .env.
+      await this.dropKeep(task);
       const notes: string[] = [];
       if (h.copy.length) {
         const c = await copyIntoTask(this.projectDir, taskDir(task), h.copy, () => taskEnded(task));
         if (c.copied.length) notes.push(`복사함: ${c.copied.join(', ')}`);
         if (c.skipped.length) notes.push(`복사 안 함: ${c.skipped.join(', ')}`);
       }
-      if (taskEnded(task)) return false;
-      if (h.setup) {
-        const r = await this.runTaskHook(task, 'setup', h.setup, taskDir(task));
-        if (taskEnded(task)) return false;
-        if (!r.ok) {
-          // Written down even now: a follow-up in this folder must not commit what was copied (a .env).
-          await this.keepSetupFiles(task);
-          throw new Error(`작업 준비 명령이 실패했어요 (${failText(r)}). 작업 폴더는 남겨 뒀어요: ${task.worktree}\n${r.output.slice(-1500)}`);
-        }
-        notes.push(`준비 명령 완료 (${secs(r.ms)})`);
-      }
+      const r = h.setup && !taskEnded(task) ? await this.runTaskHook(task, 'setup', h.setup, taskDir(task)) : undefined;
+      if ((task.status as string) === 'discarded') return false;
+      // Written down however it ended: a follow-up in this folder must not commit what was copied.
       const changed = await this.keepSetupFiles(task);
+      if (taskEnded(task)) return false;
+      if (r && !r.ok) throw new Error(`작업 준비 명령이 실패했어요 (${failText(r)}). 작업 폴더는 남겨 뒀어요: ${task.worktree}\n${r.output.slice(-1500)}`);
+      if (r) notes.push(`준비 명령 완료 (${secs(r.ms)})`);
+      task.unready = undefined;
       if (changed) notes.push(`준비로 생긴 파일 ${changed}개는 작업 커밋에 넣지 않아요`);
       if (notes.length) this.say(task, `작업 #${task.id} 준비: ${notes.join(' · ')}`, true);
       return true;
@@ -2875,7 +2900,7 @@ export class Room {
   async cancelTask(id: string): Promise<void> {
     const t = this.findTask(id);
     if (this.cancelMergeWait(id)) {
-      this.system(`작업 #${id}의 병합 대기를 취소했어요. 작업은 그대로예요.`);
+      this.say(t, `작업 #${id}의 병합 대기를 취소했어요. 작업은 그대로예요.`);
       return;
     }
     if (t.status !== 'running' && t.status !== 'queued') {
@@ -2903,7 +2928,7 @@ export class Room {
     if (!this.taskRuns.has(id)) this.jobs.ended(t, { stopped: true });
   }
 
-  async mergeTask(id: string, opts: { skipCheck?: boolean; dropUncommitted?: boolean } = {}, byJob = false): Promise<void> {
+  async mergeTask(id: string, opts: { skipCheck?: boolean; dropUncommitted?: boolean; begin?: () => void } = {}, byJob = false): Promise<void> {
     const t = this.findTask(id);
     if (!byJob) this.notInJob(t);
     const ready = () => {
@@ -2956,7 +2981,7 @@ export class Room {
    * `known`: the uncommitted changes the user has already agreed to lose (usually none); undefined when they could not be
    * read and the user merges anyway. Whatever else turns up before the folder goes is asked about again.
    */
-  private async mergeNowOrLater(t: TaskInfo, opts: { skipCheck?: boolean }, known: G.Uncommitted[] | undefined): Promise<void> {
+  private async mergeNowOrLater(t: TaskInfo, opts: { skipCheck?: boolean; begin?: () => void }, known: G.Uncommitted[] | undefined): Promise<void> {
     const hooks = this.settings.hooks;
     let after = '';
     const stopFor = (now: G.Uncommitted[], lost: G.Uncommitted[], when: string) => {
@@ -3000,6 +3025,7 @@ export class Room {
             const now = await this.uncommitted(t);
             stopFor(now, now.filter((x) => had.get(x.path) !== x.print), '병합을 기다리는 사이에');
           }
+          opts.begin?.();
           const r = await G.mergeBranch(this.projectDir, t.branch, `Ai-De: 작업 #${t.id} 병합 (${t.agentId}): ${t.title}`);
           if (!r.ok) {
             const what = r.aborted

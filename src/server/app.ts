@@ -1498,10 +1498,10 @@ export class App {
   }
 
   /** Who takes part in the open conversation. One that was disconnected before is connected again, as it was. */
-  async setMembers(ids: string[]): Promise<void> {
+  async setMembers(ids: string[], connect = ids): Promise<void> {
     const room = this.requireRoom();
-    if (this.config.profiles.some((p) => !p.enabled && ids.includes(p.id))) {
-      await this.saveProfiles(this.config.profiles.map((p) => (ids.includes(p.id) ? { ...p, enabled: true } : p)));
+    if (this.config.profiles.some((p) => !p.enabled && connect.includes(p.id))) {
+      await this.saveProfiles(this.config.profiles.map((p) => (connect.includes(p.id) ? { ...p, enabled: true } : p)));
     }
     await room.setMembers(ids);
   }
@@ -1510,7 +1510,8 @@ export class App {
   async setMember(id: string, on: boolean): Promise<void> {
     if (!this.config.profiles.some((p) => p.id === id)) throw new Error('없는 에이전트예요');
     const now = this.requireRoom().snapshot().settings.memberIds.filter((x) => x !== id);
-    await this.setMembers(on ? [...now, id] : now);
+    // One the user has disconnected may still be on the list: only the one that joins is connected.
+    await this.setMembers(on ? [...now, id] : now, on ? [id] : []);
   }
 
   /** What a problem report says about the settings and the open project: kinds and counts, no names or texts. */

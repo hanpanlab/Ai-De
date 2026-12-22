@@ -27,6 +27,7 @@ import { Terminals } from '../src/server/terminals';
 import { copyIntoTask } from '../src/core/hooks';
 import { directives, emojiOf, QUICK_EMOJI, shownSoFar } from '../src/core/reactions';
 import { Room } from '../src/core/room';
+import { closeStep } from '../src/ui/closing';
 import { initialState, reducer, type UiState } from '../src/ui/store';
 import { NotSentError, type AgentDriver, type AgentProfile, type ChatMessage, type DriverEvents, type Role, type RoomEvent, type RoomSettings, type TaskInfo } from '../src/core/types';
 import { base, check, failed, fmt, FakeDriver, gate, git, makeRoom, mine, own, profiles, sleep, until } from './fake-room';
@@ -2160,7 +2161,20 @@ if (mine()) {
     b: () => 'B의 답',
   });
   const ids = () => t.room.snapshot().settings.memberIds.join();
-  await t.post('안녕 @a');
+  // Called by name but not here: nobody answers in its place, and the text stays in the box.
+  const no = (text: string, to?: string) => {
+    try {
+      return t.room.postUser(text, undefined, to), '';
+    } catch (e: any) {
+      return String(e.message);
+    }
+  };
+  check(no('@a 이거 봐 줘').includes('참가하지 않는 AI예요: @a.') && !t.room.snapshot().messages.length && !t.room.isBusy(), 'a message for one that is not here goes to nobody, and says so', no('@a 이거 봐 줘'));
+  check(!no('`@a` 데코레이터와 @media, @types/node는 이름이 아니야'), 'code and other words with @ are no names');
+  await t.settled();
+  await t.room.clear();
+  await t.post('안녕 @a @b');
+  check(t.systemMsgs().join() === '@a에게는 보내지 않았어요. 이 대화에 참가하지 않는 AI예요.', 'with one that is here, it goes there, and the user hears who did not get it', t.systemMsgs().join(' | '));
   check(fmt(t.agentMsgs()) === 'b' && !/@a \(A/.test(t.drivers.b.prompts[0]), 'only a member answers, and hears of no other', fmt(t.agentMsgs()));
   const lone = await t.room.oneOff('a', 'x').then(() => 'ran', (e) => e.message);
   check(/참가하는/.test(lone), 'one that takes no part is given nothing else to do either', lone);
@@ -2179,6 +2193,10 @@ if (mine()) {
   const first = t.drivers.a;
   await t.room.setMembers(['b']);
   check(ids() === 'b' && first.disposed && !t.drivers.b.disposed, 'one that leaves ends, the other goes on');
+  const byA = t.agentMsgs().find((m) => m.author === 'a')!;
+  t.room.postUser('이건 어때?', undefined, byA.id);
+  await t.settled();
+  check(t.agentMsgs().at(-1)!.author === 'b' && t.systemMsgs().at(-1) === '@a에게 한 답장이지만, 지금은 이 대화에 참가하지 않아서 @b에게 보냈어요.', 'a reply to one that has left goes to the others, and says so', t.systemMsgs().at(-1));
   await t.room.setMembers(['a', 'b']);
   await t.post('@a 또 왔네');
   check(t.drivers.a !== first && t.drivers.a.prompts[0].includes('A의 답'), 'back again, it starts anew with the recent conversation');
@@ -2192,6 +2210,40 @@ if (mine()) {
   await t.room.updateProfiles(more.map((p) => (p.id === 'c' ? { ...p, enabled: false } : p)));
   check(ids() === 'c' && !t.room.members().length, 'a disconnected one takes no part');
   await t.room.dispose();
+}
+
+// Stopped while its setup runs: what was copied into the folder (a .env git doesn't ignore) stays out of the commit of what comes next.
+if (mine()) {
+  const t = await makeRoom('halfsetup', { mode: 'lead', hooks: { copy: ['.env'], setup: 'node -e "setTimeout(()=>{},20000)"', check: '', postMerge: '', dev: '' } }, { a: (_p, _r, _n, { cwd }) => (writeFileSync(path.join(cwd, 'done.ts'), '1\n'), '했어요') }, { git: true });
+  writeFileSync(path.join(t.dir, '.env'), 'KEY=made-up\n');
+  await t.room.createTasks(['a'], '만들기', 'user');
+  const task = t.room.snapshot().tasks[0];
+  const list = path.join(t.dir, '.git', 'worktrees', task.id);
+  await until(() => task.stage === 'setup' && existsSync(path.join(task.worktree, '.env')), 'the file is copied');
+  await sleep(300);
+  check(readdirSync(list).every((f) => !/keep|setup/i.test(f)), 'while it runs there is no list of its files that an app ending now would leave wrong', readdirSync(list).join());
+  await t.room.cancelTask(task.id);
+  await until(() => !t.room.isBusy(), 'stopped');
+  await t.room.followUpTask(task.id, '이어서 해 줘');
+  await until(() => task.status === 'done', 'done');
+  const files = git(t.dir, 'diff', '--name-only', task.baseCommit, task.branch).trim();
+  check(files === 'done.ts' && existsSync(path.join(task.worktree, '.env')), 'a copied .env is not committed after a stop during the setup', files);
+  await until(() => !t.room.isBusy(), 'idle');
+  await t.room.dispose();
+}
+
+// The window's close button: hidden or closed as the setting says, and never the end of what runs without a word.
+if (mine()) {
+  const step = (f: Partial<Parameters<typeof closeStep>[0]>) => {
+    const s = closeStep({ quit: false, connected: true, keeps: true, lost: [], ...f });
+    return s.do === 'ask' ? s.body : s.do;
+  };
+  const idle = { work: [], keep: false };
+  const busy = { work: ['터미널 명령(npm)'], keep: false };
+  check(step({ said: { work: [], keep: true } }) === 'hide' && step({ said: idle }) === 'close' && step({ said: busy }) === '닫으면 멈추는 것: 터미널 명령(npm)', 'the server says what closing does');
+  check(step({}) === 'hide' && step({ keeps: false }).includes('확인하지 못했어요. 닫으면'), 'one that is too busy to answer in time ends nothing by itself', `${step({})} | ${step({ keeps: false })}`);
+  check(step({ quit: true, said: { ...busy, keep: true } }) === '끝내면 멈추는 것: 터미널 명령(npm)' && step({ quit: true }).includes('확인하지 못했어요. 끝내면') && step({ quit: true, said: idle }) === 'close', 'ending the app asks about what runs', step({ quit: true }));
+  check(step({ connected: false }) === 'close' && step({ connected: false, lost: ['a.ts 편집'] }) === '저장하지 않은 것: a.ts 편집', 'with the server gone nothing runs: only what is not saved is asked about');
 }
 
 // Emoji and replies on messages: agents write "/react" and "/reply" lines, the user clicks. Nobody's turn starts by it;

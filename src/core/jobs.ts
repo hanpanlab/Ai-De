@@ -36,8 +36,12 @@ export function lineOf(text: string, max = 160): string {
 /** A text of the plan as the card shows it: without Markdown's signs for code and bold. */
 export const plain = (text: string): string => text.replace(/\*\*|`/g, '');
 
-/** The review's "nothing to fix". */
-export const isFine = (text: string): boolean => /^[\s*_`"'「>]*(LGTM(?![A-Za-z])|통과(?=[\s.!"'`*_」]|$))/i.test(text);
+/** "LGTM" as it was asked for: by itself. "LGTM 아니에요" and "통과 기준을 못 채웠어요" go on with a word, and are none. */
+const YES = /^[^\p{L}\p{N}]*(?:LGTM|통과)(?:이에요|예요|입니다|이야|했어요)?(?![*_`"'」)]*[^\S\n]*[\p{L}\p{N}])/iu;
+/** What takes it back later on: "LGTM, 다만 … 고쳐야 해요". */
+const YET = /다만|하지만|그러나|단[,\s]|조건|해야|주세요|하세요|하면 좋|필요(?=해|합|하)|\b(but|however|except|unless|should|must|needs?|please)\b/i;
+/** The review's "nothing to fix". In doubt it is not: another look costs little, a mistake let through costs more. */
+export const isFine = (text: string): boolean => YES.test(text) && !YET.test(text.replace(YES, ''));
 
 /** A check's output in lines, without colours and without the commands themselves, which are printed as "> command". */
 const checkLines = (output: string): string[] =>
@@ -257,7 +261,7 @@ export const againBrief = (whole: boolean): string =>
 
 const cut = (diff: string): string => (diff.length > DIFF_MAX ? `${diff.slice(0, DIFF_MAX)}\n(길어서 앞부분만 보여 줘. 나머지는 폴더의 파일을 직접 읽어.)` : diff || '(바뀐 파일이 없어)');
 
-function reviewPrompt(j: Job, p: JobPart, diff: string, outside: string[]): string {
+function reviewPrompt(j: Job, p: JobPart, diff: string, outside: string[], clashed: string[] = []): string {
   const whole = p === j.whole;
   return [
     `[리뷰 요청] @${p.agentId}가 ${whole ? '나눠서 한 작업들을 합치면서 고친' : '맡은 작업에서 고친'} 내용이야. 지금 폴더에 그 결과가 있어.`,
@@ -265,6 +269,7 @@ function reviewPrompt(j: Job, p: JobPart, diff: string, outside: string[]): stri
     whole ? `합치면서 하기로 한 일: ${j.finish || '서로 연결하기'}` : `맡은 일:\n${partText(p)}`,
     ...(p.result ? [`작업한 AI의 말: ${p.result}`] : []),
     ...(p.last ? [`지난번에 고쳐 달라고 한 것: ${p.last.slice(0, 1500)}`] : []),
+    ...(clashed.length ? [`충돌이 나서 리더가 맞춘 파일: ${clashed.slice(0, 20).join(', ')}. 양쪽에서 한 일이 다 살아 있는지 먼저 봐.`] : []),
     ...(outside.length ? [`맡은 파일이 아닌데 고친 파일: ${outside.slice(0, 10).join(', ')}`] : []),
     `- ${whole ? '' : '완료 기준을 채웠는지, '}버그나 빠진 처리가 있는지만 봐. 취향 차이와 맡은 일 밖의 것, 드물게만 생기는 작은 불편은 적지 마.`,
     // Read afresh each time, an agent finds something smaller every time: it would go round until the limit.
@@ -323,6 +328,8 @@ export interface JobHost {
   start(j: Job, p: JobPart): Promise<void>;
   /** Puts more work for a task that has ended in line, in its folder. */
   again(t: TaskInfo, text: string, by?: string): Promise<void>;
+  /** The commit the task's folder is at. */
+  tip(t: TaskInfo): Promise<string | undefined>;
   /** Whether again() can go on in the folder of a task that stopped halfway. */
   canGoOn(t: TaskInfo): boolean;
   /** The part is done with, or waits for the user: what was allowed "until the task ends" ends. */
@@ -336,9 +343,13 @@ export interface JobHost {
   diff(t: TaskInfo): Promise<{ diff: string; files: string[] }>;
   /** Files the task changes, all of them. */
   files(t: TaskInfo): Promise<string[]>;
-  /** Takes the project's latest commit in; false when the leader has to resolve conflicts first (a run is in line). */
+  /**
+   * Takes the project's latest commit in; false when the leader has to resolve conflicts first (a run is in line). Throws,
+   * with the folder as it was, when the job is not waiting for its merge any more.
+   */
   latest(t: TaskInfo): Promise<boolean>;
-  merge(t: TaskInfo, opts: { dropUncommitted?: boolean }): Promise<void>;
+  /** `begin` is called right before git changes the project; when it throws, nothing is merged. */
+  merge(t: TaskInfo, opts: { dropUncommitted?: boolean }, begin: () => void): Promise<void>;
   /** The part is in the project with the whole: its folder goes, unless there is something in it no commit has. */
   settle(t: TaskInfo): Promise<void>;
   discard(t: TaskInfo): Promise<void>;
@@ -363,6 +374,8 @@ export class Jobs {
   private steps = new Map<JobPart, symbol>();
   /** Decisions of the user being carried out. */
   private acting = 0;
+  /** The merge under way: of which job, whether git has begun (it can't be stopped then), and its end. */
+  private putting?: { job: Job; late: boolean; over: Promise<unknown> };
   /** What was stopped is still letting go. */
   private halting: Promise<unknown> = Promise.resolve();
 
@@ -509,26 +522,28 @@ export class Jobs {
   async start(id: string, edits?: unknown, commit = false): Promise<void> {
     const j = this.find(id);
     if (j.state !== 'plan') throw new Error(j.state === 'dropped' ? '취소한 계획이에요' : '이미 시작한 계획이에요');
+    // Made aside: a plan that can't start yet stays as the leader made it, since the next click says again what the user
+    // changed, by the parts' places in that plan.
+    let parts = j.parts;
     if (Array.isArray(edits)) {
       const on = new Set(this.h.members().map((p) => p.id));
-      const next: JobPart[] = [];
+      const next = new Map<JobPart, JobPart>();
       for (const e of edits.slice(0, MAX_PARTS)) {
         const old = j.parts[Number(e?.at)];
-        if (!old || next.includes(old)) continue;
+        if (!old || next.has(old)) continue;
         const title = text(e.title, 80);
         const work = text(e.work, 8000);
         if (!title || !work) throw new Error('작업의 제목과 할 일을 적어 주세요');
         if (!on.has(String(e.agentId))) throw new Error(`「${title}」을(를) 맡을 AI를 골라 주세요`);
-        Object.assign(old, { title, work, done: text(e.done, 1000), agentId: String(e.agentId) });
-        next.push(old);
+        next.set(old, { ...old, title, work, done: text(e.done, 1000), agentId: String(e.agentId) });
       }
-      if (!next.length) throw new Error('남은 작업이 없어요');
-      j.parts = next;
+      if (!next.size) throw new Error('남은 작업이 없어요');
+      parts = [...next.values()];
     }
-    await this.act(() => this.begin(j, commit));
+    await this.act(() => this.begin(j, commit, parts));
   }
 
-  private async begin(j: Job, commit: boolean): Promise<void> {
+  private async begin(j: Job, commit: boolean, parts = j.parts): Promise<void> {
     // Set before anything is awaited: a second click finds it started. Told only once it has: a card that turned into the
     // running one and back would have lost what the user ticked, and the next click would start without the commit.
     j.state = 'work';
@@ -543,10 +558,12 @@ export class Jobs {
       j.base = await this.h.head();
       if (!j.base) throw new Error('나눠서 하려면 커밋이 하나는 있어야 해요. 「변경」 탭에서 먼저 커밋해 주세요.');
     } catch (e) {
-      j.state = 'plan';
+      // Cancelled meanwhile, it stays so.
+      if (j.state === 'work') j.state = 'plan';
       this.save(j);
       throw e;
     }
+    j.parts = parts;
     // Agents are asked to work on the last commit; what isn't in it would be missed without a word.
     if (j.dirty) j.note = `커밋하지 않은 파일 ${j.dirty.total}개는 작업에 들어가지 않았어요.`;
     this.clock(j, true);
@@ -583,9 +600,9 @@ export class Jobs {
     p.state = 'work';
     if (from === 'stuck') p.say = p.by = undefined;
     if (t?.status === 'done') await this.h.again(t, p.last ?? '하던 작업을 이어서 끝내 줘.', asker(p.by));
-    else if (t && p !== j.whole && this.h.canGoOn(t)) await this.h.again(t, `하던 작업을 이어서 끝내 줘.${p.last ? `\n고쳐 달라고 한 것:\n${p.last}` : ''}`, this.leader(j));
+    // The whole only once all parts are in it: before that its folder may hold half of a merge.
+    else if (t && (p !== j.whole || t.joined) && this.h.canGoOn(t)) await this.h.again(t, `하던 작업을 이어서 끝내 줘.${p.last ? `\n고쳐 달라고 한 것:\n${p.last}` : ''}`, this.leader(j));
     else {
-      // The whole is put together afresh: its folder may hold half of a merge.
       if (t) await this.h.discard(t);
       p.taskId = undefined;
       await this.h.start(j, p);
@@ -644,6 +661,8 @@ export class Jobs {
       if (r.stopped) return this.stuck(j, p, '확인 명령을 중지했어요.', 'check');
       if (!r.ok)
         return this.sendBack(j, p, t, 'check', failLine(r.output) || '확인 명령이 실패했어요', `확인 명령(${command})이 실패했어. 네 변경 때문이면 고쳐. 네 변경과 상관없으면 고치지 말고 그렇다고 적어.\n${r.output.slice(-OUTPUT_MAX)}`);
+      p.checked = { command, commit: await this.h.tip(t) };
+      if (!live()) return;
     }
     const { diff, files } = await this.h.diff(t);
     if (!live()) return;
@@ -662,7 +681,7 @@ export class Jobs {
       p.reviewer = r.id;
       this.save(j);
       try {
-        const answer = await this.h.ask(r.id, t, reviewPrompt(j, p, diff, outside));
+        const answer = await this.h.ask(r.id, t, reviewPrompt(j, p, diff, outside, t.clashed));
         if (!live()) return;
         if (isFine(answer)) return this.pass(j, p, r.id);
         found = { by: r.id, text: answer };
@@ -864,8 +883,13 @@ export class Jobs {
     for (const m of this.h.messages()) {
       const j = m.job;
       if (!j || !jobLive(j)) continue;
+      const at = this.putting?.job === j ? this.putting : undefined;
+      if (at?.late) await at.over;
+      // The merge was on its way in, and is.
+      if (!jobLive(j)) continue;
       j.state = 'dropped';
       await this.act(() => this.halt(j));
+      await at?.over;
       this.free(new Set([j.id]));
     }
   }
@@ -913,32 +937,53 @@ export class Jobs {
     const t = this.task(p);
     if (j.state !== 'ready' || !t || t.status !== 'done') throw new Error('아직 합칠 수 없어요');
     if (this.acting) throw new Error('다른 일을 처리하는 중이에요. 잠시 뒤에 다시 해 주세요.');
-    return this.act(async () => {
+    const at: { job: Job; late: boolean; over: Promise<unknown> } = { job: j, late: false, over: Promise.resolve() };
+    // Thrown away, or sent back for a change, while a step of this ran: nothing goes in. Asked after every step.
+    const still = () => {
+      if (j.state !== 'ready') throw new Error(j.state === 'dropped' ? '버려서 합치지 않았어요' : '그사이 바뀌어서 합치지 않았어요. 카드를 봐 주세요.');
+    };
+    const run = this.act(async () => {
       const mine = new Set(await this.h.files(t));
       const clash = (await this.h.dirty()).filter((f) => mine.has(f));
+      still();
       if (clash.length) throw new Error(`프로젝트에 커밋하지 않은 수정이 있는 파일이 겹쳐요: ${clash.slice(0, 5).join(', ')}${clash.length > 5 ? ' …' : ''}. 「변경」 탭에서 커밋하거나 되돌린 뒤에 합쳐 주세요.`);
-      if ((await this.h.head()) !== t.baseCommit) {
-        const fits = await this.h.latest(t);
-        if (!fits) {
-          j.state = 'work';
-          Object.assign(p, { state: 'work', by: undefined, last: undefined, say: '그사이 프로젝트가 바뀌어서 겹친 곳을 맞추고 있어요' });
-          this.clock(j, true);
-          this.save(j);
-          return false;
-        }
-        const command = this.h.settings().hooks?.check;
-        if (command && !p.asIs) {
-          const r = await this.h.check(t, command);
-          if (r.stopped) throw new Error('확인을 멈춰서 합치지 않았어요');
-          if (!r.ok) {
+      // What goes in has the project's latest commit in it, and has passed the check command as it is now. Both may change
+      // while the other is seen to.
+      let took: string | undefined;
+      for (let n = 0; ; n++) {
+        const head = await this.h.head();
+        still();
+        const moved = head !== t.baseCommit && head !== took;
+        if (moved) {
+          const fits = await this.h.latest(t);
+          if (!fits) {
             j.state = 'work';
-            p.tries = 0;
-            this.sendBack(j, p, t, 'check', failLine(r.output) || '확인 명령이 실패했어요', `프로젝트의 최신 커밋을 받아들였더니 확인 명령(${command})이 실패했어. 고쳐 줘.\n${r.output.slice(-OUTPUT_MAX)}`);
+            Object.assign(p, { state: 'work', by: undefined, last: undefined, say: '그사이 프로젝트가 바뀌어서 겹친 곳을 맞추고 있어요', asIs: undefined, tries: 0 });
+            this.clock(j, true);
+            this.save(j);
             return false;
           }
+          took = head;
         }
+        const command = this.h.settings().hooks?.check;
+        const commit = await this.h.tip(t);
+        still();
+        const passed = !command || p.asIs || (p.checked?.command === command && !!commit && p.checked.commit === commit);
+        if (passed && !moved) break;
+        if (n >= 5) throw new Error('합치는 사이에 프로젝트가 계속 바뀌어서 합치지 않았어요. 잠시 뒤에 다시 해 주세요.');
+        if (passed) continue;
+        const r = await this.h.check(t, command);
+        still();
+        if (r.stopped) throw new Error('확인을 멈춰서 합치지 않았어요');
+        if (!r.ok) {
+          j.state = 'work';
+          p.tries = 0;
+          this.sendBack(j, p, t, 'check', failLine(r.output) || '확인 명령이 실패했어요', `${took ? '프로젝트의 최신 커밋을 받아들였더니' : '프로젝트에 합치기 전에 돌린'} 확인 명령(${command})이 실패했어. 고쳐 줘.\n${r.output.slice(-OUTPUT_MAX)}`);
+          return false;
+        }
+        p.checked = { command, commit };
       }
-      await this.h.merge(t, opts);
+      await this.h.merge(t, opts, () => (still(), (at.late = true)));
       j.state = 'merged';
       this.save(j);
       for (const x of j.parts) {
@@ -949,18 +994,32 @@ export class Jobs {
       this.h.say(`「${j.title}」 결과를 프로젝트에 합쳤어요.${s ? ` 파일 ${s.files}개, ${s.added}줄 추가, ${s.removed}줄 삭제.` : ''}`);
       return true;
     });
+    at.over = run.catch(() => undefined);
+    this.putting = at;
+    try {
+      return await run;
+    } catch (e) {
+      // A step that was cut short says so in its own words; why it was is what the user needs.
+      if ((j.state as Job['state']) === 'dropped') still();
+      throw e;
+    } finally {
+      if (this.putting === at) this.putting = undefined;
+    }
   }
 
   /** 「취소」 of a plan, 「모두 취소」 and 「버리기」: everything it made goes. */
   async drop(id: string): Promise<void> {
     const j = this.find(id);
     if (!jobLive(j)) throw new Error('이미 끝난 일이에요');
-    if (this.task(j.whole)?.stage === 'merge') throw new Error('프로젝트에 합치는 중이에요');
+    const at = this.putting?.job === j ? this.putting : undefined;
+    if (at?.late) throw new Error('이미 프로젝트에 합치고 있어서 버릴 수 없어요');
     j.state = 'dropped';
     this.clock(j, false);
     this.save(j);
     await this.act(async () => {
       await this.halt(j);
+      // A merge under way gives up at its next step, and holds the folder until then.
+      await at?.over;
       const left: string[] = [];
       for (const p of jobParts(j)) {
         const t = this.task(p);
