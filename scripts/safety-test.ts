@@ -590,11 +590,15 @@ async function lateEdits(): Promise<void> {
   const dir = path.join(base, 'late', 'proj');
   repo(dir, { 'a.txt': 'base\n' });
   const go = path.join(base, 'late', 'go');
+  let closing: string | undefined;
   const room = new Room({
     projectDir: dir,
     profiles,
     settings: { mode: 'parallel', leaderId: 'a', hooks: { copy: [], setup: '', check: '', dev: '', postMerge: `while (-not (Test-Path '${go}')) { Start-Sleep -Milliseconds 50 }` } },
     worktreeRoot: path.join(base, 'late', 'wt'),
+    releaseFolder: async (folder) => {
+      if (folder === closing) writeFileSync(path.join(folder, 'on-close.txt'), 'saved as it closed\n');
+    },
     createDriver: (p, cwd) => driver(p, cwd, async (_prompt, at) => (writeFileSync(path.join(at, `${path.basename(at)}.txt`), 'task\n'), '했어요')),
     onEvent: () => undefined,
   });
@@ -623,6 +627,28 @@ async function lateEdits(): Promise<void> {
   const third = await make('확인');
   await room.mergeTask(third.id);
   check((third.status as string) === 'merged', 'a new file the check makes does not stop the merge');
+  // A commit made there meanwhile was not checked.
+  const on = path.join(base, 'late', 'check-runs');
+  const over = path.join(base, 'late', 'check-over');
+  await room.updateSettings({ hooks: { copy: [], setup: '', dev: '', postMerge: '', check: `Set-Content '${on}' x\nwhile (-not (Test-Path '${over}')) { Start-Sleep -Milliseconds 50 }` } });
+  const moving = await make('확인 중 커밋');
+  const head = git(dir, 'rev-parse', 'HEAD');
+  const moved = room.mergeTask(moving.id).then(() => undefined, (e) => e);
+  await until(() => existsSync(on), 'the check runs');
+  writeFileSync(path.join(moving.worktree, 'extra.txt'), 'later\n');
+  git(moving.worktree, 'add', 'extra.txt');
+  git(moving.worktree, 'commit', '-qm', 'during the check');
+  writeFileSync(over, '');
+  const em = await moved;
+  check(/새 커밋/.test(em?.message) && moving.status === 'done' && !moving.stage && !moving.check && /extra\.txt/.test(moving.diffStat ?? '') && git(dir, 'rev-parse', 'HEAD') === head, 'a commit made while the check ran is not merged unchecked, and the card shows it', String(em?.message).slice(0, 200));
+  await room.mergeTask(moving.id);
+  check((moving.status as string) === 'merged' && existsSync(path.join(dir, 'extra.txt')) && !existsSync(moving.worktree), 'merged once it has been checked too');
+  // Another branch checked out there: the check would run on that one.
+  const strayed = await make('다른 브랜치');
+  git(strayed.worktree, 'switch', '-qc', 'mine');
+  git(strayed.worktree, 'commit', '-qm', 'elsewhere', '--allow-empty');
+  const es = await room.mergeTask(strayed.id).then(() => undefined, (e) => e);
+  check(/git switch/.test(es?.message) && strayed.status === 'done' && !strayed.stage, 'with another branch in the folder nothing is checked in its place', String(es?.message).slice(0, 200));
   const fourth = await make('확인 중 수정');
   await room.updateSettings({ hooks: { copy: [], setup: '', dev: '', postMerge: '', check: `Add-Content '${fourth.id}.txt' 'edited'` } });
   const e4 = await room.mergeTask(fourth.id).then(() => undefined, (e) => e);
@@ -630,6 +656,14 @@ async function lateEdits(): Promise<void> {
 
   // While git merges: too late to stop, so the folder stays.
   await room.updateSettings({ hooks: { copy: [], setup: '', dev: '', postMerge: '', check: '' } });
+  const saved = await make('닫으면서 저장');
+  closing = saved.worktree;
+  await room.mergeTask(saved.id);
+  check((saved.status as string) === 'merged' && existsSync(path.join(saved.worktree, 'on-close.txt')) && said().some((m) => m.includes('on-close.txt') && m.includes('남겨 뒀어요')), 'a file a terminal there saves as it is closed keeps the folder', said().at(-1)?.slice(0, 200));
+  const gone = await make('폴더 없음');
+  rmSync(gone.worktree, { recursive: true, force: true });
+  await room.mergeTask(gone.id);
+  check((gone.status as string) === 'merged' && existsSync(path.join(dir, `${gone.id}.txt`)), 'a finished task merges without its folder: the work is on its branch');
   const fifth = await make('병합 중 수정');
   const hook = path.join(dir, '.git', 'hooks', 'post-merge');
   mkdirSync(path.dirname(hook), { recursive: true });
@@ -652,8 +686,78 @@ async function lateEdits(): Promise<void> {
   writeFileSync(link, 'gitdir: nowhere\n');
   const e6 = await room.mergeTask(sixth.id).then(() => undefined, (e) => e);
   check(e6?.code === 'UNCOMMITTED' && /확인하지 못했어요/.test(e6.message) && sixth.status === 'done', 'when the folder can not be read the merge asks first', String(e6?.message).slice(0, 200));
+  await room.updateSettings({ hooks: { copy: [], setup: '', dev: '', postMerge: '', check: 'exit 0' } });
+  const e7 = await room.mergeTask(sixth.id, { dropUncommitted: true }).then(() => undefined, (e) => e);
+  check(/읽지 못해서/.test(e7?.message) && sixth.status === 'done' && !sixth.stage, 'and a check is not run on what git can not tell', String(e7?.message).slice(0, 200));
   rmSync(link);
   renameSync(aside, link);
+  await room.dispose();
+
+  // Left by an app that ended in the middle of checking a commit alone.
+  const left = path.join(base, 'late', 'wt', 'check-0000-1111');
+  git(dir, 'worktree', 'add', '-q', '--detach', left, 'HEAD');
+  const next = new Room({ projectDir: dir, profiles, settings: {}, worktreeRoot: path.join(base, 'late', 'wt'), createDriver: (p, cwd) => driver(p, cwd, async () => '했어요'), onEvent: () => undefined });
+  await next.init();
+  await until(() => !existsSync(left) && !git(dir, 'worktree', 'list').includes('check-0000'), 'the left folder goes');
+  check(!existsSync(left) && !git(dir, 'worktree', 'list').includes('check-0000') && existsSync(sixth.worktree), 'a folder left from a check cut off by the end of the app goes at the next start, the tasks\' own stay');
+  await next.dispose();
+}
+
+/** What turns up while a check runs: its own report, made anew each time; the user's file beside a check run elsewhere; a discard. */
+async function duringCheck(): Promise<void> {
+  const top = path.join(base, 'during');
+  const dir = path.join(top, 'proj');
+  repo(dir, { 'a.txt': 'base\n' });
+  const room = new Room({
+    projectDir: dir,
+    profiles,
+    settings: { mode: 'parallel', leaderId: 'a' },
+    worktreeRoot: path.join(top, 'wt'),
+    createDriver: (p, cwd) => driver(p, cwd, async (_prompt, at) => (writeFileSync(path.join(at, `${path.basename(at)}.txt`), 'task\n'), '했어요')),
+    onEvent: () => undefined,
+  });
+  await room.init();
+  /** A finished task and a check that writes a report, then waits for `over` the first time it runs. */
+  const make = async (title: string) => {
+    const on = path.join(top, `${title}-on`);
+    const over = path.join(top, `${title}-over`);
+    const check = `Set-Content report.txt ([Guid]::NewGuid())\nif (-not (Test-Path '${on}')) { Set-Content '${on}' x; while (-not (Test-Path '${over}')) { Start-Sleep -Milliseconds 50 } }`;
+    room.updateSettings({ hooks: { copy: [], setup: '', dev: '', postMerge: '', check } });
+    const t = (await room.createTask('b', title, 'user'))!;
+    await until(() => t.status === 'done' && !room.isBusy(), `${title} done`);
+    return { t, on, over };
+  };
+  const head = () => git(dir, 'rev-parse', 'HEAD');
+  const alone = () => readdirSync(path.join(top, 'wt')).filter((n) => n.startsWith('check-'));
+
+  const again = await make('again');
+  const m1 = room.mergeTask(again.t.id).then(() => undefined, (e) => e);
+  await until(() => existsSync(again.on), 'the check runs');
+  git(dir, 'commit', '-q', '--allow-empty', '-m', 'the project moves on');
+  writeFileSync(again.over, '');
+  const e1 = await m1;
+  check(!e1 && (again.t.status as string) === 'merged', 'a check that has to run again may write its report again', String(e1?.message).slice(0, 200));
+
+  const beside = await make('beside');
+  writeFileSync(path.join(beside.t.worktree, 'drop.txt'), 'let it go\n');
+  await room.mergeTask(beside.t.id).catch(() => undefined);
+  const m2 = room.mergeTask(beside.t.id, { dropUncommitted: true }).then(() => undefined, (e) => e);
+  await until(() => existsSync(beside.on), 'the check runs beside the folder');
+  writeFileSync(path.join(beside.t.worktree, 'mine.txt'), 'mine\n');
+  writeFileSync(beside.over, '');
+  const e2 = await m2;
+  check(e2?.code === 'UNCOMMITTED' && /mine\.txt/.test(e2.message) && existsSync(path.join(beside.t.worktree, 'mine.txt')), 'a new file in the folder is not the output of a check that ran elsewhere', String(e2?.message).slice(0, 200));
+
+  const thrown = await make('thrown');
+  writeFileSync(path.join(thrown.t.worktree, 'drop.txt'), 'let it go\n');
+  await room.mergeTask(thrown.t.id).catch(() => undefined);
+  const was = head();
+  const m3 = room.mergeTask(thrown.t.id, { dropUncommitted: true }).then(() => undefined, (e) => e);
+  await until(() => existsSync(thrown.on), 'the check runs before the discard');
+  const during = alone().length;
+  await room.discardTask(thrown.t.id);
+  const e3 = await m3;
+  check(during === 1 && !!e3 && (thrown.t.status as string) === 'discarded' && head() === was && !existsSync(thrown.t.worktree) && !alone().length, 'a discard ends a check that runs elsewhere, and both folders go', `${during} ${String(e3?.message).slice(0, 150)} ${alone()}`);
   await room.dispose();
 }
 
@@ -958,6 +1062,9 @@ async function unfinished(): Promise<void> {
   writeFileSync(path.join(t.worktree, 'packages', 'app', 'lib', 'l.txt'), 'mine\n');
   const e = await room.mergeTask(t.id).then(() => undefined, (x) => x);
   check(e?.code === 'UNCOMMITTED' && /lib/.test(e.message), "an edit in a submodule stops the merge, the check runs in the project's folder", String(e?.message).slice(0, 200));
+  await room.updateSettings({ hooks: { copy: [], setup: '', dev: '', postMerge: '', check: 'if (-not (Test-Path x.ts) -or (Get-Location).Path -ne $env:AI_DE_TASK_DIR) { exit 1 }' } });
+  await room.mergeTask(t.id, { dropUncommitted: true }).catch(() => undefined);
+  check((t.status as string) === 'merged' && t.check?.ok === true && !existsSync(t.worktree), "the commit alone is checked in the project's folder of it, and a folder with a submodule goes after the merge", `${t.status} ${t.check?.output.slice(-200)}`);
 
   // The change list and a commit of a folder inside a repository.
   writeFileSync(path.join(dir, 'x.ts'), '2\n');
@@ -1129,7 +1236,7 @@ async function koreanNames(): Promise<void> {
 }
 
 // They share nothing (each has its own folder), so they run at once; names on the command line pick some of them.
-const sections = { restores, heldFile, starts, cleanUp, leftOut, manyNew, restoreOrder, atOnce, pluginLinks, keys, saves, deletedAgent, stuckMerge, foreignMerge, lateEdits, leftMerge, pushes, gitUpdate, overwrites, slowMerge, unfinished, gitPrograms, badPlugins, terminals, leftRunning, koreanNames };
+const sections = { restores, heldFile, starts, cleanUp, leftOut, manyNew, restoreOrder, atOnce, pluginLinks, keys, saves, deletedAgent, stuckMerge, foreignMerge, lateEdits, duringCheck, leftMerge, pushes, gitUpdate, overwrites, slowMerge, unfinished, gitPrograms, badPlugins, terminals, leftRunning, koreanNames };
 const picked = process.argv.slice(2);
 await Promise.all(Object.entries(sections).map(([name, run]) => (picked.length && !picked.includes(name) ? undefined : section(name, run))));
 for (let i = 0; i < 5; i++) {

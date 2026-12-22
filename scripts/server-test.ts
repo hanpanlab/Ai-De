@@ -67,7 +67,7 @@ writeFileSync(
 
 const child = spawn(process.execPath, ['dist/server.js', '--no-open', '--keep-alive', '--port', '0', '--project', proj], {
   cwd: path.resolve(import.meta.dirname, '..'),
-  env: { ...startEnv, AI_DE_DATA_DIR: data, GIT_CONFIG_GLOBAL: gitGlobal, AI_DE_ACP_REGISTRY: registryFile },
+  env: { ...startEnv, AI_DE_DATA_DIR: data, GIT_CONFIG_GLOBAL: gitGlobal, AI_DE_ACP_REGISTRY: registryFile, AI_DE_TEST_KEY: 'from-the-environment' },
   stdio: ['ignore', 'pipe', 'pipe'],
 });
 let log = '';
@@ -201,6 +201,28 @@ try {
   check(u.ok && u.result.legacy === false && u.result.text === '한글\n', 'a UTF-8 file reads normally', JSON.stringify(u.result));
   const uw = await api('fs.write', { rel: 'utf8.txt', text: '한글 수정\n', eol: 'lf', baseMtime: u.result.mtimeMs });
   check(uw.ok && readFileSync(path.join(proj, 'utf8.txt'), 'utf8') === '한글 수정\n', 'a UTF-8 file saves', uw.error ?? '');
+
+  // A connection check uses the key the connection names, whatever is still typed in the form.
+  {
+    const got: (string | undefined)[] = [];
+    const models = http.createServer((q, a) => {
+      got.push(q.headers.authorization);
+      a.end(JSON.stringify({ data: [{ id: 'm' }] }));
+    });
+    await new Promise<void>((r) => models.listen(0, '127.0.0.1', r));
+    const baseUrl = `http://127.0.0.1:${(models.address() as any).port}/v1`;
+    const keyFor = async (apiKeyRef: string) => {
+      const r = await api('agents.check', { profile: { id: 'keys', driver: 'api', apiFormat: 'openai', baseUrl, apiKeyRef }, apiKey: 'typed' });
+      return r.ok ? got.at(-1) : r.error;
+    };
+    const none = await keyFor('');
+    const env = await keyFor('env:AI_DE_TEST_KEY');
+    const named = await keyFor('some-company');
+    check(none === undefined && got.length === 3, 'a connection without a key sends none that was typed for another', String(none));
+    check(env === 'Bearer from-the-environment', 'one with a key from the environment sends that', String(env));
+    check(named === 'Bearer typed', 'a typed key is tried before it is saved', String(named));
+    models.close();
+  }
 
   // 5. A name that merely starts with ".." is inside the project; "../" is not.
   const dots = await api('fs.create', { rel: '..notes.txt', dir: false });

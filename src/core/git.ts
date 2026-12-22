@@ -43,9 +43,10 @@ export async function currentBranch(dir: string): Promise<string | undefined> {
   return r.code === 0 && r.stdout.trim() ? r.stdout.trim() : undefined;
 }
 
-export async function createWorktree(repo: string, wtPath: string, branch: string, base: string): Promise<void> {
+/** A folder with the project as it is at `base`, on a new branch; without a branch, just that commit. */
+export async function createWorktree(repo: string, wtPath: string, branch: string | undefined, base: string): Promise<void> {
   const had = existsSync(wtPath);
-  const r = await git(repo, ['worktree', 'add', '-b', branch, wtPath, base], MERGE_MS);
+  const r = await git(repo, ['worktree', 'add', ...(branch ? ['-b', branch] : ['--detach']), wtPath, base], MERGE_MS);
   if (r.code === 0) return;
   // A folder half made is of no use: it goes, with the branch this made for it (git refuses a branch that was there).
   if (!had && existsSync(wtPath)) await removeWorktree(repo, wtPath, branch);
@@ -177,7 +178,7 @@ export async function conflictMarkers(dir: string, files: string[]): Promise<str
 async function statusEntries(dir: string): Promise<{ xy: string; path: string }[]> {
   // A submodule may be set to hide edits inside it (ignore = dirty): here they count, since the folder may go next.
   const r = await git(dir, ['--no-optional-locks', 'status', '--porcelain=v1', '-z', '--untracked-files=all', '--no-renames', '--ignore-submodules=none'], LONG_MS);
-  if (r.code !== 0) throw new Error(`커밋 실패 (git status): ${gitError(r, LONG_MS)}`);
+  if (r.code !== 0) throw new Error(`바뀐 파일을 확인하지 못했어요 (git status): ${gitError(r, LONG_MS)}`);
   return r.stdout
     .split('\0')
     .filter((e) => e.length > 3)
@@ -191,9 +192,27 @@ async function statusEntries(dir: string): Promise<{ xy: string; path: string }[
 export async function uncommitted(wt: string, keep?: Map<string, string>): Promise<Uncommitted[]> {
   const entries = await statusEntries(wt);
   const now = await fingerprints(wt, entries.map((e) => e.path));
-  const out = entries.map((e) => ({ path: e.path, isNew: e.xy === '??', print: now.get(e.path)! })).filter((e) => keep?.get(e.path) !== e.print);
-  // "dir" is a repository inside (a submodule): what it holds tells whether it changed since.
-  for (const e of out) if (e.print === 'dir') e.print = await nestedPrint(path.join(wt, e.path.replace(/\/$/, '')));
+  const staged = entries.some((e) => !' ?'.includes(e.xy[0])) ? await stagedPrints(wt) : new Map<string, string>();
+  const out: Uncommitted[] = [];
+  for (const e of entries) {
+    let print = now.get(e.path)!;
+    const index = staged.get(e.path);
+    if (index === undefined && keep?.get(e.path) === print) continue;
+    // "dir" is a repository inside (a submodule): what it holds tells whether it changed since.
+    if (print === 'dir') print = await nestedPrint(path.join(wt, e.path.replace(/\/$/, '')));
+    out.push({ path: e.path, isNew: e.xy === '??', print: index === undefined ? print : `${print} ${index}` });
+  }
+  return out;
+}
+
+/** What is staged for each path: it may differ from the file on disk, and goes with the folder as well. */
+async function stagedPrints(dir: string): Promise<Map<string, string>> {
+  const r = await git(dir, ['--no-optional-locks', 'diff', '--cached', '--raw', '--no-abbrev', '--no-renames', '-z'], LONG_MS);
+  if (r.code !== 0) throw new Error(`스테이징한 변경을 확인하지 못했어요: ${gitError(r, LONG_MS)}`);
+  // ":100644 100644 <old id> <new id> M", then the path.
+  const f = r.stdout.split('\0');
+  const out = new Map<string, string>();
+  for (let i = 0; i + 1 < f.length; i += 2) out.set(f[i + 1], f[i]);
   return out;
 }
 
@@ -230,12 +249,8 @@ function batches(paths: string[], max = 12000): string[][] {
 
 /** Paths git would commit in a working tree now: new, changed or deleted, relative with forward slashes. */
 export async function changedPaths(dir: string): Promise<string[]> {
-  const r = await git(dir, ['--no-optional-locks', 'status', '--porcelain=v1', '-z', '--untracked-files=all', '--no-renames'], LONG_MS);
-  if (r.code !== 0) return [];
-  return r.stdout
-    .split('\0')
-    .filter((e) => e.length > 3)
-    .map((e) => e.slice(3));
+  // Throws when git can't tell: "no changes" would let what setup made, or a file with secrets, into a commit.
+  return (await statusEntries(dir)).map((e) => e.path);
 }
 
 /**
@@ -331,6 +346,13 @@ export async function namesInFolder(dir: string, base: string): Promise<string[]
 export async function countBetween(repo: string, from: string, to: string): Promise<number> {
   const r = await git(repo, ['rev-list', '--count', `${from}..${to}`]);
   return r.code === 0 ? Number(r.stdout.trim()) || 0 : 0;
+}
+
+/** The commit a branch is at. */
+export async function branchTip(repo: string, branch: string): Promise<string> {
+  const r = await git(repo, ['rev-parse', '-q', '--verify', `refs/heads/${branch}^{commit}`]);
+  if (r.code !== 0) throw new Error(`브랜치 ${branch}가 없어요`);
+  return r.stdout.trim();
 }
 
 /** Whether a task's branch, or its folder, has a commit the project doesn't: removing them would lose it. */

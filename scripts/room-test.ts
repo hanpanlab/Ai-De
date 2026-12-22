@@ -765,7 +765,14 @@ if (mine()) {
     "a file never committed in the task's folder stops the merge; setup's own files don't",
     refused?.message?.slice(0, 160),
   );
-  await t.room.mergeTask(task.id, { dropUncommitted: true });
+  // The flag would go with the folder: a check that passes only because of it says nothing about what is merged.
+  const retry = await t.room.mergeTask(task.id, { dropUncommitted: true }).then(() => 'merged', (e) => String(e.message));
+  check(/확인 실패/.test(retry) && task.status === 'done' && existsSync(path.join(task.worktree, 'pass.flag')), 'a file to be dropped can not make the check pass, and is still there after it', retry);
+  // Beside the folder, made ready as it was: what setup installs is there, what is dropped is not.
+  const alone = node("const h=require('fs').existsSync;process.exit(h('feature.ts')&&h('.env')&&h('setup-made.txt')&&!h('pass.flag')&&process.env.AI_DE_TASK_DIR===process.cwd()?0:4)");
+  t.room.updateSettings({ hooks: { ...t.room.snapshot().settings.hooks!, check: alone } });
+  await t.room.mergeTask(task.id, { dropUncommitted: true }).then(() => undefined, (e) => check(false, 'the merge goes on', e.message));
+  check(task.check?.ok === true && !readdirSync(path.dirname(task.worktree)).some((n) => n.startsWith('check-')), 'the commit alone is checked with its setup, in a folder that is gone afterwards', task.check?.output.slice(-200));
   await until(() => !task.stage, 'after-merge command ends', 30000);
   check(task.status === 'merged' && existsSync(path.join(t.dir, 'feature.ts')), 'a passing check lets the merge through');
   check(existsSync(path.join(t.dir, 'post.txt')) && readFileSync(path.join(t.dir, 'post.txt'), 'utf8') === task.id, 'the after-merge command runs in the project with the task in its environment');

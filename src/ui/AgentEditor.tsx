@@ -31,6 +31,12 @@ export function AgentEditor({ id, onClose }: { id: string; onClose: () => void }
   const [argsText, setArgsText] = useState((existing?.args ?? []).join('\n'));
   const [envText, setEnvText] = useState(envToText(existing?.env));
   const [apiKey, setApiKey] = useState('');
+  /** The name a typed key is saved under. Without one (no key, or one from the environment) nothing typed is used. */
+  const keyRef = p.driver === 'api' ? p.apiKeyRef?.trim() : undefined;
+  const keyName = keyRef && !keyRef.startsWith('env:') ? keyRef : undefined;
+  type Check = { agent: string; models: { id: string; name: string }[]; currentModel?: string; modes: string[]; images: boolean; modelFound?: boolean; ms: number };
+  const [check, setCheck] = useState<{ id: string; result?: Check; error?: string } | null>(null);
+  const checking = !!check && !check.result && !check.error;
   const [saving, setSaving] = useState(false);
   const asIs = JSON.stringify([p, argsText, envText, apiKey]);
   const [opened] = useState(asIs);
@@ -48,7 +54,19 @@ export function AgentEditor({ id, onClose }: { id: string; onClose: () => void }
     () => state.plugins.filter((x) => x.enabled).flatMap((x) => x.agents.map((a) => ({ value: `plugin:${x.key}:${a.id}`, label: `${a.name} (플러그인 ${x.name})`, profile: a }))),
     [state.plugins],
   );
-  const set = <K extends keyof AgentProfile>(k: K, v: AgentProfile[K]) => setP((o) => ({ ...o, [k]: v }));
+  const set = <K extends keyof AgentProfile>(k: K, v: AgentProfile[K]) => {
+    // What an earlier check found was about the connection as it was then.
+    if (p[k] !== v && ['driver', 'apiFormat', 'baseUrl', 'apiKeyRef'].includes(k)) setCheck(null);
+    setP((o) => ({ ...o, [k]: v }));
+  };
+  /** Another connection in the form: a key typed for the one before must not go to this one's company. */
+  const replace = (next: AgentProfile) => {
+    setApiKey('');
+    setCheck(null);
+    setP(next);
+    setArgsText((next.args ?? []).join('\n'));
+    setEnvText(envToText(next.env));
+  };
   const setMode = (role: Role, v: string) => setP((o) => ({ ...o, modes: { ...(o.modes ?? {}), [role]: v } }));
 
   const applyPreset = (value: string) => {
@@ -59,10 +77,7 @@ export function AgentEditor({ id, onClose }: { id: string; onClose: () => void }
           ? BLANK_API
           : (pluginPresets.find((x) => x.value === value)?.profile ?? ALL_PRESETS.find((d) => d.id === value));
     if (!base) return;
-    const copy = structuredClone({ ...base, enabled: true });
-    setP(copy);
-    setArgsText((copy.args ?? []).join('\n'));
-    setEnvText(envToText(copy.env));
+    replace(structuredClone({ ...base, enabled: true }));
     if (value === 'blank-acp' || value === 'blank-api') setAdvanced(true);
   };
 
@@ -79,7 +94,7 @@ export function AgentEditor({ id, onClose }: { id: string; onClose: () => void }
     setSaving(true);
     const list = existing ? profiles.map((x) => (x.id === existing.id ? next : x)) : [...profiles, next];
     // Together: the key that can't be saved leaves the agent as it was, and this window open with what was typed.
-    const key = apiKey && next.apiKeyRef && !next.apiKeyRef.startsWith('env:') ? { name: next.apiKeyRef, value: apiKey } : undefined;
+    const key = apiKey && keyName ? { name: keyName, value: apiKey } : undefined;
     const ok = await act('agents.save', { profiles: list, key });
     setSaving(false);
     if (ok !== undefined) onClose();
@@ -91,20 +106,14 @@ export function AgentEditor({ id, onClose }: { id: string; onClose: () => void }
     if (ok !== undefined) onClose();
   };
 
-  const keySaved = !!p.apiKeyRef && state.secretNames.includes(p.apiKeyRef);
+  const keySaved = !!keyName && state.secretNames.includes(keyName);
   const [registry, setRegistry] = useState(false);
   const pickEntry = (e: RegistryEntry) => {
-    const copy = profileFromEntry(e, profiles.map((x) => x.id));
-    setP(copy);
-    setArgsText((copy.args ?? []).join('\n'));
-    setEnvText(envToText(copy.env));
+    replace(profileFromEntry(e, profiles.map((x) => x.id)));
     setRegistry(false);
     setAdvanced(true);
   };
 
-  type Check = { agent: string; models: { id: string; name: string }[]; currentModel?: string; modes: string[]; images: boolean; modelFound?: boolean; ms: number };
-  const [check, setCheck] = useState<{ id: string; result?: Check; error?: string } | null>(null);
-  const checking = !!check && !check.result && !check.error;
   /** The profile as the form shows it now, saved or not. */
   const draft = (): AgentProfile => {
     const next: AgentProfile = { ...p, id: p.id.trim().toLowerCase() };
@@ -151,7 +160,7 @@ export function AgentEditor({ id, onClose }: { id: string; onClose: () => void }
     const checkId = Math.random().toString(36).slice(2);
     setCheck({ id: checkId });
     try {
-      const result = await call<Check>('agents.check', { profile: next, apiKey, checkId });
+      const result = await call<Check>('agents.check', { profile: next, apiKey: keyName ? apiKey : undefined, checkId });
       setCheck((c) => (c?.id === checkId ? { id: checkId, result } : c));
     } catch (e: any) {
       setCheck((c) => (c?.id === checkId ? { id: checkId, error: String(e?.message ?? e) } : c));
@@ -204,10 +213,10 @@ export function AgentEditor({ id, onClose }: { id: string; onClose: () => void }
           <input className="inp" value={p.name} onChange={(e) => set('name', e.target.value)} placeholder="Claude" />
           <label>모델</label>
           <input className="inp" value={p.model ?? ''} onChange={(e) => set('model', e.target.value)} placeholder={p.driver === 'acp' ? '비우면 에이전트 기본 모델' : '모델 이름'} />
-          {p.driver === 'api' && p.apiKeyRef && !p.apiKeyRef.startsWith('env:') && (
+          {keyName && (
             <>
               <label>API 키</label>
-              <input className="inp" type="password" value={apiKey} onChange={(e) => setApiKey(e.target.value)} placeholder={keySaved ? '저장된 키 있음 (바꾸려면 입력)' : '키 붙여넣기 (Windows DPAPI로 암호화해 저장)'} />
+              <input className="inp" type="password" value={apiKey} onChange={(e) => (setApiKey(e.target.value), setCheck(null))} placeholder={keySaved ? '저장된 키 있음 (바꾸려면 입력)' : '키 붙여넣기 (Windows DPAPI로 암호화해 저장)'} />
             </>
           )}
           <label>지침</label>

@@ -759,9 +759,17 @@ export class App {
     return line.length > 40 ? line.slice(0, 40) + '…' : line || NEW_SESSION_TITLE;
   }
 
-  private addSession(): SessionMeta {
+  /** `first`: a note every agent reads, already in the new conversation. */
+  private addSession(first?: { title: string; note: string }): SessionMeta {
     const now = Date.now();
     const meta: SessionMeta = { id: randomUUID().slice(0, 8), title: NEW_SESSION_TITLE, createdAt: now, updatedAt: now, count: 0 };
+    if (first) {
+      const note: ChatMessage = { id: randomUUID(), author: 'system', kind: 'system', text: first.note, share: true, ts: now };
+      writeFileAtomic(this.sessionFile(meta.id), JSON.stringify({ messages: [note] }));
+      // With who takes part in the one it goes on from.
+      const { sessions, activeSession } = this.project!.data;
+      Object.assign(meta, { title: first.title, titled: true, count: 1, cast: sessions.find((x) => x.id === activeSession)?.cast });
+    }
     this.project!.data.sessions.push(meta);
     this.saveProjectData();
     return meta;
@@ -948,6 +956,8 @@ export class App {
     const room = this.requireRoom();
     const proj = this.project!;
     if (this.summarizing) throw new Error('이미 요약하는 중이에요');
+    // Said before the agent is asked: a turn of its would be spent on a conversation that can't open.
+    this.assertIdle();
     const oldTitle = proj.data.sessions.find((x) => x.id === proj.data.activeSession)?.title ?? '이전 대화';
     const transcript = room.transcript(120_000);
     if (!transcript.trim()) throw new Error('요약할 대화가 없어요');
@@ -969,10 +979,17 @@ export class App {
         transcript,
     );
     if (!summary.trim()) throw new Error('요약이 비어 있어요');
-    await this.newSession();
-    const meta = proj.data.sessions.find((x) => x.id === proj.data.activeSession);
-    if (meta) this.renameSession(meta.id, `${oldTitle.replace(/( \(이어서\))+$/, '')} (이어서)`.slice(0, 80));
-    this.room!.postSharedNote(`[이전 대화 요약: ${oldTitle}]\n\n${summary.trim()}`);
+    if (this.project !== proj) throw new Error('요약하는 사이에 프로젝트가 바뀌어서 요약을 넣지 못했어요');
+    // Kept as a conversation first: a task may have begun meanwhile (a schedule, the 작업 tab), and then this one stays open.
+    const meta = this.addSession({
+      title: `${oldTitle.replace(/( \(이어서\))+$/, '')} (이어서)`.slice(0, 80),
+      note: `[이전 대화 요약: ${oldTitle}]\n\n${summary.trim()}`,
+    });
+    this.broadcast({ type: 'sessions', sessions: this.sessionsState() });
+    await this.inTurn(async () => {
+      if (this.room === room && !room.isBusy()) return this.switchTo(meta.id);
+      this.warn(`그사이에 다른 일이 시작돼서 지금 대화를 그대로 뒀어요. 요약은 대화 목록의 「${meta.title}」에 있어요.`);
+    });
   }
 
   /** Messages of this project's conversations that contain the words, newest conversation first. */
@@ -1450,7 +1467,8 @@ export class App {
         stopped.catch(() => ac.abort());
         const ref = profile.apiKeyRef?.trim();
         this.log?.learn(apiKey);
-        const key = apiKey || (ref ? (ref.startsWith('env:') ? process.env[ref.slice(4)] : await this.secrets.get(ref)) : undefined);
+        // The key typed in belongs to a named key only: a connection without one, or with one from the environment, never gets it.
+        const key = !ref ? undefined : ref.startsWith('env:') ? process.env[ref.slice(4)] : apiKey || (await this.secrets.get(ref));
         const ids = await Promise.race([listApiModels(profile, key, ac.signal), stopped]);
         const models = ids.map((id) => ({ id, name: id }));
         this.rememberModels(profile.id, models);
