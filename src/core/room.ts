@@ -890,12 +890,13 @@ export class Room {
 
   /**
    * Lines like "/task @agent description" create parallel tasks. Several names ("/task @a @b ...", or @all / @모두 / @전원) give
-   * the same work to each of them; only leading names of agents that take part count, so a description may start with a mention.
+   * the same work to each of them; only leading names of agents count, so a description may start with a mention. The user may
+   * name any connected agent; an agent, and "@all", only those that take part.
    */
-  private parseTasks(text: string): { agentIds: string[]; description: string }[] {
+  private parseTasks(text: string, byUser: boolean): { agentIds: string[]; description: string }[] {
     const out: { agentIds: string[]; description: string }[] = [];
     const members = this.members();
-    const ids = new Map(members.map((p) => [p.id.toLowerCase(), p.id]));
+    const ids = new Map((byUser ? this.connected() : members.map((p) => p.id)).map((id) => [id.toLowerCase(), id]));
     for (const line of stripCode(text).split(/\r?\n/)) {
       const m = /^\s*\/task\s+(@.+)$/i.exec(line);
       if (!m) continue;
@@ -928,8 +929,11 @@ export class Room {
     });
     this.reviewsLeft = MAX_REVIEWS;
 
-    const tasks = this.parseTasks(trimmed);
+    const tasks = this.parseTasks(trimmed, true);
     for (const t of tasks) void this.createTasks(t.agentIds, t.description, 'user');
+    // These lines go to nobody below, so one that made no task must not just vanish.
+    const missed = stripCode(trimmed).split(/\r?\n/).filter((l) => /^\s*\/task\s+@/i.test(l)).length - tasks.length;
+    if (missed > 0) this.system(`시작하지 못한 /task 줄이 ${missed}개 있어요. 연결된 AI의 @이름과 할 일을 함께 적어 주세요.`);
 
     const withoutTasks = trimmed
       .split(/\r?\n/)
@@ -1732,7 +1736,7 @@ export class Room {
 
   private route(profile: AgentProfile, role: Role, text: string, item: QueueItem, msg?: ChatMessage): void {
     if (role === 'leader' && this.settings.mode === 'parallel') {
-      const tasks = this.parseTasks(text);
+      const tasks = this.parseTasks(text, false);
       // With approval on, the plan waits on the agent's message for the user to edit and approve.
       if (tasks.length && this.settings.taskApproval && msg) {
         msg.proposal = { items: tasks.map((t) => ({ agentIds: t.agentIds, description: t.description })), state: 'pending' };

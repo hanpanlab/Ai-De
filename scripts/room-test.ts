@@ -958,6 +958,18 @@ if (mine()) {
   const solo = later.find((x) => x.description !== '모두에게')!;
   check(all1.group === all2.group && !!all1.group && [all1.agentId, all2.agentId].sort().join() === 'a,b', '@all gives the job to every enabled agent');
   check(!solo.group && solo.agentId === 'b' && solo.description === '@nobody 에게 인사', 'a name that is not an agent stays in the description', solo.description);
+  // Tasks are the project's: the user may name an agent that takes no part here, @all still means those that do.
+  await until(() => !t.room.isBusy(), 'tasks idle', 60000);
+  await t.room.setMembers(['b']);
+  t.room.postUser('/task @a 밖에서 할 일');
+  t.room.postUser('/task @all 안에서 할 일');
+  await until(() => t.room.snapshot().tasks.length === 7, 'two more tasks', 15000);
+  const [out, inside] = t.room.snapshot().tasks.slice(5);
+  check(out.agentId === 'a' && inside.agentId === 'b' && !inside.group, 'a task may go to an agent outside the conversation, @all stays inside it', `${out.agentId} ${inside.agentId}`);
+  const missed = () => t.systemMsgs().filter((m) => m.includes('시작하지 못한 /task')).length;
+  check(missed() === 0, 'nothing is said when every line started a task');
+  t.room.postUser('/task @nobody 할 일');
+  check(missed() === 1 && t.room.snapshot().tasks.length === 7, 'a line that starts no task is not dropped in silence', t.systemMsgs().at(-1));
   await until(() => !t.room.isBusy(), 'tasks idle', 60000);
   for (const x of t.room.snapshot().tasks) if (x.status !== 'merged' && x.status !== 'discarded') await t.room.discardTask(x.id);
   await t.room.dispose();
