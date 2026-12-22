@@ -4,7 +4,7 @@ import { execFile } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { git, operationInProgress, prefixOf } from '../core/git';
+import { git, operationInProgress, orStagedAsBefore, prefixOf } from '../core/git';
 import { endAt, isBundled, programPath, which } from '../core/proc';
 import { summarizePr } from '../core/prstatus';
 import type { PrStatus } from '../core/types';
@@ -90,9 +90,14 @@ export async function commitFiles(dir: string, message: string, paths: string[])
   const op = await operationInProgress(dir);
   if (op) throw new Error(`진행 중인 git 작업(${op})이 있어요. 그걸 끝내거나 취소한 뒤에 커밋해 주세요.`);
   const st = await gitStatus(dir);
-  const known = new Map(st.files.map((f) => [f.path, f]));
+  const known = new Set(st.files.map((f) => f.path));
   const chosen = paths.filter((p) => known.has(p));
   if (!chosen.length) throw new Error('고른 파일에 바뀐 내용이 없어요. 목록을 새로고침해 주세요.');
+  return orStagedAsBefore(dir, () => commitChosen(dir, msg, st, chosen));
+}
+
+async function commitChosen(dir: string, msg: string, st: GitStatus, chosen: string[]): Promise<{ commit: string; output: string }> {
+  const known = new Map(st.files.map((f) => [f.path, f]));
   const tmp = mkdtempSync(path.join(os.tmpdir(), 'ai-de-commit-'));
   try {
     const list = path.join(tmp, 'paths');

@@ -115,6 +115,8 @@ export interface RoomOptions {
   canAsk?(profile: AgentProfile): boolean;
   /** Those of these project files that may hold a secret (.env, a key): the app doesn't commit them by itself. */
   risky?(files: string[]): string[];
+  /** The folders of these project files that lead somewhere else: a link or junction out of the project, a repository of its own. */
+  leadsOut?(files: string[]): string[];
   /** Keeps the tool details of a finished message (they stay out of the message itself). */
   saveToolDetails?(msgId: string, details: Record<string, ToolDetail>): void;
   /** Keeps an image from a tool's result (base64) as a file; undefined when it isn't one to keep. */
@@ -536,6 +538,8 @@ export class Room {
     // The app ended in the middle of a check (see checkCommit). Not waited for: what a setup installed takes a while to go.
     const checks = (await fsp.readdir(this.opts.worktreeRoot).catch(() => [] as string[])).filter((n) => n.startsWith(CHECK_DIR));
     for (const n of checks) void G.removeWorktree(this.projectDir, path.join(this.opts.worktreeRoot, n)).catch(() => undefined);
+    // Nor for this, for the same reason.
+    void this.jobs.tidy().catch(() => undefined);
     this.scheduleOverlaps();
   }
 
@@ -828,18 +832,24 @@ export class Room {
     return this.settings.memberIds.includes(id) && !!this.profile(id)?.enabled;
   }
 
-  /** Who takes part from now on. One that leaves loses its session here: when it comes back it gets the recent conversation again. */
+  /**
+   * Who takes part from now on. One that leaves loses its session here: when it comes back it gets the recent conversation
+   * again, as history: what was said while it was away was not for it.
+   */
   async setMembers(ids: string[]): Promise<void> {
     const next = this.profiles.filter((p) => ids.includes(p.id)).map((p) => p.id);
     const gone = this.settings.memberIds.filter((id) => !next.includes(id));
+    const came = next.filter((id) => !this.settings.memberIds.includes(id));
     const busy = gone.find((id) => this.active === id || this.asking?.to === id || this.asking?.from === id);
     if (busy) throw new Error(`${this.profile(busy)?.name ?? busy}이(가) 답하는 중이에요. 끝나거나 중단한 뒤에 내보내 주세요.`);
     this.queue = this.queue.filter((q) => !gone.includes(q.agentId));
     this.updateSettings(this.castWith(next));
     this.hadAgents ||= this.members().length > 0;
     this.emitStatus();
+    for (const id of came) this.resetSession(id, this.messages.length);
     for (const id of gone) {
-      this.forgetAllowed(id);
+      // Here only: its parallel tasks go on, with what was allowed for them.
+      this.forgetAllowed(id, '');
       await this.dropDriver(id);
     }
   }
@@ -906,6 +916,7 @@ export class Room {
     for (const p of profiles) if (!this.cursor.has(p.id)) this.resetSession(p.id, this.messages.length);
     // One connected just now joins the conversation that is open: that is where the user connected it.
     const joined = came.filter((id) => !this.settings.memberIds.includes(id));
+    for (const id of joined) this.resetSession(id, this.messages.length);
     if (joined.length) this.updateSettings(this.castWith([...this.settings.memberIds, ...joined]));
     // The first AI connected with the project already open edits, as the first one on does in a new project.
     const first = this.members()[0];
@@ -1212,8 +1223,10 @@ export class Room {
     this.messages = [];
     this.reactNews.clear();
     this.sent.clear();
-    this.allowed.clear();
-    for (const p of this.profiles) this.resetSession(p.id, 0);
+    for (const p of this.profiles) {
+      this.forgetAllowed(p.id, '');
+      this.resetSession(p.id, 0);
+    }
     this.emit({ type: 'messages-reset', messages: [] });
     this.schedulePersist();
   }
@@ -1229,7 +1242,7 @@ export class Room {
     this.emitPermissions();
   }
 
-  /** "Always allow" ends for an agent, or for its one task. */
+  /** "Always allow" ends for an agent, or for its one task ('': for the conversation). */
   private forgetAllowed(agentId: string, taskId?: string): void {
     const who = taskId === undefined ? `${agentId}\0` : `${agentId}\0${taskId}\0`;
     for (const k of this.allowed) if (k.startsWith(who)) this.allowed.delete(k);
@@ -2049,8 +2062,12 @@ export class Room {
         void this.pump();
       },
       dirty: () => G.changedPaths(this.projectDir),
+      uncommitted: () => G.changedInside(this.projectDir),
       commitProject: async () => {
-        const risky = this.opts.risky?.(await G.changedPaths(this.projectDir)) ?? [];
+        const files = await G.changedInside(this.projectDir);
+        const out = this.opts.leadsOut?.(files) ?? [];
+        if (out.length) throw new Error(`다른 곳으로 이어지는 폴더가 있어서 커밋하지 않았어요: ${out.slice(0, 5).join(', ')}. .gitignore에 넣거나 「변경」 탭에서 골라 커밋해 주세요.`);
+        const risky = this.opts.risky?.(files) ?? [];
         if (risky.length) throw new Error(`비밀값이 들어 있을 수 있는 파일이 있어서 커밋하지 않았어요: ${risky.slice(0, 5).join(', ')}. .gitignore에 넣거나 「변경」 탭에서 골라 커밋해 주세요.`);
         await this.inMergeOrder('커밋', () => G.commitFolder(this.projectDir, 'Ai-De: 나눠서 작업하기 전 상태'));
       },

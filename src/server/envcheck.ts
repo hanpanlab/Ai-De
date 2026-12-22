@@ -273,6 +273,15 @@ function linkedFolders(dir: string, paths: string[]): string[] {
 }
 
 /**
+ * Folders of the listed files that lead somewhere else: links, and another repository inside (git lists it as "sub/"),
+ * of which only a pointer to its commit would go into a commit, none of its files.
+ */
+export function leadsOut(dir: string, paths: string[]): string[] {
+  const files = paths.map((p) => p.replace(/\\/g, '/'));
+  return [...linkedFolders(dir, files), ...files.filter((p) => p.endsWith('/')).map((p) => `${p} (안쪽 git 저장소)`)];
+}
+
+/**
  * Makes the project a git repository with a first commit of what is in it. When something that should be ignored would
  * go in (node_modules, .env, keys), the repository is made but nothing is committed, and those paths are named.
  */
@@ -298,9 +307,7 @@ export async function initRepo(dir: string): Promise<{ initialized: boolean; com
   const paths = (await G.changedPaths(dir)).map((p) => p.replace(/\\/g, '/'));
   const found = [
     ...new Set([
-      ...linkedFolders(dir, paths),
-      // Another repository inside (git lists it as "sub/"): only a pointer to its commit would go in, none of its files.
-      ...paths.filter((p) => p.endsWith('/')).map((p) => `${p} (안쪽 git 저장소)`),
+      ...leadsOut(dir, paths),
       ...paths.filter((p) => !p.endsWith('/') && risky(dir, p)).map((p) => p.replace(/(^|\/)(node_modules|\.?venv|\.aws|\.ssh)\/.*$/i, '$1$2/')),
     ]),
   ].slice(0, 10);

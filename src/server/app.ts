@@ -9,13 +9,14 @@ import { ApiDriver, listApiModels } from '../core/api-driver';
 import { Checkpoints } from '../core/checkpoints';
 import * as G from '../core/git';
 import { programsKey, repoPrograms } from '../core/gittrust';
+import { REDO_LIMITS } from '../core/jobs';
 import { decodeCp949 } from '../core/textfile';
 import { isGitName, leaves, realInside, within } from '../core/paths';
 import { PROFILE_UPGRADES, upgradeSavedProfiles } from '../core/presets';
 import { killTree, nodeRuntime, onEnded, programPath, resolveCommand, run, runtimeDir, setToolsDir, startApart, which } from '../core/proc';
 import { TOOL_COMMANDS, TOOLS, type ToolId } from '../core/providers';
 import { BRIDGE_SERVER, Room, taskDir } from '../core/room';
-import { envCheck, gitIdentity, initRepo, risky, setGitIdentity, type EnvItem, type WindowInfo } from './envcheck';
+import { envCheck, gitIdentity, initRepo, leadsOut, risky, setGitIdentity, type EnvItem, type WindowInfo } from './envcheck';
 import { castOf, type AgentProfile, type Attachment, type Cast, type ChatMessage, type PrStatus, type RoomEvent, type RoomSettings, type StartSetup, type TaskInfo, type ToolDetail } from '../core/types';
 import { acpMcpServers, BROWSER_MANIFEST, EXAMPLE_MANIFEST, expandCommand, loadPlugins, MANIFEST, pluginFingerprint, pluginInfo, type LoadedPlugin } from './plugins';
 import { readJsonFile, writeFileAtomic } from './files';
@@ -102,7 +103,7 @@ interface ProjectData {
 }
 
 const SETUP_TABS = ['diff', 'tasks', 'file', 'preview', 'term', 'logs'];
-const SETUP_KEYS = ['mode', 'leaderId', 'executorIds', 'autoApproveEdits', 'autoApproveCommands', 'autoReview', 'reviewerId', 'maxConcurrentTasks', 'maxHops'] as const;
+const SETUP_KEYS = ['mode', 'leaderId', 'executorIds', 'autoApproveEdits', 'autoApproveCommands', 'autoReview', 'reviewerId', 'maxConcurrentTasks', 'maxHops', 'taskApproval', 'redoLimit'] as const;
 
 /** A preview address the window will open (the same rule as its address bar): http(s) on this computer. */
 function previewAddress(raw: string): string {
@@ -443,8 +444,9 @@ export class App {
       const st: Record<string, unknown> = {};
       for (const k of SETUP_KEYS) if (raw.settings[k] !== undefined) st[k] = raw.settings[k];
       if (st.mode !== undefined && !['chat', 'lead', 'parallel'].includes(String(st.mode))) delete st.mode;
-      for (const k of ['autoApproveEdits', 'autoApproveCommands', 'autoReview']) if (st[k] !== undefined) st[k] = !!st[k];
+      for (const k of ['autoApproveEdits', 'autoApproveCommands', 'autoReview', 'taskApproval']) if (st[k] !== undefined) st[k] = !!st[k];
       for (const k of ['maxConcurrentTasks', 'maxHops']) if (st[k] !== undefined) st[k] = Math.max(1, Math.min(k === 'maxHops' ? 50 : 8, Math.round(Number(st[k]) || 1)));
+      if (!REDO_LIMITS.includes(st.redoLimit as number)) delete st.redoLimit;
       for (const k of ['leaderId', 'reviewerId']) if (st[k] !== undefined && (typeof st[k] !== 'string' || !ids.has(st[k] as string))) delete st[k];
       if (st.executorIds !== undefined) st.executorIds = Array.isArray(st.executorIds) ? (st.executorIds as unknown[]).map(String).filter((id) => ids.has(id)) : [];
       out.settings = st as StartSetup['settings'];
@@ -810,6 +812,7 @@ export class App {
       checkpoints: proj.checkpoints,
       canAsk: (profile) => profile.driver !== 'api' && !!this.bridge,
       risky: (files) => files.filter((f) => risky(proj.dir, f)),
+      leadsOut: (files) => leadsOut(proj.dir, files),
       onEvent: (ev: RoomEvent) => {
         if (ev.type === 'agent-log') {
           this.log?.agent(ev.agentId, ev.line);
@@ -1759,6 +1762,8 @@ export class App {
     const script =
       'Add-Type -AssemblyName Microsoft.VisualBasic; ' +
       '$p = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($env:AI_DE_DEL)); ' +
+      // USB sticks and network folders have no bin: there "send to the bin" deletes for good, without a word.
+      "$kind = ''; try { $kind = ([IO.DriveInfo][IO.Path]::GetPathRoot($p)).DriveType } catch {}; if ($kind -ne 'Fixed') { exit 3 }; " +
       `[Microsoft.VisualBasic.FileIO.FileSystem]::${fn}($p, 'OnlyErrorDialogs', 'SendToRecycleBin')`;
     await new Promise<void>((resolve, reject) => {
       const child = spawn(programPath('powershell.exe'), ['-NoProfile', '-NonInteractive', '-Command', script], {
@@ -1768,7 +1773,10 @@ export class App {
       let err = '';
       child.stderr.on('data', (d) => (err += d.toString()));
       child.on('error', reject);
-      child.on('close', (code) => (code === 0 && !existsSync(abs) ? resolve() : reject(new Error(`휴지통으로 옮기지 못했어요. ${err.trim().slice(0, 300)}`))));
+      child.on('close', (code) => {
+        if (code === 0 && !existsSync(abs)) return resolve();
+        reject(new Error(code === 3 ? '휴지통이 없는 드라이브(USB, 네트워크)라 지우면 되돌릴 수 없어서 지우지 않았어요. 지우려면 탐색기에서 지워 주세요.' : `휴지통으로 옮기지 못했어요. ${err.trim().slice(0, 300)}`));
+      });
     });
   }
 

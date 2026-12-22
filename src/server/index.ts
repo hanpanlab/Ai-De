@@ -313,6 +313,9 @@ const token = inheritedToken && /^[0-9a-f]{48}$/.test(inheritedToken) ? inherite
 const bridgeToken = randomBytes(24).toString('hex');
 const clients = new Set<http.ServerResponse>();
 let everConnected = false;
+/** Windows that were told another one stays, and when: on their way out, they don't count as that other one. */
+const leaving = new Map<string, number>();
+const LEAVE_MS = 5000;
 let idleTimer: NodeJS.Timeout | undefined;
 
 /** A start setup applied while no window was connected (on launch): its preview page and tab go to the first window. */
@@ -550,7 +553,11 @@ const actions: Record<string, Handler> = {
   // wants the app to go on without one, so an app window hides instead of closing. What would stop is looked up only when
   // it may stop: a terminal can take two seconds to say what runs in it, and the window doesn't wait that long.
   'app.closing': async (b) => {
-    const last = clients.size <= 1;
+    const win = String(b.win ?? '');
+    for (const [id, at] of leaving) if (id === win || performance.now() - at > LEAVE_MS) leaving.delete(id);
+    const last = clients.size - leaving.size <= 1;
+    // Two closed at the same moment would both be told of the other, and the work would end without a word.
+    if (!last && win) leaving.set(win, performance.now());
     const keep = last && app.keepsRunning();
     return { work: flag('--keep-alive') || !last || (keep && b.quit !== true) ? [] : await app.work(), keep };
   },
@@ -700,6 +707,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
     if (unsentSetup) res.write(unsentSetup);
     unsentSetup = undefined;
     clients.add(res);
+    const win = String(url.searchParams.get('w') ?? '');
     everConnected = true;
     if (windowOpened === 'edge') loadingDone();
     if (idleTimer) clearTimeout(idleTimer);
@@ -708,6 +716,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
     req.on('close', () => {
       clearInterval(ping);
       clients.delete(res);
+      leaving.delete(win);
       scheduleIdleExit();
     });
     return;

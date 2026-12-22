@@ -7,7 +7,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { DEFAULT_PROFILES } from '../src/core/presets';
-import { releaseSha256, verifyDownload } from '../src/server/updater';
+import { download, releaseSha256, verifyDownload } from '../src/server/updater';
 
 let failures = 0;
 function check(ok: boolean, what: string, detail = ''): void {
@@ -327,6 +327,18 @@ try {
     window.abort();
   }
 
+  // 14. Two windows closed at the same moment: the second is the last one, though the first is still there.
+  {
+    const windows = [new AbortController(), new AbortController()];
+    for (const [i, w] of windows.entries()) await fetch(`http://127.0.0.1:${port}/api/events?t=${token}&w=win${i}`, { signal: w.signal });
+    // The one above may take a moment to be gone.
+    await sleep(300);
+    const said = [];
+    for (const win of ['win0', 'win0', 'win1']) said.push((await api('app.closing', { win })).result?.keep);
+    check(said.join() === 'false,false,true', 'of two windows closing at once, the second keeps the app going', said.join());
+    for (const w of windows) w.abort();
+  }
+
   // 8. Start setups: checked when saved; applying switches agents and room settings and opens terminals that type their
   // command; a second apply leaves those running terminals alone; the automatic one applies when the project opens.
   // A new config has no agents: two are connected here (nothing is posted, so neither starts).
@@ -336,14 +348,14 @@ try {
   const badUrl = await api('setups.save', { setup: { name: 'x', terminals: [], previewUrl: 'javascript:alert(1)' } });
   const farUrl = await api('setups.save', { setup: { name: 'x', terminals: [], previewUrl: 'http://example.com:5173' } });
   check(!noName.ok && !badUrl.ok && !farUrl.ok, 'a setup without a name, or with a preview address the preview would not open, is refused', `${noName.error} / ${badUrl.error} / ${farUrl.error}`);
-  const noAgents = await api('setups.save', { setup: { name: '에이전트 없음', agents: [], terminals: [] } });
-  check(noAgents.ok && !('agents' in noAgents.result), 'no agents picked means the agents stay as they are, not all off', JSON.stringify(noAgents.result ?? noAgents.error));
+  const noAgents = await api('setups.save', { setup: { name: '에이전트 없음', agents: [], settings: { redoLimit: 9 }, terminals: [] } });
+  check(noAgents.ok && !('agents' in noAgents.result) && !('redoLimit' in noAgents.result.settings), 'no agents picked means the agents stay as they are, not all off; an odd limit is left out', JSON.stringify(noAgents.result ?? noAgents.error));
   if (noAgents.ok) await api('setups.delete', { id: noAgents.result.id });
   const saved = await api('setups.save', {
     setup: {
       name: '평소 개발',
       agents: [ids[0], 'nobody'],
-      settings: { mode: 'lead', autoApproveCommands: true, bogus: 1, leaderId: 'nobody' },
+      settings: { mode: 'lead', autoApproveCommands: true, bogus: 1, leaderId: 'nobody', taskApproval: false, redoLimit: 1 },
       terminals: [{ shell: 'powershell', command: "node -e \"console.log('setup-' + 'ok')\"" }, { shell: 'nosuch', command: '' }],
       previewUrl: 'http://localhost:5173',
       tab: 'preview',
@@ -358,7 +370,7 @@ try {
   const ap = await api('setups.apply', { id: sv.id });
   const after = (await api('state', {})).result;
   check(
-    ap.ok && after.room.settings.memberIds.join() === ids[0] && after.config.profiles.every((p: any) => p.enabled) && after.room.settings.mode === 'lead' && after.room.settings.autoApproveCommands === true,
+    ap.ok && after.room.settings.memberIds.join() === ids[0] && after.config.profiles.every((p: any) => p.enabled) && after.room.settings.mode === 'lead' && after.room.settings.autoApproveCommands === true && after.room.settings.taskApproval === false && after.room.settings.redoLimit === 1,
     'applying changes who takes part here (nobody is disconnected) and the room settings',
     JSON.stringify(ap.error ?? after.room.settings),
   );
@@ -674,6 +686,27 @@ try {
   let badErr = '';
   await verifyDownload(dl, hex).catch((e) => (badErr = String(e?.message ?? e)));
   check(/SHA256 불일치/.test(badErr) && !existsSync(dl), 'a mismatching download is refused and deleted', badErr);
+  // However long it takes in all, but not once nothing comes any more.
+  const source = http.createServer((q, r) => {
+    if (q.url === '/none') return void r.writeHead(404).end();
+    let n = 0;
+    const t = setInterval(() => {
+      r.write('12345');
+      if (++n === 6) {
+        clearInterval(t);
+        if (q.url === '/slow') r.end();
+      }
+    }, 300);
+  });
+  await new Promise<void>((r) => source.listen(0, '127.0.0.1', r));
+  const from = `http://127.0.0.1:${(source.address() as { port: number }).port}`;
+  const got = path.join(base, 'got.bin');
+  const [slow, dead, none] = await Promise.all(
+    ['/slow', '/dead', '/none'].map((p) => download(from + p, p === '/slow' ? got : path.join(base, 'cut.bin'), 1200).then(() => 'ok', (e) => String(e?.message ?? e))),
+  );
+  check(slow === 'ok' && readFileSync(got, 'utf8') === '12345'.repeat(6) && /연결이 끊긴 것 같아서/.test(dead) && /HTTP 404/.test(none), 'a slow download goes on, one that has gone quiet ends', JSON.stringify([slow, dead, none]));
+  source.closeAllConnections();
+  source.close();
 } catch (e) {
   // Told here: a clean-up that fails too would hide it.
   check(false, 'ran to the end', String((e as Error)?.stack ?? e));

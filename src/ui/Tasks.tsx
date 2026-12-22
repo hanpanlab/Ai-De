@@ -367,7 +367,7 @@ function DiffCount({ stat }: { stat: string }) {
 
 const NO_COMMENTS: DiffComment[] = [];
 
-/** What the agents of a job's part said and did, reviews too; the conversation has only the card. */
+/** What the agents of a job's part said and did, reviews too; the conversation has only the card. A part taken out of the job keeps it. */
 function SideWork({ t }: { t: TaskInfo }) {
   const { state } = useApp();
   const [open, setOpen] = useState(false);
@@ -580,7 +580,7 @@ function TaskCard({ t, diff, onDiff }: { t: TaskInfo; diff: string | null; onDif
           </button>
         )}
       </div>
-      {locked && <SideWork t={t} />}
+      <SideWork t={t} />
       {follow !== null && canFollow && (
         <div className="followup">
           <textarea

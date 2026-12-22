@@ -1,20 +1,20 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { AgentEditor } from './AgentEditor';
 import { AiConnectWindow } from './AiConnect';
-import { ptyEvent } from './Terminal';
+import { ptyEvent, ptySync } from './Terminal';
 import { InstructionsPanel } from './InstructionsPanel';
 import { Mascot } from './Mascot';
 import { MenuButton, PopButton } from './Menu';
 import { PluginsPanel } from './PluginsPanel';
 import { UpdatePanel } from './UpdatePanel';
-import { call, connectEvents } from './api';
+import { call, connectEvents, windowId } from './api';
 import { Boundary } from './Boundary';
 import { Chat } from './Chat';
 import { closeStep } from './closing';
 import { FolderPicker } from './FolderPicker';
 import { Guide } from './Guide';
 import { editorGuard } from './FileEditor';
-import { longDraft, unsavedForms } from './unsaved';
+import { drafted, longDraft, unsavedForms } from './unsaved';
 import { RightPanel } from './RightPanel';
 import { SetupsPanel } from './SetupsPanel';
 import { EnvPanel } from './EnvPanel';
@@ -88,10 +88,13 @@ export function App() {
   const guideChecked = useRef(false);
   const [dialog, setDialog] = useState<DialogState | null>(null);
   const openDialog = useRef<DialogState | null>(null);
+  /** Which question it is: the next one starts afresh, not with what was typed for the one before it. */
+  const asked = useRef(0);
   /** One question at a time: a new one takes the place of the one open, which then counts as cancelled. */
   const ask = useCallback((d: DialogState | null) => {
     if (d) openDialog.current?.resolve(null);
     openDialog.current = d;
+    asked.current++;
     setDialog(d);
   }, []);
   const [picker, setPicker] = useState<(FolderPickOpts & { resolve: (dir: string | null) => void }) | null>(null);
@@ -150,7 +153,7 @@ export function App() {
     // The window closes when nothing comes back in 2 s, and a hidden page's timers run up to a second late.
     host.postMessage('wait');
     const w = await Promise.race([
-      call<{ work: string[]; keep: boolean }>('app.closing', { quit }).catch(() => undefined),
+      call<{ work: string[]; keep: boolean }>('app.closing', { quit, win: windowId }).catch(() => undefined),
       new Promise<undefined>((r) => setTimeout(() => r(undefined), 1200)),
     ]);
     const lost = [...unsavedNow(), ...(longDraft() ? ['쓰고 있던 글'] : [])];
@@ -192,7 +195,10 @@ export function App() {
         (ev) => ptyEvent(ev) || setupEvent(ev) || dispatch({ type: 'event', ev }),
         (c) => {
           dispatch({ type: 'connected', value: c });
-          if (c) setEverConnected(true);
+          if (c) {
+            setEverConnected(true);
+            void ptySync();
+          }
         },
       ),
     [],
@@ -209,7 +215,8 @@ export function App() {
   useEffect(() => {
     if (state.connected || !everConnected) return;
     const t = setTimeout(() => {
-      if (!unsavedNow().length && !longDraft()) appWindow()?.postMessage('lost');
+      // Nobody is asked here, so even a word or two counts.
+      if (!unsavedNow().length && !drafted()) appWindow()?.postMessage('lost');
     }, 180_000);
     return () => clearTimeout(t);
   }, [state.connected, everConnected]);
@@ -505,6 +512,7 @@ export function App() {
         )}
         {dialog && (
           <Dialog
+            key={asked.current}
             d={dialog}
             done={(v) => {
               ask(null);

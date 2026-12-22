@@ -491,7 +491,7 @@ export interface StartSetup {
   name: string;
   /** Agents switched on; the others go off. Agents are shared by every project. */
   agents?: string[];
-  settings?: Partial<Pick<RoomSettings, 'mode' | 'leaderId' | 'executorIds' | 'autoApproveEdits' | 'autoApproveCommands' | 'autoReview' | 'reviewerId' | 'maxConcurrentTasks' | 'maxHops'>>;
+  settings?: Partial<Pick<RoomSettings, 'mode' | 'leaderId' | 'executorIds' | 'autoApproveEdits' | 'autoApproveCommands' | 'autoReview' | 'reviewerId' | 'maxConcurrentTasks' | 'maxHops' | 'taskApproval' | 'redoLimit'>>;
   /** Shells opened in the project folder, each typing its command (none: just the shell). */
   terminals: { shell: string; command: string }[];
   previewUrl?: string;

@@ -106,12 +106,15 @@ export async function call<T = any>(action: string, body: Record<string, unknown
   return j.result as T;
 }
 
+/** This window, to the server: which of its event streams is whose. */
+export const windowId = crypto.randomUUID();
+
 export function connectEvents(onEvent: (ev: any) => void, onStatus: (connected: boolean) => void): () => void {
   let es: EventSource | undefined;
   let closed = false;
   let retry: number | undefined;
   const open = () => {
-    es = new EventSource(`/api/events?t=${encodeURIComponent(token)}`);
+    es = new EventSource(`/api/events?t=${encodeURIComponent(token)}&w=${windowId}`);
     es.onopen = () => {
       onStatus(true);
       askAgain();

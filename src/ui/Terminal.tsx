@@ -25,12 +25,23 @@ interface Live {
   /** Input not sent yet: keys go out in order, one request at a time. */
   queue: string;
   sending: boolean;
+  /** How far in the terminal's whole output this view has got. */
+  at: number;
+  /** Its shell has ended, and the view says so. */
+  over?: boolean;
+}
+
+/** A terminal as the server has it: its latest output, which ends at character `end` of all there was. */
+interface Copy {
+  info: TermInfo;
+  data: string;
+  end: number;
 }
 
 const lives = new Map<string, Live>();
 const listeners = new Set<(list: TermInfo[]) => void>();
-/** Output that came before this window made the terminal's view (its first prompt). */
-const early = new Map<string, string>();
+/** Output that came before this window made the terminal's view (its first prompt), and where it ends. */
+const early = new Map<string, { data: string; end: number }>();
 let lastList: TermInfo[] = [];
 /** Terminals this window has listed: one that appears later (a task's dev server) is brought to the front. */
 const known = new Set<string>();
@@ -39,12 +50,15 @@ const known = new Set<string>();
 export function ptyEvent(ev: any): boolean {
   if (ev.type === 'pty-data') {
     const live = lives.get(ev.id);
-    if (live) live.xterm.write(ev.data);
-    else early.set(ev.id, ((early.get(ev.id) ?? '') + ev.data).slice(-256 * 1024));
+    if (!live) early.set(ev.id, { data: ((early.get(ev.id)?.data ?? '') + ev.data).slice(-256 * 1024), end: ev.at + ev.data.length });
+    // Some of it went by while the connection was away: the server has it all, this piece included.
+    else if (ev.at > live.at) void ptySync();
+    else show(live, ev.data, ev.at);
     return true;
   }
   if (ev.type === 'pty-exit') {
-    lives.get(ev.id)?.xterm.write(`\r\n\x1b[90m[프로세스가 끝났어요${typeof ev.code === 'number' ? ` · 종료 코드 ${ev.code}` : ''}]\x1b[0m\r\n`);
+    const live = lives.get(ev.id);
+    if (live) ended(live, ev.code);
     return true;
   }
   if (ev.type === 'pty-list') {
@@ -54,6 +68,54 @@ export function ptyEvent(ev: any): boolean {
     return true;
   }
   return false;
+}
+
+/** Writes output that starts at character `at` of all there was, less what the view already has. */
+function show(live: Live, data: string, at: number): void {
+  const end = at + data.length;
+  if (end <= live.at) return;
+  live.xterm.write(data.slice(Math.max(0, live.at - at)));
+  live.at = end;
+}
+
+function ended(live: Live, code: number | undefined): void {
+  if (live.over) return;
+  live.over = true;
+  live.xterm.write(`\r\n\x1b[90m[프로세스가 끝났어요${typeof code === 'number' ? ` · 종료 코드 ${code}` : ''}]\x1b[0m\r\n`);
+}
+
+/** Brings a view up to the server's copy. */
+function catchUp(live: Live, t: Copy): void {
+  const from = t.end - t.data.length;
+  // More was missed than the server keeps.
+  if (from > live.at) {
+    live.xterm.reset();
+    live.at = from;
+  }
+  show(live, t.data, from);
+  if (!t.info.alive) ended(live, t.info.code);
+}
+
+let syncing: Promise<void> | undefined;
+let again = false;
+/** Gets what came while this window had no connection. */
+export function ptySync(): Promise<void> {
+  if (!lives.size && !lastList.length) return Promise.resolve();
+  again = true;
+  return (syncing ??= (async () => {
+    while (again) {
+      again = false;
+      const r = await call<{ terms: Copy[] }>('pty.info').catch(() => undefined);
+      if (!r) return;
+      for (const t of r.terms) {
+        const live = lives.get(t.info.id);
+        if (live) catchUp(live, t);
+        // Opened elsewhere meanwhile: its view starts with this.
+        else early.set(t.info.id, { data: t.data, end: t.end });
+      }
+      ptyEvent({ type: 'pty-list', list: r.terms.map((t) => t.info) });
+    }
+  })().finally(() => (syncing = undefined)));
 }
 
 function sendInput(id: string, live: Live): void {
@@ -69,7 +131,8 @@ function sendInput(id: string, live: Live): void {
     });
 }
 
-function makeLive(id: string, initial: string): Live {
+/** The view of a terminal, with what is known of its output: the server's copy, or what came since it was opened. */
+function makeLive(id: string, copy?: Copy): Live {
   const xterm = new XTerm({
     fontFamily: '"Cascadia Mono", "Cascadia Code", Consolas, "D2Coding", monospace',
     fontSize: 13,
@@ -82,7 +145,15 @@ function makeLive(id: string, initial: string): Live {
   xterm.loadAddon(fit);
   const host = document.createElement('div');
   host.className = 'xterm-host';
-  const live: Live = { xterm, fit, host, queue: '', sending: false };
+  const first = early.get(id);
+  early.delete(id);
+  const live: Live = { xterm, fit, host, queue: '', sending: false, at: 0 };
+  // The server's copy already has what came early.
+  if (copy) catchUp(live, copy);
+  else if (first) {
+    xterm.write(first.data);
+    live.at = first.end;
+  }
   xterm.onData((d) => {
     live.queue += d;
     sendInput(id, live);
@@ -100,9 +171,6 @@ function makeLive(id: string, initial: string): Live {
     return true;
   });
   xterm.onResize(({ cols, rows }) => void call('pty.resize', { id, cols, rows }).catch(() => undefined));
-  const before = initial + (early.get(id) ?? '');
-  early.delete(id);
-  if (before) xterm.write(before);
   lives.set(id, live);
   return live;
 }
@@ -161,16 +229,15 @@ export function TerminalPanel({ fallback }: { fallback: React.ReactNode }) {
   useEffect(() => {
     const l = (x: TermInfo[]) => setList([...x]);
     listeners.add(l);
-    void call<{ available: boolean; shells: { id: string; name: string }[]; terms: { info: TermInfo; data: string }[] }>('pty.info')
+    void call<{ available: boolean; shells: { id: string; name: string }[]; terms: Copy[] }>('pty.info')
       .then((r) => {
         setAvailable(r.available);
         setShells(r.shells);
-        for (const t of r.terms)
-          if (!lives.has(t.info.id)) {
-            // The server's copy already has what came early.
-            early.delete(t.info.id);
-            makeLive(t.info.id, t.data);
-          }
+        for (const t of r.terms) {
+          const live = lives.get(t.info.id);
+          if (live) catchUp(live, t);
+          else makeLive(t.info.id, t);
+        }
         lastList = r.terms.map((t) => t.info);
         setList(lastList);
         setReady(true);
@@ -187,7 +254,7 @@ export function TerminalPanel({ fallback }: { fallback: React.ReactNode }) {
     let added: string | undefined;
     for (const t of list) {
       // makeLive takes in what came early itself.
-      if (!lives.has(t.id)) makeLive(t.id, '');
+      if (!lives.has(t.id)) makeLive(t.id);
       if (!known.has(t.id)) {
         known.add(t.id);
         added = t.id;
@@ -208,7 +275,7 @@ export function TerminalPanel({ fallback }: { fallback: React.ReactNode }) {
     try {
       const r = await act<TermInfo>('pty.open', { shell, cols: 80, rows: 24 });
       if (r) {
-        if (!lives.has(r.id)) makeLive(r.id, '');
+        if (!lives.has(r.id)) makeLive(r.id);
         lastList = [...lastList.filter((t) => t.id !== r.id), r];
         setList(lastList);
         setCurrent(r.id);

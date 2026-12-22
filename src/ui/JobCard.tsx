@@ -443,7 +443,9 @@ function ReadyCard({ j }: { j: Job }) {
   const t = state.room!.tasks.find((x) => x.id === j.whole?.taskId);
   const [busy, once] = useOneAtATime();
   const [diff, setDiff] = useState<string | null>(null);
-  const [ask, setAsk] = useDraft<string | null>(`job:${j.id}:change`, null);
+  const [ask, setAsk] = useDraft(`job:${j.id}:change`, '');
+  // Folded, what was written waits.
+  const [asking, setAsking] = useState(ask !== '');
   const merged = j.state === 'merged';
   // Made for the result as it was: the leader has changed it since.
   useEffect(() => setDiff(null), [t?.baseCommit, t?.diffStat, t?.runs]);
@@ -462,7 +464,9 @@ function ReadyCard({ j }: { j: Job }) {
     });
   const send = () =>
     once(async () => {
-      if ((await act('job.change', { id: j.id, text: ask ?? '' })) !== undefined) setAsk(null);
+      if ((await act('job.change', { id: j.id, text: ask })) === undefined) return;
+      setAsk('');
+      setAsking(false);
     });
   return (
     <div className="orc">
@@ -489,21 +493,21 @@ function ReadyCard({ j }: { j: Job }) {
           >
             {diff !== null ? '바뀐 내용 닫기' : '바뀐 내용 보기'}
           </button>
-          <button className="btn" disabled={busy} aria-expanded={ask !== null} onClick={() => setAsk(ask === null ? '' : null)}>
+          <button className="btn" disabled={busy} aria-expanded={asking} onClick={() => setAsking(!asking)}>
             고쳐 달라고 하기
           </button>
           <span className="sp" />
           <DropButton j={j} />
         </div>
       )}
-      {!merged && ask !== null && (
+      {!merged && asking && (
         <div className="ask">
           <textarea className="inp" rows={3} autoFocus placeholder="무엇을 어떻게 고칠지 적어 주세요. 리더가 합쳐 둔 결과에서 고치고 다시 확인해요." value={ask} readOnly={busy} onChange={(e) => setAsk(e.target.value)} />
           <div className="row" style={{ gap: 6 }}>
             <button className="btn small primary" disabled={busy || !ask.trim()} onClick={send}>
               보내기
             </button>
-            <button className="btn small ghost" disabled={busy} onClick={() => setAsk(null)}>
+            <button className="btn small ghost" disabled={busy} onClick={() => setAsking(false)}>
               닫기
             </button>
           </div>

@@ -6,7 +6,7 @@ import { spawn } from 'node:child_process';
 import { existsSync, lstatSync, mkdirSync, promises as fsp, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { killTree, programPath } from './proc';
+import { endAt, killTree, programPath } from './proc';
 import type { FileChange, KeptFile } from './types';
 
 export interface Snapshot {
@@ -137,11 +137,7 @@ export class Checkpoints {
           /* it runs at the usual one */
         }
       }
-      const timer = setTimeout(() => {
-        timedOut = true;
-        if (opts.stop) void killTree(child.pid);
-        else child.kill();
-      }, opts.timeoutMs ?? 60000);
+      const timer = endAt(child, opts.timeoutMs ?? 60000, () => (timedOut = true));
       child.stdout.on('data', (d: Buffer) => out.push(d));
       child.stderr.on('data', (d: Buffer) => err.push(d));
       child.on('error', (e: any) => {

@@ -1148,7 +1148,8 @@ async function terminals(): Promise<void> {
   setAppRoot(process.cwd());
   const dir = path.join(base, 'terms');
   mkdirSync(dir, { recursive: true });
-  const t = new Terminals(dir, () => undefined);
+  const pieces: { id: string; data: string; at: number }[] = [];
+  const t = new Terminals(dir, (ev) => void (ev.type === 'pty-data' && pieces.push(ev as any)));
   const wait: Record<string, string> = { powershell: 'ping -n 60 127.0.0.1', cmd: 'ping -n 60 127.0.0.1', bash: 'sleep 60' };
   const open = await Promise.all(t.shells().filter((s) => wait[s.id]).map((s) => t.open(dir, s.id, 80, 24)));
   const names = async () => (await t.running()).map((x) => x.shell).sort().join();
@@ -1159,6 +1160,9 @@ async function terminals(): Promise<void> {
     idle = await names();
     quiet = idle ? 0 : quiet + 1;
   }
+  // Asked twice at once (two windows closing): one that isn't told takes every terminal for busy.
+  const both = await Promise.all([names(), names()]);
+  check(both.join('|') === '|', 'asked twice at once what runs, both are told', JSON.stringify(both));
   for (const x of open) t.input(x.id, `${wait[x.shell]}\r`);
   const all = open.map((x) => x.shell).sort().join();
   let busy = await names();
@@ -1167,6 +1171,15 @@ async function terminals(): Promise<void> {
     busy = await names();
   }
   check(open.length >= 2 && idle === '' && busy === all, 'a terminal counts as busy while a command runs in it, not at its prompt', `prompt: ${idle || 'none'}, command: ${busy} of ${all}`);
+  // A window that missed some output gets it from the copy: each piece says where it starts, the copy where it ends.
+  const joined = t.list().map((c) => {
+    const mine = pieces.filter((p) => p.id === c.info.id);
+    const whole = mine.map((p) => p.data).join('');
+    let at = 0;
+    const inOrder = mine.every((p) => p.at === at && ((at += p.data.length), true));
+    return inOrder && c.end === whole.length && whole.endsWith(c.data) && c.data.length > 0;
+  });
+  check(joined.length === open.length && joined.every(Boolean), "a terminal's pieces and its copy count the same output", JSON.stringify(joined));
   // Over the 1MB the terminal host takes at a time.
   for (const x of open) t.input(x.id, '가😀'.repeat(250_000));
   await sleep(1500);
@@ -1218,6 +1231,17 @@ setTimeout(() => process.exit(0), 90000);`);
     }
 }
 
+/** git over its time limit is ended with what it started: that holds its output, and the answer would wait for it. */
+async function lateCheckpoint(): Promise<void> {
+  const dir = path.join(base, 'late');
+  repo(dir, { 'a.txt': 'a\n' });
+  const cp = new Checkpoints(dir, path.join(dir, '..', 'late-cp.git'));
+  const from = Date.now();
+  const r = await (cp as any).run(['-c', 'alias.wait=!sleep 12', 'wait'], { timeoutMs: 1000, raw: true });
+  const ms = Date.now() - from;
+  check(r.timedOut && ms < 9000, "a checkpoint's git that takes too long ends with what it started", `${ms} ms`);
+}
+
 /** git's own settings show a Korean file name as numbers: here it is the name. */
 async function koreanNames(): Promise<void> {
   const dir = path.join(base, 'korean');
@@ -1236,7 +1260,7 @@ async function koreanNames(): Promise<void> {
 }
 
 // They share nothing (each has its own folder), so they run at once; names on the command line pick some of them.
-const sections = { restores, heldFile, starts, cleanUp, leftOut, manyNew, restoreOrder, atOnce, pluginLinks, keys, saves, deletedAgent, stuckMerge, foreignMerge, lateEdits, duringCheck, leftMerge, pushes, gitUpdate, overwrites, slowMerge, unfinished, gitPrograms, badPlugins, terminals, leftRunning, koreanNames };
+const sections = { restores, heldFile, starts, cleanUp, leftOut, manyNew, restoreOrder, atOnce, pluginLinks, keys, saves, deletedAgent, stuckMerge, foreignMerge, lateEdits, duringCheck, leftMerge, pushes, gitUpdate, overwrites, slowMerge, unfinished, gitPrograms, badPlugins, terminals, leftRunning, lateCheckpoint, koreanNames };
 const picked = process.argv.slice(2);
 await Promise.all(Object.entries(sections).map(([name, run]) => (picked.length && !picked.includes(name) ? undefined : section(name, run))));
 for (let i = 0; i < 5; i++) {

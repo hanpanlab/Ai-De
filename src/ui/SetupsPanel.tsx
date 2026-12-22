@@ -46,10 +46,12 @@ function Editor({ draft, shells, onSave, onCancel, onChanged }: { draft: StartSe
     st.reviewerId ? `리뷰어 ${name(st.reviewerId)}` : '',
     st.maxConcurrentTasks !== undefined ? `동시 작업 ${st.maxConcurrentTasks}개` : '',
     st.maxHops !== undefined ? `에이전트끼리 최대 ${st.maxHops}턴` : '',
+    st.taskApproval !== undefined ? `시작 전에 계획 보기 ${st.taskApproval ? '켬' : '끔'}` : '',
+    st.redoLimit !== undefined ? `다시 시키기 ${st.redoLimit ? `${st.redoLimit}번까지` : '안 함'}` : '',
   ].filter(Boolean);
   const dropMore = () => {
     const rest = { ...st };
-    for (const k of ['leaderId', 'executorIds', 'reviewerId', 'maxConcurrentTasks', 'maxHops'] as const) delete rest[k];
+    for (const k of ['leaderId', 'executorIds', 'reviewerId', 'maxConcurrentTasks', 'maxHops', 'taskApproval', 'redoLimit'] as const) delete rest[k];
     setS({ ...s, settings: rest });
   };
   return (
@@ -203,6 +205,8 @@ export function SetupsPanel({ onClose }: { onClose: () => void }) {
         reviewerId: st.reviewerId,
         maxConcurrentTasks: st.maxConcurrentTasks,
         maxHops: st.maxHops,
+        taskApproval: st.taskApproval !== false,
+        redoLimit: st.redoLimit ?? 2,
       },
       terminals: info.terms
         .map((t) => t.info)

@@ -338,15 +338,19 @@ export function onlyReads(whole: string, cwd: string, has?: (name: string) => bo
   // A shell further in is not a reader: what it is told to do is in quotes, which are left out below.
   const command = withoutShell(whole);
   if (careful.length || unknown.length || /-exec|-ok\b|-delete|-fprint|-fls|--output|--pre\b|\btee\b/i.test(command)) return false;
+  // Options that name a program to run.
+  if (/--(compress-program|hostname-bin|pager|ext-diff|textconv|open-files-in-pager)\b/i.test(command)) return false;
   if (/>/.test(command.replace(/\d?>\s*(&\d|\/dev\/null|\$null|nul\b)/gi, '').replace(/"[^"$`]*"|'[^']*'/g, ''))) return false;
   const { programs } = programsIn(oneLiner(command), cwd, has);
   return (
     !!programs.length &&
     programs.every(({ name, args }) => {
       if (name === 'git') return GIT_READS.test(args.find((a, i) => !a.startsWith('-') && args[i - 1] !== '-C' && args[i - 1] !== '-c') ?? '');
-      // `sed -n '1w x'` and `sort -o x` write x.
+      // `sed -n '1w x'`, `sort -o x`, `tree -o x`, `less -o x` and `uniq a x` write x.
       if (name === 'sed') return args.includes('-n') && !args.some((a) => /^-\w*i|^--in-place|(^|[^a-z])w\s*\S/i.test(a));
-      return READERS.test(name) && !(name === 'sort' && args.some((a) => /^-\w*o/.test(a)));
+      if (/^(sort|tree|less)$/.test(name) && args.some((a) => /^-\w*o/i.test(a))) return false;
+      if (name === 'uniq' && args.filter((a) => a === '-' || !a.startsWith('-')).length > 1) return false;
+      return READERS.test(name);
     })
   );
 }

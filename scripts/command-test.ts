@@ -93,8 +93,8 @@ check(!off.length, 'a command nobody described is told by its steps', off.map(([
 check(withoutShell('powershell -NoProfile -Command ls') === 'ls' && withoutShell('npm test') === 'npm test', 'the shell around it is taken off');
 
 const looks = ['cat a.js src/b.js; cat package.json', 'git -C sub diff HEAD~1 | head -50', 'git log --oneline -3', "sed -n '1,40p' a.ts", 'for f in src/*.js; do echo "== $f =="; cat "$f"; done', 'powershell.exe -Command "Get-Content a.ts | Select-Object -First 5"',
-  'grep -rn "=>" src 2>/dev/null | wc -l', 'cd src && ls -la 2>&1', 'rg -n todo src | sort | uniq -c', 'find . -name "*.ts"'];
-const acts = ['cat a > b', 'echo x >> a.ts', "sed -i 's/a/b/' a.ts", 'sed -n "1w out" a', 'rm a.ts', 'npm test', 'node a.js', 'git commit -am x', 'git checkout -b x', 'git -c a=b add .', 'cat a | tee b', 'find . -exec touch {} +', 'cp a b', 'mkdir x', 'sort -o a a', 'zap a',
+  'grep -rn "=>" src 2>/dev/null | wc -l', 'cd src && ls -la 2>&1', 'rg -n todo src | sort | uniq -c', 'uniq -c a', 'tree src', 'find . -name "*.ts"'];
+const acts = ['cat a > b', 'echo x >> a.ts', "sed -i 's/a/b/' a.ts", 'sed -n "1w out" a', 'rm a.ts', 'npm test', 'node a.js', 'git commit -am x', 'git checkout -b x', 'git -c a=b add .', 'cat a | tee b', 'find . -exec touch {} +', 'cp a b', 'mkdir x', 'sort -o a a', 'uniq a b', 'uniq - b', 'tree -o a', 'sort --compress-program=./x a', 'rg --hostname-bin ./x a', 'zap a',
   'bash -c "cat a > b"', 'cd x && bash -c "cat a > b"', 'bash a.sh', 'sed -n "s/a/b/w out" a', 'cat .env', 'cat ../../other/a', 'curl https://a.b', 'cat a; mv a b', 'git diff --output=x', 'Set-Content a.ts x', 'cat "$(rm a)"', ''];
 const unsure = [...looks.filter((c) => !onlyReads(c, cwd, has)), ...acts.filter((c) => onlyReads(c, cwd, has))];
 check(!unsure.length, 'a command that only looks is told from one that may change something', unsure.join(' | '));

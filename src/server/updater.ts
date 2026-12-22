@@ -23,6 +23,38 @@ export interface ReleaseInfo {
 
 export type ApplyResult = { kind: 'none' } | { kind: 'restart' } | { kind: 'installer'; file: string };
 
+/**
+ * Downloads to a file, however long it takes, but not when nothing has come for `quietMs`: a connection that died without
+ * a word (a laptop that changed networks) would keep the update "under way" until the app is closed.
+ */
+export async function download(url: string, file: string, quietMs = 60_000): Promise<void> {
+  const quiet = new AbortController();
+  let timer: NodeJS.Timeout | undefined;
+  const heard = () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => quiet.abort(), quietMs);
+  };
+  heard();
+  try {
+    const r = await fetch(url, { headers: { 'user-agent': 'Ai-De-updater' }, signal: quiet.signal });
+    if (!r.ok || !r.body) throw new Error(`내려받기 실패: HTTP ${r.status}`);
+    await pipeline(
+      Readable.fromWeb(r.body as any),
+      async function* (parts: AsyncIterable<Uint8Array>) {
+        for await (const p of parts) {
+          heard();
+          yield p;
+        }
+      },
+      createWriteStream(file),
+    );
+  } catch (e) {
+    throw quiet.signal.aborted ? new Error('내려받다가 연결이 끊긴 것 같아서 멈췄어요. 인터넷 연결을 확인하고 다시 시도해 주세요.') : e;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 const SETUP_RE = /^Ai-De-Setup-.*\.exe$/i;
 /** Where release mode downloads setup files. Only the updater writes here. */
 const downloadRoot = () => path.join(os.tmpdir(), 'ai-de-update');
@@ -257,7 +289,7 @@ export class Updater {
       } else if (/release not found/i.test(gh.out)) {
         tag = '';
       } else {
-        const r = await fetch(`https://api.github.com/repos/${rel.repo}/releases/latest`, { headers: { accept: 'application/vnd.github+json', 'user-agent': 'Ai-De-updater' } }).catch(() => null);
+        const r = await fetch(`https://api.github.com/repos/${rel.repo}/releases/latest`, { headers: { accept: 'application/vnd.github+json', 'user-agent': 'Ai-De-updater' }, signal: AbortSignal.timeout(30_000) }).catch(() => null);
         if (!r?.ok) {
           const noGh = /ENOENT|not recognized/i.test(gh.out);
           throw new Error(
@@ -305,9 +337,7 @@ export class Updater {
     if (gh.code !== 0) {
       const url = this.latestAsset?.url;
       if (!url) throw new Error(`내려받기 실패 (gh release download):\n${firstLines(gh.out)}`);
-      const r = await fetch(url, { headers: { 'user-agent': 'Ai-De-updater' } });
-      if (!r.ok || !r.body) throw new Error(`내려받기 실패: HTTP ${r.status}`);
-      await pipeline(Readable.fromWeb(r.body as any), createWriteStream(path.join(dir, this.latestAsset!.name)));
+      await download(url, path.join(dir, this.latestAsset!.name));
     }
     const file = readdirSync(dir).find((f) => SETUP_RE.test(f));
     if (!file) throw new Error('내려받은 설치 파일을 찾지 못했어요');

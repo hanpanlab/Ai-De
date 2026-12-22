@@ -85,13 +85,14 @@ export interface Plan {
 
 const text = (v: unknown, max: number): string => (typeof v === 'string' ? v.trim().slice(0, max) : '');
 
-/** One form for a file or folder in a plan, to compare them: "./src\UI/" and "src/ui" are the same place. */
+/** One form for a file or folder in a plan, to compare them: "./src\UI/", "src/./ui" and "src/ui" are the same place. */
 const place = (f: string): string =>
   f
     .replace(/\\/g, '/')
-    .replace(/^(\.\/)+/, '')
     .replace(/(\/\*{1,2})+$/, '')
-    .replace(/\/+$/, '')
+    .split('/')
+    .filter((x) => x && x !== '.')
+    .join('/')
     .toLowerCase();
 
 const newPart = (p: Pick<JobPart, 'title' | 'agentId' | 'work' | 'done' | 'files'>): JobPart => ({ ...p, state: 'todo', tries: 0 });
@@ -320,8 +321,10 @@ export interface JobHost {
   say(text: string): void;
   /** A turn of the leader in the conversation, with a note only it reads. */
   callLeader(id: string, note: string): void;
-  /** Files of the project not committed yet. */
+  /** Files not committed yet, named from the top of the repository, as `files` names those of a task. */
   dirty(): Promise<string[]>;
+  /** Those in the project's folder, which may lie inside a repository, named from it: what commitProject takes. */
+  uncommitted(): Promise<string[]>;
   commitProject(): Promise<void>;
   head(): Promise<string | undefined>;
   /** Makes the part's task (p.taskId) and puts it in line. */
@@ -376,8 +379,12 @@ export class Jobs {
   private acting = 0;
   /** The merge under way: of which job, whether git has begun (it can't be stopped then), and its end. */
   private putting?: { job: Job; late: boolean; over: Promise<unknown> };
+  /** Parts being started, which takes git a moment: each until its task is made. */
+  private starting = new Set<Promise<unknown>>();
   /** What was stopped is still letting go. */
   private halting: Promise<unknown> = Promise.resolve();
+  /** The user wants to go on, once it has. */
+  private resuming = false;
 
   constructor(private h: JobHost) {}
 
@@ -491,6 +498,20 @@ export class Jobs {
     }
   }
 
+  /**
+   * A job that has ended keeps no task: its card has no button for them. The folders of what is in the project go, but for
+   * one that holds something more. After a restart, too: the app may have ended before it got to that.
+   */
+  async tidy(): Promise<void> {
+    const over = new Map(this.h.messages().flatMap((m) => (m.job && !jobLive(m.job) ? [[m.job.id, m.job]] : [])));
+    const left = this.h.tasks().filter((t) => t.job && over.has(t.job.id) && t.status !== 'merged' && t.status !== 'discarded');
+    if (!left.length) return;
+    await this.act(async () => {
+      for (const t of left) if (over.get(t.job!.id)!.state === 'merged') await this.h.settle(t).catch(() => undefined);
+    });
+    this.free(new Set(over.keys()), '나눠 맡긴 일이 끝난 뒤에 남은 작업이에요. 필요 없으면 폐기해 주세요.');
+  }
+
   // ---- the plan
 
   /** Puts a plan on the leader's message. With "시작 전에 계획 보기" off it starts by itself. */
@@ -514,7 +535,7 @@ export class Jobs {
 
   /** What the project has that is not committed, as it is now. */
   private async look(j: Job): Promise<void> {
-    const names = await this.h.dirty().catch(() => []);
+    const names = await this.h.uncommitted().catch(() => []);
     j.dirty = names.length ? { total: names.length, names: names.slice(0, 30) } : undefined;
   }
 
@@ -568,7 +589,7 @@ export class Jobs {
     if (j.dirty) j.note = `커밋하지 않은 파일 ${j.dirty.total}개는 작업에 들어가지 않았어요.`;
     this.clock(j, true);
     this.save(j);
-    for (const p of j.parts) await this.tryGo(j, p);
+    await this.startAll(j, j.parts);
     this.save(j);
   }
 
@@ -576,12 +597,30 @@ export class Jobs {
   alone(id: string): void {
     const j = this.find(id);
     if (j.state !== 'plan') throw new Error('이미 시작했거나 취소한 계획이에요');
+    const leader = this.h.leaderId();
+    if (!leader) throw new Error('이 대화에 참가하는 AI가 없어요. 입력창 아래의 「참가자 고르기」에서 고른 뒤에 눌러 주세요.');
     j.state = 'alone';
     this.save(j);
-    this.h.callLeader(this.h.leaderId() ?? j.leaderId, ALONE_NOTE);
+    this.h.callLeader(leader, ALONE_NOTE);
   }
 
   // ---- a part's way: work, check, review, and back or on
+
+  /**
+   * Starts parts one after another. All of it counts as being started until the last one is: one that was stopped while
+   * git made its folder would go on beside itself, were the job taken up again before it has seen that (see resume).
+   */
+  private async startAll(j: Job, parts: JobPart[]): Promise<void> {
+    const run = (async () => {
+      for (const p of parts) await this.tryGo(j, p);
+    })();
+    this.starting.add(run);
+    try {
+      await run;
+    } finally {
+      this.starting.delete(run);
+    }
+  }
 
   /** One that can't be started waits for the user; the others go on. */
   private tryGo(j: Job, p: JobPart): Promise<void> {
@@ -658,7 +697,11 @@ export class Jobs {
       this.save(j);
       const r = await this.h.check(t, command);
       if (!live()) return;
-      if (r.stopped) return this.stuck(j, p, '확인 명령을 중지했어요.', 'check');
+      if (r.stopped) {
+        // Nothing was found: what it was sent back for before is done, and must not be asked for again.
+        p.last = undefined;
+        return this.stuck(j, p, '확인 명령을 중지했어요.');
+      }
       if (!r.ok)
         return this.sendBack(j, p, t, 'check', failLine(r.output) || '확인 명령이 실패했어요', `확인 명령(${command})이 실패했어. 네 변경 때문이면 고쳐. 네 변경과 상관없으면 고치지 말고 그렇다고 적어.\n${r.output.slice(-OUTPUT_MAX)}`);
       p.checked = { command, commit: await this.h.tip(t) };
@@ -728,9 +771,13 @@ export class Jobs {
     this.clock(j, true);
     this.save(j);
     // In line, not run here: a failure to put it there leaves the part waiting for the user.
-    void this.h.again(t, all, asker(by)).catch((e) => {
-      if (j.state === 'work' && p.state === 'work') this.stuck(j, p, lineOf(String(e?.message ?? e), 200), undefined, all);
-    });
+    const run = this.h
+      .again(t, all, asker(by))
+      .catch((e) => {
+        if (j.state === 'work' && p.state === 'work') this.stuck(j, p, lineOf(String(e?.message ?? e), 200), undefined, all);
+      })
+      .finally(() => this.starting.delete(run));
+    this.starting.add(run);
   }
 
   private stuck(j: Job, p: JobPart, say: string, by?: string, all?: string): void {
@@ -775,7 +822,7 @@ export class Jobs {
     this.clock(j, true);
     this.save(j);
     const whole = j.whole;
-    this.step(j, whole, () => this.go(j, whole));
+    this.step(j, whole, () => this.startAll(j, [whole]));
   }
 
   private ready(j: Job): void {
@@ -823,12 +870,18 @@ export class Jobs {
         p.by = undefined;
         if (t) t.agentId = p.agentId;
       }
+      this.clock(j, true);
+      // Its work is done and nothing was found in it: a check that was stopped, or could not run. Only that is done again.
+      if (t?.status === 'done' && !p.last) {
+        Object.assign(p, { state: 'review', say: undefined, by: undefined, reviewer: undefined });
+        this.save(j);
+        return this.step(j, p, (live) => this.examine(j, p, t, live));
+      }
       if (t?.status === 'done') {
         p.tries++;
-        return this.redo(j, p, t, p.by ?? 'user', p.say ?? '', p.last ?? '하던 작업을 이어서 끝내 줘.');
+        return this.redo(j, p, t, p.by ?? 'user', p.say ?? '', p.last!);
       }
-      this.clock(j, true);
-      await this.tryGo(j, p);
+      await this.startAll(j, [p]);
       this.save(j);
     });
   }
@@ -875,14 +928,17 @@ export class Jobs {
       this.steps.delete(p);
       this.over(p);
     }
-    return (this.halting = Promise.allSettled(jobParts(j).map((p) => this.task(p)).map((t) => t && this.h.halt(t))));
+    return (this.halting = Promise.allSettled([...this.starting, ...jobParts(j).map((p) => this.task(p)).map((t) => t && this.h.halt(t))]));
   }
 
   /** The conversation is cleared or deleted: what is left goes on as tasks of their own, in the 작업 tab. */
   async leave(): Promise<void> {
+    const ids = new Set<string>();
     for (const m of this.h.messages()) {
       const j = m.job;
-      if (!j || !jobLive(j)) continue;
+      if (!j) continue;
+      ids.add(j.id);
+      if (!jobLive(j)) continue;
       const at = this.putting?.job === j ? this.putting : undefined;
       if (at?.late) await at.over;
       // The merge was on its way in, and is.
@@ -890,32 +946,36 @@ export class Jobs {
       j.state = 'dropped';
       await this.act(() => this.halt(j));
       await at?.over;
-      this.free(new Set([j.id]));
     }
+    // Those of jobs that had ended as well: a task whose folder could not be cleared away is still there.
+    if (ids.size) this.free(ids);
   }
 
   /** Tasks of these jobs belong to no card any more. */
-  free(ids: Set<string>): void {
+  free(ids: Set<string>, note = '나눠 맡긴 일의 대화가 지워져서 따로 남은 작업이에요. 필요 없으면 폐기해 주세요.'): void {
     for (const t of this.h.tasks()) {
       if (!t.job || !ids.has(t.job.id) || t.status === 'merged' || t.status === 'discarded') continue;
       t.job = undefined;
-      t.note = '나눠 맡긴 일의 대화가 지워져서 따로 남은 작업이에요. 필요 없으면 폐기해 주세요.';
+      t.note = note;
     }
     this.h.tasksChanged();
   }
 
   async resume(id: string): Promise<void> {
     const j = this.find(id);
-    if (j.state !== 'stopped') throw new Error('멈춘 일이 아니에요');
-    j.state = 'work';
-    j.note = undefined;
-    this.clock(j, true);
-    this.save(j);
+    if (j.state !== 'stopped' || this.resuming) throw new Error('멈춘 일이 아니에요');
+    this.resuming = true;
     await this.act(async () => {
-      await this.halting;
-      for (const p of jobParts(j)) if (partGoing(p)) await this.tryGo(j, p);
+      // It stays stopped until all of it has: what still runs looks at that to give up.
+      await this.halting.finally(() => (this.resuming = false));
+      if ((j.state as Job['state']) !== 'stopped') return;
+      j.state = 'work';
+      j.note = undefined;
+      this.clock(j, true);
+      this.save(j);
+      await this.startAll(j, jobParts(j).filter(partGoing));
+      this.next(j);
     });
-    this.next(j);
   }
 
   /** 「고쳐 달라고 하기」 on what is put together. */
@@ -986,10 +1046,7 @@ export class Jobs {
       await this.h.merge(t, opts, () => (still(), (at.late = true)));
       j.state = 'merged';
       this.save(j);
-      for (const x of j.parts) {
-        const pt = this.task(x);
-        if (pt) await this.h.settle(pt).catch(() => undefined);
-      }
+      await this.tidy();
       const s = j.size;
       this.h.say(`「${j.title}」 결과를 프로젝트에 합쳤어요.${s ? ` 파일 ${s.files}개, ${s.added}줄 추가, ${s.removed}줄 삭제.` : ''}`);
       return true;

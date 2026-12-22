@@ -136,7 +136,7 @@ export function Chat() {
     // A footnote.
     if (href.startsWith('#')) {
       e.preventDefault();
-      return void document.getElementById(decodeURIComponent(href.slice(1)))?.scrollIntoView({ block: 'center' });
+      return void document.getElementById(href.slice(1))?.scrollIntoView({ block: 'center' });
     }
     const file = linkedFile(href, room.projectDir);
     if (file === undefined) return;
@@ -230,10 +230,12 @@ function LongHint({ onSummarize }: { onSummarize: () => void }) {
   const room = state.room!;
   const [hidden, setHidden] = useState<string | null>(null);
   const sid = state.sessions?.activeId ?? '';
-  let pct = 0;
   // A job's parts have sessions of their own, which end with them.
   const own = room.messages.filter((m) => !m.side);
-  for (const m of own) if (m.usage?.used && m.usage.size) pct = Math.max(pct, m.usage.used / m.usage.size);
+  // Each agent's latest: one that shortened its context by itself has room again.
+  const full = new Map<string, number>();
+  for (const m of own) if (m.usage?.used && m.usage.size) full.set(m.author, m.usage.used / m.usage.size);
+  const pct = Math.max(0, ...full.values());
   const long = own.length >= 200 || pct >= 0.7;
   if (!long || hidden === sid || room.activeAgentId) return null;
   return (
@@ -450,19 +452,21 @@ function Quote({ r, acts }: { r: ReplyTo; acts: MessageActs }) {
 }
 
 const MD_PLUGINS = [remarkGfm];
-const MD_COMPONENTS: Components = { a: ({ href, children }) => <a href={href} target="_blank" rel="noreferrer noopener">{children}</a> };
+const MD_COMPONENTS: Components = { a: ({ href, id, children }) => <a href={href} id={id} target="_blank" rel="noreferrer noopener">{children}</a> };
 
 /** Paths on this computer too, which agents link files with (see linkedFile); the rest is what react-markdown lets through. */
 const mdUrl = (u: string) => (isFileLink(u) ? u : defaultUrlTransform(u));
 
 /** Part of an answer, read again only when its own text changes: a long answer read whole with every bit of text took a processor core and more. */
-const MdPart = memo(function MdPart({ text, next }: { text: string; next: boolean }) {
+const MdPart = memo(function MdPart({ id, text, next }: { id: string; text: string; next: boolean }) {
+  // Footnotes are numbered from 1 in every text: with a name of its own for each, a link stays in its message.
+  const names = useMemo(() => ({ clobberPrefix: `${id}-` }), [id]);
   return (
     <>
       {next && '\n'}
       {/* An answer the reader of Markdown can't take is shown as it was written. */}
       <Boundary of={text} instead={<div className="md-plain">{text}</div>}>
-        <Markdown remarkPlugins={MD_PLUGINS} components={MD_COMPONENTS} urlTransform={mdUrl}>
+        <Markdown remarkPlugins={MD_PLUGINS} remarkRehypeOptions={names} components={MD_COMPONENTS} urlTransform={mdUrl}>
           {text}
         </Markdown>
       </Boundary>
@@ -533,7 +537,7 @@ const Message = memo(function Message({ m, profile, acts }: { m: ChatMessage; pr
         {m.reacted && <div className="reacted">{m.reacted.join(' ')} 로 반응했어요</div>}
         <div className="md">
           {mdParts(m.streaming ? shownSoFar(m.text) : m.text).map((part, i) => (
-            <MdPart key={i} text={part} next={i > 0} />
+            <MdPart key={i} id={`${m.id}-${i}`} text={part} next={i > 0} />
           ))}
           {m.streaming && <span className="cursor" />}
         </div>
@@ -562,7 +566,7 @@ export function SideMessage({ m }: { m: ChatMessage }) {
       {!!m.tools?.length && <ToolList m={m} />}
       <div className="md">
         {mdParts(m.streaming ? shownSoFar(m.text) : m.text).map((part, i) => (
-          <MdPart key={i} text={part} next={i > 0} />
+          <MdPart key={i} id={`side-${m.id}-${i}`} text={part} next={i > 0} />
         ))}
         {m.streaming && <span className="cursor" />}
       </div>

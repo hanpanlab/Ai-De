@@ -1,11 +1,12 @@
 // 「리더에게 맡기기」 with scripted fake agents (no AI calls): the leader's plan, the parts' way through check, review and
 // send-backs, what the user decides on the card, putting the parts together and the merge.
 // Usage: npx tsx scripts/job-test.ts [part/parts]   (needs git on PATH)
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import * as G from '../src/core/git';
 import { isFine, lineOf, planFromLines, readPlan, sizeOf, testsPassed } from '../src/core/jobs';
 import type { Room } from '../src/core/room';
+import { commitFiles } from '../src/server/gitops';
 import type { AgentProfile, ChatMessage, DriverEvents, Job, RoomSettings } from '../src/core/types';
 import { base, check, failed, gate, git, makeRoom, mine, profiles, sleep, until, type RoomExtras, type Script } from './fake-room';
 
@@ -107,6 +108,7 @@ if (mine()) {
   const gone = await fix({ agent: 'zzz', done: '' });
   check(gone.includes('참가자가 아니야') && gone.includes('a, b, c') && gone.includes('done가 비어'), 'a plan is refused with everything that is wrong with it', gone);
   check((await fix({ files: ['./Find.ts'] })).includes('같은 곳을 고쳐') && (await fix({ files: ['src/'] })) === '' && (await fix({ files: ['.'] })).includes('같은 곳을 고쳐'), 'two parts can not change the same file, or a folder around it');
+  check((await fix({ files: ['src/../x.ts'] })).includes('안의 경로') && (await fix({ files: ['src/./find.ts'] }, 0)) === '' && (await refusal(() => readPlan({ ...PLAN, tasks: [{ ...PLAN.tasks[0], files: ['src/./a.ts'] }, { ...PLAN.tasks[1], files: ['src//a.ts'] }] }, three, 'a'))).includes('같은 곳을 고쳐'), 'one file written in two ways is still one file');
   check((await fix({ files: ['../x.ts'] })).includes('안의 경로') && (await fix({ files: ['D:/x.ts'] })).includes('안의 경로'), 'files outside the project are refused');
   const plan = readPlan({ ...PLAN, tasks: JSON.stringify([{ ...PLAN.tasks[0], agent: '@B', files: 'C:\\work\\app\\src\\due.ts, b.ts' }, PLAN.tasks[1]]) }, three, 'a', 'C:\\work\\app');
   check(plan.parts[0].agentId === 'b' && plan.parts[0].files.join() === 'src/due.ts,b.ts', 'a list sent as text, a name with @ and whole paths are understood', JSON.stringify(plan.parts[0]));
@@ -667,6 +669,152 @@ if (mine()) {
   check((await t.room.taskDiff(j.whole!.taskId!)).includes('half.ts') && t.kinds('review').at(-1)!.prompt.includes('due find'), 'its work is in the result, and all of it is reviewed');
   await t.room.jobs.drop(j.id);
   await t.room.dispose();
+}
+
+// 15. What an ended job left: tasks of a merge the app did not live to clear away, or could not. No task stays without a button.
+if (mine()) {
+  const t = await open('left');
+  await t.post('나눠 줘');
+  await t.room.jobs.start(t.job().id);
+  await until(() => t.job().state === 'ready', 'ready', 60000);
+  await t.idle('idle');
+  // The app ends between the merge and the clearing of the parts' folders.
+  (t.room.jobs as any).h.settle = () => new Promise(() => undefined);
+  void t.room.jobs.merge(t.job().id).catch(() => undefined);
+  await until(() => t.job().state === 'merged', 'merged', 30000);
+  const kept = JSON.parse(JSON.stringify({ messages: t.room.snapshot().messages, tasks: t.room.snapshot().tasks }));
+  const [due, find] = kept.tasks.filter((x: any) => !x.job.whole);
+  put(find.worktree, 'more.ts', 'added by hand\n');
+  const u = await open('left', {}, {}, { from: kept });
+  const now = (id: string) => u.room.snapshot().tasks.find((x) => x.id === id)!;
+  await until(() => now(due.id).status === 'merged' && !now(find.id).job && !u.room.isBusy(), 'cleared away', 20000).catch(() => undefined);
+  check(now(due.id).status === 'merged' && !existsSync(due.worktree), 'after a restart, the folder of a part that is in the project goes', now(due.id).status);
+  check(now(find.id).status === 'done' && !now(find.id).job && !!now(find.id).note?.includes('합치지 않은 수정') && existsSync(path.join(find.worktree, 'more.ts')), 'one with something of its own stays, as a task the tab can discard', JSON.stringify([now(find.id).status, now(find.id).note]));
+  check((await refusal(() => u.room.discardTask(find.id))) === '', 'and it can be discarded there');
+  await u.room.dispose();
+
+  const v = await open('unsettled');
+  await v.post('나눠 줘');
+  await v.room.jobs.start(v.job().id);
+  await until(() => v.job().state === 'ready', 'ready', 60000);
+  await v.idle('idle');
+  (v.room.jobs as any).h.settle = () => Promise.reject(new Error('held by another program'));
+  await v.room.jobs.merge(v.job().id);
+  await v.idle('idle after the merge');
+  const held = v.room.snapshot().tasks.filter((x) => x.status !== 'merged');
+  check(held.length === 2 && held.every((x) => !x.job && x.note?.includes('남은 작업')), 'a folder that could not be cleared away is a task of its own at once', JSON.stringify(held.map((x) => [!!x.job, x.note])));
+  // As a version before this one left it.
+  held[0].job = { id: v.job().id, title: v.job().title };
+  await v.room.clear();
+  check(v.room.snapshot().tasks.every((x) => x.status === 'merged' || !x.job), 'cleared with its card, a merged job leaves no task that only the card could end', JSON.stringify(v.room.snapshot().tasks.map((x) => [x.status, !!x.job])));
+  await v.room.dispose();
+}
+
+// 16. Stopped and taken up again while a part is still being started: each part gets one task. Nobody to do it alone.
+if (mine()) {
+  const t = await open('quick');
+  await t.post('나눠 줘');
+  const j = t.job();
+  const host = (t.room.jobs as any).h;
+  const start = host.start;
+  const hold = gate();
+  let calls = 0;
+  host.start = async (...a: unknown[]) => (calls++, await hold.wait, start(...a));
+  const started = t.room.jobs.start(j.id).catch(() => undefined);
+  await until(() => calls === 1, 'the first part is being started');
+  const stopped = t.room.jobs.stop(j.id);
+  const resumed = t.room.jobs.resume(j.id);
+  await sleep(50);
+  check((await refusal(() => t.room.jobs.resume(j.id))).includes('멈춘 일이 아니에요'), 'a second click on going on does nothing more');
+  hold.open();
+  await Promise.all([started, stopped, resumed]);
+  await until(() => j.state === 'ready', 'ready', 60000);
+  await t.idle('idle');
+  check(t.room.snapshot().tasks.length === 3 && t.kinds('work').length === 2, 'taken up again at once, no part is done twice', `${t.room.snapshot().tasks.length} tasks, ${t.kinds('work').length} runs`);
+  await t.room.jobs.drop(j.id);
+
+  await t.post('다시 나눠 줘');
+  const plan = t.job();
+  await t.room.setMembers([]);
+  const none = await refusal(() => t.room.jobs.alone(plan.id));
+  check(none.includes('참가하는 AI가 없어요') && plan.state === 'plan', 'with nobody taking part there is nobody to do it alone: the plan stays', `${plan.state} ${none}`);
+  await t.room.setMembers(['a', 'b', 'c']);
+  await t.room.jobs.alone(plan.id);
+  await t.idle('idle after alone');
+  check((plan.state as string) === 'alone' && t.kinds('main').at(-1)!.prompt.includes('너 혼자 하기로'), 'with the leader back, it does');
+  await t.room.dispose();
+}
+
+// 17. A check the user stopped has not failed: the card says so, and once more runs the check, not the agent.
+if (mine()) {
+  const slow = path.join(base, 'slow.txt');
+  writeFileSync((mkdirSync(base, { recursive: true }), slow), 'slow');
+  const check1 = `node -e "setTimeout(()=>{},require('fs').readFileSync(process.argv[1],'utf8')==='slow'?20000:0)" "${slow}"`;
+  const t = await open('stopcheck', { lead: async (p, { n }, room) => (p.includes('나눠 줘') && n === 1 && (await room.planTasks('a', { ...PLAN, tasks: [PLAN.tasks[0]] })), '맡겼어요.') }, { hooks: { copy: [], setup: '', check: check1, postMerge: '', dev: '' } });
+  await t.post('나눠 줘');
+  const j = t.job();
+  await t.room.jobs.start(j.id);
+  await until(() => j.parts[0].state === 'check' && t.room.snapshot().tasks[0].stage === 'check', 'the check runs', 30000);
+  await (t.room as any).stopTaskHook(j.parts[0].taskId!);
+  await until(() => j.parts[0].state === 'stuck', 'stopped', 20000);
+  await t.idle('idle after the stop');
+  check(j.parts[0].say === '확인 명령을 중지했어요.' && t.card()!.text === '「마감일 넣기」 작업이 끝나지 못했어요.', 'a check the user stopped is not said to have failed', `${j.parts[0].say} / ${t.card()!.text}`);
+  writeFileSync(slow, 'fast');
+  await t.room.jobs.again(j.id, 0);
+  await until(() => j.state === 'ready', 'ready', 60000);
+  await t.idle('idle after once more');
+  check(t.kinds('work').length === 1 && j.parts[0].tries === 0, 'once more, the check runs again without another turn of the agent', `${t.kinds('work').length} runs, tries ${j.parts[0].tries}`);
+  await t.room.jobs.drop(j.id);
+  await t.room.dispose();
+}
+
+// 18. 「먼저 커밋하기」 in a project that is a folder of a bigger repository, with a folder that leads out of it, and with a commit a hook refuses.
+if (mine()) {
+  const top = path.join(base, 'inside');
+  const dir = path.join(top, 'packages', 'app');
+  mkdirSync(path.join(dir, 'src'), { recursive: true });
+  put(top, '.env', 'KEY=1\n');
+  put(dir, 'main.ts', '1\n');
+  git(top, 'init', '-q', '-b', 'main');
+  put(top, '.gitignore', 'x\n');
+  git(top, 'add', '.gitignore', 'packages/app/main.ts');
+  git(top, 'commit', '-qm', 'base');
+  put(dir, 'src/key.pem', 'raw\n');
+  put(dir, 'src/한글.ts', '1\n');
+  const { leadsOut, risky } = await import('../src/server/envcheck');
+  const { Room } = await import('../src/core/room');
+  const room = new Room({ projectDir: dir, profiles: three, settings: { mode: 'parallel', leaderId: 'a' }, worktreeRoot: path.join(base, 'inside-wt'), createDriver: () => { throw new Error('none here'); }, onEvent: () => undefined, risky: (f) => f.filter((x) => risky(dir, x)), leadsOut: (f) => leadsOut(dir, f) });
+  await room.init();
+  const host = (room.jobs as any).h;
+  const own = (await host.uncommitted()).sort().join();
+  check(own === 'src/key.pem,src/한글.ts', "a plan names the project folder's files, from that folder", own);
+  const key = await refusal(() => host.commitProject());
+  check(key.includes('src/key.pem') && !key.includes('.env'), "only the project's own files are asked about, and a key by what it holds", key);
+  put(dir, 'src/key.pem', '-----BEGIN CERTIFICATE-----\n');
+  symlinkSync(path.join(base, 'elsewhere'), path.join(dir, 'src', 'link'), (mkdirSync(path.join(base, 'elsewhere')), 'junction'));
+  put(path.join(base, 'elsewhere'), 'far.ts', 'far\n');
+  const nested = path.join(dir, 'lib');
+  mkdirSync(nested);
+  git(nested, 'init', '-q');
+  put(nested, 'a.ts', '1\n');
+  const out = await refusal(() => host.commitProject());
+  check(out.includes('src/link/') && out.includes('lib/ (안쪽 git 저장소)'), 'a folder that leads out of the project, or a repository inside, is not committed by itself', out);
+  put(top, '.gitignore', 'x\n/packages/app/lib/\n/packages/app/src/link/\n');
+  // A hook that says no: what was staged stays staged, and nothing else is.
+  put(dir, 'main.ts', '2\n');
+  git(top, 'add', 'packages/app/main.ts');
+  put(dir, 'main.ts', '3\n');
+  put(path.join(top, '.git', 'hooks'), 'pre-commit', '#!/bin/sh\nexit 1\n');
+  const before = git(top, 'status', '--porcelain', '-uall');
+  const staged = git(top, 'diff', '--cached');
+  const hook = await refusal(() => host.commitProject());
+  check(hook.includes('커밋하지 못했어요') && git(top, 'status', '--porcelain', '-uall') === before && git(top, 'diff', '--cached') === staged && staged.includes('+2'), 'a commit that a hook refuses leaves what is staged as it was', `${hook.slice(0, 80)} | ${git(top, 'status', '--porcelain', '-uall')}`);
+  const tab = await refusal(() => commitFiles(dir, 'x', ['src/한글.ts', 'main.ts']));
+  check(tab.includes('커밋하지 못했어요') && git(top, 'status', '--porcelain', '-uall') === before && git(top, 'diff', '--cached') === staged, "so does one of the user's choice", git(top, 'status', '--porcelain', '-uall'));
+  put(path.join(top, '.git', 'hooks'), 'pre-commit', '#!/bin/sh\nexit 0\n');
+  await host.commitProject();
+  check(git(top, 'show', '--name-only', '--format=', 'HEAD').trim().split('\n').length === 3 && git(top, 'status', '--porcelain', '-uall').trim().split('\n').sort().join() === '?? .env,M .gitignore', "then the project's files are in, and the rest of the repository is as it was", git(top, 'status', '--porcelain', '-uall'));
+  await room.dispose();
 }
 
 console.log(failed() ? `\n${failed()}개 실패` : '\n모두 통과');

@@ -28,14 +28,17 @@ export interface TermInfo {
 
 interface Term {
   info: TermInfo;
-  /** Waits for the host to say how many programs run in it. */
+  /** Waits for the host to say how many programs run in it; whoever asks meanwhile gets the same answer. */
   counted?: (n: number) => void;
+  counting?: Promise<number | undefined>;
   proc: ChildProcessWithoutNullStreams;
   decoder: StringDecoder;
   /** Output kept for a window that (re)connects: the last SCROLLBACK characters. */
   chunks: string[];
   size: number;
   pending: string;
+  /** How many characters have gone out so far: where the next piece starts, for a window that missed some. */
+  sent: number;
   timer?: NodeJS.Timeout;
   /** Typed in once the shell shows its prompt: visible text that ends like a prompt, then a moment of quiet. */
   typeLater?: string;
@@ -109,8 +112,12 @@ export class Terminals {
     return exe;
   }
 
-  list(): { info: TermInfo; data: string }[] {
-    return [...this.terms.values()].map((t) => ({ info: t.info, data: t.chunks.join('') + t.pending }));
+  /** The open terminals with their latest output, which ends at character `end` of all there was. */
+  list(): { info: TermInfo; data: string; end: number }[] {
+    return [...this.terms.values()].map((t) => {
+      this.flush(t);
+      return { info: t.info, data: t.chunks.join(''), end: t.sent };
+    });
   }
 
   async open(
@@ -133,7 +140,7 @@ export class Terminals {
     }) as ChildProcessWithoutNullStreams;
     const info: TermInfo = { id, shell: shell.id, title: `${shell.name} ${++this.count}${opts.label ? ` · ${opts.label}` : ''}`, cwd, alive: true, taskId: opts.taskId, command: opts.command?.trim() || undefined };
     const lines = (opts.command ?? '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-    const t: Term = { info, proc, decoder: new StringDecoder('utf8'), chunks: [], size: 0, pending: '', typeLater: lines.length ? lines.map((l) => l + '\r').join('') : undefined };
+    const t: Term = { info, proc, decoder: new StringDecoder('utf8'), chunks: [], size: 0, pending: '', sent: 0, typeLater: lines.length ? lines.map((l) => l + '\r').join('') : undefined };
     this.terms.set(id, t);
     if (t.typeLater) t.typeMax = setTimeout(() => this.typeNow(t), TYPE_MAX);
     proc.stdout.on('data', (d: Buffer) => this.out(t, t.decoder.write(d)));
@@ -170,14 +177,15 @@ export class Terminals {
 
   /** How many programs run in a terminal, its shell included (Git Bash is two). Undefined without an answer. */
   private programs(t: Term): Promise<number | undefined> {
-    return new Promise((resolve) => {
+    t.counting ??= new Promise<number | undefined>((resolve) => {
       const late = setTimeout(() => resolve(undefined), 2000);
       t.counted = (n) => {
         clearTimeout(late);
         resolve(n);
       };
       t.proc.stdin.write(frame(2, Buffer.alloc(0)));
-    });
+    }).finally(() => (t.counting = undefined));
+    return t.counting;
   }
 
   private out(t: Term, s: string): void {
@@ -219,7 +227,8 @@ export class Terminals {
     t.chunks.push(data);
     t.size += data.length;
     while (t.size > SCROLLBACK && t.chunks.length > 1) t.size -= t.chunks.shift()!.length;
-    this.emit({ type: 'pty-data', id: t.info.id, data });
+    this.emit({ type: 'pty-data', id: t.info.id, data, at: t.sent });
+    t.sent += data.length;
   }
 
   input(id: string, data: string): void {

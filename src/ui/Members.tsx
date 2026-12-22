@@ -23,6 +23,8 @@ export function MembersControl() {
   const members = membersOf(profiles, state.room.settings);
   return (
     <PopButton
+      // It is about the conversation it was opened in: another one closes it.
+      key={state.sessions?.activeId}
       className={`ctl members${members.length ? '' : ' cta'}`}
       side="top"
       popClass="members-pop"
@@ -142,6 +144,7 @@ function RoleChip({ p }: { p: AgentProfile }) {
         type="button"
         className={`role${lead ? ' on' : ''}`}
         aria-pressed={lead}
+        aria-label={`${p.name}: ${lead ? '수정 가능' : '의견만'}`}
         title={lead ? '파일을 고치고 명령을 실행할 수 있어요. 누르면 의견만 내요.' : '의견만 내요. 누르면 파일을 고치고 명령을 실행할 수 있어요.'}
         onClick={() => void act('room.settings', { patch: { executorIds: lead ? s.executorIds.filter((x) => x !== p.id) : [...s.executorIds, p.id] } })}
       >
@@ -155,7 +158,7 @@ function RoleChip({ p }: { p: AgentProfile }) {
       </span>
     );
   return (
-    <button type="button" className="role" title="리더에게 의견을 내요. 누르면 리더로 바꿔요." onClick={() => void act('room.settings', { patch: { leaderId: p.id } })}>
+    <button type="button" className="role" aria-label={`${p.name}: ${ROLE_LABEL.advisor}`} title="리더에게 의견을 내요. 누르면 리더로 바꿔요." onClick={() => void act('room.settings', { patch: { leaderId: p.id } })}>
       {ROLE_LABEL.advisor}
     </button>
   );

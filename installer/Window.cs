@@ -8,6 +8,7 @@
 // Exit codes: 0 closed; 3 no WebView2 Runtime; 4 WebView2 failed to start; 5 crashed; 6 WebView2's browser process ended.
 // The server opens an Edge window instead when this exits with an error soon after it starts.
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.Globalization;
@@ -205,6 +206,7 @@ static class AppWindow
     // ------------------------------------------------------------ hidden, with an icon by the clock
 
     static NotifyIcon tray;
+    static ContextMenuStrip trayMenu;
     static EventWaitHandle showSignal;
     static RegisteredWaitHandle showWait;
 
@@ -228,13 +230,17 @@ static class AppWindow
         SaveBounds();
         try
         {
-            ContextMenuStrip menu = Ui.NewMenu();
-            menu.Items.Add(Common.AppName + " 열기", null, delegate { ShowAgain(); });
-            menu.Items.Add("종료", null, delegate { if (!AskPage("quit?")) form.Close(); });
+            // One menu for good: the icon comes and goes with the window, and would leave a menu behind each time.
+            if (trayMenu == null)
+            {
+                trayMenu = Ui.NewMenu();
+                trayMenu.Items.Add(Common.AppName + " 열기", null, delegate { ShowAgain(); });
+                trayMenu.Items.Add("종료", null, delegate { if (!AskPage("quit?")) form.Close(); });
+            }
             tray = new NotifyIcon();
             tray.Icon = form.Icon;
             tray.Text = TrayText();
-            tray.ContextMenuStrip = menu;
+            tray.ContextMenuStrip = trayMenu;
             tray.MouseClick += delegate (object s, MouseEventArgs e) { if (e.Button == MouseButtons.Left) ShowAgain(); };
             tray.BalloonTipClicked += delegate { ShowAgain(); };
             tray.Visible = true;
@@ -383,13 +389,15 @@ static class AppWindow
         {
             string what = "WebView2 프로세스 문제: " + e.ProcessFailedKind + ", " + e.Reason + ", 코드 " + e.ExitCode;
             Log(what);
-            if (e.ProcessFailedKind == CoreWebView2ProcessFailedKind.BrowserProcessExited)
+            // A page that dies again and again would be loaded for ever: the window gives up, as it does without a browser.
+            bool pageDied = e.ProcessFailedKind == CoreWebView2ProcessFailedKind.RenderProcessExited;
+            if (e.ProcessFailedKind == CoreWebView2ProcessFailedKind.BrowserProcessExited || (pageDied && DiedTooOften()))
             {
                 Crashed(what);
                 exitCode = 6;
                 form.Close();
             }
-            else if (e.ProcessFailedKind == CoreWebView2ProcessFailedKind.RenderProcessExited)
+            else if (pageDied)
             {
                 try { core.Reload(); } catch { }
             }
@@ -400,6 +408,17 @@ static class AppWindow
         try { await core.Profile.SetPermissionStateAsync(CoreWebView2PermissionKind.Notifications, origin.GetLeftPart(UriPartial.Authority), CoreWebView2PermissionState.Allow); }
         catch (Exception e) { Log("알림 권한을 미리 줄 수 없어요: " + e.Message); }
         core.Navigate(url);
+    }
+
+    static readonly List<DateTime> pageDeaths = new List<DateTime>();
+
+    /// <summary>The third time within a minute.</summary>
+    static bool DiedTooOften()
+    {
+        DateTime now = DateTime.UtcNow;
+        pageDeaths.RemoveAll(delegate (DateTime t) { return (now - t).TotalSeconds > 60; });
+        pageDeaths.Add(now);
+        return pageDeaths.Count >= 3;
     }
 
     static bool stuckWait;

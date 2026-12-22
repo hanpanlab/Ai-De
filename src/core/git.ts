@@ -142,8 +142,36 @@ export async function commitAll(wt: string, message: string, agentName: string, 
 export async function commitFolder(dir: string, message: string): Promise<void> {
   const busy = await operationInProgress(dir);
   if (busy) throw new Error(`진행 중인 git 작업(${busy})이 있어요. 그걸 끝내거나 취소한 뒤에 커밋해 주세요.`);
-  await gitLong(dir, ['add', '-A', '--', '.'], '커밋하지 못했어요');
-  await gitLong(dir, [...(await identityArgs(dir, 'Ai-De')), 'commit', '-m', message, '--', '.'], '커밋하지 못했어요');
+  await orStagedAsBefore(dir, async () => {
+    await gitLong(dir, ['add', '-A', '--', '.'], '커밋하지 못했어요');
+    await gitLong(dir, [...(await identityArgs(dir, 'Ai-De')), 'commit', '-m', message, '--', '.'], '커밋하지 못했어요');
+  });
+}
+
+/**
+ * Runs `commit`, which stages files first. When it fails (a hook says no), what was staged before is again and nothing
+ * more: the user may have picked parts of files with care. Written the way git writes it: under its lock, then renamed.
+ */
+export async function orStagedAsBefore<T>(dir: string, commit: () => Promise<T>): Promise<T> {
+  const r = await git(dir, ['rev-parse', '--git-path', 'index']);
+  const index = path.resolve(dir, r.stdout.replace(/\r?\n$/, ''));
+  const head = await headCommit(dir);
+  // No index yet (nothing was ever staged) is a state to go back to as well.
+  const was = r.code === 0 ? await fsp.readFile(index).catch((e) => (e?.code === 'ENOENT' ? null : undefined)) : undefined;
+  try {
+    return await commit();
+  } catch (e) {
+    if (was !== undefined && (await headCommit(dir)) === head) {
+      if (was === null) await fsp.rm(index, { force: true }).catch(() => undefined);
+      else
+        await fsp
+          .writeFile(`${index}.lock`, was, { flag: 'wx' })
+          .then(() => fsp.rename(`${index}.lock`, index).catch(() => fsp.rm(`${index}.lock`, { force: true })))
+          // Another git is at work there: it is left to it.
+          .catch(() => undefined);
+    }
+    throw e;
+  }
 }
 
 /** A merge stopped on conflicts in this folder, waiting to be finished (MERGE_HEAD is there). */
@@ -227,6 +255,12 @@ export interface Uncommitted {
   isNew: boolean;
   /** What it holds now (see fingerprints): tells whether it changed since. */
   print: string;
+}
+
+/** The changed files of a project folder that may lie inside a repository: only those in it, with their paths from it. */
+export async function changedInside(dir: string): Promise<string[]> {
+  const prefix = await prefixOf(dir);
+  return (await changedPaths(dir)).filter((p) => p.startsWith(prefix)).map((p) => p.slice(prefix.length));
 }
 
 /** Paths in groups short enough for one command line. */

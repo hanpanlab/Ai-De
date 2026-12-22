@@ -40,7 +40,10 @@ export function useUnsaved(what: string, changed: boolean): void {
 
 export const unsavedForms = (): string[] => [...forms.values()];
 
-/** Something of some length is written and not sent. A word or two is not worth a question. */
-export function longDraft(): boolean {
-  return [...drafts].some(([k, v]) => (typeof v === 'string' ? v.trim().length > 20 : k.endsWith(':comments') && Array.isArray(v) && v.length > 0));
+/** Something is written and not sent: more than `over` letters of it, or comments on a change. */
+export function drafted(over = 0): boolean {
+  return [...drafts].some(([k, v]) => (typeof v === 'string' ? v.trim().length > over : k.endsWith(':comments') && Array.isArray(v) && v.length > 0));
 }
+
+/** One of some length: a word or two is not worth a question. */
+export const longDraft = (): boolean => drafted(20);

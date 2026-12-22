@@ -1992,8 +1992,14 @@ if (mine()) {
   await room.updateProfiles(profiles.map((p) => (p.id === 'a' ? { ...p, command: '$other' } : p)));
   check((await ask(run('npm test'))) === `Yes/${same}/No → no`, 'connected another way, the agent asks again');
   await ask(run('npm test'), same);
+  (room as any).allowed.add('a\0t1\0edit');
+  await room.setMembers(['b']);
+  await room.setMembers(['a', 'b']);
+  const left = [(room as any).allowed.has('a\0t1\0edit'), (await ask(run('npm test'))) === `Yes/${same}/No → no`];
+  check(left.every(Boolean), 'one that left the conversation asks again there, but not in its task, which goes on', left.join());
+  await ask(run('npm test'), same);
   await room.clear();
-  check((await ask(run('npm test'))) === `Yes/${same}/No → no`, 'a new conversation asks again');
+  check((room as any).allowed.has('a\0t1\0edit') && (await ask(run('npm test'))) === `Yes/${same}/No → no`, 'a new conversation asks again');
   await room.dispose();
 }
 
@@ -2213,6 +2219,8 @@ if (mine()) {
   await t.room.setMembers(['a', 'b']);
   await t.post('@a 또 왔네');
   check(t.drivers.a !== first && t.drivers.a.prompts[0].includes('A의 답'), 'back again, it starts anew with the recent conversation');
+  const [before, news] = t.drivers.a.prompts[0].split('[대화방 새 메시지]\n');
+  check(before.includes('이건 어때?') && !!news && !news.includes('이건 어때?') && news.includes('또 왔네'), 'what was said while it was away is history, not a request to it', news ?? t.drivers.a.prompts[0].slice(-600));
   await t.room.setMembers([]);
   t.room.postUser('누구 있어?');
   check(/참가하는 AI가 없어요/.test(t.systemMsgs().at(-1) ?? '') && !t.room.snapshot().queue.length, 'with nobody in it the room says so', t.systemMsgs().at(-1));
