@@ -351,6 +351,7 @@ function Todos({ t, adding, onClose }: { t: TaskInfo; adding: boolean; onClose: 
   );
 }
 
+const FIX_IT = '병합 전 확인이 실패했어요. 원인을 찾아 고쳐 주세요.';
 const FOLLOW_TIP = '같은 작업 폴더에서 에이전트에게 더 시켜요. 변경을 열고 줄을 누르면 코멘트를 달 수 있어요';
 
 /** How much a task changed, from the last line of git's own summary: "1 file changed, 10 insertions(+), 2 deletions(-)". */
@@ -388,9 +389,10 @@ function TaskCard({ t, diff, onDiff }: { t: TaskInfo; diff: string | null; onDif
   const { state, act, toast, confirm, showTab } = useApp();
   const [files, setFiles] = useState(false);
   const [adding, setAdding] = useState(false);
-  // The follow-up box (null: closed) and the comments on the diff that go with it.
-  const [follow, setFollow] = useDraft<string | null>(`task:${t.id}:follow`, null);
+  // The follow-up and the comments on the diff that go with it: what was written waits while the box is folded.
+  const [follow, setFollow] = useDraft(`task:${t.id}:follow`, '');
   const [comments, setComments] = useDraft(`task:${t.id}:comments`, NO_COMMENTS);
+  const [writing, setWriting] = useState(follow !== '' || comments.length > 0);
   const [sending, sendOnce] = useOneAtATime();
   const terminal = async (dev = false) => {
     const r = await act('pty.open', { shell: localStorage.getItem('ai-de.shell') ?? 'powershell', cols: 80, rows: 24, taskId: t.id, dev });
@@ -448,14 +450,19 @@ function TaskCard({ t, diff, onDiff }: { t: TaskInfo; diff: string | null; onDif
   const openTodos = (t.todos ?? []).filter((x) => !x.done).length;
   const sendFollow = () =>
     sendOnce(async () => {
-      const r = await act('task.followup', { id: t.id, text: follow ?? '', comments });
+      const r = await act('task.followup', { id: t.id, text: follow, comments });
       if (r === undefined) return;
-      setFollow(null);
+      setFollow('');
       setComments(NO_COMMENTS);
+      setWriting(false);
       toast(`작업 #${t.id}에 후속 지시를 보냈어요`, 'info');
     });
 
-  const toggleFollow = () => setFollow(follow === null ? '' : null);
+  const toggleFollow = () => setWriting(!writing);
+  const askToFix = () => {
+    setFollow((now) => (now.includes(FIX_IT) ? now : [now.trimEnd(), FIX_IT].filter(Boolean).join('\n\n')));
+    setWriting(true);
+  };
   const live = t.status !== 'merged' && t.status !== 'discarded';
   const discard = async () => {
     const body = `작업 #${t.id}의 worktree와 브랜치를 지울까요? 되돌릴 수 없어요.` + (t.prUrl ? '\nGitHub의 PR과 원격 브랜치는 그대로 남아요.' : '');
@@ -553,7 +560,7 @@ function TaskCard({ t, diff, onDiff }: { t: TaskInfo; diff: string | null; onDif
           </button>
         )}
         {canFollow && t.check && !t.check.ok && (
-          <button className="btn small" onClick={() => setFollow('병합 전 확인이 실패했어요. 원인을 찾아 고쳐 주세요.')} title="확인 결과를 붙여 같은 에이전트에게 고치게 해요">
+          <button className="btn small" onClick={askToFix} title="확인 결과를 붙여 같은 에이전트에게 고치게 해요">
             에이전트에게 고치게 하기
           </button>
         )}
@@ -581,7 +588,7 @@ function TaskCard({ t, diff, onDiff }: { t: TaskInfo; diff: string | null; onDif
         )}
       </div>
       <SideWork t={t} />
-      {follow !== null && canFollow && (
+      {writing && canFollow && (
         <div className="followup">
           <textarea
             className="inp"
@@ -597,7 +604,7 @@ function TaskCard({ t, diff, onDiff }: { t: TaskInfo; diff: string | null; onDif
             <button className="btn small primary" disabled={sending || (!follow.trim() && !comments.length)} onClick={sendFollow}>
               {sending ? '보내는 중…' : '보내기'}
             </button>
-            <button className="btn small ghost" onClick={() => setFollow(null)}>
+            <button className="btn small ghost" onClick={() => setWriting(false)}>
               닫기
             </button>
           </div>
@@ -612,7 +619,7 @@ function TaskCard({ t, diff, onDiff }: { t: TaskInfo; diff: string | null; onDif
               canFollow
                 ? (c) => {
                     setComments([...comments, c]);
-                    if (follow === null) setFollow('');
+                    setWriting(true);
                   }
                 : undefined
             }
