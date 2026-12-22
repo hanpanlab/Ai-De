@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { leaves, within } from './paths';
-import { cleanEnv, killTree, programPath } from './proc';
+import { cleanEnv, killTree, onEnded, programPath } from './proc';
 import type { TaskHooks } from './types';
 
 export const EMPTY_HOOKS: TaskHooks = { copy: [], setup: '', check: '', postMerge: '', dev: '' };
@@ -128,7 +128,7 @@ export function runHook(
       void killTree(child.pid);
     }, opts.timeoutMs ?? 30 * 60_000);
     child.on('error', (e) => finish(-1, `\n실행하지 못했어요: ${e.message}`));
-    child.on('close', (code) => finish(code));
+    onEnded(child, (code, left) => finish(code, left && !timedOut && !stopped ? '\n(이 명령이 켠 프로그램은 계속 돌고 있어요)' : ''));
   });
 }
 

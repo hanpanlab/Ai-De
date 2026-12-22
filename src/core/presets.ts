@@ -89,7 +89,7 @@ export const EXTRA_PRESETS: AgentProfile[] = [
     driver: 'api',
     apiFormat: 'anthropic',
     baseUrl: 'https://api.anthropic.com',
-    model: 'claude-opus-5-5',
+    model: 'claude-opus-5-6',
     apiKeyRef: 'anthropic',
     maxTokens: 16000,
     effort: 'high',

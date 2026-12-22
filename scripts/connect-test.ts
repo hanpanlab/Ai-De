@@ -68,6 +68,7 @@ const way = (id: string, kind: string) => of(id).ways.find((w) => w.kind === kin
   check(pick('gpt', ['gpt-4o', 'gpt-5.2', 'gpt-6-mini', 'gpt-6', 'gpt-image-2', 'gpt-realtime-3', 'o3']) === 'gpt-6', 'the newest main GPT is picked, not a small, image or voice one');
   check(pick('grok', ['grok-3', 'grok-4', 'grok-4.5', 'grok-imagine-2']) === 'grok-4.5' && pick('kimi', ['kimi-k2.5', 'kimi-k3', 'kimi-latest']) === 'kimi-k3' && pick('deepseek', ['deepseek-v4-pro', 'deepseek-flash']) === 'deepseek-flash', 'Grok, Kimi and DeepSeek get a model of theirs');
   check(pick('gemini', ['gemini-embedding-1', 'gemini-2.5-pro', 'gemini-3-pro', 'gemini-4-flash']) === 'gemini-3-pro' && pick('claude', ['claude-haiku-5-5', 'claude-opus-5-5']) === 'claude-opus-5-5', 'so do Gemini and Claude');
+  check(pick('claude', ['claude-opus-5-5', 'claude-sonnet-5-6', 'claude-opus-5-6', 'claude-haiku-5-5']) === 'claude-opus-5-6', 'the newest Opus is picked, whichever that is');
   check(pick('claude', ['claude-opus-4-20250514', 'claude-opus-4-1-20250805', 'claude-opus-4-6']) === 'claude-opus-4-6' && pick('qwen', ['qwen-plus-2025-07-28', 'qwen3.6-plus', 'qwen3-coder-plus-2025-09-23']) === 'qwen3.6-plus', 'a date in a name is not its version');
   check(pick('openrouter', ['a/b', 'c/d']) === undefined && chatModels(['x', 'text-embedding-3', 'whisper-1']).join() === 'x', 'nothing known: the user picks, out of the chat models');
 

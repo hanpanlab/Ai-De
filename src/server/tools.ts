@@ -6,7 +6,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, mkdirSync, promises as fsp, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { listApiModels } from '../core/api-driver';
-import { appCopy, cleanEnv, cliProgram, forgetVersions, killTree, nodeRuntime, olderThan, programPath, programVersion, which, type ToolRecord } from '../core/proc';
+import { appCopy, cleanEnv, cliProgram, forgetVersions, killTree, nodeRuntime, olderThan, onEnded, programPath, programVersion, which, type ToolRecord } from '../core/proc';
 import { chatModels, LOCAL_SERVERS, TOOLS, type ToolId } from '../core/providers';
 import type { AgentProfile } from '../core/types';
 import { writeFileAtomic } from './files';
@@ -230,7 +230,7 @@ export class Tools {
         clearTimeout(limit);
         reject(new Error(`설치 프로그램을 시작하지 못했어요: ${e.message}`));
       });
-      child.on('close', (code) => {
+      onEnded(child, (code) => {
         clearTimeout(limit);
         // Its number may belong to another program from now on.
         run.child = undefined;

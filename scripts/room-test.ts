@@ -2179,6 +2179,34 @@ if (mine()) {
   await t.room.dispose();
 }
 
+// 중단 ends the turn, not the tasks: a task's card stays, and its answer reaches the task.
+if (mine()) {
+  let cards: any[] = [];
+  const cmd = (command: string) => ({ title: command, kind: 'execute', detail: command, raw: command, command, options: [{ optionId: 'once', name: 'Yes', kind: 'allow_once' }, { optionId: 'no', name: 'No', kind: 'reject_once' }] });
+  const got: Record<string, unknown> = {};
+  const t = await makeRoom('stopkeeps', { mode: 'parallel', leaderId: 'a', autoApproveCommands: false }, {
+    a: async (_p, _r, _n, { ev }) => String((got.leader = await ev.onPermission(cmd('leader asks')))),
+    b: async (_p, _r, _n, { ev, cwd }) => {
+      got.task = await ev.onPermission(cmd('task asks'));
+      writeFileSync(path.join(cwd, 'out.txt'), 'x');
+      return 'done';
+    },
+  }, { git: true, onEvent: (ev) => void (ev.type === 'permissions' && (cards = ev.permissions)) });
+  const task = (await t.room.createTask('b', 'do it', 'user'))!;
+  t.room.postUser('hello');
+  await until(() => cards.length === 2, 'both cards');
+  t.room.stop();
+  await until(() => 'leader' in got, "the leader's card to go");
+  await sleep(300);
+  const left = cards.map((c) => c.title).join();
+  const status = t.room.snapshot().tasks.find((x) => x.id === task.id)?.status;
+  check(left === 'task asks' && !('task' in got) && status === 'running', "중단 leaves a parallel task's card, and the task waits for its answer", `${left || 'no card'}, ${JSON.stringify(got)}, ${status}`);
+  if (cards[0]) t.room.answerPermission(cards[0].id, 'once');
+  await until(() => t.room.snapshot().tasks.find((x) => x.id === task.id)?.status === 'done', 'the task');
+  check(got.task === 'once' && got.leader === null, "the answer given afterwards is the task's", JSON.stringify(got));
+  await t.room.dispose();
+}
+
 // "Until this answer ends": for all it asks in that answer, also what waits beside it, and not a moment longer.
 if (mine()) {
   let cards: any[] = [];

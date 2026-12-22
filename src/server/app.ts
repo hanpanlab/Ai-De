@@ -12,7 +12,7 @@ import { programsKey, repoPrograms } from '../core/gittrust';
 import { decodeCp949 } from '../core/textfile';
 import { isGitName, leaves, realInside, within } from '../core/paths';
 import { PROFILE_UPGRADES, upgradeSavedProfiles } from '../core/presets';
-import { killTree, nodeRuntime, programPath, resolveCommand, run, runtimeDir, setToolsDir, startApart, which } from '../core/proc';
+import { killTree, nodeRuntime, onEnded, programPath, resolveCommand, run, runtimeDir, setToolsDir, startApart, which } from '../core/proc';
 import { TOOL_COMMANDS, TOOLS, type ToolId } from '../core/providers';
 import { BRIDGE_SERVER, Room, taskDir } from '../core/room';
 import { envCheck, gitIdentity, initRepo, setGitIdentity, type EnvItem, type WindowInfo } from './envcheck';
@@ -1822,9 +1822,9 @@ export class App {
     const send = (d: Buffer) => this.broadcast({ type: 'term', id, data: d.toString('utf8') });
     child.stdout.on('data', send);
     child.stderr.on('data', send);
-    child.on('close', (code) => {
+    onEnded(child, (code, left) => {
       this.terms.delete(id);
-      this.broadcast({ type: 'term', id, data: '', done: true, code });
+      this.broadcast({ type: 'term', id, data: left ? '\n(이 명령이 켠 프로그램은 계속 돌고 있어요. 그 출력은 여기에 더 나오지 않아요)\n' : '', done: true, code });
     });
     child.on('error', (e) => this.broadcast({ type: 'term', id, data: `실행 실패: ${e.message}\n`, done: true, code: -1 }));
     return id;

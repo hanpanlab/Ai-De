@@ -6,7 +6,7 @@ import { StringDecoder } from 'node:string_decoder';
 import { Worker } from 'node:worker_threads';
 import { oneLine } from './command';
 import { isGitName, leaves } from './paths';
-import { killTree, programPath } from './proc';
+import { killTree, onEnded, programPath } from './proc';
 import { cp949Codes, decodeText, encodeText } from './textfile';
 
 export interface ToolDef {
@@ -260,12 +260,12 @@ function runPowerShell(command: string, cwd: string, timeoutMs: number, signal?:
     }, timeoutMs);
     signal?.addEventListener('abort', stop, { once: true });
     writes?.addEventListener('abort', demoted, { once: true });
-    child.on('close', (code) => {
+    onEnded(child, (code, left) => {
       clearTimeout(timer);
       signal?.removeEventListener('abort', stop);
       writes?.removeEventListener('abort', demoted);
       const text = out.length > 20_000 ? '…(앞부분 생략)\n' + out.slice(-20_000) : out;
-      resolve({ ok: code === 0, output: `${text.trim()}\n[종료 코드 ${code}]` });
+      resolve({ ok: code === 0, output: `${text.trim()}\n[종료 코드 ${code}]${left ? ' [이 명령이 켠 프로그램은 계속 돌고 있어. 그 출력은 더 안 보여]' : ''}` });
     });
     child.on('error', (e) => {
       clearTimeout(timer);

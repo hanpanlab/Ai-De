@@ -50,6 +50,8 @@ const edge = read('T=$(mktemp -d)\n"/c/Program Files/Microsoft/Edge/Application/
 check(edge.wants === '명령을 실행하려고 해요' && edge.facts.map((f) => `${f.level}:${f.text}`).join() === 'note:임시 폴더를 써요,note:프로그램 실행: Edge 브라우저, Node', 'programs and the temporary folder are named', JSON.stringify(edge));
 check(facts('cat ~/.ssh/config').endsWith('작업 폴더 밖에 접근해요: ~/.ssh/config'), 'the place outside is named whole', facts('cat ~/.ssh/config'));
 
+check(read('git -c a=b --no-pager log').summary === 'git 기록과 바뀐 내용을 봐요' && read('git -C sub push').summary === '커밋을 원격 저장소에 올려요', 'options before a git command do not hide what it does');
+
 const says: [string, string][] = [
   ['npm test', '시험을 돌려요'],
   ['cd src && Get-Content a.ts; Remove-Item b.ts', '파일을 읽어요 → 파일을 지워요'],
@@ -69,12 +71,17 @@ check(commandIn({ command: ['git', 'status'] })?.command === 'git status' && !co
 check(oneLine('a\u202Eb\u200Bc\u0007d') === 'a b c d' && oneLine('x'.repeat(300)).length === 201, "characters that turn a card's text around are taken out, and long words are cut", JSON.stringify(oneLine('a\u202Eb\u200Bc\u0007d')));
 
 // Text made to keep the app busy: each rule looks a bounded way ahead.
-const slow = ['git ', '"C:/', 'find rsync ', '<<E ', '@"\n', "from '../", 'kill -9 ', 'bash -l ', ' ', 'git -c x ', 'pip -q ', 'npm -g ', '../', 'powershell ', 'a'].map((s) => {
+const slow = ['git ', '"C:/', 'find rsync ', '<<E ', '@"\n', "from '../", 'kill -9 ', 'bash -l ', ' ', 'git -c x ', 'pip -q ', 'npm -g ', '../', 'powershell ', 'a', 'git checkout ', 'git branch ', 'git tag ', 'git commit ', 'git config ', '-pip ', '-npm ', '\n'].map((s) => {
   const t = performance.now();
   read(s.repeat(Math.floor(49_000 / s.length)));
   return [s, performance.now() - t] as const;
 }).filter(([, ms]) => ms > 1500);
 check(!slow.length, 'no text keeps it busy for long', slow.map(([s, ms]) => `${JSON.stringify(s)} ${ms | 0}ms`).join());
+
+// Forty options in a row, each of which could have been the last one's value, never came to an end.
+const row = performance.now();
+read(`git ${'-c '.repeat(33)}status`);
+check(performance.now() - row < 300, 'nor does a short one full of options', `${(performance.now() - row) | 0}ms`);
 
 console.log(failures ? `\n${failures}개 실패` : '\n모두 통과');
 process.exit(failures ? 1 : 0);

@@ -253,6 +253,58 @@ try {
     if (viaTerm.ok) await api('pty.close', { id: viaTerm.result.terminal });
   } else check(/터미널을 열 수 없어요/.test(term.error), "a task's terminal opens in its folder (or the computer has no terminal host)", term.error);
 
+  // 13. An action that takes long lets go of the window's connection: a number at once, told when it is there, given once.
+  {
+    const said: any[] = [];
+    const window = new AbortController();
+    const events = await fetch(`http://127.0.0.1:${port}/api/events?t=${token}`, { signal: window.signal });
+    void (async () => {
+      let rest = '';
+      for await (const part of events.body!.pipeThrough(new TextDecoderStream())) {
+        const lines = (rest + part).split('\n');
+        rest = lines.pop()!;
+        for (const l of lines) if (l.startsWith('data: ')) said.push(JSON.parse(l.slice(6)));
+      }
+    })().catch(() => undefined);
+    const ask = async (action: string, body: Record<string, unknown>) => {
+      const t = performance.now();
+      const r = await fetch(`http://127.0.0.1:${port}/api/${action}`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-ai-de-token': token, 'x-ai-de-later': '1' }, body: JSON.stringify(body) });
+      return { ...((await r.json()) as any), ms: performance.now() - t };
+    };
+    const slow = (mode: string) => ({ profile: { id: `later-${mode}`, name: 'Fake', driver: 'acp', command: '$node', args: [path.resolve(import.meta.dirname, 'fake-acp.mjs'), mode] }, checkId: mode });
+    const quick = await ask('state', {});
+    const wrong = await ask('fs.read', { rel: 'no-such-file' });
+    check(quick.ok && !quick.later && !!quick.result.config && !wrong.ok && !!wrong.error && !wrong.later, 'a quick answer comes as it is', JSON.stringify([quick.later, wrong]));
+    const long = await ask('agents.check', slow('slowstart'));
+    const early = await ask('answer', { id: long.later });
+    check(typeof long.later === 'string' && long.result === undefined && early.ok && early.result.waiting === true, 'a slow one is a number first', JSON.stringify([long, early]));
+    for (let i = 0; i < 200 && !said.some((e) => e.type === 'answer' && e.id === long.later); i++) await sleep(100);
+    const note = said.find((e) => e.type === 'answer' && e.id === long.later);
+    const got = await ask('answer', { id: long.later });
+    const inner = got.ok ? JSON.parse(got.result.text) : undefined;
+    check(!!note && Object.keys(note).sort().join() === 'id,type' && inner?.ok === true && Array.isArray(inner.result.modes), 'the window is told when it is there, and fetches what it would have been', JSON.stringify([note, inner ?? got]).slice(0, 300));
+    const twice = await ask('answer', { id: long.later });
+    check(!twice.ok && /결과를 받지 못했어요/.test(twice.error), 'it is given once', JSON.stringify(twice));
+    const plain = await api('agents.check', slow('slowstart'));
+    check(plain.ok && Array.isArray(plain.result?.modes), 'who does not ask for that waits for the answer itself', JSON.stringify(plain).slice(0, 200));
+
+    // The command tab: over as its command ends, though a program it started runs on.
+    const leaves = path.join(base, 'left.mjs');
+    writeFileSync(leaves, "import { writeFileSync } from 'node:fs';\nwriteFileSync('left.pid', String(process.pid));\nsetTimeout(() => undefined, 60_000);\n");
+    const run = await api('term.run', { command: `Start-Process -NoNewWindow node -ArgumentList '"${leaves}"'; while (-not (Test-Path left.pid)) { Start-Sleep -Milliseconds 50 }; 'started'` });
+    const of = () => said.filter((e) => e.type === 'term' && e.id === run.result?.id);
+    for (let i = 0; i < 400 && !of().some((e) => e.done); i++) await sleep(100);
+    const text = of().map((e) => e.data).join('');
+    check(of().some((e) => e.done && e.code === 0) && /started/.test(text) && /계속 돌고 있어요/.test(text), 'a command in the command tab ends with its own program, not with the one it left running', JSON.stringify(text));
+    try {
+      process.kill(Number(readFileSync(path.join(proj, 'left.pid'), 'utf8')));
+    } catch {
+      /* gone already */
+    }
+    rmSync(path.join(proj, 'left.pid'), { force: true });
+    window.abort();
+  }
+
   // 8. Start setups: checked when saved; applying switches agents and room settings and opens terminals that type their
   // command; a second apply leaves those running terminals alone; the automatic one applies when the project opens.
   // A new config has no agents: two are connected here (nothing is posted, so neither starts).

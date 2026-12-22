@@ -2,16 +2,19 @@
 // save that fails, the queued task of a deleted agent, a merge that can't be taken back or isn't the app's, edits made
 // while a merge waits, conversations deleted at once, a plugin's links, pushes, updates of a git copy, merges over files
 // git doesn't keep or out of time, tasks cut off halfway, folders whose git settings start programs, broken plugins, and
-// terminals with a command running. No AI calls and no network.
+// terminals with a command running, commands that leave a program running, and Korean file names in git. No AI calls and
+// no network.
 // Usage: npx tsx scripts/safety-test.ts [section…]   (needs git on PATH; Windows)
 import { execFileSync, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { runTool } from '../src/core/api-tools';
 import { Checkpoints } from '../src/core/checkpoints';
 import * as G from '../src/core/git';
 import { repoPrograms } from '../src/core/gittrust';
+import { runHook } from '../src/core/hooks';
 import { DEFAULT_PROFILES } from '../src/core/presets';
 import { programPath, run, setAppRoot, startApart } from '../src/core/proc';
 import { Room } from '../src/core/room';
@@ -1064,8 +1067,68 @@ async function terminals(): Promise<void> {
   await t.closeAll();
 }
 
+/** A command that leaves a program running, which holds its output: the answer, the time limit and 중단 don't wait for that. */
+async function leftRunning(): Promise<void> {
+  const dir = path.join(base, 'left');
+  mkdirSync(dir, { recursive: true });
+  // It prints all the time, as a server does, and ends by itself long after anything here.
+  writeFileSync(path.join(dir, 'left.mjs'), `import { appendFileSync, writeFileSync } from 'node:fs';
+const f = process.argv[2];
+writeFileSync(f + '.pid', String(process.pid));
+setInterval(() => { console.log('tick'); appendFileSync(f, '.'); }, 100);
+setTimeout(() => process.exit(0), 90000);`);
+  const leave = (name: string) => `Start-Process -NoNewWindow node -ArgumentList 'left.mjs','${name}'; while (-not (Test-Path ${name}.pid)) { Start-Sleep -Milliseconds 50 }; 'started'`;
+  const size = (name: string) => (existsSync(path.join(dir, name)) ? statSync(path.join(dir, name)).size : 0);
+  const ctx = (signal = new AbortController().signal) => ({ cwd: dir, canWrite: true, ask: async () => true, signal }) as unknown as Parameters<typeof runTool>[2];
+  const timed = async <T>(what: Promise<T>) => {
+    const t = Date.now();
+    const r = await what;
+    return { r, ms: Date.now() - t };
+  };
+  const ac = new AbortController();
+  const stop = until(() => existsSync(path.join(dir, 'c.pid')), 'the command to stop').then(() => ac.abort());
+  const [tool, hook, stopped, late] = await Promise.all([
+    timed(runTool('run_command', { command: leave('a'), timeout_sec: 60 }, ctx())),
+    timed(runHook(leave('b'), dir, { timeoutMs: 60_000 })),
+    timed(runTool('run_command', { command: `${leave('c')}; Start-Sleep 80`, timeout_sec: 85 }, ctx(ac.signal))),
+    timed(runHook(`${leave('d')}; Start-Sleep 80`, dir, { timeoutMs: 12_000 })),
+  ]);
+  await stop;
+  const said = [tool, hook, stopped, late].map((x) => `${x.ms}ms ${JSON.stringify(x.r).slice(0, 160)}`).join(' | ');
+  check(tool.r.ok && hook.r.ok && Math.max(tool.ms, hook.ms) < 45_000, 'a command that leaves a program running is answered as it ends', said);
+  check(/started/.test(tool.r.output) && /계속 돌고 있어/.test(tool.r.output) && /계속 돌고 있어요/.test(hook.r.output), 'and says that it runs on', said);
+  check(!stopped.r.ok && !late.r.ok && Math.max(stopped.ms, late.ms) < 45_000, 'one that is stopped, or out of time, is answered then', said);
+  const was = [size('a'), size('b')];
+  await until(() => size('a') > was[0] + 5 && size('b') > was[1] + 5, 'the programs left to go on', 10_000).catch(() => undefined);
+  check(size('a') > was[0] + 5 && size('b') > was[1] + 5, 'the program left behind goes on, also when it prints', `${was} → ${[size('a'), size('b')]}`);
+  // The two others ended with their command: their numbers may be someone else's by now.
+  for (const name of ['a', 'b'])
+    try {
+      process.kill(Number(readFileSync(path.join(dir, `${name}.pid`), 'utf8')));
+    } catch {
+      /* gone already */
+    }
+}
+
+/** git's own settings show a Korean file name as numbers: here it is the name. */
+async function koreanNames(): Promise<void> {
+  const dir = path.join(base, 'korean');
+  repo(dir, { '한글 이름.txt': 'a\n', '메모.md': 'a\n' });
+  const from = git(dir, 'rev-parse', 'HEAD');
+  git(dir, 'config', 'core.quotepath', 'true');
+  writeFileSync(path.join(dir, '메모.md'), 'b\n');
+  writeFileSync(path.join(dir, '새 파일.txt'), 'c\n');
+  const plain = git(dir, 'diff');
+  const now = await G.workingDiff(dir);
+  const seen = [`${now.diff}\n${now.status}`, (await G.git(dir, ['status', '--short'])).stdout];
+  git(dir, 'add', '-A');
+  git(dir, 'commit', '-qm', 'more');
+  seen.push(await G.diffRange(dir, from, 'HEAD'), await G.diffStat(dir, from, 'HEAD'));
+  check(/\\3\d\d/.test(plain) && seen.every((x) => /메모\.md/.test(x) && /새 파일\.txt/.test(x) && !/\\\d{3}/.test(x)), 'Korean file names stay readable in changes, whatever git is set to', JSON.stringify(seen.map((x) => x.slice(0, 160))));
+}
+
 // They share nothing (each has its own folder), so they run at once; names on the command line pick some of them.
-const sections = { restores, heldFile, starts, cleanUp, leftOut, manyNew, restoreOrder, atOnce, pluginLinks, keys, saves, deletedAgent, stuckMerge, foreignMerge, lateEdits, leftMerge, pushes, gitUpdate, overwrites, slowMerge, unfinished, gitPrograms, badPlugins, terminals };
+const sections = { restores, heldFile, starts, cleanUp, leftOut, manyNew, restoreOrder, atOnce, pluginLinks, keys, saves, deletedAgent, stuckMerge, foreignMerge, lateEdits, leftMerge, pushes, gitUpdate, overwrites, slowMerge, unfinished, gitPrograms, badPlugins, terminals, leftRunning, koreanNames };
 const picked = process.argv.slice(2);
 await Promise.all(Object.entries(sections).map(([name, run]) => (picked.length && !picked.includes(name) ? undefined : section(name, run))));
 for (let i = 0; i < 5; i++) {

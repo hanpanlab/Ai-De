@@ -1,7 +1,7 @@
 // Ai-De server: serves the UI on 127.0.0.1 and opens it in the app's own WebView2 window (an Edge app window as fallback).
 // Usage: node dist/server.js [--no-open] [--keep-alive] [--port N] [--project DIR]
 import { spawn, type SpawnOptions } from 'node:child_process';
-import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { createReadStream, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -444,6 +444,38 @@ function readJson(req: http.IncomingMessage): Promise<any> {
 }
 
 type Handler = (body: any) => Promise<unknown> | unknown;
+
+/**
+ * A browser opens six connections to one address, the event stream's among them, for all the app's windows together. Five
+ * merges or checks that each held one until it was done left none for 중단 or a key typed in a terminal. So a window
+ * waits this long for an answer; one that takes longer gets a number instead, is told when it is there, and fetches it.
+ */
+const HOLD_MS = 400;
+const KEEP_ANSWER_MS = 10 * 60_000;
+/** The answers under way (undefined) and those not fetched yet. */
+const later = new Map<string, string | undefined>();
+
+function answerLater(answer: Promise<string>): string {
+  const id = randomUUID();
+  later.set(id, undefined);
+  void answer.then((text) => {
+    later.set(id, text);
+    broadcast({ type: 'answer', id });
+    // A window that was closed meanwhile never comes for it.
+    setTimeout(() => later.delete(id), KEEP_ANSWER_MS).unref();
+  });
+  return JSON.stringify({ ok: true, later: id });
+}
+
+/** The answer as it would have been sent, or that it is still being worked on. */
+function fetchAnswer(id: string): { waiting: true } | { text: string } {
+  if (!later.has(id)) throw new Error('결과를 받지 못했어요. 화면에서 어떻게 됐는지 확인해 주세요.');
+  const text = later.get(id);
+  if (text === undefined) return { waiting: true };
+  later.delete(id);
+  return { text };
+}
+
 const actions: Record<string, Handler> = {
   // Asked by a second start: a window opened on a server that is closing would be left without one.
   ping: () => {
@@ -451,6 +483,7 @@ const actions: Record<string, Handler> = {
     return { ok: true };
   },
   state: () => fullState(),
+  answer: (b) => fetchAnswer(String(b.id ?? '')),
   'update.check': () => updater.check(),
   'update.apply': (b) => applyUpdate(b.stopCommands === true),
   'project.open': (b) => app.openProject(String(b.dir ?? ''), b.trustGit === true),
@@ -596,7 +629,7 @@ const QUIET = new Set(
   (
     'log.screen crash.seen pty.input pty.resize pty.info attach.add fs.folders fs.files fs.list fs.read git.status git.diff ' +
     'task.diff task.files task.read task.prStatus tool.detail agents.logs agents.registry agents.loginInfo session.search setups.list ' +
-    'instructions.get env.gitUser github.status local.find preview.probe tools.look checkpoint.preview checkpoint.diff app.closing'
+    'instructions.get env.gitUser github.status local.find preview.probe tools.look checkpoint.preview checkpoint.diff app.closing answer'
   ).split(' '),
 );
 const SLOW_MS = 5000;
@@ -704,16 +737,28 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
       return;
     }
     const from = performance.now();
-    try {
-      const body = await readJson(req);
-      if (restarting) throw new Error('새 버전으로 다시 시작하는 중이에요. 잠시 뒤에 다시 해 주세요.');
-      const result = await handler(body);
-      noteAction(name, performance.now() - from);
-      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' }).end(JSON.stringify({ ok: true, result: result ?? null }));
-    } catch (e: any) {
-      noteAction(name, performance.now() - from, e ?? '알 수 없는 오류');
-      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' }).end(JSON.stringify({ ok: false, error: String(e?.message ?? e), code: typeof e?.code === 'string' ? e.code : undefined }));
+    const work = async (): Promise<string> => {
+      try {
+        const body = await readJson(req);
+        if (restarting && name !== 'answer') throw new Error('새 버전으로 다시 시작하는 중이에요. 잠시 뒤에 다시 해 주세요.');
+        const result = await handler(body);
+        noteAction(name, performance.now() - from);
+        return JSON.stringify({ ok: true, result: result ?? null });
+      } catch (e: any) {
+        noteAction(name, performance.now() - from, e ?? '알 수 없는 오류');
+        return JSON.stringify({ ok: false, error: String(e?.message ?? e), code: typeof e?.code === 'string' ? e.code : undefined });
+      }
+    };
+    const answer = work();
+    let text: string | undefined;
+    // An update restarts the server right after its answer: nobody could fetch that one.
+    if (req.headers['x-ai-de-later'] !== '1' || name === 'update.apply') text = await answer;
+    else {
+      let hold: NodeJS.Timeout | undefined;
+      text = await Promise.race([answer, new Promise<undefined>((r) => (hold = setTimeout(() => r(undefined), HOLD_MS)))]);
+      clearTimeout(hold);
     }
+    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' }).end(text ?? answerLater(answer));
     return;
   }
 

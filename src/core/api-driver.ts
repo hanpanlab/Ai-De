@@ -34,7 +34,15 @@ function systemPrompt(cwd: string): string {
 }
 
 function supportsServerFallback(model: string): boolean {
-  return /^claude-(fable-5|opus-5|sonnet-5-5)/.test(model);
+  return /^claude-(fable-5|opus-5|sonnet-5-[56])/.test(model);
+}
+
+/**
+ * Anthropic's own address, where one field keeps the conversation so far for a few minutes: the next step of a turn then
+ * reads it at a fraction of the price. Elsewhere it may be refused (Amazon Bedrock does), so it isn't sent there.
+ */
+function cachesConversation(baseURL: string): boolean {
+  return /^https:\/\/api\.anthropic\.com(\/|$)/i.test(baseURL);
 }
 
 export class ApiDriver implements AgentDriver {
@@ -264,6 +272,7 @@ export class ApiDriver implements AgentDriver {
         tools,
       };
       if (this.profile.effort) params.output_config = { effort: this.profile.effort };
+      if (cachesConversation(this.client.baseURL)) params.cache_control = { type: 'ephemeral' };
       if (supportsServerFallback(model)) {
         params.betas = ['server-side-fallback-2026-07-01'];
         params.fallbacks = 'default';

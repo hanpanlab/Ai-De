@@ -171,7 +171,7 @@ export const PROVIDERS: Provider[] = [
         about: 'Anthropic API에 바로 연결돼요.',
         keyUrl: 'https://platform.claude.com/settings/keys',
         ref: 'anthropic',
-        prefer: [/^claude-opus-5-5$/, /^claude-opus-/, /^claude-/],
+        prefer: [/^claude-opus-/, /^claude-/],
         baseUrl: 'https://api.anthropic.com',
         apiFormat: 'anthropic',
         maxTokens: 16000,

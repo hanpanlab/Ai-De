@@ -179,7 +179,8 @@ async function killed(): Promise<void> {
   const data = path.join(base, 'killed');
   const s = await start(data);
   await s.call('log.screen', { where: '시험', text: '꺼지기 직전' });
-  await sleep(700);
+  // Written half a second later; longer on a busy computer.
+  for (const end = Date.now() + 5000; !/꺼지기 직전/.test(logs(s)) && Date.now() < end; ) await sleep(50);
   s.child.kill();
   await s.ended();
   const next = await start(data);

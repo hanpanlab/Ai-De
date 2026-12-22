@@ -34,7 +34,24 @@ const WANTS: Record<Careful, string> = {
 /** A command's name at a place where one can stand, or in quotes in a script (spawn("rm"), execSync('npm i')). */
 const cmd = (names: string) => new RegExp(String.raw`(?:^|[\s;&|({\x60"'=@/\\])(?:${names})(?:\.exe|\.cmd)?(?=$|[\s;&|)}"'\x60,])`, 'im');
 
-const RULES: { is: Careful; text: string; on: RegExp[] }[] = [
+/**
+ * A git command, told by its name and by what comes after it up to the command's end. Each command is read once: looking
+ * for that end again from every word took seconds with a long text, and the whole app stood still meanwhile.
+ */
+function git(name: string, how: RegExp): { test(text: string): boolean } {
+  const at = new RegExp(String.raw`\s${name}\b`, 'i');
+  return {
+    test(text) {
+      for (const [one] of text.matchAll(/\bgit\b[^\n;&|]*/gi)) {
+        const from = one.search(at);
+        if (from >= 0 && how.test(one.slice(from))) return true;
+      }
+      return false;
+    },
+  };
+}
+
+const RULES: { is: Careful; text: string; on: { test(text: string): boolean }[] }[] = [
   {
     is: 'delete',
     text: '파일을 지워요',
@@ -52,8 +69,12 @@ const RULES: { is: Careful; text: string; on: RegExp[] }[] = [
     on: [
       /\bgit\b[^\n;&|]{0,400}\s(clean|restore|rebase|filter-branch|filter-repo|update-ref|gc|prune)\b/i,
       /\bgit\b[^\n;&|]{0,400}\sreset\b/i,
-      /\bgit\b[^\n;&|]{0,400}\scheckout\b[^\n;&|]*(\s--(\s|$)|\s\.(\s|$)|\s-f\b|--force)/i,
-      /\bgit\b[^\n;&|]{0,400}\s(switch\b[^\n;&|]*(--discard-changes|--force|\s-f\b)|stash\s+(drop|clear)|branch\b[^\n;&|]*\s(-D|-d|--delete|-f|--force)\b|tag\b[^\n;&|]*\s(-d|--delete)\b|worktree\s+remove|commit\b[^\n;&|]*--amend)/,
+      git('checkout', /\s--(\s|$)|\s\.(\s|$)|\s-f\b|--force/i),
+      git('switch', /--discard-changes|--force|\s-f\b/),
+      git('branch', /\s(-D|-d|--delete|-f|--force)\b/),
+      git('tag', /\s(-d|--delete)\b/),
+      git('commit', /--amend/),
+      /\bgit\b[^\n;&|]{0,400}\s(stash\s+(drop|clear)|worktree\s+remove)/,
     ],
   },
   {
@@ -72,10 +93,10 @@ const RULES: { is: Careful; text: string; on: RegExp[] }[] = [
     is: 'install',
     text: '프로그램이나 패키지를 설치해요',
     on: [
-      /\b(npm|pnpm|yarn|bun)(\.cmd)?\s+(-\S+\s+)*(i|install|add|ci|link|update|upgrade|up|dlx|create|init)\b/i,
-      /(^|[\n;&|]\s*)(yarn|pnpm)\s*($|[\n;&|])/i,
+      /\b(npm|pnpm|yarn|bun)(\.cmd)?\s+(-\S+\s+){0,200}(i|install|add|ci|link|update|upgrade|up|dlx|create|init)\b/i,
+      /(^|[\n;&|][^\S\n]*)(yarn|pnpm)\s*($|[\n;&|])/i,
       /\b(npx|bunx|uvx|pipx)(\.cmd)?\s+(-y|--yes|run|install|\S+@)/i,
-      /\b(pip|pip3|uv|conda|mamba|poetry|gem|cargo|go|composer|brew|apt|apt-get|dnf|yum|winget|choco|scoop|msiexec|dotnet\s+(tool|add|workload))\b(\s+-\S+)*\s+(pip\s+)?(install|add|get|sync|update|upgrade|require|package|\/i)\b/i,
+      /\b(pip|pip3|uv|conda|mamba|poetry|gem|cargo|go|composer|brew|apt|apt-get|dnf|yum|winget|choco|scoop|msiexec|dotnet\s+(tool|add|workload))\b(\s+-\S+){0,200}\s+(pip\s+)?(install|add|get|sync|update|upgrade|require|package|\/i)\b/i,
       /\bplaywright\s+install\b/i,
       /\b(install-module|install-package|install-script|add-appxpackage|msiexec|start-bitstransfer)\b/i,
     ],
@@ -92,7 +113,7 @@ const RULES: { is: Careful; text: string; on: RegExp[] }[] = [
       /-verb\s+["']?runas/i,
       /\bHK(LM|CU|CR|U|EY_\w+)[:\\]/i,
       /\[(system\.)?environment\]::setenvironmentvariable/i,
-      /\bgit\s+config\b[^\n;&|]*--(global|system)/i,
+      /\bgit\s+config\b[^\n;&|]{0,400}--(global|system)/i,
       /\bnpm\s+config\s+(set|delete)\b/i,
     ],
   },
@@ -194,19 +215,21 @@ export function withoutShell(command: string): string {
   return (q === '"' || q === "'") && inner.length > 1 && inner.endsWith(q) ? inner.slice(1, -1).trim() : inner;
 }
 
+// git's options before its command, each with a value or none. A value never starts with a dash: were a word able to be either,
+// every option in a row would double the ways to read them, and forty would stop the app for good.
 const DOES: [RegExp, string][] = [
   [/^(rm|rmdir|del|erase|rd|ri|remove-item)\b/i, '파일을 지워요'],
-  [/^git\s+(-\S+\s+(\S+\s+)?)*push\b/i, '커밋을 원격 저장소에 올려요'],
-  [/^git\s+(-\S+\s+(\S+\s+)?)*(clone|pull|fetch)\b/i, '원격 저장소에서 받아 와요'],
+  [/^git\s+(-\S+\s+([^-\s]\S*\s+)?)*push\b/i, '커밋을 원격 저장소에 올려요'],
+  [/^git\s+(-\S+\s+([^-\s]\S*\s+)?)*(clone|pull|fetch)\b/i, '원격 저장소에서 받아 와요'],
   [/^(npm|pnpm|yarn|bun)(\.cmd)?\s+(i|install|add|ci)\b|^(python3?\s+-m\s+)?(pip3?|uv)\s+(pip\s+)?(install|add|sync)\b|^(winget|choco|scoop)\s+install\b/i, '패키지나 프로그램을 설치해요'],
   [/^(curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod)\b/i, '웹 주소에 요청을 보내요'],
   [/^(npm|pnpm|yarn|bun)(\.cmd)?\s+(run\s+)?test\b|^(npx\s+)?(vitest|jest|mocha|playwright\s+test)\b|^(python3?\s+-m\s+)?pytest\b|^(dotnet|cargo|go|mvn|gradle)\s+test\b/i, '시험을 돌려요'],
   [/^(npm|pnpm|yarn|bun)(\.cmd)?\s+(run\s+)?build\b|^(npx\s+)?(tsc|vite\s+build|webpack|esbuild)\b|^(dotnet|cargo|go)\s+build\b|^make\b|^msbuild\b/i, '빌드하거나 코드를 검사해요'],
   [/^(npm|pnpm|yarn|bun)(\.cmd)?\s+(run\s+)?(dev|start|serve|preview)\b|^(npx\s+)?(vite|next\s+dev|http-server|serve)\b|^python3?\s+-m\s+http\.server\b/i, '개발 서버를 켜요'],
   [/^(npx\s+)?(eslint|prettier|biome|ruff|black)\b|^(npm|pnpm|yarn|bun)(\.cmd)?\s+(run\s+)?(lint|format)\b/i, '코드 모양을 검사해요'],
-  [/^git\s+(-\S+\s+(\S+\s+)?)*(status|diff|log|show|blame|branch|rev-parse|remote|describe)\b/i, 'git 기록과 바뀐 내용을 봐요'],
-  [/^git\s+(-\S+\s+(\S+\s+)?)*ls-files\b|^(ls|dir|tree|find|fd|get-childitem|gci|pwd|get-location|test-path)\b/i, '파일 목록을 봐요'],
-  [/^git\s+(-\S+\s+(\S+\s+)?)*(add|commit|stage)\b/i, '바뀐 내용을 git에 커밋해요'],
+  [/^git\s+(-\S+\s+([^-\s]\S*\s+)?)*(status|diff|log|show|blame|branch|rev-parse|remote|describe)\b/i, 'git 기록과 바뀐 내용을 봐요'],
+  [/^git\s+(-\S+\s+([^-\s]\S*\s+)?)*ls-files\b|^(ls|dir|tree|find|fd|get-childitem|gci|pwd|get-location|test-path)\b/i, '파일 목록을 봐요'],
+  [/^git\s+(-\S+\s+([^-\s]\S*\s+)?)*(add|commit|stage)\b/i, '바뀐 내용을 git에 커밋해요'],
   [/^git\s+init\b/i, 'git 저장소를 만들어요'],
   [/^(cat|type|head|tail|less|more|bat|get-content|gc|sed\s+-n)\b(?![^\n|;&]*[^2&]>)/i, '파일을 읽어요'],
   [/^(rg|grep|egrep|findstr|select-string|sls)\b/i, '파일에서 글자를 찾아요'],

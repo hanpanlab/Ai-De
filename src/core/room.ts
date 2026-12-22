@@ -936,7 +936,8 @@ export class Room {
     void this.activeDriver?.cancel();
     this.askAbort?.abort();
     void this.askDriver?.cancel();
-    this.dropPermissions(() => true);
+    // A parallel task's card stays: the task goes on, and without an answer it would do its work without that command.
+    this.dropPermissions((p) => !p.taskId);
     this.emitStatus();
     if (this.active || dropped) this.system('중단했어요.');
   }

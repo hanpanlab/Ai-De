@@ -1,6 +1,7 @@
 // Process helpers: command resolution on Windows, clean env, tree kill.
 import { spawn, execFile, type ChildProcess, type SpawnOptions } from 'node:child_process';
 import { existsSync, readFileSync, statSync } from 'node:fs';
+import type { Socket } from 'node:net';
 import path from 'node:path';
 import { AGY_COMMAND } from './presets';
 import { TOOL_COMMANDS, TOOLS, type ToolId } from './providers';
@@ -413,6 +414,47 @@ export function endAt(child: ChildProcess, ms: number, onLate?: () => void): Nod
     child.stdout?.destroy();
     child.stderr?.destroy();
   }, ms);
+}
+
+/** A program that has ended is read to the end of its output: until it is quiet for this long, and no longer than that in all. */
+const QUIET_MS = 300;
+const DRAIN_MS = 2000;
+
+/**
+ * Tells once that a program has ended and its output is read. 'close' alone may not come for hours: a program it left
+ * running (a dev server from Start-Process -NoNewWindow) holds the output open, and ending the tree of one that is gone
+ * reaches nothing. `left`: there is such a program. It goes on, and what it prints is still read, though nobody gets it:
+ * with the pipe closed under it, it could end at its next line.
+ */
+export function onEnded(child: ChildProcess, done: (code: number | null, left: boolean) => void): void {
+  const streams = [child.stdout, child.stderr].filter((s) => !!s);
+  let over = false;
+  let quiet: NodeJS.Timeout | undefined;
+  let longest: NodeJS.Timeout | undefined;
+  const end = (code: number | null, left: boolean) => {
+    if (over) return;
+    over = true;
+    clearTimeout(quiet);
+    clearTimeout(longest);
+    if (left)
+      for (const s of streams) {
+        s.removeAllListeners('data');
+        s.resume();
+        (s as Partial<Socket>).unref?.();
+      }
+    done(code, left);
+  };
+  child.once('close', (code) => end(code, false));
+  child.once('exit', (code) => {
+    if (over) return;
+    const again = () => {
+      clearTimeout(quiet);
+      if (!over) quiet = setTimeout(() => end(code, true), QUIET_MS);
+    };
+    for (const s of streams) s.on('data', again);
+    longest = setTimeout(() => end(code, true), DRAIN_MS);
+    again();
+  });
 }
 
 /** `killed`: stopped at the time limit (its exit code then says nothing). */

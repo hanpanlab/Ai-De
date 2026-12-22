@@ -161,6 +161,34 @@ const noop = () => undefined;
   check('anthropic: 두 번째 요청에 assistant 블록 원본 + tool_result', second?.messages?.[1]?.content?.[1]?.type === 'tool_use' && second?.messages?.[2]?.content?.[0]?.type === 'tool_result');
 }
 
+// 4b. The conversation so far is kept at Anthropic's own address only: elsewhere the field may be refused. (Nothing leaves
+// this computer: a request to that address goes to the fake server.)
+{
+  const real = globalThis.fetch;
+  const asked: string[] = [];
+  globalThis.fetch = ((url: any, init: any) => {
+    const u = String(url?.url ?? url);
+    asked.push(new URL(u).host);
+    return real(u.replace('https://api.anthropic.com', `http://127.0.0.1:${port}`), init);
+  }) as typeof fetch;
+  try {
+    const body = async (baseUrl: string | undefined, model: string) => {
+      const from = seen.anthropic.length;
+      const d = new ApiDriver({ id: 'c', name: 'C', color: '#000', enabled: true, driver: 'api', apiFormat: 'anthropic', baseUrl, model, apiKeyRef: 'anthropic' }, dir, getSecret, noop);
+      await d.setRole('leader');
+      await d.prompt('목록 보여 줘', events([]));
+      return seen.anthropic.slice(from).map((x) => x.body);
+    };
+    const own = [...(await body(undefined, 'claude-opus-5-6')), ...(await body('https://api.anthropic.com', 'claude-sonnet-5-6'))];
+    const other = await body(`http://127.0.0.1:${port}`, 'claude-opus-5-6');
+    check('anthropic: 자기 주소면 앞의 대화를 캐시함', own.length === 4 && own.every((b) => b.cache_control?.type === 'ephemeral') && asked.slice(0, 4).every((h) => h === 'api.anthropic.com'), `${own.map((b) => JSON.stringify(b.cache_control))} ${asked}`);
+    check('anthropic: 다른 주소에는 캐시 필드를 안 보냄', other.length === 2 && other.every((b) => !('cache_control' in b)));
+    check('anthropic: Opus 5.6과 Sonnet 5.6도 fallback을 씀', [...own, ...other].every((b) => b.fallbacks === 'default'));
+  } finally {
+    globalThis.fetch = real;
+  }
+}
+
 // 5. Anthropic: a key changed in settings is used from the next turn, without restarting the agent.
 {
   const p: AgentProfile = { id: 'claude-api', name: 'Claude API', color: '#000', enabled: true, driver: 'api', apiFormat: 'anthropic', baseUrl: `http://127.0.0.1:${port}`, model: 'claude-opus-5-5', apiKeyRef: 'anthropic' };
