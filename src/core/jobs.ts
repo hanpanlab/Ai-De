@@ -507,7 +507,8 @@ export class Jobs {
     const left = this.h.tasks().filter((t) => t.job && over.has(t.job.id) && t.status !== 'merged' && t.status !== 'discarded');
     if (!left.length) return;
     await this.act(async () => {
-      for (const t of left) if (over.get(t.job!.id)!.state === 'merged') await this.h.settle(t).catch(() => undefined);
+      // Let go of meanwhile (the conversation was cleared), a task stays for the user to decide about.
+      for (const t of left) if (t.job && over.get(t.job.id)?.state === 'merged') await this.h.settle(t).catch(() => undefined);
     });
     this.free(new Set(over.keys()), '나눠 맡긴 일이 끝난 뒤에 남은 작업이에요. 필요 없으면 폐기해 주세요.');
   }

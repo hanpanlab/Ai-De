@@ -336,6 +336,9 @@ try {
     const said = [];
     for (const win of ['win0', 'win0', 'win1']) said.push((await api('app.closing', { win })).result?.keep);
     check(said.join() === 'false,false,true', 'of two windows closing at once, the second keeps the app going', said.join());
+    await api('app.stays', { win: 'win0' });
+    const other = (await api('app.closing', { win: 'win1' })).result?.keep;
+    check(other === false, 'once the user has said no in the first, the second is not the last any more', String(other));
     for (const w of windows) w.abort();
   }
 

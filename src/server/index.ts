@@ -561,6 +561,8 @@ const actions: Record<string, Handler> = {
     const keep = last && app.keepsRunning();
     return { work: flag('--keep-alive') || !last || (keep && b.quit !== true) ? [] : await app.work(), keep };
   },
+  /** The user said no after all. */
+  'app.stays': (b) => void leaving.delete(String(b.win ?? '')),
   'app.keepRunning': (b) => app.setKeepRunning(b.on === true),
   'agents.logs': (b) => app.agentLogs(String(b.agentId)),
   // An error in the window's own code.
@@ -665,7 +667,7 @@ const QUIET = new Set(
   (
     'log.screen crash.seen pty.input pty.resize pty.info attach.add fs.folders fs.files fs.list fs.read git.status git.diff ' +
     'task.diff task.files task.read task.prStatus tool.detail agents.logs agents.registry agents.loginInfo session.search setups.list ' +
-    'instructions.get env.gitUser github.status local.find preview.probe tools.look checkpoint.preview checkpoint.diff app.closing answer'
+    'instructions.get env.gitUser github.status local.find preview.probe tools.look checkpoint.preview checkpoint.diff app.closing app.stays answer'
   ).split(' '),
 );
 const SLOW_MS = 5000;

@@ -1,7 +1,7 @@
 // 「리더에게 맡기기」 with scripted fake agents (no AI calls): the leader's plan, the parts' way through check, review and
 // send-backs, what the user decides on the card, putting the parts together and the merge.
 // Usage: npx tsx scripts/job-test.ts [part/parts]   (needs git on PATH)
-import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import * as G from '../src/core/git';
 import { isFine, lineOf, planFromLines, readPlan, sizeOf, testsPassed } from '../src/core/jobs';
@@ -708,6 +708,20 @@ if (mine()) {
   await v.room.clear();
   check(v.room.snapshot().tasks.every((x) => x.status === 'merged' || !x.job), 'cleared with its card, a merged job leaves no task that only the card could end', JSON.stringify(v.room.snapshot().tasks.map((x) => [x.status, !!x.job])));
   await v.room.dispose();
+
+  const w = await open('cleared');
+  await w.post('나눠 줘');
+  await w.room.jobs.start(w.job().id);
+  await until(() => w.job().state === 'ready', 'ready', 60000);
+  await w.idle('idle');
+  const { h } = w.room.jobs as any;
+  const settle = h.settle;
+  let first: Promise<void> | undefined;
+  h.settle = async (x: any) => (await (first ??= w.room.clear()), settle(x));
+  const went = await w.room.jobs.merge(w.job().id).then(String, (e) => e.message);
+  await w.idle('idle after the merge');
+  check(went === 'true' && !!read(w.dir, 'due.ts') && w.room.snapshot().tasks.every((x) => x.status === 'merged' || !x.job), 'a conversation cleared while the folders go does not make the merge a failure', `${went} ${JSON.stringify(w.room.snapshot().tasks.map((x) => [x.status, !!x.job]))}`);
+  await w.room.dispose();
 }
 
 // 16. Stopped and taken up again while a part is still being started: each part gets one task. Nobody to do it alone.
@@ -814,6 +828,22 @@ if (mine()) {
   put(path.join(top, '.git', 'hooks'), 'pre-commit', '#!/bin/sh\nexit 0\n');
   await host.commitProject();
   check(git(top, 'show', '--name-only', '--format=', 'HEAD').trim().split('\n').length === 3 && git(top, 'status', '--porcelain', '-uall').trim().split('\n').sort().join() === '?? .env,M .gitignore', "then the project's files are in, and the rest of the repository is as it was", git(top, 'status', '--porcelain', '-uall'));
+  // Something staged in a terminal while the app's commit was under way is not taken back with the app's own.
+  put(dir, 'main.ts', '4\n');
+  put(dir, 'other.ts', '1\n');
+  const failing = (meanwhile: () => void) => refusal(() => G.orStagedAsBefore(dir, async (done) => (git(dir, 'add', 'main.ts'), await done(), meanwhile(), Promise.reject(new Error('no')))));
+  await failing(() => undefined);
+  const alone = git(top, 'status', '--porcelain', '-uall').trim();
+  await failing(() => git(dir, 'add', 'other.ts'));
+  const both = git(top, 'diff', '--cached', '--name-only').trim();
+  check(alone.includes(' M packages/app/main.ts') && both === 'packages/app/main.ts\npackages/app/other.ts' && !existsSync(path.join(top, '.git', 'index.lock')), 'what a failed commit staged goes, and stays when something else was staged after it', `${alone} | ${both}`);
+  git(top, 'reset', '-q');
+  // The folder's name got other capitals than git knows it by.
+  renameSync(dir, `${dir}-x`);
+  renameSync(`${dir}-x`, path.join(top, 'packages', 'App'));
+  const named = (await host.uncommitted()).sort().join();
+  await host.commitProject();
+  check(named === 'main.ts,other.ts' && git(top, 'show', '--name-only', '--format=', 'HEAD').trim().split('\n').length === 2 && !/main|other/.test(git(top, 'status', '--porcelain', '-uall')), 'a folder whose name got other capitals still has its files named and committed', `${named} | ${git(top, 'status', '--porcelain', '-uall').trim()}`);
   await room.dispose();
 }
 

@@ -93,10 +93,10 @@ export async function commitFiles(dir: string, message: string, paths: string[])
   const known = new Set(st.files.map((f) => f.path));
   const chosen = paths.filter((p) => known.has(p));
   if (!chosen.length) throw new Error('고른 파일에 바뀐 내용이 없어요. 목록을 새로고침해 주세요.');
-  return orStagedAsBefore(dir, () => commitChosen(dir, msg, st, chosen));
+  return orStagedAsBefore(dir, (staged) => commitChosen(dir, msg, st, chosen, staged));
 }
 
-async function commitChosen(dir: string, msg: string, st: GitStatus, chosen: string[]): Promise<{ commit: string; output: string }> {
+async function commitChosen(dir: string, msg: string, st: GitStatus, chosen: string[], staged: () => Promise<void>): Promise<{ commit: string; output: string }> {
   const known = new Map(st.files.map((f) => [f.path, f]));
   const tmp = mkdtempSync(path.join(os.tmpdir(), 'ai-de-commit-'));
   try {
@@ -106,6 +106,7 @@ async function commitChosen(dir: string, msg: string, st: GitStatus, chosen: str
       writeFileSync(list, untracked.join('\0'));
       const add = await git(dir, ['--literal-pathspecs', 'add', `--pathspec-from-file=${list}`, '--pathspec-file-nul']);
       if (add.code !== 0) throw new Error(`파일을 추가하지 못했어요: ${(add.stderr || add.stdout).trim()}`);
+      await staged();
     }
     // A rename commits both sides.
     const all = chosen.flatMap((p) => [p, ...(known.get(p)!.from ? [known.get(p)!.from!] : [])]);

@@ -846,7 +846,7 @@ export class Room {
     this.updateSettings(this.castWith(next));
     this.hadAgents ||= this.members().length > 0;
     this.emitStatus();
-    for (const id of came) this.resetSession(id, this.messages.length);
+    for (const id of came) this.joins(id);
     for (const id of gone) {
       // Here only: its parallel tasks go on, with what was allowed for them.
       this.forgetAllowed(id, '');
@@ -913,10 +913,10 @@ export class Room {
       if (!ok) changed.push(id);
     }
     for (const id of changed) await this.dropDriver(id);
-    for (const p of profiles) if (!this.cursor.has(p.id)) this.resetSession(p.id, this.messages.length);
+    for (const p of profiles) if (!this.cursor.has(p.id)) this.joins(p.id);
     // One connected just now joins the conversation that is open: that is where the user connected it.
     const joined = came.filter((id) => !this.settings.memberIds.includes(id));
-    for (const id of joined) this.resetSession(id, this.messages.length);
+    for (const id of joined) this.joins(id);
     if (joined.length) this.updateSettings(this.castWith([...this.settings.memberIds, ...joined]));
     // The first AI connected with the project already open edits, as the first one on does in a new project.
     const first = this.members()[0];
@@ -1162,6 +1162,15 @@ export class Room {
     this.sessionMark.delete(id);
     this.historyEnd.set(id, seen);
     this.cursor.set(id, Math.max(0, seen - RECENT_CONTEXT));
+  }
+
+  /**
+   * An agent that takes part from now on: what has been said is history to it, but not the answer being written. That may
+   * yet end with a question to it, which it would take for one long answered.
+   */
+  private joins(id: string): void {
+    const writing = this.messages.findIndex((m) => m.streaming && !m.taskId);
+    this.resetSession(id, writing < 0 ? this.messages.length : writing);
   }
 
   /** Call after the driver started: a new session (crash, kill after a stop, new process) gets introduced again. */

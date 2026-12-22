@@ -28,6 +28,7 @@ import { copyIntoTask } from '../src/core/hooks';
 import { directives, emojiOf, QUICK_EMOJI, shownSoFar } from '../src/core/reactions';
 import { Room } from '../src/core/room';
 import { closeStep } from '../src/ui/closing';
+import { PtyFeeds } from '../src/ui/ptyfeed';
 import { initialState, reducer, type UiState } from '../src/ui/store';
 import { NotSentError, type AgentDriver, type AgentProfile, type ChatMessage, type DriverEvents, type Role, type RoomEvent, type RoomSettings, type TaskInfo } from '../src/core/types';
 import { base, check, failed, fmt, FakeDriver, gate, git, makeRoom, mine, own, profiles, sleep, until } from './fake-room';
@@ -2233,6 +2234,24 @@ if (mine()) {
   await t.room.dispose();
 }
 
+// Joining while another one answers: what that answer asks it is a question to it, not one long answered.
+if (mine()) {
+  const hold = gate();
+  const third = [...profiles, { ...profiles[1], id: 'c', name: 'C' }];
+  const slow = async (_p: string, _r: Role, _n: number, { ev }: { ev: DriverEvents }) => (ev.onText('생각 중. '), await hold.wait, '@a @c 이름을 뭘로 할까?');
+  const t = await makeRoom('joins', { mode: 'chat', leaderId: 'b', memberIds: ['b'] }, { a: () => '좋아', b: slow, c: () => '좋아' });
+  await t.room.setMembers(['b']);
+  t.room.postUser('봐 줘');
+  await until(() => !!t.agentMsgs()[0]?.text, 'b writes');
+  await t.room.setMembers(['a', 'b']);
+  await t.room.updateProfiles(third);
+  hold.open();
+  await t.settled();
+  const parts = ['a', 'c'].map((id) => t.drivers[id].prompts[0].split('[대화방 새 메시지]\n'));
+  check(parts.every(([old, news]) => old.includes('봐 줘') && !old.includes('뭘로 할까?') && news.includes('뭘로 할까?')), 'one that joins or is connected while another answers gets its question as a new message', JSON.stringify(parts.map((p) => p.at(-1)!.slice(0, 200))));
+  await t.room.dispose();
+}
+
 // Stopped while its setup runs: what was copied into the folder (a .env git doesn't ignore) stays out of the commit of what comes next.
 if (mine()) {
   const t = await makeRoom('halfsetup', { mode: 'lead', hooks: { copy: ['.env'], setup: 'node -e "setTimeout(()=>{},20000)"', check: '', postMerge: '', dev: '' } }, { a: (_p, _r, _n, { cwd }) => (writeFileSync(path.join(cwd, 'done.ts'), '1\n'), '했어요') }, { git: true });
@@ -2265,6 +2284,80 @@ if (mine()) {
   check(step({}) === 'hide' && step({ keeps: false }).includes('확인하지 못했어요. 닫으면'), 'one that is too busy to answer in time ends nothing by itself', `${step({})} | ${step({ keeps: false })}`);
   check(step({ quit: true, said: { ...busy, keep: true } }) === '끝내면 멈추는 것: 터미널 명령(npm)' && step({ quit: true }).includes('확인하지 못했어요. 끝내면') && step({ quit: true, said: idle }) === 'close', 'ending the app asks about what runs', step({ quit: true }));
   check(step({ connected: false }) === 'close' && step({ connected: false, lost: ['a.ts 편집'] }) === '저장하지 않은 것: a.ts 편집', 'with the server gone nothing runs: only what is not saved is asked about');
+}
+
+// A window's terminals: nothing twice, nothing missing and in order, whatever came first after a pause of the connection.
+if (mine()) {
+  type Info = { id: string; alive: boolean; code?: number };
+  const info = (id: string, x: Partial<Info> = {}): Info => ({ id, alive: true, ...x });
+  const copy = (id: string, all: string, x: Partial<Info> = {}, keep = all.length) => ({ info: info(id, x), data: all.slice(-keep), end: all.length });
+  const make = () => {
+    const asked: ((terms: ReturnType<typeof copy>[] | undefined) => void)[] = [];
+    let shown = '';
+    let ids = '';
+    const pty = new PtyFeeds<Info>(() => new Promise((ok, no) => asked.push((terms) => (terms ? ok({ terms }) : no(new Error('gone'))))), (list) => (ids = list.map((t) => t.id).join()));
+    const screen = { write: (s: string) => void (shown += s.replace(/\x1b\[\d+m|\r\n/g, '')), reset: () => void (shown = '') };
+    return { pty, asked, screen, text: () => shown, ids: () => ids, out: (id: string, data: string, at: number) => pty.event({ type: 'pty-data', id, data, at }) };
+  };
+  const later = () => sleep(1);
+
+  const a = make();
+  a.pty.event({ type: 'pty-list', list: [info('t')] });
+  a.out('t', 'AB', 0);
+  void a.pty.sync();
+  a.asked[0]([copy('t', 'ABC')]);
+  await later();
+  a.out('t', 'C', 2);
+  a.pty.attach('t', a.screen);
+  a.out('t', 'D', 3);
+  check(a.text() === 'ABCD' && a.asked.length === 1, 'output that the copy had already is not shown twice', `${a.text()} ${a.asked.length}`);
+
+  // "EF" goes by; more keeps coming while the copy is on its way.
+  a.out('t', 'G', 6);
+  a.out('t', 'H', 7);
+  a.asked[1]([copy('t', 'ABCDEFG')]);
+  a.out('t', 'I', 8);
+  await later();
+  a.out('t', 'J', 9);
+  await later();
+  check(a.text() === 'ABCDEFGHIJ' && a.asked.length === 2, 'output that comes while the missing part is on its way waits for it, and is not asked for again', `${a.text()} ${a.asked.length}`);
+
+  // The last output is missing as well when the end is told.
+  a.out('t', 'M', 12);
+  a.pty.event({ type: 'pty-exit', id: 't', code: 1 });
+  const early = a.text();
+  a.asked[2]([copy('t', 'ABCDEFGHIJKLM', { alive: false, code: 1 })]);
+  await later();
+  check(early === 'ABCDEFGHIJ' && a.text() === 'ABCDEFGHIJKLM[프로세스가 끝났어요 · 종료 코드 1]', 'the end is told after the last output, once', a.text());
+
+  // Another window opens one between the answer and its arrival, and this one hears of that first.
+  const b = make();
+  b.pty.event({ type: 'pty-list', list: [info('t')] });
+  void b.pty.sync();
+  b.out('u', 'new', 0);
+  b.pty.event({ type: 'pty-list', list: [info('t'), info('u')] });
+  b.asked[0]([copy('t', '')]);
+  await later();
+  b.pty.attach('u', b.screen);
+  check(b.ids() === 't,u' && b.text() === 'new', 'a terminal opened meanwhile stays in the list, with its output', `${b.ids()} ${b.text()}`);
+  void b.pty.sync();
+  b.asked[1]([copy('u', 'new')]);
+  await later();
+  check(b.ids() === 'u', 'one closed during the pause goes', b.ids());
+
+  // More went by than the server keeps; the answer never comes; the end comes to a terminal not looked at yet.
+  b.out('u', 'z', 100);
+  b.asked[2](undefined);
+  await later();
+  b.out('u', 'z', 101);
+  b.asked[3]([copy('u', 'x'.repeat(100) + 'zz', {}, 4)]);
+  await later();
+  check(b.text() === 'xxzz' && b.asked.length === 4, 'with more missing than the server keeps the view starts with what there is', `${b.text()} ${b.asked.length}`);
+  const c = make();
+  c.out('v', 'bye', 0);
+  c.pty.event({ type: 'pty-exit', id: 'v', code: 0 });
+  c.pty.attach('v', c.screen);
+  check(c.text() === 'bye[프로세스가 끝났어요 · 종료 코드 0]' && !c.asked.length, 'one that ended before it was looked at says so', c.text());
 }
 
 // Emoji and replies on messages: agents write "/react" and "/reply" lines, the user clicks. Nobody's turn starts by it;

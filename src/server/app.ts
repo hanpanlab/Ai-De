@@ -1768,7 +1768,8 @@ export class App {
     await new Promise<void>((resolve, reject) => {
       const child = spawn(programPath('powershell.exe'), ['-NoProfile', '-NonInteractive', '-Command', script], {
         windowsHide: true,
-        env: { ...process.env, AI_DE_DEL: Buffer.from(abs, 'utf8').toString('base64') },
+        // The functions used here don't take the long form of a path (\\?\C:\x), which Node also knows it by.
+        env: { ...process.env, AI_DE_DEL: Buffer.from(abs.replace(/^\\\\\?\\(?=[a-z]:\\)/i, ''), 'utf8').toString('base64') },
       });
       let err = '';
       child.stderr.on('data', (d) => (err += d.toString()));

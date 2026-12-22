@@ -232,9 +232,9 @@ function LongHint({ onSummarize }: { onSummarize: () => void }) {
   const sid = state.sessions?.activeId ?? '';
   // A job's parts have sessions of their own, which end with them.
   const own = room.messages.filter((m) => !m.side);
-  // Each agent's latest: one that shortened its context by itself has room again.
+  // Each agent's latest: one that shortened its context by itself has room again. A task has a session of its own.
   const full = new Map<string, number>();
-  for (const m of own) if (m.usage?.used && m.usage.size) full.set(m.author, m.usage.used / m.usage.size);
+  for (const m of own) if (!m.taskId && m.usage?.used && m.usage.size) full.set(m.author, m.usage.used / m.usage.size);
   const pct = Math.max(0, ...full.values());
   const long = own.length >= 200 || pct >= 0.7;
   if (!long || hidden === sid || room.activeAgentId) return null;

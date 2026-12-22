@@ -170,7 +170,8 @@ export function App() {
     dialog?.resolve(null);
     const yes = await new Promise<boolean>((resolve) => ask({ title: quit ? 'Ai-De를 끝낼까요?' : '창을 닫을까요?', body: step.body, ok: quit ? '끝내기' : '닫기', danger: true, resolve: (v) => resolve(v === true) }));
     closing.current = false;
-    if (yes) host.postMessage('close');
+    if (yes) return host.postMessage('close');
+    void call('app.stays', { win: windowId }).catch(() => undefined);
   };
   useEffect(() => {
     const host = (window as any).chrome?.webview;
