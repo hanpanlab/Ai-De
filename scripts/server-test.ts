@@ -2,6 +2,7 @@
 // posts a chat message, so no agent starts. Usage: npm run test:server   (builds first)
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { once } from 'node:events';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -67,7 +68,7 @@ writeFileSync(
 
 const child = spawn(process.execPath, ['dist/server.js', '--no-open', '--keep-alive', '--port', '0', '--project', proj], {
   cwd: path.resolve(import.meta.dirname, '..'),
-  env: { ...startEnv, AI_DE_DATA_DIR: data, GIT_CONFIG_GLOBAL: gitGlobal, AI_DE_ACP_REGISTRY: registryFile },
+  env: { ...startEnv, AI_DE_DATA_DIR: data, GIT_CONFIG_GLOBAL: gitGlobal, AI_DE_ACP_REGISTRY: registryFile, AI_DE_TEST_KEY: 'fixture-env' },
   stdio: ['ignore', 'pipe', 'pipe'],
 });
 let log = '';
@@ -201,6 +202,32 @@ try {
   check(u.ok && u.result.legacy === false && u.result.text === '한글\n', 'a UTF-8 file reads normally', JSON.stringify(u.result));
   const uw = await api('fs.write', { rel: 'utf8.txt', text: '한글 수정\n', eol: 'lf', baseMtime: u.result.mtimeMs });
   check(uw.ok && readFileSync(path.join(proj, 'utf8.txt'), 'utf8') === '한글 수정\n', 'a UTF-8 file saves', uw.error ?? '');
+
+  // The connection checker must choose the key according to the current profile, even with a stale form value.
+  {
+    const headers: (string | undefined)[] = [];
+    const models = http.createServer((request, response) => {
+      headers.push(request.headers.authorization);
+      response.end(JSON.stringify({ data: [{ id: 'fixture' }] }));
+    });
+    models.listen(0, '127.0.0.1');
+    try {
+      await once(models, 'listening');
+      const addr = models.address();
+      if (!addr || typeof addr === 'string') throw new Error('expected a local model endpoint');
+      const profile = { id: 'fixture', driver: 'api', apiFormat: 'openai', baseUrl: `http://127.0.0.1:${addr.port}/v1` };
+      const probe = async (apiKeyRef: string, expected: string | undefined) => {
+        const count = headers.length;
+        const result = await api('agents.check', { profile: { ...profile, apiKeyRef }, apiKey: 'fixture-input' });
+        return result.ok && headers.length === count + 1 && headers[count] === expected;
+      };
+      check(await probe('', undefined), 'a keyless profile ignores a stale API key');
+      check(await probe('env:AI_DE_TEST_KEY', 'Bearer fixture-env'), 'an environment key takes precedence over stale input');
+      check(await probe('fixture-key', 'Bearer fixture-input'), 'a named API key can still be tested before saving it');
+    } finally {
+      models.close();
+    }
+  }
 
   // 5. A name that merely starts with ".." is inside the project; "../" is not.
   const dots = await api('fs.create', { rel: '..notes.txt', dir: false });

@@ -386,6 +386,8 @@ export class Room {
   private setupKeep = new Map<string, Map<string, string>>();
   /** Each running task's run, so a discard can wait until its agent has let go of the folder. */
   private taskRuns = new Map<string, Promise<void>>();
+  /** From accepting a task until the git queries finish and it becomes visible in the queue. */
+  private pendingCreations = 0;
   /** The uncommitted changes of a task the user was last asked about before a merge; 'unread' when git couldn't list them. */
   private toldLost = new Map<string, G.Uncommitted[] | 'unread'>();
   /** Tasks being discarded: merge, PR and check refuse them meanwhile. */
@@ -855,14 +857,15 @@ export class Room {
    * Lines like "/task @agent description" create parallel tasks. Several names ("/task @a @b ...", or @all / @모두 / @전원) give
    * the same work to each of them; only leading names of enabled agents count, so a description may start with a mention.
    */
-  private parseTasks(text: string): { agentIds: string[]; description: string }[] {
-    const out: { agentIds: string[]; description: string }[] = [];
+  private parseTasks(text: string): { tasks: TaskProposal['items']; chat: string } {
+    const tasks: TaskProposal['items'] = [];
     const enabled = this.enabledProfiles();
     const ids = new Map(enabled.map((p) => [p.id.toLowerCase(), p.id]));
-    for (const line of stripCode(text).split(/\r?\n/)) {
-      const m = /^\s*\/task\s+(@.+)$/i.exec(line);
-      if (!m) continue;
-      let rest = m[1];
+    // Leave fenced examples alone. Read each command from the original line so inline code stays in the
+    // description, then remove that whole line from the text used for routing ordinary chat mentions.
+    const chat = text.replace(/```[\s\S]*?```|^[ \t]*\/task[ \t]+(@.*)$/gim, (line: string, args?: string) => {
+      if (!args) return line;
+      let rest = args;
       const agentIds: string[] = [];
       for (let a = /^@([A-Za-z0-9_-]+|모두|전원)\s+/i.exec(rest); a; a = /^@([A-Za-z0-9_-]+|모두|전원)\s+/i.exec(rest)) {
         const key = a[1].toLowerCase();
@@ -871,9 +874,10 @@ export class Room {
         for (const id of add) if (!agentIds.includes(id)) agentIds.push(id);
         rest = rest.slice(a[0].length);
       }
-      if (agentIds.length && rest.trim()) out.push({ agentIds, description: rest.trim() });
-    }
-    return out;
+      if (agentIds.length && rest.trim()) tasks.push({ agentIds, description: rest.trim() });
+      return '';
+    });
+    return { tasks, chat };
   }
 
   postUser(text: string, attachments?: Attachment[], replyTo?: string): void {
@@ -891,21 +895,16 @@ export class Room {
     });
     this.reviewsLeft = MAX_REVIEWS;
 
-    const tasks = this.parseTasks(trimmed);
+    const { tasks, chat } = this.parseTasks(trimmed);
     for (const t of tasks) void this.createTasks(t.agentIds, t.description, 'user');
-
-    const withoutTasks = trimmed
-      .split(/\r?\n/)
-      .filter((l) => !/^\s*\/task\s+@/i.test(l))
-      .join('\n');
-    if (!withoutTasks.trim()) return;
+    if (!chat.trim()) return;
 
     const enabled = this.enabledProfiles();
     if (!enabled.length) {
       this.system('켜진 에이전트가 없어요. 왼쪽 에이전트 목록의 「AI 연결」에서 쓸 AI를 연결해 주세요.');
       return;
     }
-    let recipients = this.parseMentions(withoutTasks, true);
+    let recipients = this.parseMentions(chat, true);
     // A reply to an agent's message is for that agent, whatever the mode.
     if (!recipients.length && target && enabled.some((p) => p.id === target.author)) recipients = [target.author];
     if (!recipients.length) {
@@ -1017,11 +1016,12 @@ export class Room {
   }
 
   /** The agent's next session starts over: what it had already seen comes back once as history (the last few messages). */
-  private resetSession(id: string, seen = this.cursor.get(id) ?? this.messages.length): void {
+  private resetSession(id: string, seen = Math.max(this.cursor.get(id) ?? this.messages.length, this.historyEnd.get(id) ?? 0)): void {
     this.introduced.delete(id);
     this.insSeen.delete(id);
     this.sessionMark.delete(id);
     this.historyEnd.set(id, seen);
+    // Rewind for context only. A second restart before the next turn must keep the same history boundary.
     this.cursor.set(id, Math.max(0, seen - RECENT_CONTEXT));
   }
 
@@ -1058,7 +1058,14 @@ export class Room {
   /** True while a turn runs, turns are queued or a task is running. */
   isBusy(): boolean {
     // mergeDepth: an after-merge command still waiting its turn has no stage on its (merged) task yet.
-    return this.turnRunning() || this.discarding.size > 0 || this.mergeDepth > 0 || this.tasks.some((t) => t.status === 'running' || t.status === 'queued' || !!t.stage);
+    return (
+      this.turnRunning() ||
+      this.pendingCreations > 0 ||
+      this.taskRuns.size > 0 ||
+      this.discarding.size > 0 ||
+      this.mergeDepth > 0 ||
+      this.tasks.some((t) => t.status === 'running' || t.status === 'queued' || !!t.stage)
+    );
   }
 
   /** A main-room turn runs or waits (parallel tasks work in their own folders and don't count). */
@@ -1690,8 +1697,11 @@ export class Room {
   }
 
   private route(profile: AgentProfile, role: Role, text: string, item: QueueItem, msg?: ChatMessage): void {
+    let chat = text;
     if (role === 'leader' && this.settings.mode === 'parallel') {
-      const tasks = this.parseTasks(text);
+      const parsed = this.parseTasks(text);
+      const tasks = parsed.tasks;
+      chat = parsed.chat;
       // With approval on, the plan waits on the agent's message for the user to edit and approve.
       if (tasks.length && this.settings.taskApproval && msg) {
         msg.proposal = { items: tasks.map((t) => ({ agentIds: t.agentIds, description: t.description })), state: 'pending' };
@@ -1700,7 +1710,7 @@ export class Room {
       } else for (const t of tasks) void this.createTasks(t.agentIds, t.description, profile.id);
     }
     // Replying to a review with "@reviewer thanks" would start a back-and-forth; a fix gets re-reviewed anyway.
-    const mentions = this.parseMentions(text, false).filter((id) => id !== profile.id && id !== item.reviewedBy);
+    const mentions = this.parseMentions(chat, false).filter((id) => id !== profile.id && id !== item.reviewedBy);
     const targets: QueueItem[] = mentions.map((id) => ({
       agentId: id,
       askedBy: profile.id,
@@ -1949,17 +1959,29 @@ export class Room {
   }
 
   async createTask(agentId: string, description: string, createdBy: string, group?: string): Promise<TaskInfo | undefined> {
+    if (this.disposed) return;
+    this.pendingCreations++;
+    try {
+      return await this.enqueueTask(agentId, description, createdBy, group);
+    } finally {
+      this.pendingCreations--;
+    }
+  }
+
+  private async enqueueTask(agentId: string, description: string, createdBy: string, group?: string): Promise<TaskInfo | undefined> {
     const profile = this.profile(agentId);
     if (!profile || !profile.enabled) {
       this.system(`작업을 만들 수 없어요: @${agentId} 에이전트가 없거나 꺼져 있어요.`);
       return undefined;
     }
     if (!this.gitRepo) this.gitRepo = await G.isGitRepo(this.projectDir).catch(() => false);
+    if (this.disposed) return;
     if (!this.gitRepo) {
       this.system('병렬 작업은 git 저장소에서만 쓸 수 있어요. 프로젝트 폴더에서 git init 후 커밋을 하나 만들어 주세요.');
       return undefined;
     }
     const base = await G.headCommit(this.projectDir);
+    if (this.disposed) return;
     if (!base) {
       this.system('병렬 작업을 하려면 커밋이 최소 하나 있어야 해요.');
       return undefined;
@@ -1968,6 +1990,7 @@ export class Room {
     const dirty = await G.hasChanges(this.projectDir).catch(() => false);
     const baseBranch = await G.currentBranch(this.projectDir).catch(() => undefined);
     const sub = (await G.prefixOf(this.projectDir)).replace(/\/$/, '') || undefined;
+    if (this.disposed) return;
     const id = shortId();
     const task: TaskInfo = {
       id,
@@ -1997,11 +2020,12 @@ export class Room {
   }
 
   private startQueuedTasks(): void {
+    if (this.disposed) return;
     const running = this.tasks.filter((t) => t.status === 'running').length;
     let slots = this.settings.maxConcurrentTasks - running;
     for (const t of this.tasks) {
       if (t.status !== 'queued') continue;
-      if (!this.profile(t.agentId)) {
+      if (!this.profile(t.agentId)?.enabled) {
         void this.endWithoutAgent(t);
         continue;
       }
@@ -2014,9 +2038,12 @@ export class Room {
     }
   }
 
-  /** A waiting task whose agent was deleted: nobody can start it, and left waiting it would keep the app busy for ever. */
+  /** A deleted or disabled agent must not start waiting work. A queued follow-up restores the previous result. */
   private async endWithoutAgent(t: TaskInfo): Promise<void> {
-    const why = `맡은 에이전트(@${t.agentId})가 목록에 없어서 시작하지 못했어요.`;
+    const disabled = !!this.profile(t.agentId);
+    const why = disabled
+      ? `맡은 에이전트(@${t.agentId})가 꺼져서 대기 중인 요청을 취소했어요.`
+      : `맡은 에이전트(@${t.agentId})가 목록에 없어서 시작하지 못했어요.`;
     const f = t.followUp;
     if (f) {
       const left = await this.dropFollowUp(t, f);
@@ -2025,10 +2052,11 @@ export class Room {
       this.system(`작업 #${t.id} ${t.note}`, true, t.id);
       return;
     }
-    t.status = 'failed';
-    t.error = why;
+    t.status = disabled ? 'cancelled' : 'failed';
+    if (disabled) t.note = why;
+    else t.error = why;
     this.emitTasks();
-    this.system(`작업 #${t.id} 실패: ${why}`, true, t.id);
+    this.system(`작업 #${t.id} ${disabled ? '취소' : '실패'}: ${why}`, true, t.id);
   }
 
   /** A follow-up that never started: the task is as it was before it. Returns what takeBackMerge says. */
@@ -2071,7 +2099,7 @@ export class Room {
 
   private async runTask(task: TaskInfo): Promise<void> {
     const profile = this.profile(task.agentId);
-    if (!profile) return this.endWithoutAgent(task);
+    if (!profile?.enabled) return this.endWithoutAgent(task);
     // A follow-up works again in the folder the task already has.
     const f = task.followUp;
     task.status = 'running';
@@ -2084,15 +2112,14 @@ export class Room {
       if (!f) {
         mkdirSync(this.opts.worktreeRoot, { recursive: true });
         await G.createWorktree(this.projectDir, task.worktree, task.branch, task.baseCommit);
-        // Written down at once: a stopped task knows that nothing came from setup, even after a restart.
-        await this.saveKeep(task, new Map());
-        // A project folder with nothing committed yet is not in the copy.
-        if (task.sub) mkdirSync(taskDir(task), { recursive: true });
         // Cancelled or discarded while the worktree was being made: don't start the agent (discard's cleanup may have run too early).
-        if (taskEnded(task)) {
+        if (this.disposed || taskEnded(task)) {
+          if (!this.discarding.has(task.id)) await this.saveKeep(task, new Map());
           if ((task.status as string) === 'discarded') this.noteLeftover(task, await this.removeTaskFolder(task));
           return;
         }
+        // A project folder with nothing committed yet is not in the copy.
+        if (task.sub) mkdirSync(taskDir(task), { recursive: true });
         if (!(await this.prepareTask(task))) {
           if ((task.status as string) === 'discarded') this.noteLeftover(task, await this.removeTaskFolder(task));
           return;
@@ -2107,11 +2134,12 @@ export class Room {
           await this.saveKeep(task, await G.fingerprints(task.worktree, left));
         }
       }
+      if (this.disposed || taskEnded(task)) return;
       const cwd = taskDir(task);
       const driver = this.opts.createDriver(profile, cwd, (line) => this.emit({ type: 'agent-log', agentId: profile.id, line: `[#${task.id}] ${line}` }), { taskId: task.id });
       this.taskDrivers.set(task.id, driver);
       await driver.setRole('worker');
-      if (taskEnded(task)) return;
+      if (this.disposed || taskEnded(task)) return;
       const prompt = f
         ? this.followUpPrompt(profile, task, f)
         : this.preamble(profile, 'worker', cwd, this.instructionsFor(profile)) +
@@ -2133,7 +2161,7 @@ export class Room {
         onPermission: (ask) => this.decidePermission(profile, 'worker', ask, task.id),
         // A card it left has nobody to answer any more, while its work is committed.
       }).finally(() => this.dropPermissions((p) => p.taskId === task.id));
-      if (taskEnded(task)) return;
+      if (this.disposed || taskEnded(task)) return;
       // Half a piece of work is not a finished task: it is not committed, and a follow-up goes on from it.
       const cut = cutShort(r.stopReason);
       if (cut) {
@@ -2146,13 +2174,14 @@ export class Room {
         if (left.length) throw new Error(`충돌 표시가 남아 있는 파일이 있어서 커밋하지 않았어요: ${left.join(', ')}`);
       }
       const what = f?.sync ? `최신 반영: ${task.title}` : f ? `후속: ${firstLine(f.text) || task.title}` : task.title;
+      if (this.disposed || taskEnded(task)) return;
       await G.commitAll(task.worktree, `Ai-De #${task.id} (${profile.name}): ${what}`, profile.name, this.keepOf(task));
       // The merge commit is in: from here the task's own changes are those since the commit it took in.
       if (f?.sync) task.baseCommit = f.sync.head;
       // Judge by the branch, not by this commit: the agent may have committed its work itself.
       task.diffStat = await G.diffStat(this.projectDir, task.baseCommit, task.branch);
       // Stopped or discarded while the commit ran: no "done", no review of a task that is going away.
-      if (taskEnded(task) || this.discarding.has(task.id)) return;
+      if (this.disposed || taskEnded(task) || this.discarding.has(task.id)) return;
       const committed = !!task.diffStat;
       task.summary = msg.text.trim().slice(-800);
       task.status = 'done';
@@ -2282,10 +2311,10 @@ export class Room {
   }
 
   private async saveKeep(t: TaskInfo, m: Map<string, string>): Promise<void> {
-    this.setupKeep.set(t.id, m);
     const dir = G.worktreeGitDir(t.worktree);
-    // Not written: this session still has it; after a restart a stopped task can't get a follow-up (never a guess).
-    if (dir) await fsp.writeFile(path.join(dir, KEEP_FILE), JSON.stringify(Object.fromEntries(m))).catch(() => undefined);
+    if (!dir) throw new Error('작업 준비 파일 목록을 저장할 git 폴더가 없어요');
+    await fsp.writeFile(path.join(dir, KEEP_FILE), JSON.stringify(Object.fromEntries(m)));
+    this.setupKeep.set(t.id, m);
   }
 
   /** Sends a finished task back to its agent with a request (and comments on its diff); it works in the same folder. */
@@ -2356,7 +2385,9 @@ export class Room {
     const label = STAGE_LABEL[stage];
     const log = (line: string) => this.emit({ type: 'agent-log', agentId: t.agentId, line: `[#${t.id} ${label}] ${line}` });
     log(`시작 (${cwd})`);
-    const done = runHook(command, cwd, { env: this.hookEnv(t), signal: abort.signal, onLine: log });
+    const env = this.hookEnv(t);
+    if (stage === 'check') env.AI_DE_TASK_DIR = cwd;
+    const done = runHook(command, cwd, { env, signal: abort.signal, onLine: log });
     this.taskHooks.set(t.id, { abort, done });
     try {
       const r = await done;
@@ -2378,35 +2409,45 @@ export class Room {
   /** Copies files and runs the setup command in a new task folder. False when the task ended meanwhile. */
   private async prepareTask(task: TaskInfo): Promise<boolean> {
     const h = this.settings.hooks;
-    if (!h || (!h.copy.length && !h.setup)) return true;
+    const stopped = () => this.disposed || taskEnded(task);
+    if (!h || (!h.copy.length && !h.setup)) {
+      await this.saveKeep(task, new Map());
+      return !stopped();
+    }
     task.stage = 'setup';
     this.emitTasks();
+    const notes: string[] = [];
     try {
-      const notes: string[] = [];
       if (h.copy.length) {
-        const c = await copyIntoTask(this.projectDir, taskDir(task), h.copy, () => taskEnded(task));
+        const c = await copyIntoTask(this.projectDir, taskDir(task), h.copy, stopped);
         if (c.copied.length) notes.push(`복사함: ${c.copied.join(', ')}`);
         if (c.skipped.length) notes.push(`복사 안 함: ${c.skipped.join(', ')}`);
       }
-      if (taskEnded(task)) return false;
+      if (stopped()) return false;
       if (h.setup) {
         const r = await this.runTaskHook(task, 'setup', h.setup, taskDir(task));
-        if (taskEnded(task)) return false;
+        if (stopped()) return false;
         if (!r.ok) {
-          // Written down even now: a follow-up in this folder must not commit what was copied (a .env).
-          await this.keepSetupFiles(task);
           throw new Error(`작업 준비 명령이 실패했어요 (${failText(r)}). 작업 폴더는 남겨 뒀어요: ${task.worktree}\n${r.output.slice(-1500)}`);
         }
         notes.push(`준비 명령 완료 (${secs(r.ms)})`);
       }
-      const changed = await this.keepSetupFiles(task);
-      if (changed) notes.push(`준비로 생긴 파일 ${changed}개는 작업 커밋에 넣지 않아요`);
-      if (notes.length) this.system(`작업 #${task.id} 준비: ${notes.join(' · ')}`, true, task.id);
-      return true;
     } finally {
-      task.stage = undefined;
-      this.emitTasks();
+      try {
+        // An interrupted copy or command can leave local files behind. Until this succeeds a missing
+        // list blocks follow-ups, even after a restart. Only the completed inventory can be empty.
+        if (!this.discarding.has(task.id)) {
+          const changed = await this.keepSetupFiles(task);
+          if (changed) notes.push(`준비로 생긴 파일 ${changed}개는 작업 커밋에 넣지 않아요`);
+        }
+      } finally {
+        task.stage = undefined;
+        this.emitTasks();
+      }
     }
+    if (stopped()) return false;
+    if (notes.length) this.system(`작업 #${task.id} 준비: ${notes.join(' · ')}`, true, task.id);
+    return true;
   }
 
   /** What copying and setup changed in git's eyes stays out of the task's commits, unless the agent changes it again. */
@@ -2417,18 +2458,33 @@ export class Room {
   }
 
   /** Runs the check command in the task folder and keeps the result on the task. */
-  private async runCheck(t: TaskInfo, command: string): Promise<HookResult> {
-    if (!existsSync(t.worktree)) throw new Error(`작업 폴더가 없어요: ${t.worktree}`);
+  private async runCheck(t: TaskInfo, command: string, cwd = taskDir(t)): Promise<HookResult> {
+    if (this.disposed) throw new Error('프로젝트를 닫아서 확인하지 않았어요');
+    if (!existsSync(cwd)) throw new Error(`작업 폴더가 없어요: ${cwd}`);
     const prev = t.stage;
     t.stage = 'check';
     this.emitTasks();
     try {
-      const r = await this.runTaskHook(t, 'check', command, taskDir(t));
+      const r = await this.runTaskHook(t, 'check', command, cwd);
       if (!r.stopped) t.check = { ok: r.ok, at: Date.now(), command, output: r.output.slice(-8000) };
       return r;
     } finally {
       t.stage = prev;
       this.emitTasks();
+    }
+  }
+
+  /** A fix the user is dropping must not make the check pass. Leave the original files intact on failure. */
+  private async checkCommit(t: TaskInfo, command: string, commit: string): Promise<HookResult> {
+    const dir = await fsp.mkdtemp(path.join(this.opts.worktreeRoot, 'check-'));
+    try {
+      await G.createWorktree(this.projectDir, dir, undefined, commit);
+      const cwd = taskDir({ ...t, worktree: dir });
+      if (t.sub) await fsp.mkdir(cwd, { recursive: true });
+      this.system(`작업 #${t.id}의 커밋만 임시 폴더에서 확인해요. 준비 명령을 다시 실행하지 않아 설치한 의존성이나 로컬 설정이 없을 수 있어요.`, false, t.id);
+      return await this.runCheck(t, command, cwd);
+    } finally {
+      this.noteLeftover(t, await G.removeWorktree(this.projectDir, dir));
     }
   }
 
@@ -2596,7 +2652,7 @@ export class Room {
     } catch (e: any) {
       if (told !== 'unread') {
         this.toldLost.set(t.id, 'unread');
-        throw uncommittedError(`작업 #${t.id}의 작업 폴더에 커밋하지 않은 수정이 있는지 확인하지 못했어요: ${String(e?.message ?? e).slice(0, 400)}\n그대로 병합하면 작업 폴더를 지우므로, 커밋하지 않은 수정이 있다면 사라져요.`);
+        throw uncommittedError(`작업 #${t.id}의 작업 폴더에 커밋하지 않은 수정이 있는지 확인하지 못했어요: ${String(e?.message ?? e).slice(0, 400)}\n병합하더라도 확인하지 못한 작업 폴더는 남겨 둬요.`);
       }
     }
     // Another click, a discard or a follow-up may have come in meanwhile.
@@ -2624,14 +2680,42 @@ export class Room {
     return existsSync(t.worktree) ? G.uncommitted(t.worktree, this.keepOf(t)) : [];
   }
 
+  /** A successful merge stays successful even if its folder can't safely be removed. */
+  private async cleanupMerged(t: TaskInfo, tip: string, agreed?: Map<string, string>): Promise<void> {
+    try {
+      // Closing a terminal can flush one last edit. Check both files and commits after that.
+      await this.opts.releaseFolder?.(t.worktree);
+      if (await G.hasUnmerged(this.projectDir, t.worktree, t.branch)) {
+        this.system(`작업 #${t.id}: 병합하는 사이에 작업 브랜치 ${t.branch}에 새 커밋이 생겨서 폴더와 브랜치를 지우지 않고 남겨 뒀어요. 필요하면 그 브랜치를 병합한 뒤 직접 지워 주세요: ${t.worktree}`, false, t.id);
+        return;
+      }
+      if (await G.taskTip(this.projectDir, t.worktree, t.branch) !== tip) throw new Error('작업 브랜치가 바뀌었어요.');
+      if (!agreed) throw new Error('병합 전에 작업 폴더의 변경을 확인하지 못했어요.');
+      const late = (await this.uncommitted(t)).filter((x) => agreed.get(x.path) !== x.print);
+      if (late.length) {
+        this.system(`작업 #${t.id}: 확인이나 병합 중 생긴 파일과 수정이 있어서 폴더와 브랜치를 남겨 뒀어요 (${late.slice(0, 8).map((x) => x.path).join(', ')}${late.length > 8 ? ' …' : ''}). 필요한 파일을 옮긴 뒤 직접 지워 주세요: ${t.worktree}`, false, t.id);
+        return;
+      }
+      await G.removeMergedWorktree(this.projectDir, t.worktree, t.branch, !!agreed.size || !!this.keepOf(t)?.size);
+    } catch (e: any) {
+      const left = existsSync(t.worktree) ? `작업 폴더를 남겨 뒀어요: ${t.worktree}` : `작업 브랜치를 확인해 주세요: ${t.branch}`;
+      this.system(`작업 #${t.id}은 병합했지만 정리를 마치지 못했어요. ${left}\n${e?.message ?? e}`, false, t.id);
+    } finally {
+      this.setupKeep.delete(t.id);
+    }
+  }
+
   /**
    * `known`: the uncommitted changes the user has already agreed to lose (usually none); undefined when they could not be
    * read and the user merges anyway. Whatever else turns up before the folder goes is asked about again.
    */
   private async mergeNowOrLater(t: TaskInfo, opts: { skipCheck?: boolean }, known: G.Uncommitted[] | undefined): Promise<void> {
     const hooks = this.settings.hooks;
+    // The list may grow during a check. Only these exact versions may go with the folder.
+    const agreed = known && new Map(known.map((x) => [x.path, x.print]));
     let after = '';
-    const stopFor = (now: G.Uncommitted[], lost: G.Uncommitted[], when: string) => {
+    const stopFor = (now: G.Uncommitted[], when: string) => {
+      const lost = now.filter((x) => agreed?.get(x.path) !== x.print);
       if (!lost.length) return;
       this.toldLost.set(t.id, now);
       const paths = lost.map((x) => x.path);
@@ -2639,12 +2723,15 @@ export class Room {
       throw uncommittedError(uncommittedText(t, paths));
     };
     try {
+      let tip = await G.taskTip(this.projectDir, t.worktree, t.branch);
       for (let tries = 1; ; tries++) {
         // The check runs on what the merge will make: the project's latest commit taken into the branch first.
         let checked: string | undefined;
         if (hooks?.check && !opts.skipCheck) {
           checked = await this.latestBeforeCheck(t);
-          const c = await this.runCheck(t, hooks.check);
+          // Taking the project into the task can itself change HEAD. Pin the merge to the commit checked.
+          tip = await G.taskTip(this.projectDir, t.worktree, t.branch);
+          const c = known?.length === 0 ? await this.runCheck(t, hooks.check) : await this.checkCommit(t, hooks.check, tip);
           if (c.stopped || (t.status as string) !== 'done' || this.discarding.has(t.id)) throw new Error('병합 전 확인을 멈춰서 병합하지 않았어요');
           if (!c.ok) {
             this.system(
@@ -2654,25 +2741,30 @@ export class Room {
             );
             throw new Error(`병합 전 확인 실패 (${failText(c)})`);
           }
-          // New files are the check's own output (a coverage report); a change to a file the project has may be the user's.
+          // A new file could be a report or someone's work. Let the merge proceed but keep it at cleanup.
           if (known) {
-            const had = new Set(known.map((x) => x.path));
+            const had = new Map(known.map((x) => [x.path, x.print]));
             const now = await this.uncommitted(t);
-            stopFor(now, now.filter((x) => !x.isNew && !had.has(x.path)), '병합 전 확인이 도는 사이에');
+            if (now.some((x) => (!x.isNew || had.has(x.path)) && had.get(x.path) !== x.print)) stopFor(now, '병합 전 확인이 도는 사이에');
             known = now;
           }
         }
         const moved = await this.inMergeOrder(`작업 #${t.id} 병합`, async () => {
           this.notDiscarding(t);
-          // Another task merged while this one's check ran: what was checked is not what would be merged.
-          if (checked && (await G.headCommit(this.projectDir)) !== checked) return true;
           // The wait may have been long, with the folder open in an editor or a terminal.
           if (known) {
             const had = new Map(known.map((x) => [x.path, x.print]));
             const now = await this.uncommitted(t);
-            stopFor(now, now.filter((x) => had.get(x.path) !== x.print), '병합을 기다리는 사이에');
+            if (now.some((x) => had.get(x.path) !== x.print)) stopFor(now, '병합을 기다리는 사이에');
           }
-          const r = await G.mergeBranch(this.projectDir, t.branch, `Ai-De: 작업 #${t.id} 병합 (${t.agentId}): ${t.title}`);
+          if (await G.taskTip(this.projectDir, t.worktree, t.branch) !== tip) {
+            t.check = undefined;
+            throw new Error(`작업 #${t.id}의 커밋이 바뀌어서 병합하지 않았어요. 변경을 확인하고 다시 병합해 주세요.`);
+          }
+          this.noOpenTodos(t);
+          // Another task merged while this one's check ran: what was checked is not what would be merged.
+          if (checked && (await G.headCommit(this.projectDir)) !== checked) return true;
+          const r = await G.mergeBranch(this.projectDir, tip, `Ai-De: 작업 #${t.id} 병합 (${t.agentId}): ${t.title}`);
           if (!r.ok) {
             const what = r.aborted
               ? '충돌이 나서 병합을 취소했고, 프로젝트는 병합 전 그대로예요. 작업 탭의 「최신 반영」을 누르면 에이전트가 충돌을 풀어요.'
@@ -2684,21 +2776,10 @@ export class Room {
             this.system(`작업 #${t.id} 병합 실패. ${what}\n${r.output.slice(0, 1500)}`, false, t.id);
             throw new Error('병합 실패: ' + r.output.slice(0, 300));
           }
-          // Written or committed while git merged: too late to stop, so the folder stays, and the branch.
-          const committed = await G.hasUnmerged(this.projectDir, t.worktree, t.branch);
-          const late = known ? await this.uncommitted(t).then((now) => now.filter((x) => known!.every((y) => y.path !== x.path || y.print !== x.print)), () => undefined) : [];
-          const keep = committed || late?.length !== 0;
-          const left = keep ? undefined : await this.removeTaskFolder(t);
           t.status = 'merged';
           this.toldLost.delete(t.id);
           this.system(`작업 #${t.id}을 병합했어요 (@${t.agentId}): ${t.title}`, true, t.id);
-          this.noteLeftover(t, left);
-          if (committed) {
-            this.system(`작업 #${t.id}: 병합하는 사이에 작업 브랜치 ${t.branch}에 새 커밋이 생겨서 폴더와 브랜치를 지우지 않고 남겨 뒀어요. 필요하면 그 브랜치를 병합한 뒤 직접 지워 주세요: ${t.worktree}`, false, t.id);
-          } else if (keep) {
-            const what = late ? `병합하는 사이에 작업 폴더에 새 수정이 생겨서 (${late.slice(0, 8).map((x) => x.path).join(', ')}${late.length > 8 ? ' …' : ''})` : '작업 폴더에 새 수정이 있는지 확인하지 못해서';
-            this.system(`작업 #${t.id}: ${what} 폴더를 지우지 않고 남겨 뒀어요. 필요한 파일을 옮긴 뒤 직접 지워 주세요: ${t.worktree}`, false, t.id);
-          }
+          await this.cleanupMerged(t, tip, agreed);
           return false;
         }, t);
         if (!moved) break;

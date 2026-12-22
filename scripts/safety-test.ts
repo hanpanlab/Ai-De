@@ -590,11 +590,15 @@ async function lateEdits(): Promise<void> {
   const dir = path.join(base, 'late', 'proj');
   repo(dir, { 'a.txt': 'base\n' });
   const go = path.join(base, 'late', 'go');
+  let editOnRelease: string | undefined;
   const room = new Room({
     projectDir: dir,
     profiles,
     settings: { mode: 'parallel', leaderId: 'a', hooks: { copy: [], setup: '', check: '', dev: '', postMerge: `while (-not (Test-Path '${go}')) { Start-Sleep -Milliseconds 50 }` } },
     worktreeRoot: path.join(base, 'late', 'wt'),
+    releaseFolder: async (folder) => {
+      if (folder === editOnRelease) writeFileSync(path.join(folder, 'on-close.txt'), 'saved on close\n');
+    },
     createDriver: (p, cwd) => driver(p, cwd, async (_prompt, at) => (writeFileSync(path.join(at, `${path.basename(at)}.txt`), 'task\n'), '했어요')),
     onEvent: () => undefined,
   });
@@ -618,11 +622,39 @@ async function lateEdits(): Promise<void> {
   await room.mergeTask(second.id, { dropUncommitted: true });
   check((second.status as string) === 'merged' && !existsSync(second.worktree) && existsSync(path.join(dir, `${second.id}.txt`)), 'merged anyway once the user lets it go');
 
-  // During the check: what the check itself makes is no reason to stop, a change to the task's own file is.
+  // Pause the check on a file outside the worktree so edits and commits happen strictly during the command.
+  const duringCheck = async (t: TaskInfo, change: () => void) => {
+    const ready = path.join(base, 'late', t.id + '-ready');
+    const resume = path.join(base, 'late', t.id + '-resume');
+    const command = `Set-Content '${ready}' yes\nwhile (-not (Test-Path '${resume}')) { Start-Sleep -Milliseconds 50 }`;
+    await room.updateSettings({ hooks: { copy: [], setup: '', dev: '', postMerge: '', check: command } });
+    const result = room.mergeTask(t.id).then(() => undefined, (e) => e);
+    try {
+      await until(() => existsSync(ready), 'the check started');
+      change();
+    } finally {
+      writeFileSync(resume, '');
+    }
+    return result;
+  };
+
+  // A check's report should not stop a merge, but a new file could just as well be a user's edit.
   await room.updateSettings({ hooks: { copy: [], setup: '', dev: '', postMerge: '', check: "Set-Content report.txt 'made by the check'" } });
   const third = await make('확인');
   await room.mergeTask(third.id);
-  check((third.status as string) === 'merged', 'a new file the check makes does not stop the merge');
+  check(third.status === 'merged' && existsSync(path.join(third.worktree, 'report.txt')), 'a new report does not stop the merge and is kept');
+  const writing = await make('확인 중 새 파일');
+  const draft = path.join(writing.worktree, 'draft.txt');
+  await duringCheck(writing, () => writeFileSync(draft, 'my edit'));
+  check(writing.status === 'merged' && readFileSync(draft, 'utf8') === 'my edit' && said().some((m) => m.includes(writing.worktree) && m.includes('draft.txt')), 'a new file saved by the user during the check stays in the worktree and is reported');
+  const moving = await make('확인 중 커밋');
+  const before = git(dir, 'rev-parse', 'HEAD');
+  const changed = await duringCheck(moving, () => {
+    writeFileSync(path.join(moving.worktree, 'extra.txt'), 'later\n');
+    git(moving.worktree, 'add', 'extra.txt');
+    git(moving.worktree, 'commit', '-qm', 'during check');
+  });
+  check(/커밋이 바뀌/.test(changed?.message) && moving.status === 'done' && !moving.check && git(dir, 'rev-parse', 'HEAD') === before && git(moving.worktree, 'show', 'HEAD:extra.txt') === 'later', 'a later task commit is not merged on the strength of an earlier check');
   const fourth = await make('확인 중 수정');
   await room.updateSettings({ hooks: { copy: [], setup: '', dev: '', postMerge: '', check: `Add-Content '${fourth.id}.txt' 'edited'` } });
   const e4 = await room.mergeTask(fourth.id).then(() => undefined, (e) => e);
@@ -630,6 +662,10 @@ async function lateEdits(): Promise<void> {
 
   // While git merges: too late to stop, so the folder stays.
   await room.updateSettings({ hooks: { copy: [], setup: '', dev: '', postMerge: '', check: '' } });
+  const closing = await make('터미널 종료 중 수정');
+  editOnRelease = closing.worktree;
+  await room.mergeTask(closing.id);
+  check(closing.status === 'merged' && existsSync(path.join(closing.worktree, 'on-close.txt')) && said().some((m) => m.includes(closing.worktree) && m.includes('on-close.txt')), 'a terminal saving one last file on close keeps the folder');
   const fifth = await make('병합 중 수정');
   const hook = path.join(dir, '.git', 'hooks', 'post-merge');
   mkdirSync(path.dirname(hook), { recursive: true });
@@ -958,6 +994,9 @@ async function unfinished(): Promise<void> {
   writeFileSync(path.join(t.worktree, 'packages', 'app', 'lib', 'l.txt'), 'mine\n');
   const e = await room.mergeTask(t.id).then(() => undefined, (x) => x);
   check(e?.code === 'UNCOMMITTED' && /lib/.test(e.message), "an edit in a submodule stops the merge, the check runs in the project's folder", String(e?.message).slice(0, 200));
+  await room.updateSettings({ hooks: { copy: [], setup: '', dev: '', postMerge: '', check: 'if (-not (Test-Path x.ts) -or (Get-Location).Path -ne $env:AI_DE_TASK_DIR) { exit 1 }' } });
+  await room.mergeTask(t.id, { dropUncommitted: true });
+  check((t.status as string) === 'merged' && t.check?.ok === true, 'the check of just the commit runs in the corresponding project subfolder with its own AI_DE_TASK_DIR');
 
   // The change list and a commit of a folder inside a repository.
   writeFileSync(path.join(dir, 'x.ts'), '2\n');

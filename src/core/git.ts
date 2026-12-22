@@ -43,9 +43,10 @@ export async function currentBranch(dir: string): Promise<string | undefined> {
   return r.code === 0 && r.stdout.trim() ? r.stdout.trim() : undefined;
 }
 
-export async function createWorktree(repo: string, wtPath: string, branch: string, base: string): Promise<void> {
+/** A new task branch, or a detached checkout of just the commit for a merge check. */
+export async function createWorktree(repo: string, wtPath: string, branch: string | undefined, base: string): Promise<void> {
   const had = existsSync(wtPath);
-  const r = await git(repo, ['worktree', 'add', '-b', branch, wtPath, base], MERGE_MS);
+  const r = await git(repo, ['worktree', 'add', ...(branch ? ['-b', branch] : ['--detach']), wtPath, base], MERGE_MS);
   if (r.code === 0) return;
   // A folder half made is of no use: it goes, with the branch this made for it (git refuses a branch that was there).
   if (!had && existsSync(wtPath)) await removeWorktree(repo, wtPath, branch);
@@ -166,7 +167,7 @@ export async function conflictMarkers(dir: string, files: string[]): Promise<str
 async function statusEntries(dir: string): Promise<{ xy: string; path: string }[]> {
   // A submodule may be set to hide edits inside it (ignore = dirty): here they count, since the folder may go next.
   const r = await git(dir, ['--no-optional-locks', 'status', '--porcelain=v1', '-z', '--untracked-files=all', '--no-renames', '--ignore-submodules=none'], LONG_MS);
-  if (r.code !== 0) throw new Error(`커밋 실패 (git status): ${gitError(r, LONG_MS)}`);
+  if (r.code !== 0) throw new Error(`변경을 확인하지 못했어요 (git status): ${gitError(r, LONG_MS)}`);
   return r.stdout
     .split('\0')
     .filter((e) => e.length > 3)
@@ -180,10 +181,24 @@ async function statusEntries(dir: string): Promise<{ xy: string; path: string }[
 export async function uncommitted(wt: string, keep?: Map<string, string>): Promise<Uncommitted[]> {
   const entries = await statusEntries(wt);
   const now = await fingerprints(wt, entries.map((e) => e.path));
-  const out = entries.map((e) => ({ path: e.path, isNew: e.xy === '??', print: now.get(e.path)! })).filter((e) => keep?.get(e.path) !== e.print);
-  // "dir" is a repository inside (a submodule): what it holds tells whether it changed since.
-  for (const e of out) if (e.print === 'dir') e.print = await nestedPrint(path.join(wt, e.path.replace(/\/$/, '')));
-  return out;
+  const index = new Map<string, string>();
+  if (entries.some((e) => ![' ', '?'].includes(e.xy[0]))) {
+    // The index can hold an edit even when the disk copy still matches setup or a previous confirmation.
+    const r = await git(wt, ['diff', '--cached', '--raw', '--no-abbrev', '--no-renames', '-z'], LONG_MS);
+    if (r.code !== 0) throw new Error(`스테이징한 변경을 확인하지 못했어요: ${gitError(r, LONG_MS)}`);
+    const fields = r.stdout.split('\0');
+    for (let i = 0; i + 1 < fields.length; i += 2) index.set(fields[i + 1], fields[i]);
+  }
+  const changed: Uncommitted[] = [];
+  for (const e of entries) {
+    let print = now.get(e.path)!;
+    if (!index.has(e.path) && keep?.get(e.path) === print) continue;
+    // A submodule can have both a staged commit and local edits under it.
+    if (print === 'dir') print = await nestedPrint(path.join(wt, e.path.replace(/\/$/, '')));
+    if (index.has(e.path)) print += '\0' + index.get(e.path);
+    changed.push({ path: e.path, isNew: e.xy === '??', print });
+  }
+  return changed;
 }
 
 async function nestedPrint(dir: string): Promise<string> {
@@ -219,12 +234,8 @@ function batches(paths: string[], max = 12000): string[][] {
 
 /** Paths git would commit in a working tree now: new, changed or deleted, relative with forward slashes. */
 export async function changedPaths(dir: string): Promise<string[]> {
-  const r = await git(dir, ['--no-optional-locks', 'status', '--porcelain=v1', '-z', '--untracked-files=all', '--no-renames'], LONG_MS);
-  if (r.code !== 0) return [];
-  return r.stdout
-    .split('\0')
-    .filter((e) => e.length > 3)
-    .map((e) => e.slice(3));
+  // Failing to read setup's changes must never mean there are no files to keep out of a commit.
+  return (await statusEntries(dir)).map((e) => e.path);
 }
 
 /**
@@ -320,6 +331,19 @@ export async function namesInFolder(dir: string, base: string): Promise<string[]
 export async function countBetween(repo: string, from: string, to: string): Promise<number> {
   const r = await git(repo, ['rev-list', '--count', `${from}..${to}`]);
   return r.code === 0 ? Number(r.stdout.trim()) || 0 : 0;
+}
+
+/** The commit the task would merge. Its terminal can have switched the checkout to another branch. */
+export async function taskTip(repo: string, wt: string, branch: string): Promise<string> {
+  const [ref, current, head] = await Promise.all([
+    git(repo, ['rev-parse', '-q', '--verify', `refs/heads/${branch}^{commit}`]),
+    currentBranch(wt),
+    headCommit(wt),
+  ]);
+  if (ref.code !== 0 || !head || current !== branch || head !== ref.stdout.trim()) {
+    throw new Error(`작업 폴더의 브랜치와 커밋을 확인해 주세요 (${branch}): ${wt}`);
+  }
+  return head;
 }
 
 /** Whether a task's branch, or its folder, has a commit the project doesn't: removing them would lose it. */
@@ -524,6 +548,14 @@ export async function abortMerge(dir: string): Promise<string | undefined> {
   }
   if (!(await merging(dir))) return undefined;
   return (r.stderr || r.stdout).trim().slice(0, 500) || `git merge --abort 실패 (코드 ${r.code})`;
+}
+
+/** After a merge, don't fall back to deleting a folder Git refused to remove, or force-delete a moved branch. */
+export async function removeMergedWorktree(repo: string, dir: string, branch: string, dirty: boolean): Promise<void> {
+  const rm = await git(repo, ['worktree', 'remove', ...(dirty ? ['--force'] : []), dir], LONG_MS);
+  if (rm.code !== 0) throw new Error(gitError(rm, LONG_MS));
+  const del = await git(repo, ['branch', '-d', branch]);
+  if (del.code !== 0) throw new Error(gitError(del, 60000));
 }
 
 /**

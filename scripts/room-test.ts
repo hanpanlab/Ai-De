@@ -860,6 +860,7 @@ if (mine()) {
     b: (p, _r, _n, { cwd }) => {
       seen.env = existsSync(path.join(cwd, '.env'));
       seen.setup = existsSync(path.join(cwd, 'setup-made.txt'));
+      if (p.includes('중단 뒤')) writeFileSync(path.join(cwd, 'after-stop.ts'), 'export const resumed = true;\n');
       writeFileSync(path.join(cwd, 'feature.ts'), 'export const f = 1;\n');
       writeFileSync(path.join(cwd, 'setup-made2.txt'), 'changed by the agent\n');
       return '기능 추가';
@@ -901,7 +902,13 @@ if (mine()) {
     "a file never committed in the task's folder stops the merge; setup's own files don't",
     refused?.message?.slice(0, 160),
   );
-  await t.room.mergeTask(task.id, { dropUncommitted: true });
+  // A check which passed only because of the uncommitted flag would approve the wrong tree.
+  const retry = await t.room.mergeTask(task.id, { dropUncommitted: true }).then(() => 'merged', (e) => String(e.message));
+  check(/확인 실패/.test(retry) && task.status === 'done' && existsSync(path.join(task.worktree, 'pass.flag')), 'a file to be dropped cannot make a check pass and survives the failed check', retry);
+  check(!readdirSync(path.dirname(task.worktree)).some((name) => name.startsWith('check-')), 'the temporary check worktree is removed');
+  git(task.worktree, 'add', 'pass.flag');
+  git(task.worktree, 'commit', '-qm', 'include the required flag');
+  await t.room.mergeTask(task.id);
   await until(() => !task.stage, 'after-merge command ends', 30000);
   check(task.status === 'merged' && existsSync(path.join(t.dir, 'feature.ts')), 'a passing check lets the merge through');
   check(existsSync(path.join(t.dir, 'post.txt')) && readFileSync(path.join(t.dir, 'post.txt'), 'utf8') === task.id, 'the after-merge command runs in the project with the task in its environment');
@@ -911,6 +918,17 @@ if (mine()) {
   await until(() => bad.status !== 'running' && bad.status !== 'queued', 'failing setup ends', 60000);
   check(bad.status === 'failed' && /종료 코드 2/.test(bad.error ?? '') && !existsSync(path.join(bad.worktree, 'after.txt')) && !t.all.some((d) => d.cwd === bad.worktree && d.prompts.length), 'a failing setup line stops the rest, fails the task and never prompts the agent', bad.error?.slice(0, 120));
   await t.room.discardTask(bad.id);
+
+  t.room.updateSettings({ hooks: { copy: ['local.json'], setup: 'Set-Content ready.txt yes\nStart-Sleep -Seconds 30', check: '', postMerge: '', dev: '' } });
+  const stopped = (await t.room.createTask('b', '준비 중단', 'user'))!;
+  await until(() => existsSync(path.join(stopped.worktree, 'ready.txt')), 'setup running after the copy', 30000);
+  await t.room.cancelTask(stopped.id);
+  await until(() => !stopped.stage && stopped.status === 'cancelled', 'setup cancellation finished', 30000);
+  await t.room.followUpTask(stopped.id, '중단 뒤 기능 추가');
+  await until(() => stopped.status === 'done', 'follow-up after cancelled setup', 30000);
+  const tree = git(t.dir, 'ls-tree', '-r', '--name-only', stopped.branch);
+  check(tree.includes('after-stop.ts') && !tree.includes('local.json') && !tree.includes('ready.txt'), 'a follow-up after cancelled setup commits neither copied nor setup-created files', tree);
+  await t.room.discardTask(stopped.id);
 
   t.room.updateSettings({ hooks: { copy: [], setup: '', check: node('setTimeout(()=>{},30000)'), postMerge: '', dev: '' } });
   const slow = (await t.room.createTask('b', '느린 확인', 'user'))!;
