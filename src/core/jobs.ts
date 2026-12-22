@@ -472,14 +472,19 @@ export class Jobs {
     const job: Job = { id: Math.random().toString(36).slice(2, 10), title: plan.title, goal: goal.slice(0, 4000), leaderId: m.author, state: 'plan', parts: plan.parts, finish: plan.finish, ms: 0 };
     m.job = job;
     await this.act(async () => {
-      const names = await this.h.dirty().catch(() => []);
-      if (names.length) job.dirty = { total: names.length, names: names.slice(0, 30) };
+      await this.look(job);
       this.h.changed(m);
       if (this.h.settings().taskApproval === false) await this.begin(job, false);
     }).catch((e) => {
       job.note = lineOf(String(e?.message ?? e), 300);
       this.h.changed(m);
     });
+  }
+
+  /** What the project has that is not committed, as it is now. */
+  private async look(j: Job): Promise<void> {
+    const names = await this.h.dirty().catch(() => []);
+    j.dirty = names.length ? { total: names.length, names: names.slice(0, 30) } : undefined;
   }
 
   /** The user's yes to the plan, with what they changed in it. */
@@ -506,11 +511,13 @@ export class Jobs {
   }
 
   private async begin(j: Job, commit: boolean): Promise<void> {
-    // Said before anything is awaited: a second click finds it started.
+    // Set before anything is awaited: a second click finds it started. Told only once it has: a card that turned into the
+    // running one and back would have lost what the user ticked, and the next click would start without the commit.
     j.state = 'work';
     j.note = undefined;
-    this.save(j);
     try {
+      // The user may have committed since the plan came.
+      await this.look(j);
       if (commit && j.dirty) {
         await this.h.commitProject();
         j.dirty = undefined;
@@ -525,6 +532,7 @@ export class Jobs {
     // Agents are asked to work on the last commit; what isn't in it would be missed without a word.
     if (j.dirty) j.note = `커밋하지 않은 파일 ${j.dirty.total}개는 작업에 들어가지 않았어요.`;
     this.clock(j, true);
+    this.save(j);
     for (const p of j.parts) await this.tryGo(j, p);
     this.save(j);
   }
@@ -734,7 +742,8 @@ export class Jobs {
     j.state = 'ready';
     this.clock(j, false);
     j.size = sizeOf(t?.diffStat);
-    this.tell(j, t?.summary?.trim() || '다 됐어요. 아직 프로젝트에는 넣지 않았어요.');
+    // What the leader said came before the check or the review it did not pass: it may well say that all is fine.
+    this.tell(j, j.whole?.asIs ? '통과하지 못한 채로 합쳐 둔 결과예요. 아직 프로젝트에는 넣지 않았어요.' : t?.summary?.trim() || '다 됐어요. 아직 프로젝트에는 넣지 않았어요.');
   }
 
   /** Says how it stands in the conversation, in the leader's name, and takes the card there: to the end, where the user looks. */

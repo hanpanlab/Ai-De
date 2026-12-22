@@ -697,11 +697,13 @@ export class App {
 
   /**
    * Up to 0.9.2 the agents that were on took part in every conversation: those conversations keep them, so an agent that
-   * joins one later doesn't turn up in all of them.
+   * joins one later doesn't turn up in all of them. A "작업 계획 승인" turned off back then says nothing about the plan of
+   * a job the leader splits, which is shown unless the user turns that off.
    */
   private withCasts(data: ProjectData): ProjectData {
     if (!data.settings || data.settings.memberIds) return data;
     data.settings.memberIds = this.config.profiles.filter((p) => p.enabled).map((p) => p.id);
+    delete data.settings.taskApproval;
     for (const s of data.sessions) s.cast ??= castOf(data.settings);
     return data;
   }

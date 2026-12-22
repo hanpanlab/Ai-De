@@ -280,6 +280,19 @@ if (mine()) {
   check(one.job().parts.every((p) => !p.reviewer && p.say?.includes('리뷰할 다른 AI가 없어서')) && !one.kinds('review').length, 'nobody else there: no review, and the card says so; without the approval step it starts by itself', JSON.stringify(one.job().parts[0]));
   await one.idle('idle alone');
   await one.room.dispose();
+
+  // The whole does not pass: it can be looked at as it is, without the leader's "all is well" from before.
+  const w = await open('asis', { review: (p) => (p.includes('합치면서 고친') ? '버튼이 안 눌려요.' : 'LGTM') }, { redoLimit: 0 });
+  await w.post('나눠 줘');
+  await w.room.jobs.start(w.job().id);
+  await until(() => w.job().whole?.state === 'stuck', 'the whole did not pass', 60000);
+  w.room.jobs.asIs(w.job().id);
+  check(w.job().state === 'ready' && w.card()!.text.startsWith('통과하지 못한 채로') && w.job().whole!.say === '버튼이 안 눌려요.', 'a whole that did not pass is shown as such', w.card()!.text);
+  await w.idle('idle as it is');
+  await w.room.jobs.merge(w.job().id);
+  check(read(w.dir, 'main.ts')?.includes('connected') === true && w.job().state === 'merged', 'and can still be merged when the user wants it');
+  await w.idle('idle after merging it');
+  await w.room.dispose();
 }
 
 // 5. Two parts change the same file after all: the leader resolves it, and goes on. A setup command that changes a file of a part is no obstacle.
@@ -450,7 +463,8 @@ if (mine()) {
 
 // 9. Files not committed yet: named on the plan, committed only when the user ticks it, never one that may hold a secret.
 if (mine()) {
-  const t = await open('dirty', {}, {}, { risky: (f) => f.filter((x) => x === '.env') });
+  const seen: string[] = [];
+  const t = await open('dirty', {}, {}, { risky: (f) => f.filter((x) => x === '.env'), onEvent: (e) => e.type === 'message' && e.message.job && seen.push(e.message.job.state) });
   put(t.dir, 'new.ts', 'new\n');
   put(t.dir, '.env', 'KEY=1\n');
   await t.post('나눠 줘');
@@ -458,6 +472,7 @@ if (mine()) {
   check(j.dirty?.total === 2 && j.dirty.names.join() === '.env,new.ts', 'the plan names what is not committed', JSON.stringify(j.dirty));
   const no = await refusal(() => t.room.jobs.start(j.id, undefined, true));
   check(no.includes('.env') && j.state === 'plan' && git(t.dir, 'log', '--oneline').trim().split('\n').length === 1, 'a file that may hold a secret is not committed, and nothing starts', no);
+  check(!seen.includes('work'), 'the card stays the plan meanwhile, with what the user ticked on it', seen.join());
   put(t.dir, '.gitignore', '.env\n');
   await t.room.jobs.start(j.id, undefined, true);
   await until(() => j.state === 'ready', 'ready', 60000);
@@ -470,6 +485,12 @@ if (mine()) {
   await u.post('나눠 줘');
   await u.room.jobs.start(u.job().id);
   check(u.job().note === '커밋하지 않은 파일 1개는 작업에 들어가지 않았어요.' && git(u.dir, 'status', '--porcelain').trim() === '?? new.ts', 'not ticked, they stay as they are and the card says so', u.job().note);
+  await u.room.jobs.drop(u.job().id);
+  await u.post('다시 나눠 줘');
+  git(u.dir, 'add', '-A');
+  git(u.dir, 'commit', '-qm', 'by hand');
+  await u.room.jobs.start(u.job().id);
+  check(!u.job().dirty && !u.job().note, 'committed by the user meanwhile, nothing is said to be left out', JSON.stringify([u.job().dirty, u.job().note]));
   await u.room.jobs.drop(u.job().id);
   await u.room.dispose();
 

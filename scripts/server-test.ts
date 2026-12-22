@@ -428,10 +428,12 @@ try {
     const old = JSON.parse(readFileSync(file, 'utf8'));
     const kept = old.sessions.map((x: any) => x.cast?.memberIds?.join());
     delete old.settings.memberIds;
+    old.settings.taskApproval = false;
     for (const x of old.sessions) delete x.cast;
     writeFileSync(file, JSON.stringify(old));
     await api('project.open', { dir: proj });
     const now = await members();
+    check((await st()).room.settings.taskApproval === true, "the plan card is on in a project whose old '작업 계획 승인' was off");
     await api('room.member', { id: ids[1], on: false });
     const rest = [];
     for (const x of (await st()).sessions.list) {
