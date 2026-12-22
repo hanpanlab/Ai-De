@@ -40,6 +40,7 @@ class FakeDriver implements AgentDriver {
   private onCancel?: () => void;
   prompts: string[] = [];
   roles: Role[] = [];
+  disposed = false;
   /** Bump to act as if the agent's session started over (crash, kill). */
   key = 1;
   /** start() waits for this (a slow cold start). */
@@ -82,7 +83,9 @@ class FakeDriver implements AgentDriver {
   async cancel() {
     this.onCancel?.();
   }
-  async dispose() {}
+  async dispose() {
+    this.disposed = true;
+  }
   isBusy() {
     return this.busy;
   }
@@ -271,7 +274,7 @@ if (mine()) {
   await t.post('B에게 물어봐');
   check(answer === '5', 'askAgent returns the answer', answer);
   check(/차례인 에이전트만/.test(notActive), 'the asked agent cannot ask back', notActive);
-  check(/없거나 꺼져/.test(self), 'an agent cannot ask itself', self);
+  check(/없거나 이 대화에 참가하지 않아/.test(self), 'an agent cannot ask itself', self);
   const ms = t.agentMsgs();
   check(fmt(ms) === 'a → b(ask:a)', 'answer shows in the room as a reply to the question', fmt(ms));
   await t.post('@a 계속해');
@@ -2304,6 +2307,51 @@ if (mine()) {
     'a new project: the first agent that is on edits; saved settings are kept',
     JSON.stringify([fresh.executorIds, firstOff.executorIds, saved.executorIds, none.executorIds]),
   );
+}
+
+// Who takes part is the conversation's own: only members answer, are named and are led; leaving ends the agent's process.
+if (mine()) {
+  const hold = gate();
+  const t = await makeRoom('members', { mode: 'chat', memberIds: ['b'], executorIds: ['b'], maxHops: 4 }, {
+    a: async (p) => {
+      if (p.includes('천천히')) await hold.wait;
+      return 'A의 답';
+    },
+    b: () => 'B의 답',
+  });
+  const ids = () => t.room.snapshot().settings.memberIds.join();
+  await t.post('안녕 @a');
+  check(fmt(t.agentMsgs()) === 'b' && !/@a \(A/.test(t.drivers.b.prompts[0]), 'only a member answers, and hears of no other', fmt(t.agentMsgs()));
+  const lone = await t.room.oneOff('a', 'x').then(() => 'ran', (e) => e.message);
+  check(/참가하는/.test(lone), 'one that takes no part is given nothing else to do either', lone);
+  // Joining: the leader nobody picked stays the leader, though the new one stands before it in the list.
+  await t.room.setMembers(['a', 'b']);
+  check(ids() === 'a,b' && t.room.snapshot().settings.leaderId === 'b' && t.room.snapshot().settings.executorIds.join() === 'b', 'one that joins only gives opinions, and leads nobody', JSON.stringify(t.room.snapshot().settings));
+  await t.post('다시');
+  check(fmt(t.agentMsgs()) === 'b → a → b' && t.drivers.a.prompts[0].includes('안녕 @a') && t.drivers.a.prompts[0].includes('B의 답'), 'one that joins gets the conversation so far', fmt(t.agentMsgs()));
+  // Leaving: not while it answers; then its process ends and what waits for it is dropped.
+  t.room.postUser('@a 천천히');
+  await until(() => t.room.snapshot().activeAgentId === 'a', 'a answers');
+  const busy = await t.room.setMembers(['b']).then(() => 'left', (e) => e.message);
+  check(/답하는 중/.test(busy) && ids() === 'a,b', 'one that answers can\'t leave until it is done', busy);
+  hold.open();
+  await t.settled();
+  const first = t.drivers.a;
+  await t.room.setMembers(['b']);
+  check(ids() === 'b' && first.disposed && !t.drivers.b.disposed, 'one that leaves ends, the other goes on');
+  await t.room.setMembers(['a', 'b']);
+  await t.post('@a 또 왔네');
+  check(t.drivers.a !== first && t.drivers.a.prompts[0].includes('A의 답'), 'back again, it starts anew with the recent conversation');
+  await t.room.setMembers([]);
+  t.room.postUser('누구 있어?');
+  check(/참가하는 AI가 없어요/.test(t.systemMsgs().at(-1) ?? '') && !t.room.snapshot().queue.length, 'with nobody in it the room says so', t.systemMsgs().at(-1));
+  // Connected while this conversation is open: it joins. Disconnected, it stays named but takes no part.
+  const more = [...profiles, { ...profiles[1], id: 'c', name: 'C', enabled: true }];
+  await t.room.updateProfiles(more);
+  check(ids() === 'c' && t.room.members().map((p) => p.id).join() === 'c', 'an AI connected now joins the open conversation, the others stay out', ids());
+  await t.room.updateProfiles(more.map((p) => (p.id === 'c' ? { ...p, enabled: false } : p)));
+  check(ids() === 'c' && !t.room.members().length, 'a disconnected one takes no part');
+  await t.room.dispose();
 }
 
 // Emoji and replies on messages: agents write "/react" and "/reply" lines, the user clicks. Nobody's turn starts by it;

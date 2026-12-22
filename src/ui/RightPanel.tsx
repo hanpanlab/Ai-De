@@ -7,7 +7,7 @@ import { Preview } from './Preview';
 import { TasksPanel } from './Tasks';
 import { TerminalPanel } from './Terminal';
 import type { GitStatus } from '../server/gitops';
-import { bumpGit, DiffView, LoadFailed, NoRepo, useApp, useDraft, useGitVersion, type RightTab } from './util';
+import { bumpGit, DiffView, LoadFailed, membersOf, NoRepo, useApp, useDraft, useGitVersion, type RightTab } from './util';
 
 const TABS: { id: RightTab; label: string }[] = [
   { id: 'diff', label: '변경' },
@@ -69,7 +69,7 @@ const NONE: string[] = [];
 function GitFlow({ onReady, onDone, onReload }: { onReady: () => void; onDone: () => void; onReload: () => void }) {
   const { state, act, toast, promptText, confirm } = useApp();
   const room = state.room!;
-  const enabled = (state.config?.profiles ?? []).filter((p) => p.enabled);
+  const members = membersOf(state.config?.profiles ?? [], room.settings);
   const gv = useGitVersion();
   const [st, setSt] = useState<GitStatus | null>(null);
   // Files start checked, so what is kept is the ones the user unchecked.
@@ -192,14 +192,14 @@ function GitFlow({ onReady, onDone, onReload }: { onReady: () => void; onDone: (
               className="btn small"
               align="start"
               title="고른 파일의 변경을 보고 에이전트가 커밋 메시지를 써요. 파일은 고치지 않아요."
-              disabled={!!busy || turnBusy || !picked.size || !enabled.length}
+              disabled={!!busy || turnBusy || !picked.size || !members.length}
               button={
                 <>
                   <Icon name="pencil" size={14} />
                   {busy === '초안' ? '쓰는 중…' : 'AI가 쓰기'}
                 </>
               }
-              items={enabled.map((p) => ({ label: `${p.name}에게 맡기기`, onClick: () => void draft(p.id) }))}
+              items={members.map((p) => ({ label: `${p.name}에게 맡기기`, onClick: () => void draft(p.id) }))}
             />
             <div className="spacer" />
             <button className="btn small primary" disabled={!!busy || turnBusy || !picked.size || !msg.trim() || !!st.operation} onClick={commit}>

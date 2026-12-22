@@ -64,6 +64,10 @@ export interface ToolEvent {
   edits?: { path: string; added: number; removed: number }[];
   /** The room holds the tool's input and output; the window asks for them (tool.detail) when opened. */
   hasDetail?: boolean;
+  /** A sub-agent did it: the call that started the sub-agent, when the agent says so. */
+  parentId?: string;
+  /** This call starts a sub-agent. */
+  agent?: boolean;
 }
 
 /** What a tool call got and gave back, kept apart from the message so long outputs don't ride on every update. */
@@ -226,6 +230,8 @@ export interface PermissionRequestInfo {
   facts?: PermissionFact[];
   /** Asked every time, whatever was allowed before. */
   careful?: boolean;
+  /** The agent's sub-agent asks: what it was started for. */
+  sub?: string;
   options: PermissionOption[];
 }
 
@@ -357,8 +363,18 @@ export interface TaskHooks {
   dev: string;
 }
 
+/** The settings that belong to one conversation: who takes part, and as what. The others are the project's. */
+export const CAST_KEYS = ['memberIds', 'leaderId', 'executorIds', 'reviewerId'] as const;
+export type Cast = Pick<RoomSettings, (typeof CAST_KEYS)[number]>;
+
+export function castOf(s: Partial<RoomSettings>): Partial<Cast> {
+  return { memberIds: s.memberIds, leaderId: s.leaderId, executorIds: s.executorIds, reviewerId: s.reviewerId };
+}
+
 export interface RoomSettings {
   mode: RoomMode;
+  /** The agents that take part in this conversation; one that isn't connected (enabled) stays out. */
+  memberIds: string[];
   leaderId?: string;
   /** Chat mode: agents allowed to edit files. */
   executorIds: string[];
@@ -451,6 +467,8 @@ export interface PermissionAsk {
   options: PermissionOption[];
   /** MCP server the tool belongs to, when the agent says so. */
   mcpServer?: string;
+  /** A sub-agent asks: what it was started for. */
+  sub?: string;
 }
 
 export interface PlanEntry {
@@ -519,6 +537,7 @@ export interface AgentDriver {
 
 export const DEFAULT_SETTINGS: RoomSettings = {
   mode: 'chat',
+  memberIds: [],
   executorIds: [],
   autoApproveEdits: true,
   autoApproveCommands: false,

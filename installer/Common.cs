@@ -3,6 +3,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Text;
 
 static class Common
@@ -141,11 +142,35 @@ static class Common
         return WindowsIn(installDir).Count > 0;
     }
 
+    // A hidden window is no process's main window, so CloseMainWindow doesn't reach it: app windows carry this mark.
+    const string WindowMark = "Ai-De.Window";
+    const uint WM_CLOSE = 0x0010;
+    delegate bool EachWindow(IntPtr h, IntPtr l);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool SetProp(IntPtr h, string name, IntPtr value);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr GetProp(IntPtr h, string name);
+    [DllImport("user32.dll")] static extern bool EnumWindows(EachWindow each, IntPtr l);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32.dll")] static extern bool PostMessage(IntPtr h, uint msg, IntPtr w, IntPtr l);
+
+    public static void MarkWindow(IntPtr h) { SetProp(h, WindowMark, (IntPtr)1); }
+
+    static void CloseHidden(int pid)
+    {
+        EnumWindows(delegate (IntPtr h, IntPtr l)
+        {
+            uint of;
+            GetWindowThreadProcessId(h, out of);
+            if (of == pid && !IsWindowVisible(h) && GetProp(h, WindowMark) != IntPtr.Zero) PostMessage(h, WM_CLOSE, IntPtr.Zero, IntPtr.Zero);
+            return true;
+        }, IntPtr.Zero);
+    }
+
     /// <summary>Closes this install's app windows (they hold window\ open), as the close button would. Returns how many.</summary>
     public static int CloseWindowsIn(string installDir)
     {
         List<Process> found = WindowsIn(installDir);
-        foreach (Process p in found) { try { p.CloseMainWindow(); } catch { } }
+        foreach (Process p in found) { try { p.CloseMainWindow(); CloseHidden(p.Id); } catch { } }
         foreach (Process p in found)
         {
             try { if (!p.WaitForExit(5000)) { p.Kill(); p.WaitForExit(5000); } }

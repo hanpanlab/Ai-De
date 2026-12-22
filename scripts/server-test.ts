@@ -336,8 +336,8 @@ try {
   const ap = await api('setups.apply', { id: sv.id });
   const after = (await api('state', {})).result;
   check(
-    ap.ok && after.config.profiles.filter((p: any) => p.enabled).map((p: any) => p.id).join() === ids[0] && after.room.settings.mode === 'lead' && after.room.settings.autoApproveCommands === true,
-    'applying switches agents and room settings',
+    ap.ok && after.room.settings.memberIds.join() === ids[0] && after.config.profiles.every((p: any) => p.enabled) && after.room.settings.mode === 'lead' && after.room.settings.autoApproveCommands === true,
+    'applying changes who takes part here (nobody is disconnected) and the room settings',
     JSON.stringify(ap.error ?? after.room.settings),
   );
   const ptyInfo = async () => (await api('pty.info', {})).result as { available: boolean; terms: { info: any; data: string }[] };
@@ -391,6 +391,55 @@ try {
   if (goneSetup.ok) await api('setups.delete', { id: goneSetup.result.id });
   const del = await api('setups.delete', { id: sv.id });
   check(del.ok && (await api('setups.list', {})).result.list.length === 0 && !(await api('setups.list', {})).result.autoId, 'a setup can be deleted, and stops applying on open');
+
+  // 8b. Who takes part is each conversation's own; a new one starts with those of the one before it.
+  {
+    const st = async () => (await api('state', {})).result;
+    const members = async () => (await st()).room.settings.memberIds.join();
+    await api('agents.save', { profiles: (await st()).config.profiles.map((p: any) => ({ ...p, enabled: p.id !== ids[1] })) });
+    const back = await api('room.member', { id: ids[1], on: true });
+    const joined = await st();
+    check(back.ok && joined.room.settings.memberIds.join() === ids.join() && joined.config.profiles.every((p: any) => p.enabled), 'one that was disconnected joins connected again', JSON.stringify(back.error ?? joined.room.settings.memberIds));
+    await api('room.settings', { patch: { memberIds: [], executorIds: [ids[1]] } });
+    check((await members()) === ids.join(), "changing the room's settings doesn't change who takes part", await members());
+    const one = joined.sessions.activeId;
+    await api('session.new', {});
+    const two = (await st()).sessions.activeId;
+    const same = (await st()).room.settings;
+    await api('room.member', { id: ids[0], on: false });
+    await api('room.settings', { patch: { executorIds: [] } });
+    const there = await members();
+    await api('session.switch', { id: one });
+    const first = (await st()).room.settings;
+    await api('session.switch', { id: two });
+    const second = (await st()).room.settings;
+    check(
+      two !== one && same.memberIds.join() === ids.join() && there === ids[1] && first.memberIds.join() === ids.join() && first.executorIds.join() === ids[1] && second.memberIds.join() === ids[1] && !second.executorIds.length,
+      'each conversation keeps its own members and roles',
+      JSON.stringify([same.memberIds, there, first.memberIds, first.executorIds, second.memberIds, second.executorIds]),
+    );
+    const nobody = await api('room.member', { id: 'nobody', on: true });
+    check(!nobody.ok && (await members()) === ids[1], 'an agent that is not there can not join', nobody.error);
+    // A project from 0.9.2 or before: no members named. Every connected agent took part in every conversation.
+    const other = path.join(base, 'other');
+    mkdirSync(other, { recursive: true });
+    await api('project.open', { dir: other });
+    const file = path.join(data, 'rooms', projHash, 'project.json');
+    const old = JSON.parse(readFileSync(file, 'utf8'));
+    const kept = old.sessions.map((x: any) => x.cast?.memberIds?.join());
+    delete old.settings.memberIds;
+    for (const x of old.sessions) delete x.cast;
+    writeFileSync(file, JSON.stringify(old));
+    await api('project.open', { dir: proj });
+    const now = await members();
+    await api('room.member', { id: ids[1], on: false });
+    const rest = [];
+    for (const x of (await st()).sessions.list) {
+      await api('session.switch', { id: x.id });
+      rest.push(await members());
+    }
+    check(kept.includes(ids.join()) && kept.includes(ids[1]) && now === ids.join() && rest.filter((x) => x === ids[0]).length === 1 && rest.filter((x) => x === ids.join()).length === rest.length - 1, 'older conversations keep every connected agent, each for itself', JSON.stringify([kept, now, rest]));
+  }
 
   // 9. Environment check (agents are checked by the window, one by one, so none starts here) and its safe fixes.
   const env1 = await api('env.check', { inAppWindow: false });

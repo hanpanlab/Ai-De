@@ -11,8 +11,9 @@ import { FilesChip, UserRestore } from './Checkpoints';
 import { Chevron, Icon, type IconName } from './icons';
 import { Mascot, MascotFace } from './Mascot';
 import { PopButton } from './Menu';
+import { MembersControl } from './Members';
 import { ApprovalControl, ModeControl } from './RoomControls';
-import { agentIcon, Avatar, clearWantedMessage, DiffView, exportConversation, leaderOf, onFocusMessage, onUiCommand, profileOf, sendUiCommand, subject, takeWantedMessage, timeText, usageText, useApp, useDraft, useModalKeys, useOneAtATime } from './util';
+import { agentIcon, Avatar, clearWantedMessage, DiffView, exportConversation, leaderOf, membersOf, onFocusMessage, onUiCommand, profileOf, sendUiCommand, subject, takeWantedMessage, timeText, usageText, useApp, useDraft, useModalKeys, useOneAtATime } from './util';
 
 const KIND_LABEL: Record<string, string> = { edit: '파일 수정', execute: '명령 실행', delete: '삭제', move: '이동', read: '읽기', search: '검색', fetch: '웹', switch_mode: '모드 전환' };
 
@@ -163,7 +164,7 @@ export function Chat() {
           ))}
         </div>
       )}
-      <Composer profiles={profiles.filter((p) => p.enabled)} />
+      <Composer profiles={membersOf(profiles, room.settings)} />
     </section>
   );
 }
@@ -340,7 +341,15 @@ function EmptyHint() {
   const room = state.room!;
   const profiles = state.config?.profiles ?? [];
   const leader = leaderOf(profiles, room.settings);
-  const names = profiles.filter((p) => p.enabled).map((p) => '@' + p.id);
+  const names = membersOf(profiles, room.settings).map((p) => '@' + p.id);
+  if (!names.length && profiles.some((p) => p.enabled))
+    return (
+      <div className="empty-chat">
+        <Mascot pose="hello" size={120} />
+        <b>누구와 함께할까요?</b>
+        <p>입력창 아래의 「참가자 고르기」에서 이 대화에 참가할 AI를 골라 주세요.</p>
+      </div>
+    );
   if (!names.length)
     return (
       <div className="empty-chat">
@@ -658,24 +667,37 @@ const STATUS_LABEL: Record<string, string> = { pending: '대기', in_progress: '
 /** Tools shown while an answer streams and the list is closed: the latest few. */
 const LIVE_TAIL = 3;
 
+const SUB_AGENT = '하위 에이전트';
+const going = (t: ToolEvent) => t.status === 'pending' || t.status === 'in_progress';
+
 /** An answer's tool calls: one summary line that opens into the list; each tool opens into its input and output. */
 function ToolList({ m }: { m: ChatMessage }) {
-  const tools = m.tools!;
+  // What a sub-agent did goes under the call that started it. One whose start isn't in this answer stands by itself.
+  const under = new Map<string, ToolEvent[]>();
+  const ids = new Set(m.tools!.map((t) => t.id));
+  const tools: ToolEvent[] = [];
+  for (const t of m.tools!) {
+    if (!t.parentId || t.parentId === t.id || !ids.has(t.parentId)) tools.push(t);
+    else under.set(t.parentId, [...(under.get(t.parentId) ?? []), t]);
+  }
+  const isSub = (t: ToolEvent) => !!t.agent || under.has(t.id);
   const [open, setOpen] = useState(false);
   const counts = new Map<string, number>();
   let added = 0;
   let removed = 0;
   for (const t of tools) {
-    const k = KIND_LABEL[t.kind ?? ''] ?? '기타';
+    const k = isSub(t) ? SUB_AGENT : (KIND_LABEL[t.kind ?? ''] ?? '기타');
     counts.set(k, (counts.get(k) ?? 0) + 1);
+  }
+  for (const t of m.tools!)
     for (const e of t.edits ?? []) {
       added += e.added;
       removed += e.removed;
     }
-  }
-  const running = tools.filter((t) => t.status === 'pending' || t.status === 'in_progress').length;
+  const running = tools.filter(going).length;
   const failed = tools.filter((t) => t.status === 'failed').length;
-  const shown = open ? tools : m.streaming ? tools.slice(-LIVE_TAIL) : [];
+  // Sub-agents that work side by side with other steps stay in sight until they end.
+  const shown = open ? tools : m.streaming ? tools.filter((t, i) => i >= tools.length - LIVE_TAIL || (isSub(t) && going(t))) : [];
   return (
     <div className="tools">
       <button className="tools-sum" onClick={() => setOpen((v) => !v)} title={open ? '도구 목록 접기' : '도구 목록 펼치기'}>
@@ -696,7 +718,7 @@ function ToolList({ m }: { m: ChatMessage }) {
         <div className="tool-rows">
           {!open && tools.length > shown.length && <div className="hint tool-more">… 앞의 {tools.length - shown.length}개</div>}
           {shown.map((t) => (
-            <ToolRow key={t.id} msgId={m.id} t={t} />
+            <ToolRow key={t.id} msgId={m.id} t={t} under={under} />
           ))}
         </div>
       )}
@@ -712,7 +734,11 @@ function rel(p: string, root: string | undefined): string {
   return norm(p).startsWith(r) ? p.slice(r.length).replace(/\\/g, '/') : p;
 }
 
-function ToolRow({ msgId, t }: { msgId: string; t: ToolEvent }) {
+function ToolRow({ msgId, t, under }: { msgId: string; t: ToolEvent; under: Map<string, ToolEvent[]> }) {
+  const steps = under.get(t.id) ?? [];
+  const sub = !!t.agent || steps.length > 0;
+  const now = going(t) ? steps.at(-1) : undefined;
+  const kind = sub ? SUB_AGENT : (KIND_LABEL[t.kind ?? ''] ?? t.kind ?? '도구');
   const { act, state } = useApp();
   const root = state.room?.projectDir;
   const [open, setOpen] = useState(false);
@@ -735,11 +761,16 @@ function ToolRow({ msgId, t }: { msgId: string; t: ToolEvent }) {
   const edits = t.edits ?? [];
   return (
     <div className={`tool-row ${t.status}`}>
-      <button className="tool-line" aria-expanded={open} onClick={() => setOpen(!open)} title={`${KIND_LABEL[t.kind ?? ''] ?? t.kind ?? '도구'} · ${STATUS_LABEL[t.status] ?? t.status}`}>
+      <button className="tool-line" aria-expanded={open} onClick={() => setOpen(!open)} title={`${kind} · ${STATUS_LABEL[t.status] ?? t.status}`}>
         <i className="dot" />
-        <span className="kind">{KIND_LABEL[t.kind ?? ''] ?? t.kind ?? '도구'}</span>
+        <span className="kind">{kind}</span>
         <span className="t">{t.title}</span>
-        {t.brief && t.brief !== t.title && <span className="brief">{rel(t.brief, root)}</span>}
+        {steps.length > 0 && <span className="kind">도구 {steps.length}개</span>}
+        {now ? (
+          <span className="brief">{rel(now.brief || now.title, root)}</span>
+        ) : (
+          t.brief && t.brief !== t.title && !sub && <span className="brief">{rel(t.brief, root)}</span>
+        )}
         {edits.length > 0 && (
           <span className="lines">
             <span className="add">+{edits.reduce((n, e) => n + e.added, 0)}</span> <span className="del">−{edits.reduce((n, e) => n + e.removed, 0)}</span>
@@ -748,6 +779,13 @@ function ToolRow({ msgId, t }: { msgId: string; t: ToolEvent }) {
       </button>
       {open && (
         <div className="tool-detail">
+          {steps.length > 0 && (
+            <div className="tool-rows">
+              {steps.map((x) => (
+                <ToolRow key={x.id} msgId={msgId} t={x} under={under} />
+              ))}
+            </div>
+          )}
           {!t.hasDetail ? (
             <div className="hint">이 도구는 자세한 내용을 보내지 않았어요.</div>
           ) : detail === undefined ? (
@@ -806,6 +844,7 @@ function Permission({ p, profile }: { p: PermissionRequestInfo; profile?: AgentP
     <div className={`perm${p.careful ? ' careful' : ''}`}>
       <div className="title">
         <Icon name={p.careful ? 'alert' : 'lock'} /> {subject(profile?.name ?? p.agentId)} {p.wants}
+        {p.sub !== undefined && <span className="hint">하위 에이전트{p.sub && `: ${p.sub}`}</span>}
         {p.taskId && <span className="hint">작업 #{p.taskId}</span>}
       </div>
       <div className="about" title={p.said ? '에이전트가 적은 설명이에요. 실제 명령은 「명령 보기」에서 볼 수 있어요.' : undefined}>
@@ -879,7 +918,7 @@ function Composer({ profiles }: { profiles: AgentProfile[] }) {
   const [sending, sendOnce] = useOneAtATime();
   // Group chat with no agent allowed to edit: every answer is an opinion, which a request to change files doesn't expect.
   const rs = state.room?.settings;
-  const noEditor = rs?.mode === 'chat' && profiles.length > 0 && !profiles.some((p) => p.enabled && rs.executorIds.includes(p.id));
+  const noEditor = rs?.mode === 'chat' && profiles.length > 0 && !profiles.some((p) => rs.executorIds.includes(p.id));
   const [dragging, setDragging] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
 
@@ -968,7 +1007,7 @@ function Composer({ profiles }: { profiles: AgentProfile[] }) {
     const id = agentId ?? leaderOf(profiles, room.settings) ?? profiles[0]?.id;
     const p = profiles.find((x) => x.id === id);
     if (!p) {
-      toast('켜진 에이전트가 없어요');
+      toast('이 대화에 참가하는 AI가 없어요');
       return false;
     }
     const ok = await confirm({
@@ -1027,7 +1066,7 @@ function Composer({ profiles }: { profiles: AgentProfile[] }) {
       )}
       {noEditor && (
         <div className="long-hint">
-          <span>지금은 모두 의견만 내요. 파일을 고치게 하려면 왼쪽 에이전트 이름 옆의 「의견만」을 눌러 「수정 가능」으로 바꿔 주세요.</span>
+          <span>지금은 모두 의견만 내요. 파일을 고치게 하려면 아래 「{profiles.length}명 참가」를 열고 「의견만」을 눌러 「수정 가능」으로 바꿔 주세요.</span>
         </div>
       )}
       {pop && candidates.length > 0 && (
@@ -1130,6 +1169,7 @@ function Composer({ profiles }: { profiles: AgentProfile[] }) {
               e.target.value = '';
             }}
           />
+          <MembersControl />
           <ModeControl profiles={profiles} />
           <ApprovalControl />
           <div className="spacer" />

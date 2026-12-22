@@ -16,7 +16,7 @@ import { killTree, nodeRuntime, onEnded, programPath, resolveCommand, run, runti
 import { TOOL_COMMANDS, TOOLS, type ToolId } from '../core/providers';
 import { BRIDGE_SERVER, Room, taskDir } from '../core/room';
 import { envCheck, gitIdentity, initRepo, setGitIdentity, type EnvItem, type WindowInfo } from './envcheck';
-import type { AgentProfile, Attachment, ChatMessage, PrStatus, RoomEvent, RoomSettings, StartSetup, TaskInfo, ToolDetail } from '../core/types';
+import { castOf, type AgentProfile, type Attachment, type Cast, type ChatMessage, type PrStatus, type RoomEvent, type RoomSettings, type StartSetup, type TaskInfo, type ToolDetail } from '../core/types';
 import { acpMcpServers, BROWSER_MANIFEST, EXAMPLE_MANIFEST, expandCommand, loadPlugins, MANIFEST, pluginFingerprint, pluginInfo, type LoadedPlugin } from './plugins';
 import { readJsonFile, writeFileAtomic } from './files';
 import { listFolders, warmFolders, type FolderListing } from './folders';
@@ -58,6 +58,8 @@ export interface AppConfig {
   recentProjects: string[];
   /** The first-run guide was closed once, so it no longer opens by itself (its 안내 button still opens it). */
   guideSeen?: boolean;
+  /** Closing the last app window leaves the app running behind an icon by the clock. Missing: yes. */
+  keepRunning?: boolean;
   /** Instructions for every agent in every project. */
   instructions?: string;
   /** Plugin on/off by key ("global:id" or "project:<hash>:id"). Missing: global on, project off. */
@@ -83,9 +85,11 @@ export interface SessionMeta {
   count: number;
   /** The user renamed it, so don't auto-title from the first message. */
   titled?: boolean;
+  /** Who takes part in it, and as what. Missing until it was open once: as in the conversation before it. */
+  cast?: Partial<Cast>;
 }
 
-/** Per-project data: room settings and tasks are shared by all sessions; each session keeps its own transcript. */
+/** Per-project data: tasks and room settings (but for a session's cast) are shared by all sessions; each session keeps its own transcript. */
 interface ProjectData {
   projectDir: string;
   settings?: Partial<RoomSettings>;
@@ -232,6 +236,16 @@ export class App {
   /** git's global user.name and user.email, the ones the guide sets (a project may set its own); null without git. */
   envGitUser(): Promise<{ name: string; email: string } | null> {
     return gitIdentity(this.room?.projectDir ?? os.homedir());
+  }
+
+  keepsRunning(): boolean {
+    return this.config.keepRunning !== false;
+  }
+
+  setKeepRunning(on: boolean): void {
+    this.config.keepRunning = on;
+    this.saveConfig();
+    this.broadcast({ type: 'state', state: this.state() });
   }
 
   guideSeen(): void {
@@ -490,15 +504,14 @@ export class App {
     if (!s) throw new Error('없는 시작 구성이에요');
     if (room.isBusy()) throw new Error('에이전트가 응답 중이거나 병렬 작업이 돌고 있어요. 끝나거나 중단한 뒤에 적용해 주세요.');
     const failed: string[] = [];
-    // Agents removed since the setup was saved are skipped; with none of its agents left, the agents stay as they are
-    // (all off would reach every project, as the agent list is shared).
+    // Agents removed since the setup was saved are skipped; with none of its agents left, the members stay as they are.
     const known = new Set(this.config.profiles.map((p) => p.id));
     const on = new Set((s.agents ?? []).filter((x) => known.has(x)));
     if (s.agents?.length && !on.size) failed.push('에이전트: 저장된 에이전트가 이제 없어서 에이전트는 그대로 뒀어요');
     else if (on.size) {
       const gone = s.agents!.filter((x) => !known.has(x));
       if (gone.length) failed.push(`에이전트: 이제 없는 ${gone.join(', ')}은 빼고 적용했어요`);
-      if (this.config.profiles.some((p) => p.enabled !== on.has(p.id))) await this.saveProfiles(this.config.profiles.map((p) => ({ ...p, enabled: on.has(p.id) })));
+      await this.setMembers([...on]);
     }
     if (s.settings && Object.keys(s.settings).length) room.updateSettings(s.settings);
     let opened = 0;
@@ -647,7 +660,7 @@ export class App {
     mkdirSync(path.join(dir, 'sessions'), { recursive: true });
     const file = path.join(dir, 'project.json');
     const r = readJsonFile<ProjectData>(file, (d) => !!d && typeof d === 'object' && Array.isArray(d.sessions));
-    if (r.value) return r.value;
+    if (r.value) return this.withCasts(r.value);
     const data: ProjectData = { projectDir: abs, sessions: [] };
     if (r.moved) {
       // The conversations themselves are separate files: list them again.
@@ -679,6 +692,17 @@ export class App {
       }
     }
     writeFileAtomic(file, JSON.stringify(data, null, 2));
+    return this.withCasts(data);
+  }
+
+  /**
+   * Up to 0.9.2 the agents that were on took part in every conversation: those conversations keep them, so an agent that
+   * joins one later doesn't turn up in all of them.
+   */
+  private withCasts(data: ProjectData): ProjectData {
+    if (!data.settings || data.settings.memberIds) return data;
+    data.settings.memberIds = this.config.profiles.filter((p) => p.enabled).map((p) => p.id);
+    for (const s of data.sessions) s.cast ??= castOf(data.settings);
     return data;
   }
 
@@ -749,10 +773,11 @@ export class App {
     const r = readJsonFile<{ messages: ChatMessage[] }>(file, (d) => !!d && typeof d === 'object' && Array.isArray(d.messages));
     const messages = r.value?.messages ?? [];
     if (r.moved) this.warn(`대화 기록 파일을 읽지 못해서 ${path.basename(r.moved)}(으)로 옮겨 두고 빈 대화로 열었어요. 옛 파일은 ${path.dirname(r.moved)}에 있어요.`);
+    const cast = proj.data.sessions.find((x) => x.id === sessionId)?.cast;
     const room = new Room({
       projectDir: proj.dir,
       profiles: this.config.profiles,
-      settings: proj.data.settings,
+      settings: cast ? { ...proj.data.settings, ...castOf(cast) } : proj.data.settings,
       messages,
       tasks: proj.data.tasks,
       worktreeRoot: path.join(this.dataDir, 'worktrees', proj.hash),
@@ -831,6 +856,7 @@ export class App {
     proj.data.tasks = d.tasks;
     const meta = proj.data.sessions.find((x) => x.id === sessionId);
     if (meta) {
+      meta.cast = castOf(d.settings);
       const last = d.messages.at(-1)?.ts;
       if (d.messages.length !== meta.count && last) meta.updatedAt = last;
       meta.count = d.messages.length;
@@ -1452,7 +1478,25 @@ export class App {
   }
 
   updateSettings(patch: Partial<RoomSettings>): RoomSettings {
-    return this.requireRoom().updateSettings(patch);
+    // Members come and go through setMembers, which also ends their processes.
+    const { memberIds: _, ...rest } = patch;
+    return this.requireRoom().updateSettings(rest);
+  }
+
+  /** Who takes part in the open conversation. One that was disconnected before is connected again, as it was. */
+  async setMembers(ids: string[]): Promise<void> {
+    const room = this.requireRoom();
+    if (this.config.profiles.some((p) => !p.enabled && ids.includes(p.id))) {
+      await this.saveProfiles(this.config.profiles.map((p) => (ids.includes(p.id) ? { ...p, enabled: true } : p)));
+    }
+    await room.setMembers(ids);
+  }
+
+  /** One agent joins or leaves: by itself, so that two quick clicks don't undo each other. */
+  async setMember(id: string, on: boolean): Promise<void> {
+    if (!this.config.profiles.some((p) => p.id === id)) throw new Error('없는 에이전트예요');
+    const now = this.requireRoom().snapshot().settings.memberIds.filter((x) => x !== id);
+    await this.setMembers(on ? [...now, id] : now);
   }
 
   /** What a problem report says about the settings and the open project: kinds and counts, no names or texts. */
@@ -1846,7 +1890,7 @@ export class App {
     return this.terms.size ? [...names, `명령 탭 (${this.terms.size}개)`] : names;
   }
 
-  /** What stops when the app ends, for the question before its last window closes. */
+  /** What stops when the app ends, for the question before it does. */
   async work(): Promise<string[]> {
     const commands = await this.userCommands();
     return [...(this.busy() ? ['에이전트의 응답이나 작업'] : []), ...(commands.length ? [`터미널 명령(${commands.join(', ')})`] : [])];

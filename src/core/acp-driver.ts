@@ -46,7 +46,7 @@ function saysAuth(e: any): boolean {
 
 /** Not sent: the agent did nothing with the prompt, so the room keeps its messages for the next turn. */
 function loginNeeded(name: string, e: any): Error {
-  const err: NotSentError & { code?: string } = new NotSentError(`${name}: 로그인이 필요해요. 왼쪽 에이전트 이름을 누르고 「설정」의 「로그인」에서 로그인한 뒤 다시 보내 주세요. (${String(e?.message ?? e)})`);
+  const err: NotSentError & { code?: string } = new NotSentError(`${name}: 로그인이 필요해요. 입력창 아래의 참가자 목록에서 이 AI의 설정을 열고, 「로그인」에서 로그인한 뒤 다시 보내 주세요. (${String(e?.message ?? e)})`);
   err.code = 'auth_required';
   return err;
 }
@@ -84,6 +84,16 @@ function rawOf(u: any): RawCall {
   const none = input === undefined || input === null || (typeof input === 'object' && !Object.keys(input).length);
   return { tool: u?._meta?.claudeCode?.toolName ?? u?.name, input: none ? undefined : JSON.stringify(input), content: content.length ? JSON.stringify(content) : undefined };
 }
+/**
+ * The call that started the sub-agent an update comes from, when the agent marks it: Claude's adapter and Qwen Code each
+ * in their own way. Their sub-agents' words come as message chunks like the agent's own, told apart by this only.
+ */
+function parentOf(u: any): string | undefined {
+  const id = u?._meta?.claudeCode?.parentToolUseId ?? u?._meta?.parentToolCallId;
+  return typeof id === 'string' && id ? id : undefined;
+}
+const startsAgent = (u: any): boolean => /^(task|agent)$/i.test(String(u?._meta?.claudeCode?.toolName ?? u?._meta?.toolName ?? ''));
+
 interface RawCall {
   tool?: string;
   input?: string;
@@ -694,6 +704,7 @@ export class AcpDriver implements AgentDriver {
       const kind = tc.kind ?? known?.kind;
       const told = id ? this.details.get(id) : undefined;
       const mcpServer = mcpServerOf(tc) ?? known?.mcpServer;
+      const parent = parentOf(tc) ?? known?.parentId;
       const choice = await ev.onPermission({
         title,
         kind,
@@ -703,6 +714,7 @@ export class AcpDriver implements AgentDriver {
         raw: rawKey(rawOf(tc), began?.raw),
         options,
         mcpServer,
+        ...(parent ? { sub: this.tools.get(parent)?.title ?? '' } : {}),
       });
       // Answered after a stop, or after the prompt it belongs to.
       if (this.cancelled || this.demoted || this.events !== ev) return { outcome: { outcome: 'cancelled' } };
@@ -719,6 +731,10 @@ export class AcpDriver implements AgentDriver {
     const u = params?.update;
     if (!u) return;
     const ev = this.events;
+    const parent = parentOf(u);
+    // A sub-agent's words, plan and use are its own: the agent tells what came out of it, and the call that started it
+    // ends with its report. Only what it does is shown.
+    if (parent && !String(u.sessionUpdate).startsWith('tool_call')) return;
     switch (u.sessionUpdate) {
       case 'agent_message_chunk':
         if (u.content?.type === 'text' && ev) ev.onText(u.content.text);
@@ -759,6 +775,8 @@ export class AcpDriver implements AgentDriver {
           kind: u.kind ?? prev?.kind,
           status: String(u.status ?? prev?.status ?? 'pending'),
           mcpServer: mcpServerOf(u) ?? prev?.mcpServer,
+          ...(parent ? { parentId: parent } : {}),
+          ...(startsAgent(u) ? { agent: true } : {}),
         };
         this.tools.set(id, next);
         this.details.set(id, detail);

@@ -690,7 +690,7 @@ async function leftMerge(): Promise<void> {
   rmSync(hook);
   writeFileSync(path.join(t.worktree, 'b.txt'), 'project\n');
   const e3 = await room.syncTask(t.id).then(() => '', (e) => String(e.message));
-  check(/꺼져 있어서 반영하지 않았어요/.test(e3) && !/취소하지 못/.test(e3) && !t.mergeLeft && !(await G.merging(t.worktree)), 'once the file is free it is taken back and the sync runs', e3.slice(0, 200));
+  check(/연결돼 있지 않아서 반영하지 않았어요/.test(e3) && !/취소하지 못/.test(e3) && !t.mergeLeft && !(await G.merging(t.worktree)), 'once the file is free it is taken back and the sync runs', e3.slice(0, 200));
   await room.dispose();
 }
 

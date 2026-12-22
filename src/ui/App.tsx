@@ -30,6 +30,12 @@ interface DialogState extends DialogOpts {
   resolve: (v: string | boolean | null) => void;
 }
 
+/** The window went behind its icon by the clock before, and the user was told where it is. */
+const HIDDEN_KEY = 'ai-de.hidden';
+
+/** The page runs in the app's own window (installer/Window.cs), not in an Edge one. */
+const appWindow = (): { postMessage(m: string): void } | undefined => (window as any).chrome?.webview;
+
 /** Whether the right panel is open: closed the first time, then as the user left it. */
 const RIGHT_KEY = 'ai-de.right';
 
@@ -119,30 +125,37 @@ export function App() {
   /** What a close or a reload of the page would lose. */
   const unsavedNow = () => [...(editorGuard.dirty ? [`${fileRelRef.current ?? '파일'} 편집`] : []), ...unsavedForms()];
 
-  // The app window's close button (and Alt+F4) asks here first: see installer/Window.cs.
-  const askClose = useRef<() => Promise<void>>(async () => undefined);
-  askClose.current = async () => {
-    const host = (window as any).chrome?.webview;
+  // The app window's close button (and Alt+F4) asks here first: see installer/Window.cs. The last window hides, with
+  // everything in it as it is, and the app goes on; `quit` (the menu, or the icon by the clock) ends it.
+  const askClose = useRef<(quit: boolean) => Promise<void>>(async () => undefined);
+  askClose.current = async (quit) => {
+    const host = appWindow();
+    if (!host) return;
     if (closing.current) return host.postMessage('asking');
     const w = await Promise.race([
-      call<{ work: string[] }>('app.closing').catch(() => undefined),
+      call<{ work: string[]; keep: boolean }>('app.closing').catch(() => undefined),
       new Promise<undefined>((r) => setTimeout(() => r(undefined), 1200)),
     ]);
+    if (w?.keep && !quit) {
+      const told = localStorage.getItem(HIDDEN_KEY);
+      localStorage.setItem(HIDDEN_KEY, '1');
+      return host.postMessage(told ? 'hide' : 'hide first');
+    }
     const lost = [...unsavedNow(), ...(longDraft() ? ['쓰고 있던 글'] : [])];
     const work = w?.work ?? [];
     if (!lost.length && !work.length) return host.postMessage('close');
     closing.current = true;
     host.postMessage('asking');
     dialog?.resolve(null);
-    const body = [lost.length ? `저장하지 않은 것: ${lost.join(', ')}` : '', work.length ? `닫으면 멈추는 것: ${work.join(', ')}` : ''].filter(Boolean).join('\n');
-    const yes = await new Promise<boolean>((resolve) => ask({ title: '창을 닫을까요?', body, ok: '닫기', danger: true, resolve: (v) => resolve(v === true) }));
+    const body = [lost.length ? `저장하지 않은 것: ${lost.join(', ')}` : '', work.length ? `${quit ? '끝내면' : '닫으면'} 멈추는 것: ${work.join(', ')}` : ''].filter(Boolean).join('\n');
+    const yes = await new Promise<boolean>((resolve) => ask({ title: quit ? 'Ai-De를 끝낼까요?' : '창을 닫을까요?', body, ok: quit ? '끝내기' : '닫기', danger: true, resolve: (v) => resolve(v === true) }));
     closing.current = false;
     if (yes) host.postMessage('close');
   };
   useEffect(() => {
     const host = (window as any).chrome?.webview;
     const onHost = (e: { data: unknown }) => {
-      if (e.data === 'close?') void askClose.current();
+      if (e.data === 'close?' || e.data === 'quit?') void askClose.current(e.data === 'quit?');
     };
     host?.addEventListener('message', onHost);
     // A browser asks with its own words; it can't be told what is at stake.
@@ -167,6 +180,16 @@ export function App() {
       ),
     [],
   );
+
+  // The server ended without a word while the window was hidden: nothing runs any more, so its icon goes too, unless the
+  // page holds something that isn't saved. An update's restart is over long before this.
+  useEffect(() => {
+    if (state.connected || !everConnected) return;
+    const t = setTimeout(() => {
+      if (!unsavedNow().length && !longDraft()) appWindow()?.postMessage('lost');
+    }, 180_000);
+    return () => clearTimeout(t);
+  }, [state.connected, everConnected]);
 
   // A start setup was applied: its preview page and tab, here and in every other window of the app.
   useEffect(() => {
@@ -295,6 +318,7 @@ export function App() {
   const showRight = rightOpen && (!!room || tab === 'logs');
   const running = room?.tasks.filter((t) => t.status === 'running' || t.status === 'queued').length ?? 0;
   const bell = useNotifications(state);
+  const keeps = state.config?.keepRunning !== false;
 
   // The guide opens by itself for someone new: it was never closed and no project was ever opened.
   useEffect(() => {
@@ -373,9 +397,10 @@ export function App() {
             items={[
               room && { label: '이 대화에서 찾기', icon: 'search', hint: 'Ctrl+F', onClick: () => sendUiCommand('find') },
               'line',
+              { label: 'AI 연결', icon: 'users', title: 'Claude, GPT, Gemini 같은 AI를 연결하거나 연결을 끊어요', onClick: () => setConnect('open') },
               { label: '지침', icon: 'book', title: '에이전트가 따를 지침 (전체, 프로젝트, 에이전트별)', onClick: () => setPanel('instructions') },
               { label: '플러그인', icon: 'puzzle', title: '명령, 지침, 에이전트, MCP 서버를 더해요', onClick: () => setPanel('plugins') },
-              room && { label: '시작 구성', icon: 'layers', title: '켤 에이전트, 모드, 터미널과 명령, 미리보기를 저장해 두고 한 번에 적용해요', onClick: () => setPanel('setups') },
+              room && { label: '시작 구성', icon: 'layers', title: '참가할 에이전트, 모드, 터미널과 명령, 미리보기를 저장해 두고 한 번에 적용해요', onClick: () => setPanel('setups') },
               'line',
               { label: '알림', icon: bell.active ? 'bell' : 'bellOff', hint: bell.active ? '켜짐' : '꺼짐', title: bell.title, onClick: () => void toggleBell() },
               { label: '환경 점검', icon: 'pulse', title: 'git, GitHub CLI, Node.js, 에이전트, 터미널이 제대로 준비됐는지 확인해요', onClick: () => setPanel('env') },
@@ -385,6 +410,15 @@ export function App() {
               { label: '처음 설정 안내', icon: 'help', title: '폴더 열기, AI 연결, git과 GitHub, 대화 방식', onClick: () => setGuide('open') },
               { label: '단축키', icon: 'keyboard', hint: 'Ctrl+/', onClick: () => setKeysHelp(true) },
               { label: '앱 정보와 업데이트', icon: 'update', onClick: () => setPanel('update') },
+              'line',
+              !!appWindow() && {
+                label: '창을 닫아도 계속 실행',
+                icon: 'tray',
+                hint: keeps ? '켜짐' : '꺼짐',
+                title: '창을 닫으면 작업 표시줄 오른쪽의 아이콘으로 숨어서, 하던 일과 예약 실행이 이어져요',
+                onClick: () => void act('app.keepRunning', { on: !keeps }),
+              },
+              !!appWindow() && keeps && { label: 'Ai-De 끝내기', icon: 'power', title: '창을 닫고 하던 일도 모두 멈춰요', onClick: () => void askClose.current(true) },
             ]}
           />
           {/* Without a project the panel has nothing to show, except the log once it was asked for. */}
@@ -394,10 +428,12 @@ export function App() {
             </button>
           )}
         </header>
-        <div className={`main ${showRight ? '' : 'right-closed'}`}>
-          <Boundary name="왼쪽 목록" of={room?.projectDir}>
-            <Sidebar selectedFile={fileRel} />
-          </Boundary>
+        <div className={`main${room ? '' : ' no-side'}${showRight ? '' : ' right-closed'}`}>
+          {room && (
+            <Boundary name="왼쪽 목록" of={room.projectDir}>
+              <Sidebar selectedFile={fileRel} />
+            </Boundary>
+          )}
           <Boundary name="대화" of={`${room?.projectDir} ${state.sessions?.activeId}`}>
             {room ? <Chat /> : <Welcome onPick={pickProject} onGuide={() => setGuide('open')} />}
           </Boundary>

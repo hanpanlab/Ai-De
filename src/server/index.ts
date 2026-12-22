@@ -520,6 +520,7 @@ const actions: Record<string, Handler> = {
   'plugins.browser': () => app.createBrowserPlugin(),
   'plugins.openDir': (b) => app.openPluginDir(b.scope === 'project' ? 'project' : 'global'),
   'room.settings': (b) => app.updateSettings(b.patch ?? {}),
+  'room.member': (b) => app.setMember(String(b.id ?? ''), b.on === true),
   'perm.answer': (b) => app.requireRoom().answerPermission(String(b.id), b.optionId ?? null),
   'agents.save': (b) => app.saveProfiles(b.profiles, b.key && typeof b.key.name === 'string' && typeof b.key.value === 'string' && b.key.value ? { name: b.key.name, value: b.key.value } : undefined),
   'agents.registry': (b) => app.acpRegistry(b.force === true),
@@ -533,8 +534,13 @@ const actions: Record<string, Handler> = {
   'tools.cancel': (b) => app.tools.cancel(String(b.tool ?? '') as ToolId),
   'local.find': () => app.findLocalServers(),
   'warnings.dismiss': () => app.dismissWarnings(),
-  // Another window, or --keep-alive, keeps the app and its work going.
-  'app.closing': async () => ({ work: flag('--keep-alive') || clients.size > 1 ? [] : await app.work() }),
+  // Another window, or --keep-alive, keeps the app and its work going. `keep`: this is the last window, and the user
+  // wants the app to go on without one, so an app window hides instead of closing.
+  'app.closing': async () => {
+    const last = clients.size <= 1;
+    return { work: flag('--keep-alive') || !last ? [] : await app.work(), keep: last && app.keepsRunning() };
+  },
+  'app.keepRunning': (b) => app.setKeepRunning(b.on === true),
   'agents.logs': (b) => app.agentLogs(String(b.agentId)),
   // An error in the window's own code.
   'log.screen': (b) => log.add('화면', `${String(b.where ?? '').slice(0, 60)}: ${String(b.text ?? '')}`),

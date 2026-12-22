@@ -1,28 +1,21 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import type { AgentProfile, UsageInfo } from '../core/types';
+import { useEffect, useRef, useState } from 'react';
 import { editorGuard } from './FileEditor';
 import { Chevron, Icon } from './icons';
 import { MenuButton } from './Menu';
-import { agentIcon, Avatar, bumpFs, exportConversation, focusMessage, money, ROLE_LABEL, roleOf, timeText, tokens, usageText, useApp, useFsVersion } from './util';
+import { bumpFs, exportConversation, focusMessage, timeText, useApp, useFsVersion } from './util';
 
 /** Whether the file tree is unfolded: folded the first time, then as the user left it. */
 const FILES_KEY = 'ai-de.files';
 
 export function Sidebar({ selectedFile }: { selectedFile: string | null }) {
-  const { state, act, openAgent, openConnect, openFile, promptText } = useApp();
-  const profiles = state.config?.profiles ?? [];
+  const { state, act, openFile, promptText } = useApp();
   const room = state.room;
   const [treeKey, setTreeKey] = useState(0);
-  // Switched-off agents are folded under one line, so the list shows the agents that take part.
-  const [showOff, setShowOff] = useState(false);
-  // One agent at a time shows its model, use and settings.
-  const [openId, setOpenId] = useState<string | null>(null);
   const [filesOpen, setFilesOpen] = useState(() => localStorage.getItem(FILES_KEY) === '1');
   const toggleFiles = () => {
     localStorage.setItem(FILES_KEY, filesOpen ? '0' : '1');
     setFilesOpen(!filesOpen);
   };
-  const offCount = profiles.filter((p) => !p.enabled).length;
 
   const create = async (dir: boolean) => {
     const base = selectedFile?.includes('/') ? selectedFile.slice(0, selectedFile.lastIndexOf('/') + 1) : '';
@@ -41,99 +34,9 @@ export function Sidebar({ selectedFile }: { selectedFile: string | null }) {
     }
   };
 
-  const modelLists = state.config?.modelLists ?? {};
-  // Each agent's latest context report in this conversation.
-  const usage = useMemo(() => {
-    const out = new Map<string, UsageInfo>();
-    for (const m of room?.messages ?? []) if (m.usage && (m.usage.used || m.usage.cost || m.usage.output)) out.set(m.author, m.usage);
-    return out;
-  }, [room?.messages]);
-  const saveProfiles = (next: AgentProfile[]) => act('agents.save', { profiles: next });
-  const toggleEnabled = (p: AgentProfile) => saveProfiles(profiles.map((x) => (x.id === p.id ? { ...x, enabled: !x.enabled } : x)));
-  const toggleExecutor = (id: string) => {
-    if (!room) return;
-    const cur = room.settings.executorIds;
-    act('room.settings', { patch: { executorIds: cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id] } });
-  };
-
   return (
     <aside className="sidebar">
-      {room && <Sessions />}
-      <div className="side-section">
-        <div className="side-title">
-          에이전트
-          <button className="icon-btn" title="AI 연결" aria-label="AI 연결" onClick={openConnect}>
-            <Icon name="plus" />
-          </button>
-        </div>
-        <div className="agent-list">
-          {state.config && !profiles.some((p) => p.enabled) && (
-            <button className="btn small primary side-connect" onClick={openConnect}>
-              AI 연결하기
-            </button>
-          )}
-          {[...profiles.filter((p) => p.enabled), ...(showOff ? profiles.filter((p) => !p.enabled) : [])].map((p) => {
-            const role = room ? roleOf(profiles, room.settings, p.id) : undefined;
-            const busy = room?.activeAgentId === p.id;
-            const queued = room?.queue.includes(p.id);
-            const open = openId === p.id;
-            const inChat = room?.settings.mode === 'chat';
-            return (
-              <div key={p.id} className={`agent${p.enabled ? '' : ' off'}${open ? ' open' : ''}`}>
-                <div className="agent-row">
-                  <button type="button" className="agent-name" aria-expanded={open} title={p.note || '모델과 설정 보기'} onClick={() => setOpenId(open ? null : p.id)}>
-                    <span className="who">
-                      <Avatar name={p.name} color={p.color} icon={agentIcon(p)} size={22} />
-                      {(busy || queued) && <span className={`live${busy ? '' : ' wait'}`} role="img" aria-label={busy ? '응답 중' : '차례 기다리는 중'} title={busy ? '응답 중' : '차례 기다리는 중'} />}
-                    </span>
-                    <span className="n">{p.name}</span>
-                    <Chevron open={open} size={10} />
-                  </button>
-                  {p.enabled &&
-                    role &&
-                    (inChat ? (
-                      <button
-                        type="button"
-                        className={`role${role === 'leader' ? ' on' : ''}`}
-                        aria-pressed={role === 'leader'}
-                        title={role === 'leader' ? '파일을 고치고 명령을 실행할 수 있어요. 누르면 의견만 내요.' : '의견만 내요. 누르면 파일을 고치고 명령을 실행할 수 있어요.'}
-                        onClick={() => toggleExecutor(p.id)}
-                      >
-                        {role === 'leader' ? '수정 가능' : '의견만'}
-                      </button>
-                    ) : (
-                      <span className={`role still${role === 'leader' ? ' on' : ''}`} title={role === 'leader' ? '파일을 고치는 에이전트예요' : '리더에게 의견을 내요'}>
-                        {ROLE_LABEL[role]}
-                      </span>
-                    ))}
-                  <button type="button" className={`toggle ${p.enabled ? 'on' : ''}`} role="switch" aria-checked={p.enabled} aria-label={`${p.name} ${p.enabled ? '끄기' : '켜기'}`} title={p.enabled ? '끄기' : '켜기'} onClick={() => toggleEnabled(p)} />
-                </div>
-                {open && (
-                  <div className="agent-more">
-                    {p.enabled && !!modelLists[p.id]?.length && <ModelPick p={p} models={modelLists[p.id]} busy={busy} />}
-                    {p.enabled && usage.get(p.id) && <ContextMeter u={usage.get(p.id)!} />}
-                    <div className="row">
-                      <span className="hint sub">
-                        @{p.id} · {p.driver === 'acp' ? 'CLI' : 'API'}
-                        {!(modelLists[p.id]?.length && p.enabled) && p.model ? ` · ${p.model}` : ''}
-                      </span>
-                      <button className="btn small" onClick={() => openAgent(p.id)}>
-                        설정
-                      </button>
-                    </div>
-                  </div>
-                )}
-              </div>
-            );
-          })}
-          {offCount > 0 && (
-            <button className="fold-line" aria-expanded={showOff} onClick={() => setShowOff((x) => !x)} title="꺼 둔 에이전트예요. 펼쳐서 켜거나 설정할 수 있어요.">
-              <Chevron open={showOff} />
-              꺼진 에이전트 {offCount}개
-            </button>
-          )}
-        </div>
-      </div>
+      <Sessions />
       {room && (
         <div className={`side-section files${filesOpen ? ' open' : ''}`}>
           <div className="side-title">
@@ -254,47 +157,6 @@ function ago(ts: number): string {
   if (s < 86400) return `${Math.floor(s / 3600)}시간 전`;
   if (s < 86400 * 30) return `${Math.floor(s / 86400)}일 전`;
   return new Date(ts).toLocaleDateString('ko-KR');
-}
-
-/** The agent's model; a running session switches without starting over when the agent allows it. */
-function ModelPick({ p, models, busy }: { p: AgentProfile; models: { id: string; name: string }[]; busy: boolean }) {
-  const { act } = useApp();
-  const known = models.some((m) => m.id === p.model);
-  return (
-    <select
-      className="sel model-pick"
-      value={p.model ?? ''}
-      disabled={busy}
-      title={busy ? '답하는 중에는 모델을 바꿀 수 없어요' : '모델 (대화는 이어져요)'}
-      onClick={(e) => e.stopPropagation()}
-      onChange={(e) => void act('agents.setModel', { id: p.id, model: e.target.value })}
-    >
-      {p.driver === 'acp' && <option value="">기본 모델</option>}
-      {p.model && !known && <option value={p.model}>{p.model}</option>}
-      {models.map((m) => (
-        <option key={m.id} value={m.id}>
-          {m.name}
-        </option>
-      ))}
-    </select>
-  );
-}
-
-function ContextMeter({ u }: { u: UsageInfo }) {
-  const pct = u.used && u.size ? Math.min(100, (u.used / u.size) * 100) : undefined;
-  return (
-    <div className="ctx-meter" title={usageText(u)}>
-      {pct !== undefined && (
-        <span className="bar">
-          <span style={{ width: `${pct}%`, background: pct > 85 ? 'var(--err)' : pct > 60 ? 'var(--warn)' : 'var(--accent)' }} />
-        </span>
-      )}
-      <span className="t">
-        {pct !== undefined ? `${Math.round(pct)}%` : u.used ? tokens(u.used) : ''}
-        {u.cost ? ` · ${money(u.cost)}` : ''}
-      </span>
-    </div>
-  );
 }
 
 type Hit = { sessionId: string; title: string; messageId: string; author: string; ts: number; snippet: string };

@@ -68,9 +68,9 @@ export function EnvPanel({ onClose }: { onClose: () => void }) {
         : [
             {
               id: 'agents',
-              label: '켜진 에이전트',
+              label: '연결된 AI',
               status: 'warn',
-              detail: '켜진 에이전트가 없어요. 쓸 AI를 연결해 주세요.',
+              detail: '연결된 AI가 없어요. 쓸 AI를 연결해 주세요.',
               fix: 'connect',
             },
           ],

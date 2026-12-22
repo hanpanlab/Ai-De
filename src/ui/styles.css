@@ -37,9 +37,12 @@ hr { border: 0; border-top: 1px solid var(--line-2); margin: 5px 0; }
 .app { display: grid; grid-template-rows: 44px minmax(0, 1fr); height: 100%; }
 .main { display: grid; grid-template-columns: 248px minmax(0, 1fr) 420px; min-height: 0; }
 @media (max-width: 1250px) { .main { grid-template-columns: 240px minmax(0, 1fr) 360px; } }
-@media (max-width: 960px) { .main { grid-template-columns: 204px minmax(0, 1fr) 290px; } .main .agent-row { gap: 5px; } .main .agent-name { gap: 7px; } .main .agent-name .chev { display: none; } .main .role { padding: 1px 4px; } }
+@media (max-width: 960px) { .main { grid-template-columns: 204px minmax(0, 1fr) 290px; } }
 .main.right-closed { grid-template-columns: 248px minmax(0, 1fr); }
 @media (max-width: 960px) { .main.right-closed { grid-template-columns: 204px minmax(0, 1fr); } }
+/* No project: no side list. */
+.main.no-side { grid-template-columns: minmax(0, 1fr) 420px; }
+.main.no-side.right-closed { grid-template-columns: minmax(0, 1fr); }
 /* No room for three columns: the side list steps aside while the panel is open, so the message box keeps its buttons. */
 @media (max-width: 840px) { .main:not(.right-closed) { grid-template-columns: minmax(0, 1fr) 290px; } .main:not(.right-closed) .sidebar { display: none; } }
 
@@ -121,26 +124,31 @@ select.sel:focus, input.inp:focus, textarea.inp:focus { border-color: var(--acce
 .side-acts { display: flex; gap: 1px; }
 .side-fold { display: flex; align-items: center; gap: 5px; margin-left: -4px; padding: 3px 6px 3px 0; background: none; border: 0; border-radius: 5px; color: inherit; font: inherit; }
 .side-fold:hover { color: var(--text); }
-.agent-list { padding: 0 6px 6px; overflow: auto; max-height: 46vh; }
 .fold-line { display: flex; align-items: center; gap: 6px; width: 100%; padding: 5px 8px; border: 0; border-radius: 6px; background: none; color: var(--text-3); font-size: 12px; text-align: left; }
 .fold-line:hover { background: var(--panel-2); color: var(--text-2); }
-.agent { border-radius: 7px; }
-.agent-row { display: flex; align-items: center; gap: 8px; padding: 0 8px 0 0; border-radius: 7px; }
-.agent-row:hover, .agent.open { background: var(--panel-2); }
-.agent-name { flex: 1; min-width: 0; display: flex; align-items: center; gap: 9px; padding: 5px 0 5px 8px; background: none; border: 0; border-radius: 7px; text-align: left; }
-.agent-name .n { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.agent.off .agent-name { opacity: .5; }
-.agent-name .who { position: relative; flex: none; }
-.agent-name .chev { color: var(--text-3); }
+.members-pop { width: 380px; }
+.pop-title { padding: 5px 9px 6px; color: var(--text-3); font-size: 12px; }
+.member { display: flex; align-items: center; gap: 9px; min-height: 40px; padding: 5px 9px; border-radius: 7px; }
+.member:hover { background: #232b3f; }
+.member .who { position: relative; flex: none; display: flex; }
+.member.off .who, .member.off .m-name { opacity: .5; }
+.m-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.m-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.member.off .m-name { font-weight: 400; }
+.m-sub { display: flex; align-items: center; gap: 9px; min-width: 0; color: var(--text-2); font-size: 12px; }
+.m-model { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.model-pick { min-width: 0; max-width: 150px; margin-left: -5px; padding: 0 1px; background: none; border: 0; border-radius: 4px; color: var(--text-2); font: inherit; cursor: pointer; text-overflow: ellipsis; }
+.model-pick:hover { background: var(--line-2); color: var(--text); }
+.model-pick:disabled { opacity: .6; cursor: default; }
+.model-pick option { background: var(--panel-2); color: var(--text); }
 .live { position: absolute; right: -4px; bottom: -3px; width: 10px; height: 10px; border: 2px solid var(--panel); border-radius: 50%; background: var(--ok); animation: pulse 1.2s step-end infinite; }
 .live.wait { background: var(--warn); animation: none; }
 .role { flex: none; padding: 1px 7px; border: 1px solid transparent; border-radius: 9px; background: none; color: var(--text-3); font-size: 11.5px; line-height: 16px; white-space: nowrap; }
 .role.on { background: #22314d; color: #9ec5ff; }
 button.role:not(.on) { border-color: var(--line-2); }
 button.role:hover { border-color: #46506a; color: var(--text); }
-.agent-more { display: flex; flex-direction: column; gap: 7px; padding: 3px 8px 9px 39px; }
-.agent-more .sub { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .avatar { display: grid; place-items: center; border-radius: 28%; font-weight: 700; font-size: 12px; color: #0c0e13; flex: none; }
+.toggle:disabled { opacity: .5; }
 .toggle { position: relative; width: 30px; height: 17px; border-radius: 9px; background: #2b3243; border: 0; padding: 0; flex: none; }
 .toggle::after { content: ''; position: absolute; top: 2px; left: 2px; width: 13px; height: 13px; border-radius: 50%; background: #8b93a7; transition: left .15s; }
 .toggle.on { background: var(--accent-2); }
@@ -158,7 +166,7 @@ button.role:hover { border-color: #46506a; color: var(--text); }
 .row-main:focus-visible { outline: none; }
 .tree-row:has(.row-main:focus-visible), .session:has(.row-main:focus-visible) { outline: 2px solid var(--accent-2); outline-offset: -2px; }
 .row-more { opacity: 0; height: 22px; min-width: 24px; }
-.tree-row:hover .row-more, .session:hover .row-more, .session.on .row-more, .row-more:focus-visible, .row-more.open { opacity: 1; }
+.tree-row:hover .row-more, .member:hover .row-more, .session:hover .row-more, .session.on .row-more, .row-more:focus-visible, .row-more.open { opacity: 1; }
 .row-more:hover { background: var(--line-2); }
 
 /* ---------- chat */
@@ -257,11 +265,18 @@ img.lightbox { max-width: 92vw; max-height: 90vh; border-radius: 8px; box-shadow
 .ctl:hover, .ctl.open { background: var(--panel-2); color: var(--text); }
 .ctl.caution { color: var(--warn); }
 .ctl:not(.mode) { flex: none; }
+/* The one thing to do before anything can be sent. */
+.ctl.cta { background: var(--accent-2); color: #fff; }
+.ctl.cta:hover, .ctl.cta.open { background: var(--accent-2); filter: brightness(1.1); }
+.stack { display: inline-flex; }
+.stack .avatar { box-shadow: 0 0 0 2px var(--panel); }
+.stack .avatar + .avatar { margin-left: -4px; }
 .ctl-text { overflow: hidden; text-overflow: ellipsis; }
 .busy-note { display: inline-flex; align-items: center; gap: 6px; min-width: 0; color: var(--text-2); font-size: 12.5px; }
 .busy-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* A narrow box keeps the buttons and lets go of the words around them. What agents may do unasked stays in words. */
 @container (max-width: 520px) { .busy-text { display: none; } }
+@container (max-width: 430px) { .ctl.members:not(.cta) .ctl-text { display: none; } }
 @container (max-width: 350px) { .ctl.mode .ctl-text { display: none; } }
 .mention-pop { position: absolute; bottom: calc(100% - 6px); left: 32px; background: var(--panel-2); border: 1px solid var(--line-2); border-radius: 8px; padding: 4px; min-width: 220px; box-shadow: 0 8px 24px #0008; z-index: 10; }
 .mention-pop > div { padding: 4px 8px; border-radius: 5px; display: flex; gap: 8px; align-items: center; cursor: pointer; }
@@ -492,7 +507,6 @@ img.lightbox { max-width: 92vw; max-height: 90vh; border-radius: 8px; box-shadow
 .plan-list li.completed .mark { color: var(--ok); text-decoration: none; }
 .plan-list li.in_progress { color: var(--text); }
 .plan-list li.in_progress .mark { color: var(--warn); }
-.model-pick { width: 100%; font-size: 12px; padding: 3px 5px; }
 .ctx-meter { display: flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--text-3); }
 .ctx-meter .t { white-space: nowrap; }
 .ctx-meter .bar { width: 60px; height: 4px; border-radius: 2px; background: var(--line); overflow: hidden; display: inline-block; }
@@ -701,4 +715,3 @@ a.btn { text-decoration: none; }
 @media (prefers-reduced-motion: reduce) { .spin { animation-duration: 4s; } }
 .gh-code { display: flex; flex-direction: column; align-items: center; gap: 10px; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; font-size: 13px; color: var(--text-2); width: 100%; }
 .gh-digits { font-size: 24px; letter-spacing: 3px; color: var(--text); font-weight: 600; user-select: all; }
-.side-connect { margin: 2px 0 6px; width: 100%; }

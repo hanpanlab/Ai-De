@@ -437,7 +437,7 @@ export class Room {
   private snapFailed = false;
   private lockedNoted = '';
   private disposed = false;
-  /** An agent was on at some time since this room opened. */
+  /** An agent took part at some time since this room opened. */
   private hadAgents: boolean;
   /** Tasks whose follow-up was taking in the project's latest commit when the app stopped: init() takes that merge back. */
   private unfinishedSyncs: string[] = [];
@@ -455,12 +455,11 @@ export class Room {
     this.profiles = opts.profiles;
     this.settings = { ...DEFAULT_SETTINGS, ...(opts.settings ?? {}) };
     // A project opened for the first time: in group chat nobody edits until chosen, so a first request to change
-    // something would get opinions only. The first agent that is on edits.
-    this.hadAgents = opts.profiles.some((p) => p.enabled);
-    if (!opts.settings) {
-      const first = opts.profiles.find((p) => p.enabled);
-      this.settings.executorIds = first ? [first.id] : [];
-    }
+    // something would get opinions only. The first agent edits. Without members named, every connected agent takes part.
+    if (!opts.settings?.memberIds) this.settings.memberIds = opts.profiles.filter((p) => p.enabled).map((p) => p.id);
+    this.hadAgents = this.members().length > 0;
+    this.settings.executorIds ??= [];
+    if (!opts.settings) this.settings.executorIds = this.members().slice(0, 1).map((p) => p.id);
     // Conversations from before messages had numbers get them here.
     this.messages = (opts.messages ?? []).map((m) => ({ ...m, streaming: false, n: (this.lastN = Math.max(this.lastN + 1, m.n ?? 0)) }));
     this.tasks = (opts.tasks ?? []).map((t): TaskInfo => {
@@ -740,8 +739,48 @@ export class Room {
 
   // ---------------------------------------------------------------- profiles & settings
 
-  enabledProfiles(): AgentProfile[] {
-    return this.profiles.filter((p) => p.enabled);
+  /** The agents that take part in this conversation. Parallel tasks and schedules are the project's: any connected agent. */
+  members(): AgentProfile[] {
+    return this.profiles.filter((p) => this.isMember(p.id));
+  }
+
+  /** The agents parallel tasks and schedules may use, whoever takes part in the open conversation. */
+  private connected(): string[] {
+    return this.profiles.filter((p) => p.enabled).map((p) => p.id);
+  }
+
+  private isMember(id: string): boolean {
+    return this.settings.memberIds.includes(id) && !!this.profile(id)?.enabled;
+  }
+
+  /** Who takes part from now on. One that leaves loses its session here: when it comes back it gets the recent conversation again. */
+  async setMembers(ids: string[]): Promise<void> {
+    const next = this.profiles.filter((p) => ids.includes(p.id)).map((p) => p.id);
+    const gone = this.settings.memberIds.filter((id) => !next.includes(id));
+    const busy = gone.find((id) => this.active === id || this.asking?.to === id || this.asking?.from === id);
+    if (busy) throw new Error(`${this.profile(busy)?.name ?? busy}이(가) 답하는 중이에요. 끝나거나 중단한 뒤에 내보내 주세요.`);
+    this.queue = this.queue.filter((q) => !gone.includes(q.agentId));
+    this.updateSettings(this.castWith(next));
+    this.hadAgents ||= this.members().length > 0;
+    this.emitStatus();
+    for (const id of gone) {
+      this.forgetAllowed(id);
+      await this.dropDriver(id);
+    }
+  }
+
+  /** These members, with whoever leads now still leading: a leader nobody picked is the first member, which may change. */
+  private castWith(memberIds: string[]): Partial<RoomSettings> {
+    const leader = this.leaderId();
+    return leader && memberIds.includes(leader) ? { memberIds, leaderId: leader } : { memberIds };
+  }
+
+  /** Ends an agent's process here. A new one remembers nothing: its first turn gets the recent conversation again. */
+  private async dropDriver(id: string): Promise<void> {
+    const d = this.drivers.get(id);
+    this.drivers.delete(id);
+    this.resetSession(id);
+    await d?.dispose();
   }
 
   private profile(id: string): AgentProfile | undefined {
@@ -780,6 +819,7 @@ export class Room {
       const now = profiles.find((p) => p.id === old.id);
       if (!now?.enabled || processKey({ ...now, model: undefined }) !== processKey({ ...old, model: undefined })) this.forgetAllowed(old.id);
     }
+    const came = profiles.filter((p) => p.enabled && !this.profile(p.id)?.enabled).map((p) => p.id);
     this.profiles = profiles;
     const changed = [...restart];
     for (const id of model) {
@@ -787,16 +827,13 @@ export class Room {
       const ok = await d.setModel!(profiles.find((p) => p.id === id)!.model).catch(() => false);
       if (!ok) changed.push(id);
     }
-    for (const id of changed) {
-      const d = this.drivers.get(id)!;
-      this.drivers.delete(id);
-      // The new process remembers nothing: its first turn gets the recent conversation again.
-      this.resetSession(id);
-      await d.dispose();
-    }
+    for (const id of changed) await this.dropDriver(id);
     for (const p of profiles) if (!this.cursor.has(p.id)) this.resetSession(p.id, this.messages.length);
+    // One connected just now joins the conversation that is open: that is where the user connected it.
+    const joined = came.filter((id) => !this.settings.memberIds.includes(id));
+    if (joined.length) this.updateSettings(this.castWith([...this.settings.memberIds, ...joined]));
     // The first AI connected with the project already open edits, as the first one on does in a new project.
-    const first = profiles.find((p) => p.enabled);
+    const first = this.members()[0];
     if (!this.hadAgents && first && !this.settings.executorIds.length) this.updateSettings({ executorIds: [first.id] });
     this.hadAgents ||= !!first;
     // Tasks still waiting for an agent that is gone now end here.
@@ -820,9 +857,9 @@ export class Room {
   }
 
   leaderId(): string | undefined {
-    const enabled = this.enabledProfiles();
-    if (this.settings.leaderId && enabled.some((p) => p.id === this.settings.leaderId)) return this.settings.leaderId;
-    return enabled[0]?.id;
+    const members = this.members();
+    if (this.settings.leaderId && members.some((p) => p.id === this.settings.leaderId)) return this.settings.leaderId;
+    return members[0]?.id;
   }
 
   roleOf(agentId: string): Role {
@@ -833,7 +870,7 @@ export class Room {
   // ---------------------------------------------------------------- user input
 
   parseMentions(text: string, allowAll: boolean): string[] {
-    const ids = new Map(this.enabledProfiles().map((p) => [p.id.toLowerCase(), p.id]));
+    const ids = new Map(this.members().map((p) => [p.id.toLowerCase(), p.id]));
     const out: string[] = [];
     // The Korean ones end by themselves, since what follows is usually a particle ("@모두에게").
     const re = /(^|[^\w@])@(모두|전원|[A-Za-z0-9][A-Za-z0-9_-]*)/g;
@@ -842,7 +879,7 @@ export class Room {
     while ((m = re.exec(clean))) {
       const key = m[2].toLowerCase();
       if (allowAll && EVERYONE.has(key)) {
-        for (const p of this.enabledProfiles()) if (!out.includes(p.id)) out.push(p.id);
+        for (const p of this.members()) if (!out.includes(p.id)) out.push(p.id);
         continue;
       }
       const id = ids.get(key);
@@ -853,12 +890,12 @@ export class Room {
 
   /**
    * Lines like "/task @agent description" create parallel tasks. Several names ("/task @a @b ...", or @all / @모두 / @전원) give
-   * the same work to each of them; only leading names of enabled agents count, so a description may start with a mention.
+   * the same work to each of them; only leading names of agents that take part count, so a description may start with a mention.
    */
   private parseTasks(text: string): { agentIds: string[]; description: string }[] {
     const out: { agentIds: string[]; description: string }[] = [];
-    const enabled = this.enabledProfiles();
-    const ids = new Map(enabled.map((p) => [p.id.toLowerCase(), p.id]));
+    const members = this.members();
+    const ids = new Map(members.map((p) => [p.id.toLowerCase(), p.id]));
     for (const line of stripCode(text).split(/\r?\n/)) {
       const m = /^\s*\/task\s+(@.+)$/i.exec(line);
       if (!m) continue;
@@ -866,7 +903,7 @@ export class Room {
       const agentIds: string[] = [];
       for (let a = /^@([A-Za-z0-9_-]+|모두|전원)\s+/i.exec(rest); a; a = /^@([A-Za-z0-9_-]+|모두|전원)\s+/i.exec(rest)) {
         const key = a[1].toLowerCase();
-        const add = EVERYONE.has(key) ? enabled.map((p) => p.id) : ids.has(key) ? [ids.get(key)!] : [];
+        const add = EVERYONE.has(key) ? members.map((p) => p.id) : ids.has(key) ? [ids.get(key)!] : [];
         if (!add.length) break;
         for (const id of add) if (!agentIds.includes(id)) agentIds.push(id);
         rest = rest.slice(a[0].length);
@@ -900,16 +937,20 @@ export class Room {
       .join('\n');
     if (!withoutTasks.trim()) return;
 
-    const enabled = this.enabledProfiles();
-    if (!enabled.length) {
-      this.system('켜진 에이전트가 없어요. 왼쪽 에이전트 목록의 「AI 연결」에서 쓸 AI를 연결해 주세요.');
+    const members = this.members();
+    if (!members.length) {
+      this.system(
+        this.profiles.some((p) => p.enabled)
+          ? '이 대화에 참가하는 AI가 없어요. 입력창 아래의 「참가자 고르기」에서 골라 주세요.'
+          : '연결된 AI가 없어요. 입력창 아래의 「AI 연결하기」에서 쓸 AI를 연결해 주세요.',
+      );
       return;
     }
     let recipients = this.parseMentions(withoutTasks, true);
     // A reply to an agent's message is for that agent, whatever the mode.
-    if (!recipients.length && target && enabled.some((p) => p.id === target.author)) recipients = [target.author];
+    if (!recipients.length && target && members.some((p) => p.id === target.author)) recipients = [target.author];
     if (!recipients.length) {
-      if (this.settings.mode === 'chat') recipients = enabled.map((p) => p.id);
+      if (this.settings.mode === 'chat') recipients = members.map((p) => p.id);
       else recipients = [this.leaderId()!];
     }
     this.hopsLeft = this.settings.maxHops;
@@ -949,7 +990,7 @@ export class Room {
    */
   async oneOff(agentId: string, text: string): Promise<string> {
     const profile = this.profile(agentId);
-    if (!profile || !profile.enabled) throw new Error('켜진 에이전트를 골라 주세요');
+    if (!profile || !this.isMember(agentId)) throw new Error('이 대화에 참가하는 에이전트를 골라 주세요');
     if (this.turnRunning() || this.pumping) throw new Error('에이전트가 답하는 중이에요. 끝나거나 ■ 중단한 뒤에 해 주세요.');
     const driver = this.mainDriver(profile);
     const turn = newTurn();
@@ -1223,7 +1264,7 @@ export class Room {
   }
 
   private roleText(role: Role, profile: AgentProfile): string {
-    const others = this.enabledProfiles().filter((p) => p.id !== profile.id);
+    const others = this.members().filter((p) => p.id !== profile.id);
     const advisors = others.map((p) => '@' + p.id).join(', ') || '(없음)';
     if (role === 'advisor') {
       return '역할: 자문. 파일을 수정하거나 명령을 실행하지 마. 코드를 읽고 의견, 리뷰, 대안을 내.';
@@ -1248,7 +1289,7 @@ export class Room {
   }
 
   private preamble(profile: AgentProfile, role: Role, cwd: string, instructions = ''): string {
-    const people = ['@user (사용자)', ...this.enabledProfiles().map((p) => `@${p.id} (${p.name}${p.id === profile.id ? ', 너' : ''})`)].join(', ');
+    const people = ['@user (사용자)', ...this.members().map((p) => `@${p.id} (${p.name}${p.id === profile.id ? ', 너' : ''})`)].join(', ');
     return [
       '[Ai-De 안내]',
       `너는 Ai-De 대화방의 참가자 "${profile.name}"(호출 이름 @${profile.id})야. 이 방에는 사용자와 여러 AI 에이전트가 함께 있어.`,
@@ -1259,7 +1300,7 @@ export class Room {
       '- 특정 에이전트에게 말을 걸거나 의견을 물을 때만 @이름 을 써(예: @gemini). 그냥 언급할 때는 @ 없이 이름만 써. @를 쓰면 그 에이전트 차례가 돼.',
       '- 답은 짧고 핵심만, 사용자가 쓰는 언어로 해.',
       '- 명령을 실행할 때 설명(description)을 적을 수 있으면, 무엇을 하려는 명령인지 사용자가 쓰는 언어로 짧고 쉽게 적어. 사용자는 그 글을 보고 허락할지 정해.',
-      ...(cwd === this.projectDir && this.opts.canAsk?.(profile) && this.enabledProfiles().length > 1
+      ...(cwd === this.projectDir && this.opts.canAsk?.(profile) && this.members().length > 1
         ? ['- 작업하다가 다른 에이전트의 의견이 바로 필요하면 ai-de MCP 서버의 ask_agent 도구로 물어봐. 답이 도구 결과로 바로 와서 턴을 끝내지 않고 이어 갈 수 있어. 짧은 확인용이고, 긴 논의는 @이름 으로 해.']
         : []),
       ...(cwd === this.projectDir
@@ -1319,7 +1360,7 @@ export class Room {
 
   private async runTurn(item: QueueItem): Promise<void> {
     const profile = this.profile(item.agentId);
-    if (!profile || !profile.enabled) return;
+    if (!profile || !this.isMember(profile.id)) return;
     // A reviewer only reads, whatever its usual role.
     const role: Role = item.review ? 'advisor' : this.roleOf(profile.id);
     const driver = this.mainDriver(profile);
@@ -1524,7 +1565,7 @@ export class Room {
   // ---------------------------------------------------------------- automatic review
 
   private pickReviewer(authorId: string): string | undefined {
-    const others = this.enabledProfiles().filter((p) => p.id !== authorId);
+    const others = this.members().filter((p) => p.id !== authorId);
     const chosen = this.settings.reviewerId ? others.find((p) => p.id === this.settings.reviewerId) : undefined;
     return (chosen ?? others[0])?.id;
   }
@@ -1581,7 +1622,7 @@ export class Room {
   /** For list_agents: who is in the room and what they do. */
   listAgents(callerId: string): string {
     const role: Record<Role, string> = { leader: '리더/실행 담당', advisor: '자문', worker: '작업자' };
-    return this.enabledProfiles()
+    return this.members()
       .map((p) => `@${p.id} (${p.name})${p.id === callerId ? ' - 너' : ''} · 역할: ${role[this.roleOf(p.id)]}${p.driver === 'api' ? ' · API' : ''}`)
       .join('\n');
   }
@@ -1596,9 +1637,9 @@ export class Room {
     if (this.active !== callerId) throw new Error('지금 대화방에서 차례인 에이전트만 물어볼 수 있어. 병렬 작업 중이거나 다른 질문에 답하는 중에는 못 해.');
     if (this.asking) throw new Error('이미 다른 에이전트에게 묻는 중이야. 답을 받은 뒤에 다시 물어봐.');
     const key = targetRaw.trim().replace(/^@/, '').toLowerCase();
-    const others = this.enabledProfiles().filter((p) => p.id !== callerId);
+    const others = this.members().filter((p) => p.id !== callerId);
     const target = others.find((p) => p.id.toLowerCase() === key || p.name.toLowerCase() === key);
-    if (!target) throw new Error(`"${targetRaw}" 에이전트가 없거나 꺼져 있어. 물어볼 수 있는 에이전트: ${others.map((p) => p.id).join(', ') || '(없음)'}`);
+    if (!target) throw new Error(`"${targetRaw}" 에이전트가 없거나 이 대화에 참가하지 않아. 물어볼 수 있는 에이전트: ${others.map((p) => p.id).join(', ') || '(없음)'}`);
     if (this.hopsLeft <= 0) throw new Error(`이번 메시지에서 에이전트끼리 주고받는 횟수 한도(${this.settings.maxHops}회)를 다 썼어.`);
     const driver = this.mainDriver(target);
     if (driver.isBusy()) throw new Error(`${target.name}은(는) 지금 다른 일을 하는 중이야.`);
@@ -1786,7 +1827,7 @@ export class Room {
 
   /** What a card says of a request: what the agent wants, what for, and what the app found in it. */
   private cardOf(ask: PermissionAsk, read: CommandReading | undefined, taskId?: string): Omit<PermissionRequestInfo, 'id' | 'agentId' | 'options'> {
-    const base = { taskId, title: ask.title, kind: ask.kind };
+    const base = { taskId, title: ask.title, kind: ask.kind, ...(ask.sub === undefined ? {} : { sub: ask.sub }) };
     const careful = !!read?.careful.length || ask.kind === 'delete';
     if (ask.command !== undefined && read)
       return { ...base, detail: ask.beside, command: ask.command, wants: read.wants, about: ask.about ?? read.summary, said: !!ask.about, facts: read.facts, careful };
@@ -1898,10 +1939,10 @@ export class Room {
       this.system(`예약 「${s.name}」: 지난번 작업(#${going.map((t) => t.id).join(', #')})이 아직 진행 중이라 이번은 건너뛰었어요.`, true);
       return [];
     }
-    const on = new Set(this.enabledProfiles().map((p) => p.id));
+    const on = new Set(this.connected());
     const agents = s.agentIds.filter((id) => on.has(id));
     if (!agents.length) {
-      this.system(`예약 「${s.name}」: 맡길 에이전트(${s.agentIds.map((a) => `@${a}`).join(', ')})가 꺼져 있어서 건너뛰었어요.`, true);
+      this.system(`예약 「${s.name}」: 맡길 에이전트(${s.agentIds.map((a) => `@${a}`).join(', ')})가 연결돼 있지 않아서 건너뛰었어요.`, true);
       return [];
     }
     this.system(manual ? `예약 「${s.name}」을 지금 실행해요.` : `예약 「${s.name}」을 실행해요 (${s.time}).`, true);
@@ -1911,7 +1952,7 @@ export class Room {
   /** Starts the tasks of an agent's proposal, as the user edited them. */
   async approveProposal(msgId: string, items?: unknown): Promise<TaskInfo[]> {
     const m = this.pendingProposal(msgId);
-    const enabled = new Set(this.enabledProfiles().map((p) => p.id));
+    const enabled = new Set(this.connected());
     const raw = Array.isArray(items) ? items : m.proposal!.items;
     const list: TaskProposal['items'] = [];
     for (const it of raw.slice(0, 20)) {
@@ -1919,7 +1960,7 @@ export class Room {
       const agentIds = Array.isArray(it?.agentIds) ? [...new Set(it.agentIds.map(String).filter((id: string) => enabled.has(id)))] as string[] : [];
       if (description && agentIds.length) list.push({ agentIds, description });
     }
-    if (!list.length) throw new Error('맡길 작업이 없어요. 켜진 에이전트와 할 일을 적어 주세요.');
+    if (!list.length) throw new Error('맡길 작업이 없어요. 연결된 에이전트와 할 일을 적어 주세요.');
     // Approved before the tasks are made: a second click can't make them twice.
     m.proposal = { items: list, state: 'approved', tasks: [] };
     this.emitMessage(m, true);
@@ -1951,7 +1992,7 @@ export class Room {
   async createTask(agentId: string, description: string, createdBy: string, group?: string): Promise<TaskInfo | undefined> {
     const profile = this.profile(agentId);
     if (!profile || !profile.enabled) {
-      this.system(`작업을 만들 수 없어요: @${agentId} 에이전트가 없거나 꺼져 있어요.`);
+      this.system(`작업을 만들 수 없어요: @${agentId} 에이전트가 연결돼 있지 않아요.`);
       return undefined;
     }
     if (!this.gitRepo) this.gitRepo = await G.isGitRepo(this.projectDir).catch(() => false);
@@ -2304,7 +2345,7 @@ export class Room {
     if (t.prUrl) throw new Error('PR을 만든 작업이라 후속 지시를 할 수 없어요. PR에서 이어 가거나 새 작업으로 맡겨 주세요.');
     if (!existsSync(t.worktree)) throw new Error(`작업 폴더가 없어요: ${t.worktree}`);
     const profile = this.profile(t.agentId);
-    if (!profile || !profile.enabled) throw new Error(`@${t.agentId} 에이전트가 없거나 꺼져 있어요`);
+    if (!profile || !profile.enabled) throw new Error(`@${t.agentId} 에이전트가 연결돼 있지 않아요`);
     const list = cleanComments(comments);
     const body = text.trim().slice(0, 20000);
     if (!body && !list.length) throw new Error('후속 지시를 적어 주세요');
@@ -2777,7 +2818,7 @@ export class Room {
       if (r.conflicts) {
         if (!profile || !profile.enabled) {
           const left = await this.takeBackMerge(t);
-          throw new Error(`충돌이 났는데 @${t.agentId} 에이전트가 꺼져 있어서 반영하지 않았어요 (${r.conflicts.join(', ')}).${left}`);
+          throw new Error(`충돌이 났는데 @${t.agentId} 에이전트가 연결돼 있지 않아서 반영하지 않았어요 (${r.conflicts.join(', ')}).${left}`);
         }
         conflict = { head: r.head, files: r.conflicts };
       } else this.system(`작업 #${t.id}에 프로젝트의 최신 커밋을 반영했어요.` + (t.diffStat ? '' : ' 이제 이 작업만의 변경은 없어요.'), true, t.id);

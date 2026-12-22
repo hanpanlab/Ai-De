@@ -10,7 +10,7 @@ import { AcpDriver, CANCEL_GRACE_MS } from '../src/core/acp-driver';
 import { DEFAULT_PROFILES } from '../src/core/presets';
 import { resolveCommand } from '../src/core/proc';
 import { psCall } from '../src/server/terminals';
-import type { AgentProfile, DriverEvents, Role, ToolDetail } from '../src/core/types';
+import type { AgentProfile, DriverEvents, Role, ToolDetail, ToolEvent } from '../src/core/types';
 
 const root = path.resolve(import.meta.dirname, '..');
 const FAKE = path.join(root, 'scripts', 'fake-acp.mjs');
@@ -256,6 +256,21 @@ for (const mode of ['nomode', 'modefail']) {
   check(text.title === 'Bash' && text.kind === 'execute' && text.detail === 'npm test', 'a command told as text is shown', JSON.stringify(text));
   check(vague.detail === 'command: npm publish\n\nDo you want to proceed?', 'a request that only says "proceed?" shows the command it is about', JSON.stringify(vague));
   check(moved.paths?.join() === '.git/config,src/a.ts' && moved.detail === 'file_path: .git/config\n\n파일:\nsrc/a.ts', 'a file named only in the input counts, beside the one told before', JSON.stringify(moved));
+}
+
+// What a sub-agent says stays out of the agent's answer; what it does names the call that started it, and so does its request.
+{
+  const t = make('subs');
+  await t.ready;
+  const tools = new Map<string, ToolEvent>();
+  let other = '';
+  let ask: any;
+  await t.d.prompt('go', { ...t.ev, onTool: (x) => tools.set(x.id, x), onThought: (x) => (other += x), onPlan: (x) => (other += JSON.stringify(x)), onPermission: async (a) => ((ask = a), 'yes') });
+  check(t.text() === 'prompt 1 received allowed' && !other, "a sub-agent's words, thoughts and plan don't mix with the agent's own", `${t.text()} | ${other}`);
+  const by = [...tools.values()].map((x) => `${x.id}<${x.parentId ?? ''}${x.agent ? '*' : ''}:${x.status}`).join(' ');
+  check(by === 'agent1<*:completed r1<agent1:completed agent2<*:in_progress x1<agent2:pending', "a sub-agent's steps name the call that started it", by);
+  check(ask?.command === 'npm test' && ask.sub === 'Run the tests', "a sub-agent's request says which one asks", JSON.stringify(ask));
+  await t.d.dispose();
 }
 
 // A request that comes after the stop gets no yes, and a stopped turn's change of mode can't overtake the next turn's.

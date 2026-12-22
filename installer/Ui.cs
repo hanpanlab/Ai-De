@@ -79,6 +79,26 @@ static class Ui
         try { AllowSetForegroundWindow(-1 /* ASFW_ANY */); } catch { }
     }
 
+    /// <summary>A right-click menu in the app's colours.</summary>
+    public static ContextMenuStrip NewMenu()
+    {
+        ContextMenuStrip m = new ContextMenuStrip();
+        m.Renderer = new ToolStripProfessionalRenderer(new MenuColors());
+        m.ShowImageMargin = false;
+        m.BackColor = Panel;
+        m.ForeColor = Text;
+        m.Font = new Font("Malgun Gothic", 9.5f);
+        return m;
+    }
+
+    class MenuColors : ProfessionalColorTable
+    {
+        public override Color ToolStripDropDownBackground { get { return Panel; } }
+        public override Color MenuBorder { get { return Line2; } }
+        public override Color MenuItemBorder { get { return Line2; } }
+        public override Color MenuItemSelected { get { return Panel2; } }
+    }
+
     static float Scale(Control c)
     {
         using (Graphics g = c.CreateGraphics()) return g.DpiX / 96f;

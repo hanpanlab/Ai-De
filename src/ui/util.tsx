@@ -157,10 +157,15 @@ export function profileOf(state: UiState, id: string): AgentProfile | undefined 
   return state.config?.profiles.find((p) => p.id === id);
 }
 
+/** The agents that take part in the open conversation. */
+export function membersOf(profiles: AgentProfile[], settings: RoomSettings): AgentProfile[] {
+  return profiles.filter((p) => p.enabled && settings.memberIds.includes(p.id));
+}
+
 export function leaderOf(profiles: AgentProfile[], settings: RoomSettings): string | undefined {
-  const enabled = profiles.filter((p) => p.enabled);
-  if (settings.leaderId && enabled.some((p) => p.id === settings.leaderId)) return settings.leaderId;
-  return enabled[0]?.id;
+  const members = membersOf(profiles, settings);
+  if (settings.leaderId && members.some((p) => p.id === settings.leaderId)) return settings.leaderId;
+  return members[0]?.id;
 }
 
 export function roleOf(profiles: AgentProfile[], settings: RoomSettings, id: string): Role {

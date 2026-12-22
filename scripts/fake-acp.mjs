@@ -10,6 +10,8 @@
 //   askbatch  tells of several edits in one call, then of its text only, then asks naming only that call; askwhere
 //             tells and asks no more than which file
 //   askclaude asks to run a command as Claude's adapter does, with what it is for; askcwd as Codex's does
+//   subs      starts two sub-agents, marked as Claude's adapter does and as Qwen Code does: each talks and uses a tool, and
+//             the second asks to run a command; then the agent's own answer
 //   asklate   asks to run a command only when it is cancelled, and says what it was told
 //   slowmode  takes 400 ms to change its mode, and says at the end of a prompt which it is in
 //   nomode    has no "plan" mode
@@ -156,6 +158,23 @@ createInterface({ input: process.stdin }).on('line', (line) => {
       send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 's1', update: { sessionUpdate: 'tool_call', ...(mode === 'askbare' ? call : text) } } });
       const toolCall = mode === 'askbare' ? { toolCallId: 'c1' } : { toolCallId: 'c2', title: 'Bash', content: [{ type: 'content', content: { type: 'text', text: 'npm test' } }] };
       return send({ jsonrpc: '2.0', id: 'ask', method: 'session/request_permission', params: { sessionId: 's1', toolCall, options: [{ optionId: 'yes', name: 'Yes', kind: 'allow_once' }, { optionId: 'no', name: 'No', kind: 'reject_once' }] } });
+    }
+    if (mode === 'subs') {
+      const say = (sessionUpdate, text, _meta) => raw({ sessionUpdate, content: { type: 'text', text }, _meta });
+      const claude = { claudeCode: { parentToolUseId: 'agent1' } };
+      const qwen = { parentToolCallId: 'agent2', subagentType: 'general' };
+      raw({ sessionUpdate: 'tool_call', toolCallId: 'agent1', title: 'Look around', kind: 'think', status: 'pending', _meta: { claudeCode: { toolName: 'Agent' } } });
+      say('agent_message_chunk', 'SUB ONE', claude);
+      say('agent_thought_chunk', 'SUB THOUGHT', claude);
+      raw({ sessionUpdate: 'plan', entries: [{ content: 'SUB PLAN', status: 'pending' }], _meta: claude });
+      raw({ sessionUpdate: 'tool_call', toolCallId: 'r1', title: 'Read a.ts', kind: 'read', status: 'pending', _meta: { claudeCode: { toolName: 'Read', ...claude.claudeCode } } });
+      raw({ sessionUpdate: 'tool_call_update', toolCallId: 'r1', status: 'completed' });
+      raw({ sessionUpdate: 'tool_call_update', toolCallId: 'agent1', status: 'completed', content: [{ type: 'content', content: { type: 'text', text: 'the report' } }] });
+      raw({ sessionUpdate: 'tool_call', toolCallId: 'agent2', title: 'Run the tests', kind: 'other', status: 'in_progress', _meta: { toolName: 'agent' } });
+      say('agent_message_chunk', 'SUB TWO', qwen);
+      const call = { toolCallId: 'x1', title: 'npm test', kind: 'execute', rawInput: { command: 'npm test' } };
+      raw({ sessionUpdate: 'tool_call', status: 'pending', ...call, _meta: { toolName: 'run_shell_command', ...qwen } });
+      return send({ jsonrpc: '2.0', id: 'ask', method: 'session/request_permission', params: { sessionId: 's1', toolCall: call, options: [{ optionId: 'yes', name: 'Yes', kind: 'allow_once' }] } });
     }
     if (mode === 'rich') return void rich(m);
     if (mode === 'quota') {

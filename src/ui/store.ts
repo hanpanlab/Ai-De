@@ -9,6 +9,7 @@ export interface AppConfig {
   lastProject?: string;
   recentProjects: string[];
   guideSeen?: boolean;
+  keepRunning?: boolean;
   instructions?: string;
   modelLists?: Record<string, { id: string; name: string }[]>;
 }

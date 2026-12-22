@@ -38,7 +38,8 @@ export function useNotifications(state: UiState) {
   }, []);
 
   const show = (title: string, body: string, tag: string) => {
-    if (document.hasFocus()) return;
+    // A window hidden behind its icon may still count as focused.
+    if (document.hasFocus() && document.visibilityState === 'visible') return;
     unseen.current++;
     document.title = `(${unseen.current}) ${BASE_TITLE}`;
     if (pref !== 'on' || permission() !== 'granted') return;

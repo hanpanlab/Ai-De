@@ -5,7 +5,7 @@ import type { RoomMode, StartSetup } from '../core/types';
 import { Icon } from './icons';
 import { call } from './api';
 import { useUnsaved } from './unsaved';
-import { LoadFailed, useApp, useModalKeys } from './util';
+import { LoadFailed, membersOf, useApp, useModalKeys } from './util';
 
 const MODE_LABEL: Record<RoomMode, string> = { chat: '그룹 채팅', lead: '리더 + 자문', parallel: '병렬 개발' };
 const TAB_LABEL: Record<string, string> = { '': '그대로', diff: '변경', tasks: '작업', file: '파일', preview: '미리보기', term: '터미널', logs: '로그' };
@@ -59,10 +59,7 @@ function Editor({ draft, shells, onSave, onCancel, onChanged }: { draft: StartSe
         <input className="inp" value={s.name} maxLength={40} placeholder="예: 평소 개발" onChange={(e) => setS({ ...s, name: e.target.value })} autoFocus />
       </label>
       <div className="field">
-        켤 에이전트{' '}
-        <span className="hint">
-          고르지 않은 에이전트는 꺼져요. 하나도 고르지 않으면 에이전트는 그대로 둬요. 에이전트 목록은 모든 프로젝트가 같이 써서, 다른 프로젝트에도 그대로 적용돼요.
-        </span>
+        참가할 에이전트 <span className="hint">적용하면 지금 연 대화의 참가자가 돼요. 하나도 고르지 않으면 참가자는 그대로 둬요.</span>
         <div className="row" style={{ flexWrap: 'wrap', gap: 6 }}>
           {profiles.map((p) => (
             <label key={p.id} className={`agent-pick ${agents.includes(p.id) ? 'on' : ''}`}>
@@ -187,7 +184,7 @@ export function SetupsPanel({ onClose }: { onClose: () => void }) {
   }, []);
   const names = new Map((state.config?.profiles ?? []).map((p) => [p.id, p.name]));
 
-  /** What is on now: agents, the room's settings, the project's terminals and their commands, the preview page. */
+  /** What is on now: the conversation's members, the room's settings, the project's terminals and their commands, the preview page. */
   const fromNow = async (): Promise<StartSetup> => {
     const info = await call<{ terms: { info: { shell: string; cwd: string; alive: boolean; taskId?: string; command?: string } }[] }>('pty.info').catch(() => ({ terms: [] }));
     const st = room.settings;
@@ -195,7 +192,7 @@ export function SetupsPanel({ onClose }: { onClose: () => void }) {
     return {
       id: '',
       name: '',
-      agents: (state.config?.profiles ?? []).filter((p) => p.enabled).map((p) => p.id),
+      agents: membersOf(state.config?.profiles ?? [], st).map((p) => p.id),
       settings: {
         mode: st.mode,
         leaderId: st.leaderId,
@@ -258,7 +255,7 @@ export function SetupsPanel({ onClose }: { onClose: () => void }) {
             ) : !data ? (
               <div className="hint">불러오는 중…</div>
             ) : data.list.length === 0 ? (
-              <div className="note">저장한 시작 구성이 없어요. 지금 상태(켜진 에이전트, 모드, 열린 터미널, 미리보기 주소)로 하나 만들어 보세요.</div>
+              <div className="note">저장한 시작 구성이 없어요. 지금 상태(참가하는 에이전트, 모드, 열린 터미널, 미리보기 주소)로 하나 만들어 보세요.</div>
             ) : (
               data.list.map((s) => (
                 <div key={s.id} className="task setup-row">

@@ -2,6 +2,8 @@
 // with Windows, so the app no longer opens as an Edge window. C# 5 (the csc.exe that ships with Windows).
 //   Ai-De.Window.exe --url=URL --data=DIR   show URL; keep the WebView2 profile and window size in DIR
 //   Ai-De.Window.exe                        (a taskbar pin points here) start Ai-De.exe, which opens a window
+// Closing the last window hides it behind an icon by the clock (the page decides: src/ui/App.tsx, askClose), so the server
+// and its work go on. The next start then shows that window again instead of a new one.
 // Exit codes: 0 closed; 3 no WebView2 Runtime; 4 WebView2 failed to start; 5 crashed; 6 WebView2's browser process ended.
 // The server opens an Edge window instead when this exits with an error soon after it starts.
 using System;
@@ -11,10 +13,14 @@ using System.Globalization;
 using System.IO;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
+using Timer = System.Windows.Forms.Timer;
 
 [assembly: AssemblyTitle("Ai-De")]
 [assembly: AssemblyProduct("Ai-De")]
@@ -26,7 +32,7 @@ class AppForm : Form
 
     protected override void WndProc(ref Message m)
     {
-        if (m.Msg == WM_SYSCOMMAND && ((int)m.WParam.ToInt64() & 0xFFF0) == SC_CLOSE && AppWindow.AskPage()) return;
+        if (m.Msg == WM_SYSCOMMAND && ((int)m.WParam.ToInt64() & 0xFFF0) == SC_CLOSE && AppWindow.AskPage("close?")) return;
         // Not when only this program is to close (ENDSESSION_CLOSEAPP), for someone's setup: the server goes on then.
         if (m.Msg == WM_ENDSESSION && m.WParam != IntPtr.Zero && (m.LParam.ToInt64() & 1) == 0) AppWindow.SessionEnds();
         base.WndProc(ref m);
@@ -53,6 +59,15 @@ static class AppWindow
         if (!Uri.TryCreate(url, UriKind.Absolute, out origin)) return 4;
         dataDir = Common.Opt(args, "--data=") ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Ai-De");
         try { Directory.CreateDirectory(dataDir); } catch { }
+        // This page is open already, in a window that hides: that one comes back.
+        EventWaitHandle hidden;
+        if (EventWaitHandle.TryOpenExisting(ShowName(), out hidden))
+        {
+            Ui.LetNextWindowForward();
+            hidden.Set();
+            hidden.Dispose();
+            return 0;
+        }
 
         string runtime = null;
         try { runtime = CoreWebView2Environment.GetAvailableBrowserVersionString(); }
@@ -74,12 +89,17 @@ static class AppWindow
         view.DefaultBackgroundColor = Background;
         view.Dock = DockStyle.Fill;
         form.Controls.Add(view);
-        form.HandleCreated += delegate { Ui.StyleTitleBar(form.Handle, Caption); };
+        form.HandleCreated += delegate
+        {
+            Ui.StyleTitleBar(form.Handle, Caption);
+            Common.MarkWindow(form.Handle);
+        };
         // A new window comes up in front of what is open, not behind it (the hidden server starts it).
         form.Shown += delegate { Ui.BringToFront(form); };
         form.Load += delegate { Init(); };
         form.Activated += delegate { if (view.CoreWebView2 != null) view.Focus(); };
         form.FormClosing += delegate { SaveBounds(); };
+        form.FormClosed += delegate { DropTray(); };
         Application.Run(form);
         return exitCode;
     }
@@ -101,12 +121,13 @@ static class AppWindow
     /// <summary>
     /// The page knows what isn't saved and what is running. It answers "close", or "asking" while its question is up; one
     /// that doesn't answer (stuck, or an error page) doesn't keep the window open. False: there is no page to ask.
+    /// "close?" is the window's close button, which the page may also answer with "hide"; "quit?" is 종료 by the clock.
     /// </summary>
-    public static bool AskPage()
+    public static bool AskPage(string question)
     {
         if (closeWait != null) return true;
         if (view == null || view.CoreWebView2 == null) return false;
-        try { view.CoreWebView2.PostWebMessageAsString("close?"); }
+        try { view.CoreWebView2.PostWebMessageAsString(question); }
         catch { return false; }
         closeWait = new Timer();
         closeWait.Interval = 2000;
@@ -120,6 +141,97 @@ static class AppWindow
         if (closeWait == null) return;
         closeWait.Dispose();
         closeWait = null;
+    }
+
+    // ------------------------------------------------------------ hidden, with an icon by the clock
+
+    static NotifyIcon tray;
+    static EventWaitHandle showSignal;
+    static RegisteredWaitHandle showWait;
+
+    /// <summary>What a second start signals while this window is hidden: one name for each page and data folder.</summary>
+    static string ShowName()
+    {
+        using (SHA256 sha = SHA256.Create())
+        {
+            byte[] h = sha.ComputeHash(Encoding.UTF8.GetBytes(Path.GetFullPath(dataDir).ToLowerInvariant() + "|" + url));
+            return @"Local\ai-de-show-" + BitConverter.ToString(h, 0, 12).Replace("-", "").ToLowerInvariant();
+        }
+    }
+
+    /// <summary>
+    /// The page stays loaded and connected, so the server goes on and its notifications still come. `tell`: the first
+    /// time, say where the app went. Without the icon there would be no way back, so then the window closes.
+    /// </summary>
+    static void Hide(bool tell)
+    {
+        if (tray != null) return;
+        SaveBounds();
+        try
+        {
+            ContextMenuStrip menu = Ui.NewMenu();
+            menu.Items.Add(Common.AppName + " 열기", null, delegate { ShowAgain(); });
+            menu.Items.Add("종료", null, delegate { if (!AskPage("quit?")) form.Close(); });
+            tray = new NotifyIcon();
+            tray.Icon = form.Icon;
+            tray.Text = TrayText();
+            tray.ContextMenuStrip = menu;
+            tray.MouseClick += delegate (object s, MouseEventArgs e) { if (e.Button == MouseButtons.Left) ShowAgain(); };
+            tray.BalloonTipClicked += delegate { ShowAgain(); };
+            tray.Visible = true;
+            showSignal = new EventWaitHandle(false, EventResetMode.AutoReset, ShowName());
+            showWait = ThreadPool.RegisterWaitForSingleObject(showSignal, delegate
+            {
+                try { form.BeginInvoke((MethodInvoker)ShowAgain); } catch { /* closing */ }
+            }, null, Timeout.Infinite, false);
+        }
+        catch (Exception e)
+        {
+            Log("창을 숨기지 못해서 닫아요: " + e.Message);
+            form.Close();
+            return;
+        }
+        // First the page: hiding the form alone doesn't tell it, and it would go on drawing (the mascot, the seconds).
+        view.Visible = false;
+        form.Hide();
+        Memory(CoreWebView2MemoryUsageTargetLevel.Low);
+        if (tell) tray.ShowBalloonTip(10000, Common.AppName + "는 계속 돌고 있어요", "작업 표시줄 오른쪽 끝(^ 안에 있을 수 있어요)의 아이콘을 누르면 다시 열려요. 끝내려면 오른쪽 클릭해서 「종료」를 눌러 주세요.", ToolTipIcon.None);
+    }
+
+    static void ShowAgain()
+    {
+        if (tray == null) return;
+        DropTray();
+        Memory(CoreWebView2MemoryUsageTargetLevel.Normal);
+        form.Show();
+        view.Visible = true;
+        Ui.BringToFront(form);
+        view.Focus();
+    }
+
+    static void DropTray()
+    {
+        if (showWait != null) showWait.Unregister(null);
+        if (showSignal != null) showSignal.Dispose();
+        if (tray != null)
+        {
+            tray.Visible = false;
+            tray.Dispose();
+        }
+        showWait = null;
+        showSignal = null;
+        tray = null;
+    }
+
+    /// <summary>The window's title, which counts what the user hasn't seen: "(2) Ai-De". An icon takes 63 characters.</summary>
+    static string TrayText()
+    {
+        return form.Text.Length > 63 ? form.Text.Substring(0, 63) : form.Text;
+    }
+
+    static void Memory(CoreWebView2MemoryUsageTargetLevel level)
+    {
+        try { view.CoreWebView2.MemoryUsageTargetLevel = level; } catch { /* an older runtime */ }
     }
 
     /// <summary>A pinned taskbar button starts this exe with no page: start the app the usual way instead.</summary>
@@ -158,6 +270,7 @@ static class AppWindow
         {
             string t = core.DocumentTitle;
             form.Text = string.IsNullOrEmpty(t) ? Common.AppName : t;
+            if (tray != null) tray.Text = TrayText();
         };
         // A window without an address bar has nowhere to ask, and the page only notifies about its own room.
         core.PermissionRequested += delegate (object s, CoreWebView2PermissionRequestedEventArgs e)
@@ -182,9 +295,17 @@ static class AppWindow
             if (!SameOrigin(e.Source)) return;
             string msg = null;
             try { msg = e.TryGetWebMessageAsString(); } catch { }
-            if (msg == "focus") Ui.BringToFront(form);
-            else if (msg == "asking") StopCloseWait();
+            if (msg == "focus")
+            {
+                if (tray != null) ShowAgain();
+                else Ui.BringToFront(form);
+            }
+            // Its question can only be answered in a window that shows.
+            else if (msg == "asking") { StopCloseWait(); ShowAgain(); }
+            else if (msg == "hide" || msg == "hide first") { StopCloseWait(); Hide(msg != "hide"); }
             else if (msg == "close") { StopCloseWait(); form.Close(); }
+            // The server is gone for good: an icon that stays would say that the app still runs.
+            else if (msg == "lost") { if (tray != null) form.Close(); }
             // The page is about to have the server open another program's window (Explorer, an editor, the updater):
             // this window has the foreground now, so it lets that one come up in front.
             else if (msg == "outside") Ui.LetNextWindowForward();
@@ -329,6 +450,7 @@ static class AppWindow
     {
         Log("창이 멈췄어요: " + e);
         Crashed(e == null ? "알 수 없는 오류" : e.GetType().Name + ": " + e.Message);
+        try { DropTray(); } catch { }
         Environment.Exit(5);
     }
 }
