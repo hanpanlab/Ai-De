@@ -850,7 +850,8 @@ async function slowMerge(): Promise<void> {
     return dir;
   };
   const cut = make('cut');
-  git(cut, 'config', 'filter.slow.smudge', "sh -c 'sleep 12 && cat'");
+  git(cut, 'config', 'filter.slow.smudge', "sh -c 'sleep 60 && cat'");
+  // (So long because the time limit itself comes late on a busy computer: after 12 s the merge was done before it.)
   // Without this (and with a ";" above), a git whose filter is stopped a moment before itself may still finish the merge.
   git(cut, 'config', 'filter.slow.required', 'true');
   // Required means both ways: git reads the file again when it was written in the same moment as the index.
@@ -882,7 +883,7 @@ async function slowMerge(): Promise<void> {
     const mark = path.join(base, 'slow', 'went-on').replace(/\\/g, '/');
     // It leaves a mark again and again for a minute: stopping it takes some seconds itself on a busy computer.
     git(cut, 'config', 'alias.slow', `!for i in $(seq 200); do echo x > '${mark}'; sleep 0.3; done`);
-    const r = await run(small, ['slow'], cut, 1500);
+    const r = await run(small, ['slow'], cut, 5000);
     const ran = existsSync(mark);
     rmSync(mark, { force: true });
     await sleep(2500);

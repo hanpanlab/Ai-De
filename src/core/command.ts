@@ -1,8 +1,11 @@
 // Reads a shell command the way someone who is asked to allow it would: what it does in a few words, and what about it
 // deserves a look. The app's own reading, next to what the agent says about its command. It goes by the words in the
 // text, scripts written into it included, so it errs on the side of asking: a word that only looks like a deletion asks
-// once more. It can't see into files the command runs, nor through a command that hides its words on purpose.
+// once more. No list of words is whole, so a program the app doesn't know (steps.ts) is told of too. It can't see into
+// files the command runs, nor through a command that hides its words on purpose.
+import { existsSync } from 'node:fs';
 import path from 'node:path';
+import { oneLiner, programsIn, type Program, type Unknown } from './steps';
 import { MAX_INPUT } from './tooldetail';
 import type { PermissionFact } from './types';
 
@@ -15,6 +18,8 @@ export interface CommandReading {
   facts: PermissionFact[];
   /** Asked every time, also while the agent may run commands without asking. The first one names the card. */
   careful: Careful[];
+  /** What it runs that the app doesn't know: asked once, then not again until the answer ends. */
+  unknown: string[];
 }
 export type Careful = 'wider' | 'delete' | 'discard' | 'send' | 'install' | 'network' | 'system' | 'secret' | 'outside' | 'hidden';
 
@@ -23,10 +28,10 @@ const WANTS: Record<Careful, string> = {
   delete: '파일을 지우려고 해요',
   discard: 'git에서 되돌리기 어려운 일을 하려고 해요',
   send: '밖으로 내보내려고 해요',
-  install: '설치를 하려고 해요',
+  install: '프로그램이나 패키지를 설치하거나 지우려고 해요',
   network: '인터넷에 연결하려고 해요',
   system: 'PC 설정이나 켜져 있는 프로그램을 바꾸려고 해요',
-  secret: '비밀번호나 키가 있을 수 있는 파일에 접근하려고 해요',
+  secret: '비밀번호나 키가 있을 수 있는 곳을 보려고 해요',
   outside: '작업 폴더 밖에 접근하려고 해요',
   hidden: '앱이 다 읽지 못하는 명령을 실행하려고 해요',
 };
@@ -51,6 +56,41 @@ function git(name: string, how: RegExp): { test(text: string): boolean } {
   };
 }
 
+/** `git checkout a.txt`, `git checkout HEAD~1 src`: files put back over the changes in them, where one name alone is a branch. */
+function checksOutFiles(text: string, cwd: string): boolean {
+  for (const [, rest] of text.matchAll(/\bgit\s+(?:-\S+\s+(?:[^-\s]\S*\s+)?){0,20}checkout\b([^\n;&|]*)/gi)) {
+    if (/\s(-b|-B|--orphan|--detach|-d)\b/.test(rest)) continue;
+    const names = rest.split(/\s+/).map((x) => x.replace(/[)"'`]/g, '')).filter((x) => x && !/^-|[<>]/.test(x));
+    if (names.length > 1 || (names[0] && (/\.[a-z]\w{0,4}$/i.test(names[0]) || existsSync(path.join(cwd, names[0]))))) return true;
+  }
+  return false;
+}
+
+/** Programs whose work is to put something on the internet, or on other computers. */
+const DEPLOYS = new Set(
+  'vercel netlify wrangler firebase flyctl fly heroku surge gh-pages railway ngrok localtunnel lt cloudflared aws gcloud gsutil az azcopy kubectl helm terraform tofu pulumi cdk sam serverless sls sst eas fastlane clasp rclone s3cmd ansible ansible-playbook twine vsce ovsx np semantic-release release-it'.split(' '),
+);
+/** A script or target that says so by its name; "build:release" is only a build. */
+const DEPLOY_NAME = /^(?!build|compile)(.*[:._/-])?(deploy|release|publish|ship)([:._-].*)?$/i;
+
+/** What about a program, by its name and what it is given, deserves a look. */
+function careOf({ name, args }: Program): Careful | undefined {
+  const plain = args.filter((a) => !a.startsWith('-'));
+  if (DEPLOYS.has(name)) return args.length === 1 && /^(--?version|--?help|-[vh])$/i.test(args[0]) ? undefined : 'send';
+  if (/^(npm|pnpm|yarn|bun)$/.test(name)) return plain.slice(0, 4).some((a) => DEPLOY_NAME.test(a)) ? 'send' : undefined;
+  if (name === 'make') return plain.some((a) => DEPLOY_NAME.test(a)) ? 'send' : plain.some((a) => /^(un)?install$/.test(a)) ? 'install' : undefined;
+  // Whatever else these do changes what is installed.
+  if (/^(pip3?|conda|winget|choco|scoop|gem|composer|brew|apt|apt-get)$/.test(name))
+    return !plain.length || /^(list|show|freeze|check|search|info|outdated|view|config|help|env|cache|debug|index|validate|depends|export|source|status|bucket|leaves|deps)$/.test(plain[0]) ? undefined : 'install';
+  if (name === 'truncate') return 'delete';
+  if (name === 'kill-port' || name === 'fkill' || (name === 'spps' && !args.some((a) => a.startsWith('$')))) return 'system';
+  // All of the environment, where keys are often kept.
+  if (name === 'printenv' || ((name === 'env' || name === 'set') && !args.length) || (/^(export|declare)$/.test(name) && /^-[px]+$/.test(args.join()))) return 'secret';
+  if (/^(get-childitem|gci|dir|ls|get-item|gi)$/.test(name) && args.some((a) => /^env:[\\/]?\*?$/i.test(a))) return 'secret';
+  if (args.some((a) => (/(^|[\\/])[\w-]{2,}\.(key|keystore|jks|ppk)$/i.test(a) && !/^(event|item|this|props|entry|obj|object|data|node)\.key$/.test(a)))) return 'secret';
+  return undefined;
+}
+
 const RULES: { is: Careful; text: string; on: { test(text: string): boolean }[] }[] = [
   {
     is: 'delete',
@@ -60,7 +100,10 @@ const RULES: { is: Careful; text: string; on: { test(text: string): boolean }[] 
       /\bfind\b[^\n|;]{0,400}\s-delete\b/i,
       /\brobocopy\b[^\n]{0,400}\s\/(mir|purge|mov)/i,
       /\brsync\b[^\n]{0,400}--delete/i,
-      /\b(rmtree|rmSync|rmdirSync|unlinkSync|removedirs)\b|\bos\.(remove|unlink|rmdir)\b|\bfs(\.promises)?\.(rm|rmdir|unlink)\b|\.unlink\(|\b(File|Directory)\]?::Delete\b/,
+      /\b(rmtree|rmSync|rmdirSync|unlinkSync|removedirs)\b|\bos\.(remove|unlink|rmdir)\b|\bfs(\.promises)?\.(rm|rmdir|unlink)\b|\.unlink\(|\b(File|Directory)\]?::Delete\b|\.Delete\(/,
+      // cmd takes its options without a space; `: > file` empties one.
+      /(^|[\s;&|("'])(del|erase|rd|rmdir)\/[a-z](?=[\/\s]|$)/im,
+      /(^|[;&|(\n])[^\S\n]*:[^\S\n]*>[^&]|(^\s*|;[^\S\n]*|&&[^\S\n]*)>(?![>&=(])[^\S\n]*[\w."'$~\/\\]/,
     ],
   },
   {
@@ -70,11 +113,16 @@ const RULES: { is: Careful; text: string; on: { test(text: string): boolean }[] 
       /\bgit\b[^\n;&|]{0,400}\s(clean|restore|rebase|filter-branch|filter-repo|update-ref|gc|prune)\b/i,
       /\bgit\b[^\n;&|]{0,400}\sreset\b/i,
       git('checkout', /\s--(\s|$)|\s\.(\s|$)|\s-f\b|--force/i),
-      git('switch', /--discard-changes|--force|\s-f\b/),
-      git('branch', /\s(-D|-d|--delete|-f|--force)\b/),
-      git('tag', /\s(-d|--delete)\b/),
+      git('checkout', /\s-B\b|--(ours|theirs)\b/),
+      git('switch', /--discard-changes|--force|\s-[fC]\b/),
+      git('branch', /\s(-[DdMC]|--delete|-f|--force)\b/),
+      git('tag', /\s(-[df]|--delete|--force)\b/),
+      // What was changed goes out of the files; `pop` brings it back.
+      /\bgit\s+(-\S+\s+([^-\s]\S*\s+)?){0,20}stash\b(?!\s+(list|show|pop|apply)\b)/i,
       git('commit', /--amend/),
-      /\bgit\b[^\n;&|]{0,400}\s(stash\s+(drop|clear)|worktree\s+remove)/,
+      git('read-tree', /--reset\b|\s-u\b/),
+      git('checkout-index', /\s-\w*f|--force\b/),
+      /\bgit\b[^\n;&|]{0,400}\s(stash\s+(drop|clear)|worktree\s+remove|reflog\s+(expire|delete)|submodule\s+deinit)/,
     ],
   },
   {
@@ -83,6 +131,8 @@ const RULES: { is: Careful; text: string; on: { test(text: string): boolean }[] 
     on: [
       /\bgit\b[^\n;&|]{0,400}\s(push|send-email)\b/i,
       /\bgh\b\s+(pr|issue|release|repo|gist|api|workflow|secret|run|auth|variable|label)\b(?!\s+(view|list|status|diff|checks|watch)\b)/i,
+      /\bgh\s+(-\S+\s+([^-\s]\S*\s+)?){1,5}(pr|issue|release|repo|gist|api|workflow|secret|run|auth|variable|label)\b(?!\s+(view|list|status|diff|checks|watch)\b)/i,
+      /\b(npm|pnpm|yarn|bun)\s+(-\S+\s+([^-\s]\S*\s+)?){1,10}(publish|login|deploy)\b/i,
       /\b(npm|pnpm|yarn|bun|cargo|twine|poetry|dotnet\s+nuget|docker|podman|gem|vsce)\s+(publish|push|upload|login|deploy)\b/i,
       /\b(vercel|netlify|wrangler|firebase|flyctl|heroku|aws|gcloud|az|kubectl|terraform)\s+[a-z]/i,
       cmd(String.raw`scp|sftp|ssh|ftp|rsync|nc|ncat|telnet`),
@@ -91,13 +141,13 @@ const RULES: { is: Careful; text: string; on: { test(text: string): boolean }[] 
   },
   {
     is: 'install',
-    text: '프로그램이나 패키지를 설치해요',
+    text: '프로그램이나 패키지를 설치하거나 지워요',
     on: [
       /\b(npm|pnpm|yarn|bun)(\.cmd)?\s+(-\S+\s+){0,200}(i|install|add|ci|link|update|upgrade|up|dlx|create|init)\b/i,
       /(^|[\n;&|][^\S\n]*)(yarn|pnpm)\s*($|[\n;&|])/i,
       /\b(npx|bunx|uvx|pipx)(\.cmd)?\s+(-y|--yes|run|install|\S+@)/i,
       /\b(pip|pip3|uv|conda|mamba|poetry|gem|cargo|go|composer|brew|apt|apt-get|dnf|yum|winget|choco|scoop|msiexec|dotnet\s+(tool|add|workload))\b(\s+-\S+){0,200}\s+(pip\s+)?(install|add|get|sync|update|upgrade|require|package|\/i)\b/i,
-      /\bplaywright\s+install\b/i,
+      /\bplaywright\s+install\b|\buv\s+run\b[^\n;&|]{0,200}\s--with\b|\baudit\s+fix\b|--install-extension\b|\bsetup\.py\s+(install|develop)\b/i,
       /\b(install-module|install-package|install-script|add-appxpackage|msiexec|start-bitstransfer)\b/i,
     ],
   },
@@ -108,19 +158,22 @@ const RULES: { is: Careful; text: string; on: { test(text: string): boolean }[] 
       cmd(String.raw`regedit|setx|schtasks|netsh|icacls|takeown|attrib|bcdedit|diskpart|cipher|wmic|shutdown|logoff|taskkill|pkill|killall|sudo|runas|chown|crontab|systemctl|mklink`),
       // What the command started itself ($!, $PID, %1, $p.Id) is its own to stop.
       /(^|[\s;&|({\x60"'])kill\s+(?!(-\S+\s+)*["']?[$%][\w!{])|\bstop-process\b(?!\s+(-id\s+)?\$)/im,
+      /\|\s*(kill|spps)\b|\$_\.kill\(|\bget-process\b[^\n]{0,200}\.kill\(/i,
       /\breg(\.exe)?\s+(add|delete|import|copy|restore|load|unload)\b|\bnet(\.exe)?\s+(user|localgroup|start|stop|share|use|accounts)\b|\bsc(\.exe)?\s+(create|delete|config|start|stop|failure)\b|\bformat(\.com)?\s+[a-z]:/i,
       /\b(stop-service|start-service|set-service|new-service|restart-computer|stop-computer|set-executionpolicy|register-scheduledtask|new-itemproperty|set-itemproperty|remove-itemproperty|set-acl|set-mppreference)\b|(?<![-\w])(enable|disable)-[a-z]\w+/i,
       /-verb\s+["']?runas/i,
       /\bHK(LM|CU|CR|U|EY_\w+)[:\\]/i,
       /\[(system\.)?environment\]::setenvironmentvariable/i,
       /\bgit\s+config\b[^\n;&|]{0,400}--(global|system)/i,
+      // Settings by which git runs something else from then on.
+      git('config', /\s(alias|filter|include\w*)\.\S|\score\.(hookspath|fsmonitor|sshcommand|pager|editor|askpass|gitproxy)\b|\scredential\./i),
       /\bnpm\s+config\s+(set|delete)\b/i,
     ],
   },
   {
     is: 'secret',
-    text: '비밀번호나 키가 들어 있을 수 있는 파일에 접근해요',
-    on: [/(^|[\s"'\x60=/\\:])\.env(\.(?!example|sample|template)[\w.-]+)?(?=$|[\s"'\x60;|&)<>])/im, /[\\/]\.(ssh|aws|azure|gnupg|kube|docker|codex|claude|gemini|config[\\/]gh)\b/i, /\bid_(rsa|ed25519|ecdsa)\b|\.(pem|pfx|p12|kdbx)\b/i, /\b(credentials?|secrets?)\.(json|ya?ml|toml|txt|ini)\b|\.git-credentials|\.npmrc|\.netrc/i, /\b(cmdkey|get-credential|vaultcmd|gh\s+auth\s+token)\b/i],
+    text: '비밀번호나 키가 있을 수 있는 곳을 봐요',
+    on: [/(^|[\s"'\x60=/\\:])\.env(\.(?!example|sample|template)[\w.-]+)?(?=$|[\s"'\x60;|&)<>])/im, /[\\/]\.(ssh|aws|azure|gnupg|kube|docker|codex|claude|gemini|config[\\/]gh)\b/i, /\bid_(rsa|ed25519|ecdsa)\b|\.(pem|pfx|p12|kdbx)\b/i, /\b(credentials?|secrets?)\.(json|ya?ml|toml|txt|ini)\b|\.git-credentials|\.npmrc|\.netrc/i, /\b(cmdkey|get-credential|vaultcmd|gh\s+auth\s+token)\b/i, /\bprocess\.env\s*[),;]|\bos\.environ\b\s*([),;]|$)|::getenvironmentvariables\b/im],
   },
   {
     is: 'hidden',
@@ -131,7 +184,7 @@ const RULES: { is: Careful; text: string; on: { test(text: string): boolean }[] 
       /(^|[\s;&|(])eval\s/m,
       /\bfrombase64string\b|\bbase64\s+(-d|-D|--decode)\b|\bb64decode\b|\batob\(/i,
       /\|\s*(sudo\s+)?(ba|z|da)?sh\b(?!\s+-c)|\|\s*(powershell|pwsh|cmd|python3?|node)\b\s*(-\s*)?($|[\n;&|])/i,
-      /\bdownloadstring\b/i,
+      /\bdownloadstring\b|\[scriptblock\]::create\b|(^|[\s;&|(])(source|\.)\s+<\(/i,
     ],
   },
 ];
@@ -147,7 +200,11 @@ const PROGRAMS: [RegExp, string][] = [
   [cmd('docker|podman'), 'Docker'],
 ];
 
-const NET = /\bgh\s+[a-z]|\b(curl|wget|invoke-webrequest|invoke-restmethod|iwr|irm|httpie|aria2c)(\.exe)?\b|\bnet\.webclient\b|\b(fetch|get|request|urlopen)\(\s*["'`]https?:|\bgit\b[^\n;&|]{0,400}\s(clone|fetch|pull|ls-remote|submodule\s+update)\b/i;
+const NET = /\b(start|start-process|saps|explorer|msedge|chrome|firefox)(\.exe)?\b[^\n;&|]{0,200}\shttps?:|\bgh\s+(--?(R|repo|hostname)\b|[a-z])|\b(curl|wget|invoke-webrequest|invoke-restmethod|iwr|irm|httpie|aria2c)(\.exe)?\b|\bnet\.(webclient|sockets|http)\b|\b(fetch|get|request|urlopen)\(\s*["'`]https?:|\bgit\b[^\n;&|]{0,400}\s(clone|fetch|pull|ls-remote|submodule\s+update)\b/i;
+/** Code written into the command itself: there an address may be anywhere, not only in the call. */
+const INLINE = /\b(node|python3?|py|deno|bun|ruby|perl|php|tsx)\b[^\n]{0,200}\s(-[a-z]*[ecpr]|--eval|--print|-|<<\S*)(\s|$)/im;
+const NET_CODE = /\bfetch\(\s*(?!\s|["'`]\/(?!\/))|\b(axios|urlopen|got|undici|superagent)\(|\baxios\.|\brequests\.\w+\(|\bhttps?["']?\)?\.(request|get)\(|\burllib\b|\bhttpx\.|\bhttp\.client\b|\bsocket\.(socket|create_connection)|\b(net|tls)\.(connect|createConnection)\(|\bnew\s+WebSocket\(|\bsmtplib\b|\bNet::HTTP\b/;
+const LOCAL_CODE = /\bhost(name)?["']?\s*:\s*["'`](localhost|127\.0\.0\.1)["'`]/;
 const URLS = /\bhttps?:\/\/([^\s"'`)<>/]+)/gi;
 const LOCAL_HOST = /^(localhost|127(\.\d+){3}|\[::1\]|0\.0\.0\.0)(:|$)/i;
 
@@ -159,7 +216,7 @@ function onlyLocal(text: string): boolean {
 
 /** `C:/x`, `/c/x` (Git Bash) and the like as one Windows path; undefined for what isn't one. */
 function absolute(p: string): string | undefined {
-  const bash = /^\/([a-zA-Z])(\/.*)?$/.exec(p);
+  const bash = /^\/(?:mnt\/|cygdrive\/)?([a-zA-Z])(\/.*)?$/.exec(p);
   const s = bash ? `${bash[1]}:${bash[2] ?? '/'}` : p;
   return /^[a-zA-Z]:[\\/]/.test(s) ? path.win32.normalize(s.replace(/\//g, '\\')) : undefined;
 }
@@ -172,21 +229,21 @@ const inside = (dir: string, file: string): boolean => {
 /** Where programs live: naming one there is how it is started. Writing there needs an administrator. */
 const PROGRAM_DIRS = /^[a-z]:\\(program files( \(x86\))?|windows|progra~\d)(\\|$)/i;
 const TEMP_WORDS = /\bmktemp\b|(^|[\s"'=(])\/tmp\b|\$\{?(env:)?(TEMP|TMP|TMPDIR)\b|%(TEMP|TMP)%|\bGetTempPath\b|\bos\.tmpdir\b|\btempfile\./i;
-const HOME_WORDS = /(^|[\s"'=(:])~(?=[\\/]|\s*($|[;&|\n]))|\$\{?(env:)?(HOME|USERPROFILE|APPDATA|LOCALAPPDATA|OneDrive)\b|%(HOMEPATH|USERPROFILE|APPDATA|LOCALAPPDATA|OneDrive)%|\bos\.homedir\b|\bexpanduser\b/im;
+const HOME_WORDS = /(^|[\s"'=(:<>{,])~(?=[\\/]|\s*($|[;&|\n]))|\$\{?(env:)?(HOME|USERPROFILE|APPDATA|LOCALAPPDATA|OneDrive|ProgramData|PUBLIC)\b|%(HOMEPATH|USERPROFILE|APPDATA|LOCALAPPDATA|OneDrive|ProgramData|PUBLIC)%|\bhomedir\(|\bexpanduser\b|\bPath\.home\(|::getfolderpath\(|\b(process\.env\.|environ\W{1,3}|getenv\W{1,3})(HOME|USERPROFILE|APPDATA|LOCALAPPDATA|OneDrive)\b/im;
 
 /** A full path, also as Git Bash writes it (/c/Users; one letter and three more, or a script's /d/g would be one) and in a file: address. */
-const FULL = String.raw`(?:file:\/{2,3})?((?:[a-zA-Z]:[\\/]|\/[c-zC-Z]\/(?=[\p{L}\p{N}_.]{3}))`;
+const FULL = String.raw`(?:file:\/{2,3})?((?:[a-zA-Z]:[\\/]|\/(?:mnt\/|cygdrive\/)?[c-zC-Z]\/(?=[\p{L}\p{N}_.]{3}))`;
 const QUOTED_PATH = new RegExp(String.raw`(["'])${FULL}[^"'\n]*)\1`, 'gu');
-const PLAIN_PATH = new RegExp(String.raw`(?:^|[\s=(,:"'])${FULL}[^\s"'\x60;|&<>)]*)`, 'gmu');
+const PLAIN_PATH = new RegExp(String.raw`(?:^|[\s=(,:"'<>{])${FULL}[^\s"'\x60;|&<>)]*)`, 'gmu');
 
 /** What a command reaches outside its folder: the temporary folder, which is nobody's work, or anything else. */
-function reaches(text: string, cwd: string, temp: string[]): { temp: boolean; other?: string } {
+function reaches(text: string, cwd: string, temp: string[], programs: Program[]): { temp: boolean; other?: string } {
   let inTemp = TEMP_WORDS.test(text);
   let other: string | undefined;
   // $env:LOCALAPPDATA\Temp is the temporary folder too.
   const bare = text.replace(/(\$\{?(env:)?LOCALAPPDATA\}?|%LOCALAPPDATA%)[\\/]+Temp\b/gi, () => ((inTemp = true), ' '));
   const at = HOME_WORDS.exec(bare);
-  if (at) other = /^[^\s"'`;|&<>)]*/.exec(bare.slice(at.index).replace(/^[\s"'=(:]/, ''))![0];
+  if (at) other = /^[^\s"'`;|&<>)]*/.exec(bare.slice(at.index).replace(/^[\s"'=(:<>{,]/, ''))![0];
   // In quotes a path may have spaces in it; without them it ends at the first one.
   const quoted = [...bare.matchAll(QUOTED_PATH)].map((m) => m[2]);
   const plain = [...bare.replace(QUOTED_PATH, ' ').matchAll(PLAIN_PATH)].map((m) => m[1]);
@@ -196,13 +253,28 @@ function reaches(text: string, cwd: string, temp: string[]): { temp: boolean; ot
     if (temp.some((t) => inside(t, file))) inTemp = true;
     else other ??= p;
   }
-  const share = /(?:^|[\s"'=(])(\\\\[\w.-]+\\[\w$][^\s"'`;|&<>)]*)/.exec(bare);
+  const share = /(?:^|[\s"'=(<>])(\\\\[\w.-]+\\[\w$][^\s"'`;|&<>)]*)/.exec(bare);
   if (share) other ??= share[1];
   // "../x" from the folder it starts in; one more level up inside it is not told apart.
   // The imports of a script written here say nothing about where the command goes.
-  const steps = bare.replace(/\b(from|import|require)\b\s*\(?\s*(["'])\.\.[^"'\n]*\2/g, ' ');
-  const up = /(?:^|[\s"'=(])(\.\.(?:[\\/][^\s"'`;|&<>)]*)?)(?=$|[\s"'`;|&<>)])/m.exec(steps);
-  if (up) other ??= up[1];
+  const steps = bare.replace(/\b(from|import|require)\b\s*\(?\s*(["'])\.[^"'\n]*\2/g, ' ');
+  const up = /(?:^|[\s"'=(])(\.\.(?:[\\/][^\s"'`;|&<>)]*)?)(?=$|[\s"'`;|&<>)])|[<>{,](\.\.[\\/][^\s"'`;|&<>)]*)/m.exec(steps);
+  if (up) other ??= up[1] ?? up[2];
+  // "src/../../x" goes out as well, "src/../x" doesn't.
+  for (const [, p] of steps.matchAll(/(?:^|[\s"'=(<>{,])((?:[\w.@-]+[\\/])+\.\.(?:[\\/][^\s"'`;|&<>)]*)?)/gm))
+    if (path.posix.normalize(p.replace(/\\/g, '/')).startsWith('..')) other ??= p;
+  const unix = /(?:^|[\s"'=(<>{,])(\/(?:etc|root|proc)\/[^\s"'`;|&<>)]*)/m.exec(steps);
+  if (unix) other ??= unix[1];
+  // `cd` alone goes home, `cd -` to wherever it was before.
+  let moved = false;
+  for (const { name, args } of programs) {
+    if (/^(ls|dir|cd|find|du|tree|rg|grep)$/.test(name) && args.includes('/')) other ??= '/';
+    if (/^(cd|chdir|sl|pushd|set-location)$/.test(name)) {
+      if (name === 'cd' && !args.length) other ??= '~';
+      else if (args[0] === '-' && !moved) other ??= `${name} -`;
+      moved = true;
+    }
+  }
   return { temp: inTemp, other };
 }
 
@@ -280,30 +352,45 @@ export const oneLine = (s: string, max = 200): string => {
   return t.length > max ? `${t.slice(0, max)}…` : t;
 };
 
-export function readCommand(command: string, cwd: string, temp: string[] = [], beside = ''): CommandReading {
-  if (command.length + beside.length > MAX_READ) return { summary: '아주 긴 명령을 실행해요', wants: WANTS.hidden, facts: [], careful: ['hidden'] };
+/** Said on a card of what the app doesn't know. */
+const UNKNOWN: Record<Unknown['kind'], string> = {
+  program: '앱이 모르는 프로그램이에요',
+  script: '앱이 모르는 스크립트예요',
+  package: '프로젝트에 없는 패키지를 받아서 실행해요',
+};
+
+/** `has`: whether the project has a package's program itself (its folder is looked at when that isn't given). */
+export function readCommand(whole: string, cwd: string, temp: string[] = [], beside = '', has?: (name: string) => boolean): CommandReading {
+  if (whole.length + beside.length > MAX_READ) return { summary: '아주 긴 명령을 실행해요', wants: WANTS.hidden, facts: [], careful: ['hidden'], unknown: [] };
+  const command = oneLiner(whole);
+  const runs = programsIn(command, cwd, has);
+  const care = new Set(runs.programs.map(careOf));
+  if (checksOutFiles(command, cwd)) care.add('discard');
   // More than the command itself: what its sandbox keeps from others.
   const careful: Careful[] = /\badditional_?permissions\b|\bdangerouslyDisableSandbox: true|\bsandbox_?permissions\b/i.test(beside) ? ['wider'] : [];
   // What it tells beside a command is cut when it is long.
-  if (beside.length >= MAX_INPUT) careful.push('hidden');
+  if (beside.length >= MAX_INPUT || !runs.whole) careful.push('hidden');
   const facts: PermissionFact[] = [];
   for (const r of RULES)
-    if (r.on.some((x) => x.test(command))) {
+    if (!careful.includes(r.is) && (care.has(r.is) || r.on.some((x) => x.test(command)))) {
       if (careful.length) facts.push({ level: 'careful', text: r.text });
       careful.push(r.is);
     }
-  if ((NET.test(command) && !onlyLocal(command)) || (/https?:\/\//i.test(beside) && !onlyLocal(beside))) {
+  const net = NET.test(command) || (INLINE.test(command) && NET_CODE.test(command) && !LOCAL_CODE.test(command));
+  if ((net && !onlyLocal(command)) || (/https?:\/\//i.test(beside) && !onlyLocal(beside))) {
     if (careful.length) facts.push({ level: 'careful', text: '인터넷에 연결해요' });
     careful.push('network');
   }
-  const far = reaches(`${command}\n${beside}`, cwd, temp);
+  const far = reaches(`${command}\n${beside}`, cwd, temp, runs.programs);
   const out = far.other !== undefined;
   if (careful.includes('delete') && (out || far.temp)) facts.unshift({ level: 'careful', text: '작업 폴더 밖에서 지운 건 되돌리기로 못 살려요' });
   if (out) {
     careful.push('outside');
     facts.push({ level: 'careful', text: `작업 폴더 밖에 접근해요: ${far.other!.length > 60 ? `${far.other!.slice(0, 60)}…` : far.other}` });
   } else if (far.temp) facts.push({ level: 'note', text: '임시 폴더를 써요' });
+  for (const u of runs.unknown.slice(0, 3)) facts.push({ level: 'note', text: `${UNKNOWN[u.kind]}: ${u.name}` });
+  if (runs.unknown.length > 3) facts.push({ level: 'note', text: `앱이 모르는 것이 ${runs.unknown.length - 3}개 더 있어요` });
   const programs = PROGRAMS.filter(([on]) => on.test(command)).map(([, name]) => name);
   if (programs.length) facts.push({ level: 'note', text: `프로그램 실행: ${programs.slice(0, 3).join(', ')}` });
-  return { summary: summaryOf(command), wants: careful.length ? WANTS[careful[0]] : '명령을 실행하려고 해요', facts, careful };
+  return { summary: summaryOf(command), wants: careful.length ? WANTS[careful[0]] : '명령을 실행하려고 해요', facts, careful, unknown: runs.unknown.map((u) => `${u.kind} ${u.name}`) };
 }

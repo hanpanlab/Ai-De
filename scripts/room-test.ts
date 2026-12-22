@@ -2214,13 +2214,15 @@ if (mine()) {
   const cmd = (command: string) => ({ title: command, kind: 'execute', detail: command, raw: command, command, options: [{ optionId: 'once', name: 'Yes', kind: 'allow_once' }, { optionId: 'no', name: 'No', kind: 'reject_once' }] });
   const t = await makeRoom('fornow', { mode: 'chat', executorIds: ['a'], autoApproveCommands: false }, {
     a: async (_p, _r, n, { ev }) => {
-      const got = await Promise.all([ev.onPermission(cmd(`one ${n}`)), ev.onPermission(cmd('rm x')), ev.onPermission(cmd('two'))]);
+      const got = await Promise.all([ev.onPermission(cmd(`echo ${n}`)), ev.onPermission(cmd('rm x')), ev.onPermission(cmd('echo two')), ev.onPermission(cmd('zap a'))]);
       if (n === 2) {
         t.room.updateSettings({ executorIds: [] });
-        got.push(await ev.onPermission(cmd('as advisor')));
+        got.push(await ev.onPermission(cmd('echo as advisor')));
         t.room.updateSettings({ executorIds: ['a'] });
       }
-      got.push(await ev.onPermission(cmd('three')));
+      got.push(await ev.onPermission(cmd('echo three')));
+      // The same unknown program again, and another one with it.
+      if (n === 1) got.push(await ev.onPermission(cmd('zap b')), await ev.onPermission(cmd('zap c && zop d')));
       return got.join();
     },
   }, {
@@ -2234,18 +2236,19 @@ if (mine()) {
   const round = async (n: number, last?: string) => {
     asked.length = 0;
     const turn = t.post('@a go');
-    await until(() => cards.length === 3, 'three cards at once');
-    pick(`one ${n}`, '이 답이 끝날 때까지 허용');
+    await until(() => cards.length === 4, 'four cards at once');
+    pick(`echo ${n}`, '이 답이 끝날 때까지 허용');
     const left = cards.map((c) => c.command).join();
     pick('rm x', 'No');
+    pick('zap a', '이 답이 끝날 때까지 허용');
     if (last) await until(() => cards.some((c) => c.command === last), 'the last card'), pick(last, 'Yes');
     await turn;
     return `${left} | ${t.agentMsgs().at(-1)?.text} | ${asked.join()}`;
   };
-  const first = await round(1);
-  check(first === 'rm x | once,no,once,once | one 1,rm x,two', 'the others waiting beside it are answered too, except a deletion, and later ones are not asked', first);
-  const second = await round(2, 'three');
-  check(second === 'rm x | once,no,once,no,once | one 2,rm x,two,three', 'the next answer asks again, and so does one whose agent was made an advisor in between', second);
+  const first = await round(1, 'zap c && zop d');
+  check(first === 'rm x,zap a | once,no,once,once,once,once,once | echo 1,rm x,echo two,zap a,zap c && zop d', 'the others waiting beside it are answered too, except a deletion and an unknown program; that one is asked once, another one again', first);
+  const second = await round(2, 'echo three');
+  check(second === 'rm x,zap a | once,no,once,once,no,once | echo 2,rm x,echo two,zap a,echo three', 'the next answer asks again, and so does one whose agent was made an advisor in between', second);
   await t.room.dispose();
 }
 

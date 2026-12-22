@@ -48,7 +48,7 @@ export const BRIDGE_SERVER = 'ai-de';
 /** The app's own lasting yes (standing) among an agent's answers to a permission request. */
 export const ALWAYS = 'ai-de:always';
 
-/** Commands allowed until the agent's answer, or its task, ends. */
+/** Commands allowed until the agent's answer, or its task, ends; with a program's name after it, one the app doesn't know. */
 const runKey = (agentId: string, taskId = ''): string => `${agentId}\0${taskId}\0run`;
 
 /** The temporary folder, also by its long name (TEMP often has the short one, C:\Users\HONGGI~1). */
@@ -414,7 +414,7 @@ export class Room {
   private turn?: Turn;
   private active?: string;
   private activeDriver?: AgentDriver;
-  private permissions = new Map<string, { info: PermissionRequestInfo; resolve: (v: string | null) => void; key?: string }>();
+  private permissions = new Map<string, { info: PermissionRequestInfo; resolve: (v: string | null) => void; keys?: string[] }>();
   private emitTimers = new Map<string, NodeJS.Timeout>();
   /** What windows already have of each streaming message, so the next update sends only what was added. */
   private sent = new Map<string, { text: number; thought: number; tools: string }>();
@@ -1098,7 +1098,8 @@ export class Room {
 
   /** "Until this answer ends" ends. */
   private endRunning(agentId: string): void {
-    this.allowed.delete(runKey(agentId));
+    const run = runKey(agentId);
+    for (const k of this.allowed) if (k.startsWith(run)) this.allowed.delete(k);
   }
 
   answerPermission(id: string, optionId: string | null): void {
@@ -1739,36 +1740,43 @@ export class Room {
 
   /**
    * What a lasting yes would cover for a request, or undefined when it can't be offered: its commands until the answer
-   * (or task) ends, the edits of files in the working folder (but not .git, an agent's own settings and the like), else
-   * the very same request. Commands that delete, send, install and the like are asked every time. The app keeps it, and
-   * tells the agent only "this once": an agent that is told "always" keeps that for its whole session, and would go on
-   * without asking as an advisor too (Grok Build and Kimi Code ran commands so in their plan mode).
+   * (or task) ends, where a program the app doesn't know is asked about once, the edits of files in the working folder
+   * (but not .git, an agent's own settings and the like), else the very same request. Commands that delete, send,
+   * install and the like are asked every time. The app keeps it, and tells the agent only "this once": an agent that is
+   * told "always" keeps that for its whole session, and would go on without asking as an advisor too (Grok Build and
+   * Kimi Code ran commands so in their plan mode).
    */
-  private standing(profile: AgentProfile, ask: PermissionAsk, read: CommandReading | undefined, taskId?: string): { key: string; option: PermissionOption } | undefined {
+  private standing(profile: AgentProfile, ask: PermissionAsk, read: CommandReading | undefined, taskId?: string): { keys: string[]; option: PermissionOption } | undefined {
     // Two ways to say yes, or a change of the agent's mode: a choice, not a permission.
     if (ask.kind === 'switch_mode' || ask.options.filter((o) => o.kind === 'allow_once').length !== 1) return undefined;
     if (ask.options.some((o) => o.optionId === ALWAYS) || read?.careful.length || ask.kind === 'delete') return undefined;
-    if (ask.command !== undefined)
+    if (ask.command !== undefined) {
+      const run = runKey(profile.id, taskId);
+      const what = taskId ? '작업' : '답';
+      const odd = read?.unknown ?? [];
       return {
-        key: runKey(profile.id, taskId),
+        keys: [run, ...odd.map((u) => `${run}\0${u}`)],
         option: {
           optionId: ALWAYS,
-          name: `이 ${taskId ? '작업' : '답'}이 끝날 때까지 허용`,
+          name: `이 ${what}이 끝날 때까지 허용`,
           kind: 'allow_always',
-          hint: `이 ${taskId ? '작업' : '답'}이 끝날 때까지 이 에이전트의 명령을 묻지 않고 실행해요. 파일 삭제, 밖으로 보내기, 설치처럼 조심할 명령은 그때도 물어요.`,
+          hint:
+            `이 ${what}이 끝날 때까지 파일 읽기, 시험, 빌드처럼 앱이 아는 명령은 묻지 않고 실행해요.${odd.length ? ' 이 카드에 적힌 모르는 것도 다시 묻지 않아요.' : ''} ` +
+            '앱이 모르는 프로그램은 처음 한 번 묻고, 파일 삭제, 밖으로 보내기, 설치처럼 조심할 명령은 매번 물어요.',
         },
       };
+    }
     const who = `${profile.id}\0${taskId ?? ''}\0`;
     const until = `${taskId ? '이 작업이 끝나거나' : '새 대화를 시작하거나'} 앱을 끄면 다시 물어요. 자문일 때는 허용하지 않아요.`;
     const option = (name: string, hint: string): PermissionOption => ({ optionId: ALWAYS, name, kind: 'allow_always', hint: `${hint} ${until}` });
     if (ask.kind === 'edit') {
       const root = this.folderOf(taskId);
       if (!root || !ask.paths?.length || !ask.paths.every((p) => plainFile(root, p))) return undefined;
-      return { key: `${who}edit`, option: option('파일 수정은 계속 허용', '이 에이전트가 작업 폴더의 파일을 고칠 때 묻지 않아요(이름이 점으로 시작하는 건 빼고요).') };
+      return { keys: [`${who}edit`], option: option('파일 수정은 계속 허용', '이 에이전트가 작업 폴더의 파일을 고칠 때 묻지 않아요(이름이 점으로 시작하는 건 빼고요).') };
     }
     // Only where the agent offers it too. Without its details, or with them cut short, another request could look the same.
     if (!ask.options.some((o) => o.kind === 'allow_always') || !ask.raw || !ask.detail || ask.detail.length > MAX_INPUT) return undefined;
-    return { key: who + JSON.stringify([ask.kind, ask.title, ask.detail, ask.raw, ask.paths, ask.mcpServer]), option: option('똑같은 요청은 계속 허용', '이 에이전트가 이것과 똑같은 요청을 할 때 묻지 않아요.') };
+    return { keys: [who + JSON.stringify([ask.kind, ask.title, ask.detail, ask.raw, ask.paths, ask.mcpServer])], option: option('똑같은 요청은 계속 허용', '이 에이전트가 이것과 똑같은 요청을 할 때 묻지 않아요.') };
   }
 
   private folderOf(taskId?: string): string | undefined {
@@ -1808,7 +1816,8 @@ export class Room {
     const whole = ask.command ?? (kind === 'execute' && !ask.mcpServer ? (ask.detail ?? ask.title) : undefined);
     const read = whole === undefined ? undefined : readCommand(whole, this.folderOf(taskId) ?? this.projectDir, tempDirs(), ask.beside);
     const always = this.standing(profile, ask, read, taskId);
-    if (allow && always && this.allowed.has(always.key)) return allow.optionId;
+    const covered = (keys?: string[]) => !!keys && keys.every((k) => this.allowed.has(k));
+    if (allow && covered(always?.keys)) return allow.optionId;
     // The agent's own "always" is left out where there is a "once" to give instead.
     const options = allow && kind !== 'switch_mode' ? ask.options.filter((o) => o.kind !== 'allow_always') : [...ask.options];
     if (always) options.splice(options.indexOf(allow!) + 1, 0, always.option);
@@ -1817,12 +1826,12 @@ export class Room {
     return new Promise<string | null>((done) => {
       const resolve = (choice: string | null) => {
         if (choice !== ALWAYS || !always) return done(choice);
-        this.allowed.add(always.key);
+        for (const k of always.keys) this.allowed.add(k);
         done(allow!.optionId);
         // Others it asked at the same time that this covers too.
-        for (const [other, p] of [...this.permissions]) if (p.key === always.key) this.answerPermission(other, ALWAYS);
+        for (const [other, p] of [...this.permissions]) if (covered(p.keys)) this.answerPermission(other, ALWAYS);
       };
-      this.permissions.set(id, { info, resolve, key: always?.key });
+      this.permissions.set(id, { info, resolve, keys: always?.keys });
       this.emitPermissions();
     });
   }
