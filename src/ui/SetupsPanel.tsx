@@ -7,7 +7,7 @@ import { call } from './api';
 import { useUnsaved } from './unsaved';
 import { LoadFailed, membersOf, useApp, useModalKeys } from './util';
 
-const MODE_LABEL: Record<RoomMode, string> = { chat: '그룹 채팅', lead: '리더 + 자문', parallel: '병렬 개발' };
+const MODE_LABEL: Record<RoomMode, string> = { chat: '그룹 채팅', lead: '리더 + 자문', parallel: '리더에게 맡기기' };
 const TAB_LABEL: Record<string, string> = { '': '그대로', diff: '변경', tasks: '작업', file: '파일', preview: '미리보기', term: '터미널', logs: '로그' };
 
 interface Shell {

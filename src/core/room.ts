@@ -7,6 +7,7 @@ import type { Checkpoints } from './checkpoints';
 import { readCommand, type CommandReading } from './command';
 import * as G from './git';
 import { cleanHooks, copyIntoTask, failText, runHook, type HookResult } from './hooks';
+import { againBrief, jobLive, Jobs, leaderRules, liveNote, partText, planFromLines, readPlan, REDO_LIMITS, wholeBrief, wholeText, workBrief, type JobHost, type Plan } from './jobs';
 import { realInside, within } from './paths';
 import { directives, emojiOf, MAX_GIVEN, MAX_REACTIONS } from './reactions';
 import { MAX_INPUT } from './tooldetail';
@@ -19,6 +20,8 @@ import {
   type DiffComment,
   type DriverEvents,
   type FileChange,
+  type Job,
+  type JobPart,
   type KeptFile,
   type PermissionAsk,
   type PermissionFact,
@@ -34,7 +37,6 @@ import {
   type TaskFollowUp,
   type PrStatus,
   type TaskInfo,
-  type TaskProposal,
   type TaskSchedule,
   type TaskTodo,
   type TaskStage,
@@ -42,7 +44,7 @@ import {
   type ToolEvent,
 } from './types';
 
-/** Name of Ai-De's own MCP server (ask_agent, list_agents) given to ACP agents. */
+/** Name of Ai-De's own MCP server (ask_agent, list_agents, plan_tasks) given to ACP agents. */
 export const BRIDGE_SERVER = 'ai-de';
 
 /** The app's own lasting yes (standing) among an agent's answers to a permission request. */
@@ -108,8 +110,10 @@ export interface RoomOptions {
   instructions?(profile: AgentProfile): string;
   /** Snapshots of the project's files around each turn, for undo. */
   checkpoints?: Checkpoints;
-  /** Whether this agent's sessions get the ask_agent tool. */
+  /** Whether this agent's sessions get the app's own tools (ask_agent, plan_tasks). */
   canAsk?(profile: AgentProfile): boolean;
+  /** Those of these project files that may hold a secret (.env, a key): the app doesn't commit them by itself. */
+  risky?(files: string[]): string[];
   /** Keeps the tool details of a finished message (they stay out of the message itself). */
   saveToolDetails?(msgId: string, details: Record<string, ToolDetail>): void;
   /** Keeps an image from a tool's result (base64) as a file; undefined when it isn't one to keep. */
@@ -187,6 +191,8 @@ interface QueueItem {
   review?: ReviewRequest;
   /** The author's turn after a review sent it back: its @reviewer replies don't start a new exchange. */
   reviewedBy?: string;
+  /** The user has decided that the leader does its plan alone: what it is told, and it can't split the work again. */
+  note?: string;
 }
 
 const RECENT_CONTEXT = 20;
@@ -235,6 +241,10 @@ interface Turn {
   stopped: boolean;
   /** It began as the leader's: made an advisor meanwhile, the agent is one from then on. */
   leads?: boolean;
+  /** The user wants it done without splitting. */
+  alone?: boolean;
+  /** What the leader handed in with plan_tasks; it counts once the turn has ended well. */
+  plan?: Plan;
   /** Resolves when the turn is stopped; race slow steps against it. */
   wake: Promise<void>;
   stop(): void;
@@ -272,6 +282,11 @@ function processKey(p: AgentProfile): string {
 }
 
 const STAGE_LABEL: Record<TaskStage, string> = { setup: '작업 준비', check: '병합 전 확인', merge: '병합', postMerge: '병합 후 명령', pr: 'PR 만들기', sync: '최신 반영' };
+
+/** What stands above a plan's card when the leader said nothing itself. */
+const PLAN_SAID = '이렇게 나눠서 할게요.';
+
+const RESOLVE = '각 파일의 충돌 표시(<<<<<<<, =======, >>>>>>>)를 모두 없애고, 양쪽 변경이 다 살아 있게 고쳐. git merge --abort나 git commit은 하지 마. 커밋은 Ai-De가 해.';
 
 const uncommittedText = (t: TaskInfo, paths: string[]) =>
   `작업 #${t.id}의 작업 폴더에 커밋하지 않은 수정이 ${paths.length}개 있어요: ${paths.slice(0, 8).join(', ')}${paths.length > 8 ? ' …' : ''}\n` +
@@ -364,6 +379,13 @@ function shortId(): string {
   return randomUUID().slice(0, 8);
 }
 
+/** A message without its lines that hand out tasks. */
+const withoutTaskLines = (text: string): string =>
+  text
+    .split(/\r?\n/)
+    .filter((l) => !/^\s*\/task\s+@/i.test(l))
+    .join('\n');
+
 function stripCode(text: string): string {
   return text.replace(/```[\s\S]*?```/g, ' ').replace(/`[^`\n]*`/g, ' ');
 }
@@ -403,6 +425,10 @@ export class Room {
   private introduced = new Set<string>();
   /** Instructions each agent's session last received, to re-send them after an edit. */
   private insSeen = new Map<string, string>();
+  /** Likewise what it was told of its role, which changes with the way of working and who takes part. */
+  private roleSeen = new Map<string, string>();
+  /** What the leader has split among agents. */
+  readonly jobs: Jobs;
   /** Per agent: messages before this index were already answered before its current session started. */
   private historyEnd = new Map<string, number>();
   /** Per agent: the driver and session its introduction went to; a different one means the agent starts over. */
@@ -474,6 +500,8 @@ export class Room {
     });
     // What changes from here on is news for the log; the finished ones aren't.
     for (const t of opts.tasks ?? []) this.taskSeen.set(t.id, t.status);
+    this.jobs = new Jobs(this.jobHost());
+    for (const m of this.messages) if (m.job) Jobs.wake(m.job, this.tasks);
     // Fresh agent sessions after a restart get the recent context once, marked as already answered.
     for (const p of this.profiles) this.resetSession(p.id, this.messages.length);
   }
@@ -615,7 +643,9 @@ export class Room {
       clearTimeout(this.persistTimer);
       this.persistTimer = undefined;
     }
-    this.opts.persist({ settings: this.settings, messages: this.messages.slice(-MAX_KEEP), tasks: this.tasks });
+    const last = this.messages.slice(-MAX_KEEP);
+    const card = this.messages.find((m) => m.job && jobLive(m.job));
+    this.opts.persist({ settings: this.settings, messages: card && !last.includes(card) ? [card, ...last] : last, tasks: this.tasks });
   }
 
   /** A tool call started or changed: update the message's tool list and keep its detail apart. */
@@ -667,8 +697,10 @@ export class Room {
     const m: ChatMessage = { id: randomUUID(), ts: Date.now(), n: ++this.lastN, ...partial };
     this.messages.push(m);
     if (this.messages.length > MAX_KEEP + 200) {
-      const drop = this.messages.length - MAX_KEEP;
-      this.messages.splice(0, drop);
+      let drop = this.messages.length - MAX_KEEP;
+      // The card of a job the user still has to decide about stays, however old it is: its tasks hang on it.
+      const card = this.messages.splice(0, drop).find((x) => x.job && jobLive(x.job));
+      if (card) this.messages.unshift(card), drop--;
       for (const [k, v] of this.cursor) this.cursor.set(k, Math.max(0, v - drop));
       for (const [k, v] of this.historyEnd) this.historyEnd.set(k, Math.max(0, v - drop));
       this.emit({ type: 'messages-reset', messages: this.messages });
@@ -842,6 +874,7 @@ export class Room {
 
   updateSettings(patch: Partial<RoomSettings>): RoomSettings {
     if (patch.hooks !== undefined) patch = { ...patch, hooks: cleanHooks(patch.hooks) };
+    if (patch.redoLimit !== undefined) patch = { ...patch, redoLimit: REDO_LIMITS.includes(patch.redoLimit) ? patch.redoLimit : 2 };
     if (patch.schedules !== undefined) patch = { ...patch, schedules: cleanSchedules(patch.schedules, this.settings.schedules ?? [], this.now()) };
     const leading = this.turn?.leads && this.active && this.roleOf(this.active);
     this.settings = { ...this.settings, ...patch };
@@ -935,10 +968,7 @@ export class Room {
     const missed = stripCode(trimmed).split(/\r?\n/).filter((l) => /^\s*\/task\s+@/i.test(l)).length - tasks.length;
     if (missed > 0) this.system(`시작하지 못한 /task 줄이 ${missed}개 있어요. 연결된 AI의 @이름과 할 일을 함께 적어 주세요.`);
 
-    const withoutTasks = trimmed
-      .split(/\r?\n/)
-      .filter((l) => !/^\s*\/task\s+@/i.test(l))
-      .join('\n');
+    const withoutTasks = withoutTaskLines(trimmed);
     if (!withoutTasks.trim()) return;
 
     const members = this.members();
@@ -1034,7 +1064,7 @@ export class Room {
     let out = '';
     for (let i = this.messages.length - 1; i >= 0; i--) {
       const m = this.messages[i];
-      if (m.streaming || m.reacted || (m.kind === 'system' && !m.share)) continue;
+      if (m.streaming || m.reacted || m.side || (m.kind === 'system' && !m.share)) continue;
       // Its number means nothing outside this conversation.
       const l = this.line(m).replace(/^\[m\d+\] /, '');
       if (out.length + l.length > maxChars) {
@@ -1065,6 +1095,7 @@ export class Room {
   private resetSession(id: string, seen = this.cursor.get(id) ?? this.messages.length): void {
     this.introduced.delete(id);
     this.insSeen.delete(id);
+    this.roleSeen.delete(id);
     this.sessionMark.delete(id);
     this.historyEnd.set(id, seen);
     this.cursor.set(id, Math.max(0, seen - RECENT_CONTEXT));
@@ -1103,7 +1134,7 @@ export class Room {
   /** True while a turn runs, turns are queued or a task is running. */
   isBusy(): boolean {
     // mergeDepth: an after-merge command still waiting its turn has no stage on its (merged) task yet.
-    return this.turnRunning() || this.discarding.size > 0 || this.mergeDepth > 0 || this.tasks.some((t) => t.status === 'running' || t.status === 'queued' || !!t.stage);
+    return this.turnRunning() || this.jobs.busy() || this.discarding.size > 0 || this.mergeDepth > 0 || this.tasks.some((t) => t.status === 'running' || t.status === 'queued' || !!t.stage);
   }
 
   /** A main-room turn runs or waits (parallel tasks work in their own folders and don't count). */
@@ -1113,6 +1144,7 @@ export class Room {
 
   async clear(): Promise<void> {
     this.stop();
+    await this.jobs.leave();
     for (const [, d] of this.drivers) await d.dispose();
     this.drivers.clear();
     this.messages = [];
@@ -1198,7 +1230,8 @@ export class Room {
       if (m.kind === 'system' && !m.share) continue;
       if (m.taskId && m.author !== 'user') continue; // task progress lives in its own worktree session
       if (i < end) history.push(m);
-      else if (m.author !== agentId && m.askedBy !== agentId) fresh.push(m); // an answer to its own question came back as the tool result
+      // An answer to its own question came back as the tool result; what the app said in its name it hasn't seen.
+      else if ((m.author !== agentId || m.told) && m.askedBy !== agentId) fresh.push(m);
     }
     return { history, fresh };
   }
@@ -1222,7 +1255,9 @@ export class Room {
       ? ` [@${m.askedBy}의 질문 "${q}"에 대한 답]`
       : m.review
         ? ` [자동 리뷰. @${m.review.authorId}는 필요하면 고치기만 하고, 리뷰어에게 @로 따로 답하지 않아도 돼]`
-        : '';
+        : m.told
+          ? ' [나눠 맡긴 일의 진행. Ai-De가 리더 이름으로 올렸어]'
+          : '';
     const to = m.reply ? ` [${this.quoted(m.reply, self)}에 답장]` : '';
     const emoji = m.reactions?.length ? `\n(리액션: ${m.reactions.map((r) => `${r.emoji} ${r.by.map((x) => '@' + x).join(', ')}`).join(' · ')})` : '';
     const files = (m.attachments ?? []).map((a) => `\n[첨부 이미지 ${a.name}: ${this.opts.attachmentPath?.(a.id) ?? a.id}]`).join('');
@@ -1276,12 +1311,9 @@ export class Room {
     if (role === 'worker') {
       return '역할: 작업자. 지정된 작업 폴더(별도 git worktree)에서만 파일을 수정하고 명령을 실행해.';
     }
-    let t = `역할: 리더(실행 담당). 작업 폴더의 파일을 수정하고 명령을 실행할 수 있어. 다른 에이전트(${advisors})에게 의견이 필요하면 @이름 으로 물어. 그 답은 다음 차례에 전달돼.`;
-    if (this.settings.mode === 'parallel' && this.gitRepo) {
-      t += ' 나눠서 동시에 할 일이 있으면 줄 맨 앞에 `/task @에이전트 작업 내용` 형식으로 써. 그 에이전트가 별도 브랜치(git worktree)에서 작업하고 결과가 방에 보고돼. 같은 일을 여러 에이전트에게 따로 시켜 비교하려면 `/task @a @b 작업 내용`.';
-      if (this.settings.taskApproval) t += ' 이 작업들은 사용자가 계획을 보고 승인한 뒤에 시작돼. 한 번에 필요한 작업을 모두 적어.';
-    }
-    return t;
+    const t = `역할: 리더(실행 담당). 작업 폴더의 파일을 수정하고 명령을 실행할 수 있어. 다른 에이전트(${advisors})에게 의견이 필요하면 @이름 으로 물어. 그 답은 다음 차례에 전달돼.`;
+    // Without git there are no folders to work in side by side: the leader does it all.
+    return this.settings.mode === 'parallel' && this.gitRepo ? `${t}\n${leaderRules(!!this.opts.canAsk?.(profile), this.settings.redoLimit ?? 2)}` : t;
   }
 
   private instructionsFor(profile: AgentProfile): string {
@@ -1329,10 +1361,17 @@ export class Room {
   ): string {
     let out = '';
     const ins = this.instructionsFor(profile);
-    if (!this.introduced.has(profile.id)) {
+    const part = this.roleText(role, profile);
+    const known = this.introduced.has(profile.id);
+    if (!known) {
       out += this.preamble(profile, role, this.projectDir, ins);
       this.introduced.add(profile.id);
-    } else if ((this.insSeen.get(profile.id) ?? '') !== ins) {
+      this.roleSeen.set(profile.id, part);
+    } else if (!reference && this.roleSeen.get(profile.id) !== part) {
+      out += `[역할 안내가 바뀌었어. 이제부터 아래를 따라]\n${part}\n`;
+      this.roleSeen.set(profile.id, part);
+    }
+    if (known && (this.insSeen.get(profile.id) ?? '') !== ins) {
       out += ins ? `[지침이 바뀌었어. 이제부터 아래 지침을 따라]\n${ins}\n` : '[사용자가 지침을 모두 지웠어. 이전 지침은 더 이상 따르지 않아도 돼]\n';
     }
     this.insSeen.set(profile.id, ins);
@@ -1370,6 +1409,7 @@ export class Room {
     const driver = this.mainDriver(profile);
     const turn = newTurn();
     turn.leads = role === 'leader';
+    turn.alone = !!item.note;
     // An advisor's turn stays one; a leader's may become an advisor's (updateSettings).
     const roleNow = (): Role => (turn.leads ? this.roleOf(profile.id) : role);
     this.turn = turn;
@@ -1395,10 +1435,13 @@ export class Room {
       startError = e;
     }
     if (turn.stopped) return;
-    const extra = item.review ? await this.reviewBlock(item.review).catch((e) => `[자동 리뷰 요청] 변경 내용을 읽지 못했어 (${e?.message ?? e}). 리뷰는 건너뛰어도 돼.\n`) : '';
+    const job = this.jobs.live();
+    const extra = item.review
+      ? await this.reviewBlock(item.review).catch((e) => `[자동 리뷰 요청] 변경 내용을 읽지 못했어 (${e?.message ?? e}). 리뷰는 건너뛰어도 돼.\n`)
+      : (item.note ?? (job && roleNow() === 'leader' ? liveNote(job) : ''));
     if (turn.stopped) return;
     const delta = this.collectDelta(profile.id);
-    const intro = { was: this.introduced.has(profile.id), ins: this.insSeen.get(profile.id) };
+    const intro = { was: this.introduced.has(profile.id), ins: this.insSeen.get(profile.id), role: this.roleSeen.get(profile.id) };
     // A review is an extra turn: the room's new messages are context only and stay unread for the reviewer's own turn.
     const prompt = item.review
       ? this.buildPrompt(profile, role, { history: [], fresh: delta.fresh.slice(-8) }, extra, true)
@@ -1450,6 +1493,7 @@ export class Room {
       if (!failed) this.turnEnd = `${turn.stopped ? '중단됨' : ended} · 도구 ${msg.tools?.length ?? 0}개 · 답 ${msg.text.length}자`;
       if (!failed) this.applyDirectives(msg, item.review ? undefined : (delta.fresh.findLast((m) => m.author === item.askedBy) ?? delta.fresh.at(-1)));
       // Cancelled without a stop: some agents end their turn when a request is refused.
+      if (!msg.text.trim() && turn.plan && !failed && !turn.stopped) msg.text = PLAN_SAID;
       if (!msg.text.trim() && !msg.reacted) msg.text = turn.stopped ? '(중단됨)' : ended === 'cancelled' ? '(요청이 거부돼서 여기서 멈췄어요. 대신 어떻게 할지 알려 주세요.)' : '(빈 응답)';
       this.emitMessage(msg, true);
       if (notSent) {
@@ -1457,6 +1501,8 @@ export class Room {
         if (!intro.was) this.introduced.delete(profile.id);
         if (intro.ins === undefined) this.insSeen.delete(profile.id);
         else this.insSeen.set(profile.id, intro.ins);
+        if (intro.role === undefined) this.roleSeen.delete(profile.id);
+        else this.roleSeen.set(profile.id, intro.role);
       } else if (!item.review) {
         // Where the message is now: the transcript may have been trimmed or cleared during the turn.
         const at = this.messages.indexOf(msg);
@@ -1484,7 +1530,9 @@ export class Room {
     }
     if (failed || turn.stopped) return;
     if (msg.files && this.settings.autoReview && !item.review) this.enqueueReview({ authorId: profile.id, before: msg.files.before, after: msg.files.after });
-    this.route(profile, roleNow(), msg.text, item, msg);
+    const text = msg.text;
+    if (turn.leads && roleNow() === 'leader' && this.settings.mode === 'parallel') await this.takePlan(msg, turn);
+    this.route(profile, roleNow(), text, item);
   }
 
   // ---------------------------------------------------------------- checkpoints
@@ -1734,18 +1782,45 @@ export class Room {
     await this.askSettled;
   }
 
-  private route(profile: AgentProfile, role: Role, text: string, item: QueueItem, msg?: ChatMessage): void {
-    if (role === 'leader' && this.settings.mode === 'parallel') {
-      const tasks = this.parseTasks(text, false);
-      // With approval on, the plan waits on the agent's message for the user to edit and approve.
-      if (tasks.length && this.settings.taskApproval && msg) {
-        msg.proposal = { items: tasks.map((t) => ({ agentIds: t.agentIds, description: t.description })), state: 'pending' };
-        this.emitMessage(msg, true);
-        this.system(`@${profile.id}가 작업 ${tasks.length}개를 제안했어요. 대화의 작업 계획 카드에서 고치고 승인하면 시작해요.`);
-      } else for (const t of tasks) void this.createTasks(t.agentIds, t.description, profile.id);
+  /**
+   * plan_tasks: the leader's plan for the goal it was given. Only looked at here; it becomes a card at the end of the turn,
+   * so a turn that fails or is stopped leaves none. A second call replaces the first.
+   */
+  async planTasks(callerId: string, args: unknown): Promise<string> {
+    const turn = this.turn;
+    const mine = () => this.active === callerId && this.turn === turn && !!turn?.leads && !turn.stopped && !this.asking;
+    if (!turn || !mine()) throw new Error('지금 차례인 리더만 쓸 수 있어.');
+    if (this.settings.mode !== 'parallel' || this.roleOf(callerId) !== 'leader') throw new Error('이 대화는 「리더에게 맡기기」 방식이 아니야. 나누지 말고 네가 직접 해.');
+    if (turn.alone) throw new Error('사용자가 나누지 말고 너 혼자 하라고 했어. 네가 직접 해.');
+    const open = this.jobs.live();
+    if (open && open.state !== 'plan') throw new Error(`먼저 나눠 맡긴 「${open.title}」이 아직 끝나지 않았어. 사용자가 그 일을 프로젝트에 합치거나 버린 뒤에 새로 나눌 수 있어. 작은 일이면 네가 직접 해.`);
+    if (!this.gitRepo || !(await G.headCommit(this.projectDir))) throw new Error('이 폴더에는 git 커밋이 없어서 나눠 맡길 수 없어. 네가 직접 해.');
+    const plan = readPlan(args, this.members(), callerId, this.projectDir);
+    if (!mine()) throw new Error('차례가 끝나서 받지 못했어.');
+    turn.plan = plan;
+    return this.settings.taskApproval === false
+      ? '계획을 받았어. 네 답이 끝나면 바로 시작해. 이제 파일을 고치지 말고, 어떻게 나눴는지 사용자에게 한두 문장으로 말하고 답을 끝내.'
+      : '계획을 받았어. 네 답 아래에 카드로 보여 주고, 사용자가 시작을 누르면 진행해. 이제 파일을 고치지 말고, 어떻게 나눴는지 사용자에게 한두 문장으로 말하고 답을 끝내.';
+  }
+
+  /** The leader's turn has ended: its plan, from the tool or from "/task" lines, becomes a card on its message. */
+  private async takePlan(msg: ChatMessage, turn: Turn): Promise<void> {
+    const lines = turn.plan || turn.alone ? [] : this.parseTasks(msg.text, false);
+    if (!turn.plan && !lines.length) return;
+    if (!turn.plan) {
+      const open = this.jobs.live();
+      if (open && open.state !== 'plan') return void this.system(`나눠 맡긴 「${open.title}」이 아직 끝나지 않아서 새 계획은 시작하지 않았어요.`, true);
+      if (!this.gitRepo || !(await G.headCommit(this.projectDir))) return void this.system('일을 나눠 맡기려면 git 저장소에 커밋이 하나는 있어야 해요.', true);
+      // The card says it better.
+      msg.text = withoutTaskLines(msg.text).trim() || PLAN_SAID;
     }
+    await this.jobs.propose(msg, turn.plan ?? planFromLines(lines), this.roundUser?.text ?? '');
+  }
+
+  private route(profile: AgentProfile, role: Role, text: string, item: QueueItem): void {
     // Replying to a review with "@reviewer thanks" would start a back-and-forth; a fix gets re-reviewed anyway.
-    const mentions = this.parseMentions(text, false).filter((id) => id !== profile.id && id !== item.reviewedBy);
+    // The name on a "/task" line says who gets a part, not whose turn it is.
+    const mentions = this.parseMentions(withoutTaskLines(text), false).filter((id) => id !== profile.id && id !== item.reviewedBy);
     const targets: QueueItem[] = mentions.map((id) => ({
       agentId: id,
       askedBy: profile.id,
@@ -1851,7 +1926,8 @@ export class Room {
     // Ai-De's own tools (ask_agent, list_agents) only talk to the room; any role may use them.
     if (ask.mcpServer === BRIDGE_SERVER && allow) return allow.optionId;
     if (role === 'advisor') {
-      this.system(`${profile.name}의 요청을 자동 거부했어요(자문 역할): ${ask.title}`);
+      // Not for a job's reviews, which go on out of sight.
+      if (!taskId) this.system(`${profile.name}의 요청을 자동 거부했어요(자문 역할): ${ask.title}`);
       return reject?.optionId ?? null;
     }
     const kind = ask.kind ?? 'other';
@@ -1879,6 +1955,222 @@ export class Room {
       this.permissions.set(id, { info, resolve, keys: always?.keys });
       this.emitPermissions();
     });
+  }
+
+  // ---------------------------------------------------------------- what the leader splits (jobs.ts)
+
+  private jobHost(): JobHost {
+    const task = (t: TaskInfo) => this.jobs.of(t)?.job.state === 'work';
+    const inProject = (t: TaskInfo, files: string[]) => (t.sub ? files.map((f) => (f.startsWith(`${t.sub}/`) ? f.slice(t.sub!.length + 1) : f)) : files);
+    return {
+      settings: () => this.settings,
+      members: () => this.members(),
+      agent: (id) => this.profiles.find((p) => p.id === id && p.enabled),
+      leaderId: () => this.leaderId(),
+      messages: () => this.messages,
+      tasks: () => this.tasks,
+      add: (m) => this.addMessage(m),
+      changed: (m) => this.emitMessage(m, true),
+      tasksChanged: () => this.emitTasks(),
+      say: (text) => void this.system(text, true),
+      callLeader: (id, note) => {
+        this.hopsLeft = this.settings.maxHops;
+        this.reviewsLeft = MAX_REVIEWS;
+        this.queue.push({ agentId: id, askedBy: 'user', note });
+        this.emitStatus();
+        void this.pump();
+      },
+      dirty: () => G.changedPaths(this.projectDir),
+      commitProject: async () => {
+        const risky = this.opts.risky?.(await G.changedPaths(this.projectDir)) ?? [];
+        if (risky.length) throw new Error(`비밀값이 들어 있을 수 있는 파일이 있어서 커밋하지 않았어요: ${risky.slice(0, 5).join(', ')}. .gitignore에 넣거나 「변경」 탭에서 골라 커밋해 주세요.`);
+        await this.inMergeOrder('커밋', () => G.commitFolder(this.projectDir, 'Ai-De: 나눠서 작업하기 전 상태'));
+      },
+      head: () => G.headCommit(this.projectDir),
+      start: (j, p) => this.startPart(j, p),
+      again: async (t, text, by) => {
+        await this.runEnded(t);
+        if (!task(t)) return;
+        this.notDiscarding(t);
+        if (!existsSync(t.worktree)) throw new Error(`작업 폴더가 없어요: ${t.worktree}`);
+        this.queueFollowUp(t, { text: text.slice(0, 20000), by, from: t.status as TaskFollowUp['from'] });
+      },
+      canGoOn: (t) => (t.status === 'failed' || t.status === 'cancelled') && existsSync(t.worktree) && !!this.keepOf(t),
+      halt: async (t) => {
+        await this.cancelTask(t.id);
+        await this.stopTaskHook(t.id);
+        await this.taskDrivers.get(t.id)?.cancel();
+        await this.taskRuns.get(t.id)?.catch(() => undefined);
+        await this.asides.get(t.id)?.catch(() => undefined);
+      },
+      check: (t, command) => this.runCheck(t, command),
+      ask: async (agentId, t, prompt) => {
+        await this.runEnded(t);
+        if (!task(t) || this.disposed) throw new Error('중단했어요');
+        const run = this.askAside(agentId, t, prompt);
+        this.asides.set(t.id, run);
+        try {
+          return await run;
+        } finally {
+          if (this.asides.get(t.id) === run) this.asides.delete(t.id);
+        }
+      },
+      diff: async (t) => {
+        const from = (t.takes && t.joined) || t.baseCommit;
+        return { diff: await G.diffRange(this.projectDir, from, t.branch), files: inProject(t, await G.namesBetween(this.projectDir, from, t.branch)) };
+      },
+      files: (t) => G.namesBetween(this.projectDir, t.baseCommit, t.branch),
+      latest: async (t) => {
+        if (!this.profile(t.agentId)?.enabled) throw new Error(`@${t.agentId} 연결이 끊겨 있어요. 다시 연결한 뒤에 합쳐 주세요.`);
+        await this.runEnded(t);
+        t.stage = 'sync';
+        this.emitTasks();
+        let r: { head: string; conflicts?: string[] };
+        try {
+          r = await this.takeLatest(t, `Ai-De: ${t.title}에 프로젝트 최신 커밋 반영`);
+          // What the leader adds from here on is what its next review is about.
+          if (!r.conflicts) t.joined = await G.headCommit(t.worktree);
+        } finally {
+          t.stage = undefined;
+          this.emitTasks();
+        }
+        if (r.conflicts) this.queueFollowUp(t, { text: '', from: 'done', sync: { head: r.head, files: r.conflicts } });
+        return !r.conflicts;
+      },
+      merge: (t, opts) => this.mergeTask(t.id, { ...opts, skipCheck: true }, true),
+      settle: async (t) => {
+        await this.runEnded(t);
+        const left = await this.uncommitted(t).then((x) => x.length > 0, () => true);
+        if (left || (await G.hasUnmerged(this.projectDir, t.worktree, t.branch))) {
+          t.job = undefined;
+          t.note = '합치지 않은 수정이 작업 폴더에 남아 있어서 지우지 않았어요. 필요한 것을 옮긴 뒤에 폐기해 주세요.';
+          return this.emitTasks();
+        }
+        const stays = await this.removeTaskFolder(t);
+        t.status = 'merged';
+        this.emitTasks();
+        this.noteLeftover(t, stays);
+      },
+      discard: (t) => this.discardTask(t.id, true),
+      startTasks: () => this.startQueuedTasks(),
+    };
+  }
+
+  private async startPart(j: Job, p: JobPart): Promise<void> {
+    const whole = p === j.whole;
+    const baseBranch = await G.currentBranch(this.projectDir).catch(() => undefined);
+    const sub = (await G.prefixOf(this.projectDir)).replace(/\/$/, '') || undefined;
+    if (j.state !== 'work' || this.disposed) throw new Error('중단했어요');
+    const takes = whole
+      ? j.parts.flatMap((x) => {
+          const t = x.state === 'passed' ? this.tasks.find((y) => y.id === x.taskId) : undefined;
+          return t ? [{ branch: t.branch, title: x.title, agentId: x.agentId }] : [];
+        })
+      : undefined;
+    const task = this.newTask(p.agentId, whole ? wholeText(j) : partText(p), j.leaderId, j.base!, { sub, baseBranch, title: whole ? j.title : p.title, takes, job: { id: j.id, title: j.title, ...(whole ? { whole } : {}) } });
+    p.taskId = task.id;
+    this.emitTasks();
+  }
+
+  /** Reviews of a job's parts under way, by the task they are about: each holds the task's folder until it has ended. */
+  private asides = new Map<string, Promise<string>>();
+
+  /** One question to an agent about a job's part: a session of its own, reading only, in the part's folder. */
+  private async askAside(agentId: string, t: TaskInfo, prompt: string): Promise<string> {
+    const profile = this.profile(agentId);
+    if (!profile?.enabled) throw new Error('연결이 끊겨 있어요');
+    const msg = this.addMessage({ author: agentId, kind: 'text', text: '', streaming: true, taskId: t.id, side: true, review: { authorId: t.agentId, taskId: t.id } });
+    try {
+      const r = await this.taskSession(profile, t, msg, 'advisor', this.preamble(profile, 'advisor', taskDir(t), this.instructionsFor(profile)) + prompt);
+      const cut = !r ? '중단했어요' : cutShort(r.stopReason);
+      if (cut) throw new Error(cut);
+      if (!r!.words) throw new Error('답이 비어 있어요');
+      return r!.words;
+    } catch (e: any) {
+      msg.kind = 'error';
+      msg.text = (msg.text ? msg.text + '\n\n' : '') + `오류: ${e?.message ?? e}`;
+      throw e;
+    } finally {
+      msg.streaming = false;
+      msg.doneTs = Date.now();
+      const job = this.jobs.of(t)?.job;
+      if (job) this.jobs.spend(job, msg.usage);
+      this.emitMessage(msg, true);
+      await this.endTaskSession(t);
+    }
+  }
+
+  /** One prompt to an agent in a task's folder, in a new session. What it said after its last tool call comes back. */
+  private async taskSession(profile: AgentProfile, task: TaskInfo, msg: ChatMessage, role: 'worker' | 'advisor', prompt: string): Promise<{ stopReason: string; words: string } | undefined> {
+    const driver = this.opts.createDriver(profile, taskDir(task), (line) => this.emit({ type: 'agent-log', agentId: profile.id, line: `[#${task.id}] ${line}` }), { taskId: task.id });
+    this.taskDrivers.set(task.id, driver);
+    await driver.setRole(role);
+    if (taskEnded(task)) return undefined;
+    const begin = msg.text.length;
+    let said = begin;
+    const r = await driver.prompt(prompt, {
+      onText: (c) => {
+        msg.text += c;
+        this.emitMessage(msg);
+      },
+      onTool: (t, d) => {
+        if (!msg.tools?.some((x) => x.id === t.id)) said = msg.text.length;
+        this.trackTool(msg, t, d);
+        if (role === 'advisor') this.checkAdvisorTool(profile, role, t);
+        this.emitMessage(msg);
+        // An edit may make this task share a file with another one.
+        if (t.status === 'completed' && (t.kind === 'edit' || t.kind === 'delete' || t.kind === 'move')) this.scheduleOverlaps(3000);
+      },
+      ...this.progressEvents(msg),
+      onPermission: (ask) => this.decidePermission(profile, role, ask, task.id),
+      // A card it left has nobody to answer any more, while its work is committed.
+    }).finally(() => this.dropPermissions((p) => p.taskId === task.id));
+    return { stopReason: r.stopReason, words: msg.text.slice(said).trim() || msg.text.slice(begin).trim() };
+  }
+
+  private async endTaskSession(t: TaskInfo): Promise<void> {
+    const d = this.taskDrivers.get(t.id);
+    this.taskDrivers.delete(t.id);
+    await d?.dispose();
+  }
+
+  /**
+   * Takes the parts of a job into the folder of its whole, one after the other. It comes before the setup command: a merge
+   * needs the tree clean, and what setup changes would be in its way. Where two parts don't fit, the leader resolves it.
+   */
+  private async joinParts(t: TaskInfo, profile: AgentProfile, msg: ChatMessage): Promise<void> {
+    for (const x of t.takes ?? []) {
+      if (taskEnded(t)) return;
+      const r = await G.mergeInto(t.worktree, x.branch, `Ai-De: ${x.title} (@${x.agentId})`, profile.name);
+      if (r.ok) continue;
+      if (!r.conflicts.length) throw new Error(`「${x.title}」 결과를 합치지 못했어요: ${r.output.slice(0, 800)}`);
+      const s = await this.taskSession(
+        profile,
+        t,
+        msg,
+        'worker',
+        `${this.preamble(profile, 'worker', taskDir(t), this.instructionsFor(profile))}[작업 #${t.id}]\n${t.description}\n\n` +
+          `[충돌 해결 요청] 나눠서 한 작업들을 이 폴더에 하나씩 합치다가 「${x.title}」(@${x.agentId})에서 충돌이 났어. 충돌한 파일: ${r.conflicts.join(', ')}\n${RESOLVE} 다른 일은 아직 하지 마. 다 합친 다음에 다시 부를게.`,
+      );
+      await this.endTaskSession(t);
+      if (!s || taskEnded(t)) return;
+      const cut = cutShort(s.stopReason);
+      if (cut) throw new Error(cut);
+      const left = await G.conflictMarkers(t.worktree, r.conflicts);
+      if (left.length) throw new Error(`합치다가 난 충돌이 남아 있어요: ${left.join(', ')}`);
+      await G.commitAll(t.worktree, `Ai-De: ${x.title} (@${x.agentId}), 충돌 해결`, profile.name, this.keepOf(t));
+    }
+    t.joined = await G.headCommit(t.worktree);
+  }
+
+  /** News of a task in the conversation. A job's parts have none: its card shows how they go. */
+  private say(t: TaskInfo, text: string, share = false): void {
+    if (!t.job) this.system(text, share, t.id);
+  }
+
+  /** The card decides about a job's tasks. */
+  private notInJob(t: TaskInfo): void {
+    if (t.job) throw new Error(`「${t.job.title}」에서 나눠 맡긴 작업이에요. 그 일을 맡긴 대화의 카드에서 정해 주세요.`);
   }
 
   // ---------------------------------------------------------------- parallel tasks
@@ -1953,41 +2245,6 @@ export class Room {
     return this.createTasks(agents, s.description, author);
   }
 
-  /** Starts the tasks of an agent's proposal, as the user edited them. */
-  async approveProposal(msgId: string, items?: unknown): Promise<TaskInfo[]> {
-    const m = this.pendingProposal(msgId);
-    const enabled = new Set(this.connected());
-    const raw = Array.isArray(items) ? items : m.proposal!.items;
-    const list: TaskProposal['items'] = [];
-    for (const it of raw.slice(0, 20)) {
-      const description = typeof it?.description === 'string' ? it.description.trim().slice(0, 20000) : '';
-      const agentIds = Array.isArray(it?.agentIds) ? [...new Set(it.agentIds.map(String).filter((id: string) => enabled.has(id)))] as string[] : [];
-      if (description && agentIds.length) list.push({ agentIds, description });
-    }
-    if (!list.length) throw new Error('맡길 작업이 없어요. 연결된 에이전트와 할 일을 적어 주세요.');
-    // Approved before the tasks are made: a second click can't make them twice.
-    m.proposal = { items: list, state: 'approved', tasks: [] };
-    this.emitMessage(m, true);
-    const made: TaskInfo[] = [];
-    for (const it of list) made.push(...(await this.createTasks(it.agentIds, it.description, m.author)));
-    m.proposal.tasks = made.map((t) => t.id);
-    this.emitMessage(m, true);
-    return made;
-  }
-
-  dropProposal(msgId: string): void {
-    const m = this.pendingProposal(msgId);
-    m.proposal = { ...m.proposal!, state: 'dropped' };
-    this.emitMessage(m, true);
-  }
-
-  private pendingProposal(msgId: string): ChatMessage {
-    const m = this.messages.find((x) => x.id === msgId);
-    if (!m?.proposal) throw new Error('작업 계획을 찾을 수 없어요');
-    if (m.proposal.state !== 'pending') throw new Error(m.proposal.state === 'approved' ? '이미 승인한 계획이에요' : '버린 계획이에요');
-    return m;
-  }
-
   /** Looks again whether the project is a git repository (after the window made it one). */
   async recheckGit(): Promise<void> {
     this.gitRepo = await G.isGitRepo(this.projectDir).catch(() => false);
@@ -2013,23 +2270,8 @@ export class Room {
     const dirty = await G.hasChanges(this.projectDir).catch(() => false);
     const baseBranch = await G.currentBranch(this.projectDir).catch(() => undefined);
     const sub = (await G.prefixOf(this.projectDir)).replace(/\/$/, '') || undefined;
-    const id = shortId();
-    const task: TaskInfo = {
-      id,
-      agentId,
-      title: description.split(/\r?\n/)[0].slice(0, 80),
-      description,
-      status: 'queued',
-      branch: `ai-de/${agentId}-${id}`,
-      worktree: path.join(this.opts.worktreeRoot, id),
-      sub,
-      baseCommit: base,
-      createdAt: Date.now(),
-      createdBy,
-      group,
-      baseBranch,
-    };
-    this.tasks.push(task);
+    const task = this.newTask(agentId, description, createdBy, base, { sub, group, baseBranch });
+    const id = task.id;
     this.emitTasks();
     this.system(
       `작업 #${id}을 @${agentId}에게 맡겼어요: ${task.title}` +
@@ -2041,8 +2283,30 @@ export class Room {
     return task;
   }
 
+  /** Puts a task in line; it starts when there is room for it. */
+  private newTask(agentId: string, description: string, createdBy: string, baseCommit: string, more: Partial<TaskInfo>): TaskInfo {
+    const id = shortId();
+    const task: TaskInfo = {
+      id,
+      agentId,
+      title: description.split(/\r?\n/)[0].slice(0, 80),
+      description,
+      status: 'queued',
+      branch: `ai-de/${agentId}-${id}`,
+      worktree: path.join(this.opts.worktreeRoot, id),
+      baseCommit,
+      createdAt: Date.now(),
+      createdBy,
+      ...more,
+    };
+    this.tasks.push(task);
+    return task;
+  }
+
   private startQueuedTasks(): void {
-    const running = this.tasks.filter((t) => t.status === 'running').length;
+    if (this.disposed) return;
+    // A review or a check of a job's part takes an agent or the machine as a task does.
+    const running = this.tasks.filter((t) => t.status === 'running').length + this.jobs.slots();
     let slots = this.settings.maxConcurrentTasks - running;
     for (const t of this.tasks) {
       if (t.status !== 'queued') continue;
@@ -2067,13 +2331,14 @@ export class Room {
       const left = await this.dropFollowUp(t, f);
       t.note = `${f.sync ? '최신 반영' : '후속 지시'}: ${why} 작업은 그 전 그대로예요.${left}`;
       this.emitTasks();
-      this.system(`작업 #${t.id} ${t.note}`, true, t.id);
-      return;
+      this.say(t, `작업 #${t.id} ${t.note}`, true);
+      return this.jobs.ended(t, { error: why });
     }
     t.status = 'failed';
     t.error = why;
     this.emitTasks();
-    this.system(`작업 #${t.id} 실패: ${why}`, true, t.id);
+    this.say(t, `작업 #${t.id} 실패: ${why}`, true);
+    this.jobs.ended(t, { error: why });
   }
 
   /** A follow-up that never started: the task is as it was before it. Returns what takeBackMerge says. */
@@ -2123,7 +2388,8 @@ export class Room {
     task.runs = (task.runs ?? 0) + 1;
     task.note = undefined;
     this.emitTasks();
-    const msg = this.addMessage({ author: profile.id, kind: 'text', text: '', streaming: true, taskId: task.id });
+    const at = this.jobs.of(task);
+    const msg = this.addMessage({ author: profile.id, kind: 'text', text: '', streaming: true, taskId: task.id, ...(at ? { side: true } : {}) });
     let failure: string | undefined;
     try {
       if (!f) {
@@ -2138,7 +2404,8 @@ export class Room {
           if ((task.status as string) === 'discarded') this.noteLeftover(task, await this.removeTaskFolder(task));
           return;
         }
-        if (!(await this.prepareTask(task))) {
+        if (task.takes) await this.joinParts(task, profile, msg);
+        if (taskEnded(task) || !(await this.prepareTask(task))) {
           if ((task.status as string) === 'discarded') this.noteLeftover(task, await this.removeTaskFolder(task));
           return;
         }
@@ -2153,36 +2420,24 @@ export class Room {
         }
       }
       const cwd = taskDir(task);
-      const driver = this.opts.createDriver(profile, cwd, (line) => this.emit({ type: 'agent-log', agentId: profile.id, line: `[#${task.id}] ${line}` }), { taskId: task.id });
-      this.taskDrivers.set(task.id, driver);
-      await driver.setRole('worker');
-      if (taskEnded(task)) return;
       const prompt = f
         ? this.followUpPrompt(profile, task, f)
         : this.preamble(profile, 'worker', cwd, this.instructionsFor(profile)) +
           `[작업 #${task.id}] (요청: ${this.label(task.createdBy)})\n${task.description}\n\n` +
           this.otherTasksNote(task) +
-          `이 작업 폴더(${cwd})에서만 작업해. 끝나면 바꾼 내용을 3줄 이내로 요약해. git 커밋은 Ai-De가 대신 하니 하지 않아도 돼.`;
-      const r = await driver.prompt(prompt, {
-        onText: (c) => {
-          msg.text += c;
-          this.emitMessage(msg);
-        },
-        onTool: (t, d) => {
-          this.trackTool(msg, t, d);
-          this.emitMessage(msg);
-          // An edit may make this task share a file with another one.
-          if (t.status === 'completed' && (t.kind === 'edit' || t.kind === 'delete' || t.kind === 'move')) this.scheduleOverlaps(3000);
-        },
-        ...this.progressEvents(msg),
-        onPermission: (ask) => this.decidePermission(profile, 'worker', ask, task.id),
-        // A card it left has nobody to answer any more, while its work is committed.
-      }).finally(() => this.dropPermissions((p) => p.taskId === task.id));
-      if (taskEnded(task)) return;
+          (at
+            ? at.part === at.job.whole
+              ? wholeBrief(this.settings.hooks?.check || undefined)
+              : workBrief(at.job, at.part, cwd)
+            : `이 작업 폴더(${cwd})에서만 작업해. 끝나면 바꾼 내용을 3줄 이내로 요약해. git 커밋은 Ai-De가 대신 하니 하지 않아도 돼.`);
+      const r = await this.taskSession(profile, task, msg, 'worker', prompt);
+      if (!r || taskEnded(task)) return;
+      // Of a job's part: what it says at the end, for the card. The whole's goes into the conversation.
+      const summary = at ? r.words.slice(0, 4000) : msg.text.trim().slice(-800);
       // Half a piece of work is not a finished task: it is not committed, and a follow-up goes on from it.
       const cut = cutShort(r.stopReason);
       if (cut) {
-        task.summary = msg.text.trim().slice(-800);
+        task.summary = summary;
         throw new Error(`${cut} 여기까지 바꾼 내용은 작업 폴더에 있어요. 후속 지시로 이어서 하게 할 수 있어요.`);
       }
       // A conflict left unresolved would go into the branch as it is, markers and all.
@@ -2193,28 +2448,32 @@ export class Room {
       const what = f?.sync ? `최신 반영: ${task.title}` : f ? `후속: ${firstLine(f.text) || task.title}` : task.title;
       await G.commitAll(task.worktree, `Ai-De #${task.id} (${profile.name}): ${what}`, profile.name, this.keepOf(task));
       // The merge commit is in: from here the task's own changes are those since the commit it took in.
-      if (f?.sync) task.baseCommit = f.sync.head;
+      if (f?.sync) {
+        task.baseCommit = f.sync.head;
+        // A review of the whole now looks at all of it: the conflicts were in the parts' work too.
+        task.joined = undefined;
+      }
       // Judge by the branch, not by this commit: the agent may have committed its work itself.
       task.diffStat = await G.diffStat(this.projectDir, task.baseCommit, task.branch);
       // Stopped or discarded while the commit ran: no "done", no review of a task that is going away.
       if (taskEnded(task) || this.discarding.has(task.id)) return;
       const committed = !!task.diffStat;
-      task.summary = msg.text.trim().slice(-800);
+      task.summary = summary;
       task.status = 'done';
       task.error = undefined;
       task.note = undefined;
       // The check ran on the commit before this one.
       if (f) task.check = undefined;
       const done = f?.sync ? '최신 반영 완료' : f ? '후속 작업 완료' : '완료';
-      this.system(
+      this.say(
+        task,
         `작업 #${task.id} ${done} (@${profile.id}): ${task.title}\n` +
           (committed ? `변경:\n${task.diffStat}\n\n작업 탭에서 diff를 보고 병합하거나 폐기해 주세요.` : '바뀐 파일이 없어요.') +
           `\n\n요약: ${task.summary}`,
         true,
-        task.id,
       );
       // A group is compared by the user; a review of each would cost one more turn per agent.
-      if (committed && this.settings.autoReview && !task.group) this.reviewTask(task);
+      if (committed && this.settings.autoReview && !task.group && !task.job) this.reviewTask(task);
     } catch (e: any) {
       if (!taskEnded(task) && !this.discarding.has(task.id)) {
         const why = String(e?.message ?? e);
@@ -2222,7 +2481,7 @@ export class Room {
         else {
           task.status = 'failed';
           task.error = why;
-          this.system(`작업 #${task.id} 실패: ${task.error}`, true, task.id);
+          this.say(task, `작업 #${task.id} 실패: ${task.error}`, true);
         }
       }
     } finally {
@@ -2233,15 +2492,16 @@ export class Room {
       addSpent(task, msg);
       // The list is on disk; keepOf reads it again when it is needed.
       this.setupKeep.delete(task.id);
-      const d = this.taskDrivers.get(task.id);
-      this.taskDrivers.delete(task.id);
+      const stopped = taskEnded(task);
       // A follow-up is a new session: it asks again.
       this.forgetAllowed(profile.id, task.id);
-      await d?.dispose();
+      await this.endTaskSession(task);
       // A follow-up on a done task that didn't finish leaves the task done, as its last commit has it.
       if (f?.from === 'done' && !this.discarding.has(task.id) && (failure !== undefined || (task.status as TaskInfo['status']) === 'cancelled')) await this.backToDone(task, f, failure);
       if (task.followUp === f) task.followUp = undefined;
       this.emitTasks();
+      // Before others start: its review comes next, and takes its place.
+      this.jobs.ended(task, { stopped, error: failure ?? (task.status === 'failed' ? task.error : undefined), usage: msg.usage });
       this.startQueuedTasks();
       this.scheduleOverlaps();
     }
@@ -2262,9 +2522,9 @@ export class Room {
     if (f.sync)
       parts.push(
         `[충돌 해결 요청] 프로젝트의 최신 커밋(${f.sync.head.slice(0, 8)})을 이 브랜치에 합치다가 충돌이 났어. 충돌한 파일: ${f.sync.files.join(', ')}\n` +
-          '각 파일의 충돌 표시(<<<<<<<, =======, >>>>>>>)를 모두 없애고, 양쪽 변경이 다 살아 있게 고쳐. git merge --abort나 git commit은 하지 마. 커밋은 Ai-De가 해.',
+          RESOLVE,
       );
-    if (f.text) parts.push(`[후속 요청] (요청: @user)\n${f.text}`);
+    if (f.text) parts.push(`[후속 요청] (요청: ${f.by ? this.label(f.by) : '@user'})\n${f.text}`);
     if (f.comments?.length)
       parts.push(
         '[diff에 단 코멘트]\n' +
@@ -2274,7 +2534,7 @@ export class Room {
       );
     const others = this.otherTasksNote(t).trim();
     if (others) parts.push(others);
-    parts.push('이 작업 폴더에서만 작업해. 끝나면 이번에 바꾼 내용을 3줄 이내로 요약해. git 커밋은 Ai-De가 대신 하니 하지 않아도 돼.');
+    parts.push(t.job ? againBrief(!!t.job.whole) : '이 작업 폴더에서만 작업해. 끝나면 이번에 바꾼 내용을 3줄 이내로 요약해. git 커밋은 Ai-De가 대신 하니 하지 않아도 돼.');
     return parts.join('\n\n');
   }
 
@@ -2284,7 +2544,8 @@ export class Room {
    */
   private otherTasksNote(self: TaskInfo): string {
     const label: Partial<Record<TaskInfo['status'], string>> = { queued: '대기', running: '진행 중', done: '완료, 병합 전' };
-    const others = this.tasks.filter((x) => x !== self && !!label[x.status] && (!self.group || x.group !== self.group)).slice(-8);
+    // A job's parts have been told their files; its whole takes them all in.
+    const others = this.tasks.filter((x) => x !== self && !!label[x.status] && (!self.group || x.group !== self.group) && (!self.job || x.job?.id !== self.job.id)).slice(-8);
     if (!others.length) return '';
     const lines = others.map((x) => {
       const files = statFiles(x.diffStat).slice(0, 10);
@@ -2304,7 +2565,7 @@ export class Room {
     t.note = f.sync
       ? `${failure ? `최신 반영이 실패해서 취소했어요: ${failure}` : '최신 반영을 중단했어요.'} 작업은 그 전 그대로예요.${left}`
       : `${failure ? `후속 지시가 실패했어요: ${failure}` : '후속 지시를 중단했어요.'} 마지막 커밋은 그대로이고, 이번에 바꾸다 만 내용은 작업 폴더에만 남아 있어요.`;
-    this.system(`작업 #${t.id}: ${t.note}`, true, t.id);
+    this.say(t, `작업 #${t.id}: ${t.note}`, true);
   }
 
   /**
@@ -2336,6 +2597,7 @@ export class Room {
   /** Sends a finished task back to its agent with a request (and comments on its diff); it works in the same folder. */
   async followUpTask(id: string, text: string, comments?: unknown): Promise<void> {
     const t = this.findTask(id);
+    this.notInJob(t);
     const ready = () => {
       this.notDiscarding(t);
       if (t.stage) throw new Error(`작업 #${t.id}에서 ${STAGE_LABEL[t.stage]}이 진행 중이에요`);
@@ -2446,7 +2708,7 @@ export class Room {
       }
       const changed = await this.keepSetupFiles(task);
       if (changed) notes.push(`준비로 생긴 파일 ${changed}개는 작업 커밋에 넣지 않아요`);
-      if (notes.length) this.system(`작업 #${task.id} 준비: ${notes.join(' · ')}`, true, task.id);
+      if (notes.length) this.say(task, `작업 #${task.id} 준비: ${notes.join(' · ')}`, true);
       return true;
     } finally {
       task.stage = undefined;
@@ -2482,6 +2744,7 @@ export class Room {
     const t = this.findTask(id);
     const cmd = this.settings.hooks?.check;
     if (!cmd) throw new Error('병합 전 확인 명령이 없어요. 작업 탭의 「작업 준비·병합 설정」에 적어 주세요.');
+    this.notInJob(t);
     this.notDiscarding(t);
     if (t.stage) throw new Error(`작업 #${t.id}에서 ${STAGE_LABEL[t.stage]}이 진행 중이에요`);
     if (t.status !== 'done' && t.status !== 'failed' && t.status !== 'cancelled') throw new Error('끝난 작업에서만 확인을 돌릴 수 있어요');
@@ -2607,9 +2870,9 @@ export class Room {
     // A follow-up still waiting for a free slot: the task is as it was before it.
     if (t.status === 'queued' && f && !this.taskRuns.has(id)) {
       const left = await this.dropFollowUp(t, f);
-      this.system(f.sync ? `작업 #${id}의 최신 반영을 취소했어요. 작업은 그 전 그대로예요.${left}` : `작업 #${id}의 후속 지시를 취소했어요. 작업은 그대로예요.`);
+      if (!t.job || left) this.system(f.sync ? `작업 #${id}의 최신 반영을 취소했어요. 작업은 그 전 그대로예요.${left}` : `작업 #${id}의 후속 지시를 취소했어요. 작업은 그대로예요.`);
       this.scheduleOverlaps();
-      return;
+      return this.jobs.ended(t, { stopped: true });
     }
     t.status = 'cancelled';
     this.taskHooks.get(id)?.abort.abort();
@@ -2618,11 +2881,14 @@ export class Room {
     this.dropPermissions((p) => p.taskId === id);
     this.emitTasks();
     // A follow-up on a done task says so itself when its run has ended (the task is done again).
-    if (f?.from !== 'done') this.system(`작업 #${id}을 중단했어요. 작업 탭에서 폐기하면 worktree가 지워져요.`);
+    if (f?.from !== 'done' && !t.job) this.system(`작업 #${id}을 중단했어요. 작업 탭에서 폐기하면 worktree가 지워져요.`);
+    // One that had not started has no run whose end would say so.
+    if (!this.taskRuns.has(id)) this.jobs.ended(t, { stopped: true });
   }
 
-  async mergeTask(id: string, opts: { skipCheck?: boolean; dropUncommitted?: boolean } = {}): Promise<void> {
+  async mergeTask(id: string, opts: { skipCheck?: boolean; dropUncommitted?: boolean } = {}, byJob = false): Promise<void> {
     const t = this.findTask(id);
+    if (!byJob) this.notInJob(t);
     const ready = () => {
       if (t.status !== 'done') throw new Error('완료된 작업만 병합할 수 있어요');
       this.notDiscarding(t);
@@ -2736,7 +3002,7 @@ export class Room {
           const left = keep ? undefined : await this.removeTaskFolder(t);
           t.status = 'merged';
           this.toldLost.delete(t.id);
-          this.system(`작업 #${t.id}을 병합했어요 (@${t.agentId}): ${t.title}`, true, t.id);
+          this.say(t, `작업 #${t.id}을 병합했어요 (@${t.agentId}): ${t.title}`, true);
           this.noteLeftover(t, left);
           if (committed) {
             this.system(`작업 #${t.id}: 병합하는 사이에 작업 브랜치 ${t.branch}에 새 커밋이 생겨서 폴더와 브랜치를 지우지 않고 남겨 뒀어요. 필요하면 그 브랜치를 병합한 뒤 직접 지워 주세요: ${t.worktree}`, false, t.id);
@@ -2805,6 +3071,7 @@ export class Room {
   /** 「최신 반영」: the project's latest commit into a done task's branch; the task's agent resolves conflicts. */
   async syncTask(id: string): Promise<void> {
     const t = this.findTask(id);
+    this.notInJob(t);
     this.notDiscarding(t);
     if (t.stage) throw new Error(`작업 #${t.id}에서 ${STAGE_LABEL[t.stage]}이 진행 중이에요`);
     if (t.status !== 'done') throw new Error('완료된 작업만 최신 상태를 반영할 수 있어요');
@@ -2967,6 +3234,7 @@ export class Room {
   beginPr(id: string): TaskInfo {
     const t = this.findTask(id);
     if (t.status !== 'done') throw new Error('완료된 작업만 PR로 올릴 수 있어요');
+    this.notInJob(t);
     this.notDiscarding(t);
     if (t.stage) throw new Error(`작업 #${t.id}에서 ${STAGE_LABEL[t.stage]}이 진행 중이에요`);
     t.stage = 'pr';
@@ -2989,8 +3257,9 @@ export class Room {
     if (left) this.system(`작업 #${t.id}의 작업 폴더를 지우지 못했어요. 다른 프로그램(편집기, 터미널)이 그 안의 파일을 쓰고 있을 수 있어요. 그 프로그램을 닫고 직접 지워 주세요: ${left}`);
   }
 
-  async discardTask(id: string): Promise<void> {
+  async discardTask(id: string, byJob = false): Promise<void> {
     const t = this.findTask(id);
+    if (!byJob) this.notInJob(t);
     this.notDiscarding(t);
     if (t.status === 'merged' || t.status === 'discarded') throw new Error(`작업 #${t.id}은 이미 ${t.status === 'merged' ? '병합' : '폐기'}했어요`);
     // A merge still waiting its turn leaves the line, and lets go of the task.
@@ -3013,7 +3282,7 @@ export class Room {
       const left = await this.removeTaskFolder(t);
       t.status = 'discarded';
       this.emitTasks();
-      this.system(`작업 #${t.id}을 폐기했어요.`);
+      if (!t.job) this.system(`작업 #${t.id}을 폐기했어요.`);
       this.scheduleOverlaps();
       this.noteLeftover(t, left);
     } finally {

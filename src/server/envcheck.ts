@@ -236,7 +236,7 @@ const BY_CONTENT: [RegExp, (text: string) => boolean][] = [
   [/(^|\/)(\.netrc|_netrc)$/i, (t) => /\b(password|account)\s+\S/.test(t)],
 ];
 
-function risky(dir: string, rel: string): boolean {
+export function risky(dir: string, rel: string): boolean {
   if (ENV_EXAMPLE.test(rel)) return false;
   if (RISKY.some((re) => re.test(rel))) return true;
   const check = BY_CONTENT.find(([re]) => re.test(rel))?.[1];

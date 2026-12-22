@@ -605,6 +605,8 @@ export class AcpDriver implements AgentDriver {
           this.refused = this.demoted = false;
           r = await this.rpc.request('session/prompt', { sessionId: this.sessionId, prompt: [{ type: 'text', text }] });
         }
+        const used = r?.usage;
+        if (Number.isFinite(used?.totalTokens)) ev.onUsage?.({ tokens: Math.max(0, used.totalTokens - (Number(used.cachedReadTokens) || 0)) });
         return { stopReason: r?.stopReason ?? 'end_turn' };
       } catch (e: any) {
         // Killed after ignoring the cancel, or an agent that answers one with an error: that is a stop, not an error.

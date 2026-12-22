@@ -1,0 +1,944 @@
+// 「리더에게 맡기기」: the leader splits a goal into parts, other agents do them side by side, and the app sees to the rest:
+// the check command, a review by another agent, sending a part back, putting the parts together, and asking the user where
+// that ends. The leader only decides; the order of things and its limits are kept here. The room does the work itself
+// (task folders, agents, git) through JobHost. No Node here: the window uses the helpers too.
+import type { AgentProfile, ChatMessage, Job, JobPart, RoomSettings, TaskInfo } from './types';
+
+export const MAX_PARTS = 6;
+/** What the user may choose for "다시 시키기". */
+export const REDO_LIMITS = [0, 1, 2, 3];
+/** Characters of a diff a review carries; the reviewer can read the folder itself. */
+const DIFF_MAX = 40_000;
+/** The end of a failed check's output, for the agent that has to fix it. */
+const OUTPUT_MAX = 4000;
+
+/** A job the user still has to do with: its tasks belong to its card. */
+export const jobLive = (j: Job): boolean => j.state === 'plan' || j.state === 'work' || j.state === 'stopped' || j.state === 'ready';
+/** Every part, and the whole when it is there. */
+export const jobParts = (j: Job): JobPart[] => (j.whole ? [...j.parts, j.whole] : j.parts);
+/** Something of this part is under way, or has yet to be. */
+export const partGoing = (p: JobPart): boolean => p.state !== 'passed' && p.state !== 'stuck' && p.state !== 'dropped';
+/** Parts that wait for the user to say what to do. */
+export const stuckParts = (j: Job): JobPart[] => (j.state === 'work' ? jobParts(j).filter((p) => p.state === 'stuck') : []);
+
+/** A text's first line that says something, without Markdown's signs. */
+export function lineOf(text: string, max = 160): string {
+  for (const l of text.split(/\r?\n/)) {
+    const t = l
+      .replace(/^[\s>#*\-•]+/, '')
+      .replace(/\*\*|__|`/g, '')
+      .trim();
+    if (t) return t.length > max ? t.slice(0, max - 1) + '…' : t;
+  }
+  return '';
+}
+
+/** The review's "nothing to fix". */
+export const isFine = (text: string): boolean => /^[\s*_`"'「>]*(LGTM(?![A-Za-z])|통과(?=[\s.!"'`*_」]|$))/i.test(text);
+
+/** A check's output in lines, without colours and without the commands themselves, which are printed as "> command". */
+const checkLines = (output: string): string[] =>
+  output
+    .replace(/\x1b\[[0-9;]*m/g, '')
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l && !/^[>$] /.test(l));
+
+/** The line of a failed check that says most: the first one that speaks of an error, else the last one. */
+function failLine(output: string): string {
+  const lines = checkLines(output);
+  return lineOf(lines.find((l) => /\b(error|fail(ed|ure|s)?|not ok)\b|실패|오류|✗|✖|×/i.test(l) && !/\b0 (errors?|fail)/i.test(l)) ?? lines.at(-1) ?? '', 140);
+}
+
+/** How many tests passed, when the output says so in one place only (several packages would each say their own number). */
+export function testsPassed(output: string): number | undefined {
+  const found: number[] = [];
+  for (const l of checkLines(output)) {
+    if (/\b(files?|suites?)\b/i.test(l)) continue;
+    const m = /^\W*pass (\d+)\s*$|\b(\d+) (?:passed|passing)\b/i.exec(l);
+    if (m) found.push(Number(m[1] ?? m[2]));
+  }
+  return found.length === 1 && found[0] > 0 ? found[0] : undefined;
+}
+
+/** Files, added and removed lines, from the last line of `git diff --stat`. */
+export function sizeOf(stat: string | undefined): Job['size'] {
+  const n = (re: RegExp) => Number(re.exec(stat ?? '')?.[1] ?? 0);
+  const files = n(/(\d+) files? changed/);
+  return files ? { files, added: n(/(\d+) insertions?/), removed: n(/(\d+) deletions?/) } : undefined;
+}
+
+// ---------------------------------------------------------------- the plan
+
+export interface Plan {
+  title: string;
+  parts: JobPart[];
+  finish: string;
+}
+
+const text = (v: unknown, max: number): string => (typeof v === 'string' ? v.trim().slice(0, max) : '');
+
+/** One form for a file or folder in a plan, to compare them: "./src\UI/" and "src/ui" are the same place. */
+const place = (f: string): string =>
+  f
+    .replace(/\\/g, '/')
+    .replace(/^(\.\/)+/, '')
+    .replace(/(\/\*{1,2})+$/, '')
+    .replace(/\/+$/, '')
+    .toLowerCase();
+
+const newPart = (p: Pick<JobPart, 'title' | 'agentId' | 'work' | 'done' | 'files'>): JobPart => ({ ...p, state: 'todo', tries: 0 });
+
+/**
+ * The leader's plan as its tool call says it. Everything that is missing or would not work is told at once, in the words
+ * the agent gets back: a one-line "do X" leads to misread and doubled work, so each part has to say what it is, when it is
+ * done and which files it may change, and no two parts change the same ones.
+ */
+export function readPlan(raw: any, members: AgentProfile[], leaderId: string, root = ''): Plan {
+  let list = raw?.tasks;
+  // Some agents send a list as its JSON.
+  if (typeof list === 'string') {
+    try {
+      list = JSON.parse(list);
+    } catch {
+      /* told below */
+    }
+  }
+  if (!Array.isArray(list) || !list.length) throw new Error('tasks가 비어 있어. 나눈 작업을 목록으로 적어 줘. 나눌 게 없으면 이 도구를 쓰지 말고 네가 직접 해.');
+  if (list.length > MAX_PARTS) throw new Error(`작업은 ${MAX_PARTS}개까지만 나눌 수 있어(지금 ${list.length}개). 서로 가까운 것끼리 합쳐 줘.`);
+  const wrong: string[] = [];
+  const parts = list.map((t: any, i: number): JobPart => {
+    const n = `${i + 1}번 작업`;
+    const key = text(t?.agent, 80).replace(/^@/, '').toLowerCase();
+    const who = members.find((p) => p.id.toLowerCase() === key || p.name.toLowerCase() === key);
+    if (!who) wrong.push(`${n}: agent "${text(t?.agent, 80)}"는 참가자가 아니야. 쓸 수 있는 이름: ${members.map((p) => p.id).join(', ')}`);
+    // From the project's folder: the agent works in a copy, where a whole path would lead it out of.
+    const top = root.replace(/\\/g, '/').replace(/\/+$/, '') + '/';
+    const files = (Array.isArray(t?.files) ? t.files : String(t?.files ?? '').split(/[,\n]/))
+      .map((f: unknown) => text(f, 300).replace(/\\/g, '/'))
+      .map((f: string) => (root && f.toLowerCase().startsWith(top.toLowerCase()) ? f.slice(top.length) : f))
+      .filter(Boolean)
+      .slice(0, 40);
+    const out: string[] = files.filter((f: string) => /^([a-z]:|\/|~)|(^|\/)\.\.(\/|$)/i.test(f));
+    if (out.length) wrong.push(`${n}: 프로젝트 폴더 안의 경로로 적어 줘 (${out.slice(0, 3).join(', ')})`);
+    const part = newPart({ title: text(t?.title, 80), agentId: who?.id ?? '', work: text(t?.work, 8000), done: text(t?.done, 1000), files });
+    for (const [k, v] of [['title', part.title], ['work', part.work], ['done', part.done]]) if (!v) wrong.push(`${n}: ${k}가 비어 있어`);
+    if (!files.length) wrong.push(`${n}: files가 비어 있어. 고치거나 새로 만들 파일을 적어 줘`);
+    return part;
+  });
+  for (let i = 0; i < parts.length; i++)
+    for (let k = i + 1; k < parts.length; k++) {
+      const both = parts[i].files.filter((a) => parts[k].files.some((b) => within(place(a), place(b))));
+      if (both.length) wrong.push(`${i + 1}번과 ${k + 1}번이 같은 곳을 고쳐: ${both.slice(0, 5).join(', ')}. 한 작업으로 모으거나, 그 파일은 빼고 네가 마지막에 연결해(finish)`);
+    }
+  if (parts.length === 1 && parts[0].agentId === leaderId) wrong.push('네 작업 하나뿐이면 나눌 필요가 없어. 네가 직접 해');
+  if (wrong.length) throw new Error(`계획을 받지 않았어. 고쳐서 다시 불러 줘.\n- ${wrong.join('\n- ')}`);
+  return { title: text(raw?.title, 80) || parts.map((p) => p.title).join(', ').slice(0, 80), parts, finish: text(raw?.finish, 2000) };
+}
+
+/** Whether one of two places holds the other. */
+const within = (a: string, b: string): boolean => !a || !b || a === '.' || b === '.' || a === b || a.startsWith(b + '/') || b.startsWith(a + '/');
+
+/**
+ * A plan from "/task" lines, the way for a leader without the app's tools (an API agent). "제목 | 할 일 | 완료 기준: … |
+ * 파일: a, b"; a line that says less is taken as it is, since nobody is there to be asked again.
+ */
+export function planFromLines(lines: { agentIds: string[]; description: string }[]): Plan {
+  const parts = lines.slice(0, MAX_PARTS).map((l) => {
+    const seg = l.description.split(/\s*\|\s*/).map((s) => s.trim()).filter(Boolean);
+    const take = (re: RegExp) => {
+      const i = seg.findIndex((s, k) => k > 0 && re.test(s));
+      return i < 0 ? '' : seg.splice(i, 1)[0].replace(re, '').trim();
+    };
+    const done = take(/^완료\s*기준\s*[:：]\s*/);
+    const files = take(/^파일\s*[:：]\s*/).split(/\s*,\s*/).filter(Boolean);
+    return newPart({ title: lineOf(seg[0] ?? l.description, 80), agentId: l.agentIds[0], work: seg.slice(1).join('\n') || l.description, done, files });
+  });
+  return { title: parts.map((p) => p.title).join(', ').slice(0, 80), parts, finish: '' };
+}
+
+// ---------------------------------------------------------------- what the agents are told
+
+/** Said to the leader once, with its role. `tool`: it has the app's tools. */
+export function leaderRules(tool: boolean, limit: number): string {
+  return [
+    '이 대화는 「리더에게 맡기기」 방식이야. 사용자는 목표만 말하고, 나눌지 말지는 네가 정해.',
+    '- 작은 일, 한두 파일에 몰린 일, 질문은 나누지 말고 네가 직접 해. 나누면 사용량이 몇 배로 들어.',
+    '- 서로 다른 파일을 고치고 따로 끝낼 수 있는 부분이 둘 이상일 때만 나눠. 먼저 파일을 읽어서 무엇이 어디에 있는지 확인해.',
+    ...(tool
+      ? [
+          '- 나눌 때는 ai-de MCP 서버의 plan_tasks 도구를 써. 작업마다 할 일, 완료 기준, 고칠 파일을 적어. 맡은 AI는 이 대화를 다 알지 못하니 그 글만 보고 할 수 있게 적어.',
+          '- 여러 작업이 함께 고쳐야 하는 파일은 아무에게도 맡기지 말고, 다 끝난 뒤 네가 연결한다고 finish에 적어. 너도 작업 하나를 맡을 수 있어.',
+        ]
+      : [
+          '- 나눌 때는 작업마다 줄 맨 앞에 `/task @에이전트 제목 | 할 일 | 완료 기준: … | 파일: a, b` 형식으로 한 줄씩 써. 맡은 AI는 이 대화를 다 알지 못하니 그 줄만 보고 할 수 있게 적어.',
+          '- 두 작업이 같은 파일을 고치게 하지 마. 함께 고쳐야 하는 파일은 다 끝난 뒤 네가 연결하게 돼.',
+        ]),
+    `- 계획을 낸 다음에는 파일을 고치지 말고, 어떻게 나눴는지 사용자에게 한두 문장으로 말하고 답을 끝내. 리뷰, 다시 시키기(작업마다 ${limit}번까지), 합치기는 Ai-De가 차례대로 진행하면서 너를 불러.`,
+  ].join('\n');
+}
+
+const STATE: Record<Job['state'], string> = {
+  plan: '계획 카드가 사용자의 확인을 기다리는 중',
+  work: '진행 중',
+  stopped: '사용자나 앱이 멈춰 둠',
+  ready: '다 끝나서 합쳐 뒀고, 사용자가 프로젝트에 합칠지 정하는 중',
+  merged: '프로젝트에 합침',
+  dropped: '취소함',
+  alone: '나누지 않고 리더가 혼자 하기로 함',
+};
+const PART: Record<JobPart['state'], string> = { todo: '대기', work: '하는 중', check: '확인 중', review: '리뷰 중', judge: '리뷰 뒤 결정 중', passed: '끝남', stuck: '막혀서 사용자를 기다림', dropped: '뺌' };
+
+/** How a job stands, for an agent's prompt. */
+export function jobText(j: Job): string {
+  return `「${j.title}」: ${STATE[j.state]}\n${j.parts.map((p) => `- ${p.title} (@${p.agentId}): ${j.state === 'plan' ? '계획' : PART[p.state]}${p.result ? ` · ${p.result}` : ''}`).join('\n')}`;
+}
+
+/** For the leader's own turns while its job is open. */
+export function liveNote(j: Job): string {
+  return (
+    `[나눠 맡긴 일] ${jobText(j)}\n` +
+    (j.state === 'plan'
+      ? '사용자가 글로 시작하라고 하면, 카드의 시작 버튼을 눌러 달라고 해. 계획을 바꿔 달라고 하면 계획을 다시 내.\n'
+      : '이 일의 진행은 사용자가 카드에서 정해. 끝날 때까지 위 작업들이 고치는 파일은 프로젝트에서 직접 고치지 마.\n')
+  );
+}
+
+export const ALONE_NOTE = '[사용자의 결정] 나누지 않고 너 혼자 하기로 했어. 방금 낸 계획의 일을 네가 이 프로젝트에서 직접 모두 해. plan_tasks 도구와 /task는 쓰지 마.\n';
+
+/** What a part's agent has to do, also shown as the task's text. */
+export const partText = (p: JobPart): string =>
+  [`${p.title}`, p.work === p.title ? '' : p.work, p.done && `완료 기준: ${p.done}`, p.files.length && `고칠 파일: ${p.files.join(', ')}`].filter(Boolean).join('\n');
+
+const REPORT = '끝나면 첫 줄에 무엇이 달라졌는지 사용자가 볼 한 문장을 사용자가 쓰는 언어의 존댓말(해요체)로 쓰고, 다음 줄부터 바꾼 내용, 확인한 것, 못 한 것을 3줄 이내로 적어. git 커밋은 Ai-De가 대신 하니 하지 않아도 돼.';
+
+/** The part of a worker's prompt that only a job's part has. */
+export function workBrief(j: Job, p: JobPart, cwd: string): string {
+  return (
+    `[전체 목표] ${j.goal || j.title}\n리더(@${j.leaderId})가 이 목표를 ${j.parts.length}개로 나눴고, 너는 위의 작업만 맡았어. 나머지는 다른 AI가 하고 있어.\n` +
+    `- 이 작업 폴더(${cwd})에서만 작업해.\n` +
+    (p.files.length ? '- 적힌 파일만 고쳐. 다른 파일을 꼭 고쳐야 하면 고치지 말고, 무엇이 필요한지 답에 적어. 리더가 마지막에 연결해.\n' : '') +
+    '- 완료 기준을 채웠는지 스스로 확인하고 끝내.\n' +
+    REPORT
+  );
+}
+
+/** What the whole is, also shown as its task's text. */
+export function wholeText(j: Job): string {
+  const parts = j.parts.filter((p) => p.state !== 'dropped');
+  const left = j.parts.filter((p) => p.state === 'dropped');
+  return [
+    `전체 목표: ${j.goal || j.title}`,
+    `합친 작업:\n${parts.map((p) => `- ${p.title} (@${p.agentId})${p.result ? `: ${p.result}` : ''}${p.files.length ? ` · ${p.files.join(', ')}` : ''}`).join('\n')}`,
+    ...(left.length ? [`사용자가 뺀 작업(넣지 마): ${left.map((p) => p.title).join(', ')}`] : []),
+    `마지막에 리더가 하기로 한 일: ${j.finish || '따로 적지 않았어. 서로 연결이 필요한 곳이 있으면 연결해.'}`,
+  ].join('\n');
+}
+
+/** What the leader gets to put the parts together, in a folder that already has them all. */
+export function wholeBrief(check: string | undefined): string {
+  return [
+    '[합치기] 네가 나눠 맡긴 일이 끝나서, 결과를 모두 이 폴더에 합쳐 뒀어.',
+    '- 합친 결과가 서로 잘 맞는지 보고, 위의 일을 해. 이 폴더에서만 작업해.',
+    check ? `- 네가 끝내면 Ai-De가 확인 명령(${check})을 실행해. 실패하면 너에게 알려 줄게.` : '- 이 프로젝트에 시험이 있으면 실행해서 확인해.',
+    WHOLE_REPORT,
+  ].join('\n');
+}
+
+const WHOLE_REPORT =
+  '- 끝나면 사용자에게 할 말만 3문장 이내로, 사용자가 쓰는 언어의 존댓말(해요체)로 적어: 무엇이 됐는지, 확인한 것과 못 한 것. 이 글이 대화에 그대로 올라가. 아직 프로젝트에는 넣지 않았다고 알려 줘. git 커밋은 Ai-De가 대신 해.';
+
+/** The end of a prompt that sends a part back. */
+export const againBrief = (whole: boolean): string =>
+  whole ? `이 폴더에서만 작업해.\n${WHOLE_REPORT}\n이번에 고친 것만이 아니라 전체 결과를 말해 줘.` : `이 작업 폴더에서만 작업해. 지적이 틀렸다고 보면 고치지 말고 이유를 적어.\n${REPORT}`;
+
+const cut = (diff: string): string => (diff.length > DIFF_MAX ? `${diff.slice(0, DIFF_MAX)}\n(길어서 앞부분만 보여 줘. 나머지는 폴더의 파일을 직접 읽어.)` : diff || '(바뀐 파일이 없어)');
+
+function reviewPrompt(j: Job, p: JobPart, diff: string, outside: string[]): string {
+  const whole = p === j.whole;
+  return [
+    `[리뷰 요청] @${p.agentId}가 ${whole ? '나눠서 한 작업들을 합치면서 고친' : '맡은 작업에서 고친'} 내용이야. 지금 폴더에 그 결과가 있어.`,
+    `전체 목표: ${j.goal || j.title}`,
+    whole ? `합치면서 하기로 한 일: ${j.finish || '서로 연결하기'}` : `맡은 일:\n${partText(p)}`,
+    ...(p.result ? [`작업한 AI의 말: ${p.result}`] : []),
+    ...(p.last ? [`지난번에 고쳐 달라고 한 것: ${p.last.slice(0, 1500)}`] : []),
+    ...(outside.length ? [`맡은 파일이 아닌데 고친 파일: ${outside.slice(0, 10).join(', ')}`] : []),
+    `- ${whole ? '' : '완료 기준을 채웠는지, '}버그나 빠진 처리가 있는지만 봐. 취향 차이와 맡은 일 밖의 것은 적지 마.`,
+    '- 고칠 게 없으면 "LGTM" 한 단어로만 답해.',
+    '- 고칠 게 있으면 첫 줄에 사용자도 볼 한 문장을 존댓말(해요체)로 쓰고, 다음 줄부터 무엇을 어떻게 고칠지 짧게 적어. 이 글이 그대로 전달돼.',
+    '- 파일을 고치거나 명령을 실행하지 마. 필요하면 읽기만 해. @이름은 쓰지 마.',
+    `\`\`\`diff\n${cut(diff)}\n\`\`\``,
+  ].join('\n');
+}
+
+function judgePrompt(j: Job, p: JobPart, reviewer: string, found: string, diff: string): string {
+  return [
+    `[리더가 정할 차례] 네가 나눠 맡긴 작업을 @${reviewer}가 리뷰했어. 다시 시킬지 네가 정해.`,
+    `전체 목표: ${j.goal || j.title}`,
+    `맡긴 일 (@${p.agentId}):\n${partText(p)}`,
+    `@${reviewer}의 리뷰:\n${found.slice(0, 6000)}`,
+    '- 리뷰가 맞는지 파일을 직접 보고, 꼭 고쳐야 할 것만 골라. 완료 기준을 채웠고 큰 문제가 없으면 넘어가.',
+    '- 고칠 게 없으면 "LGTM" 한 단어로만 답해.',
+    `- 고쳐야 하면 첫 줄에 사용자도 볼 한 문장을 존댓말(해요체)로 쓰고, 다음 줄부터 무엇을 어떻게 고칠지 적어. 이 글이 그대로 @${p.agentId}에게 전달돼.`,
+    '- 파일을 고치거나 명령을 실행하지 마.',
+    `\`\`\`diff\n${cut(diff)}\n\`\`\``,
+  ].join('\n');
+}
+
+// ---------------------------------------------------------------- the course of a job
+
+export interface CheckOutcome {
+  ok: boolean;
+  stopped?: boolean;
+  output: string;
+}
+
+/** What Jobs needs of the room. Nothing here writes to the conversation by itself, except say(). */
+export interface JobHost {
+  settings(): RoomSettings;
+  members(): AgentProfile[];
+  /** The agent when it is connected, whether or not it takes part. */
+  agent(id: string): AgentProfile | undefined;
+  leaderId(): string | undefined;
+  messages(): ChatMessage[];
+  tasks(): TaskInfo[];
+  add(m: Omit<ChatMessage, 'id' | 'ts'>): ChatMessage;
+  /** The message changed: windows and the file get it. */
+  changed(m: ChatMessage): void;
+  tasksChanged(): void;
+  /** A notice in the conversation that the agents read too. */
+  say(text: string): void;
+  /** A turn of the leader in the conversation, with a note only it reads. */
+  callLeader(id: string, note: string): void;
+  /** Files of the project not committed yet. */
+  dirty(): Promise<string[]>;
+  commitProject(): Promise<void>;
+  head(): Promise<string | undefined>;
+  /** Makes the part's task (p.taskId) and puts it in line. */
+  start(j: Job, p: JobPart): Promise<void>;
+  /** Puts more work for a task that has ended in line, in its folder. */
+  again(t: TaskInfo, text: string, by?: string): Promise<void>;
+  /** Whether again() can go on in the folder of a task that stopped halfway. */
+  canGoOn(t: TaskInfo): boolean;
+  /** Stops the task, its check and its review, and waits until they let go of its folder. */
+  halt(t: TaskInfo): Promise<void>;
+  check(t: TaskInfo, command: string): Promise<CheckOutcome>;
+  /** One question to an agent, reading only, in the task's folder. Throws when it gave no answer. */
+  ask(agentId: string, t: TaskInfo, prompt: string): Promise<string>;
+  /** What the task changed; for the whole, only what the leader did after the parts were together. */
+  diff(t: TaskInfo): Promise<{ diff: string; files: string[] }>;
+  /** Files the task changes, all of them. */
+  files(t: TaskInfo): Promise<string[]>;
+  /** Takes the project's latest commit in; false when the leader has to resolve conflicts first (a run is in line). */
+  latest(t: TaskInfo): Promise<boolean>;
+  merge(t: TaskInfo, opts: { dropUncommitted?: boolean }): Promise<void>;
+  /** The part is in the project with the whole: its folder goes, unless there is something in it no commit has. */
+  settle(t: TaskInfo): Promise<void>;
+  discard(t: TaskInfo): Promise<void>;
+  /** A slot may be free. */
+  startTasks(): void;
+}
+
+/** How a run of a part's task went. */
+export interface RunEnd {
+  error?: string;
+  stopped?: boolean;
+  usage?: ChatMessage['usage'];
+}
+
+/** Who a send-back is from, for the agent: the app itself when the check command failed. */
+const asker = (by: string | undefined): string | undefined => (by === 'check' ? 'system' : by);
+
+const COUNT = ['', '한', '두', '세', '네', '다섯', '여섯'];
+
+export class Jobs {
+  /** Parts with a step of the app's own under way (check, review, …). What isn't here any more has no say in the job. */
+  private steps = new Map<JobPart, symbol>();
+  /** Decisions of the user being carried out. */
+  private acting = 0;
+  /** What was stopped is still letting go. */
+  private halting: Promise<unknown> = Promise.resolve();
+
+  constructor(private h: JobHost) {}
+
+  /** Something runs that is not a task of its own: the project can't be closed now. */
+  busy(): boolean {
+    return this.steps.size > 0 || this.acting > 0;
+  }
+
+  /** Agents or commands running for reviews and checks: they count as tasks that run. */
+  slots(): number {
+    return this.steps.size;
+  }
+
+  /** The job the user still has to do with; there is one at a time. */
+  live(): Job | undefined {
+    return this.h.messages().findLast((m) => m.job && jobLive(m.job))?.job;
+  }
+
+  /** The job and the part a task of this conversation belongs to. */
+  of(t: TaskInfo): { job: Job; part: JobPart } | undefined {
+    if (!t.job) return undefined;
+    const job = this.h.messages().find((m) => m.job?.id === t.job!.id)?.job;
+    const part = job && jobParts(job).find((p) => p.taskId === t.id);
+    return part && { job, part };
+  }
+
+  private find(id: string): Job {
+    const j = this.h.messages().find((m) => m.job?.id === id)?.job;
+    if (!j) throw new Error('나눠 맡긴 일을 찾을 수 없어요');
+    return j;
+  }
+
+  private task(p: JobPart | undefined): TaskInfo | undefined {
+    return p?.taskId ? this.h.tasks().find((t) => t.id === p.taskId) : undefined;
+  }
+
+  private save(j: Job): void {
+    const m = this.h.messages().find((x) => x.job === j);
+    if (m) this.h.changed(m);
+  }
+
+  /** The leader as the job knows it, or whoever leads now when that one is gone. */
+  private leader(j: Job): string {
+    if (!this.h.agent(j.leaderId)) j.leaderId = this.h.leaderId() ?? j.leaderId;
+    return j.leaderId;
+  }
+
+  private name(id: string): string {
+    return this.h.agent(id)?.name ?? id;
+  }
+
+  private limit(): number {
+    return this.h.settings().redoLimit ?? 2;
+  }
+
+  /** Runs one of the user's decisions; the room is busy meanwhile. */
+  private async act<T>(fn: () => Promise<T>): Promise<T> {
+    this.acting++;
+    try {
+      return await fn();
+    } finally {
+      this.acting--;
+      this.h.tasksChanged();
+    }
+  }
+
+  private clock(j: Job, on: boolean): void {
+    if (on) j.since ??= Date.now();
+    else if (j.since !== undefined) {
+      j.ms += Math.max(0, Date.now() - j.since);
+      j.since = undefined;
+    }
+  }
+
+  /** After a restart: what ran has stopped, and tasks that are gone have to be done again. */
+  static wake(j: Job, tasks: TaskInfo[]): void {
+    if (!jobLive(j) || j.state === 'plan') return;
+    j.since = undefined;
+    const has = (p: JobPart) => {
+      const t = tasks.find((x) => x.id === p.taskId);
+      return !!t && t.status !== 'merged' && t.status !== 'discarded';
+    };
+    if (j.whole && tasks.some((t) => t.id === j.whole!.taskId && t.status === 'merged')) {
+      j.state = 'merged';
+      return;
+    }
+    let lost = false;
+    for (const p of j.parts) {
+      if (p.state === 'dropped' || p.state === 'todo' || has(p)) continue;
+      p.state = 'todo';
+      p.taskId = undefined;
+      lost = true;
+    }
+    // Without its parts, or gone itself: it is put together again.
+    if (j.whole && (lost || (j.whole.taskId && !has(j.whole)))) j.whole = undefined;
+    const waits = jobParts(j).some((p) => p.state === 'stuck');
+    if (j.state === 'work' ? jobParts(j).some(partGoing) || !waits : j.state === 'ready' && !j.whole) {
+      j.state = 'stopped';
+      j.note = '앱이 다시 시작돼서 멈췄어요.';
+    }
+  }
+
+  // ---- the plan
+
+  /** Puts a plan on the leader's message. With "시작 전에 계획 보기" off it starts by itself. */
+  async propose(m: ChatMessage, plan: Plan, goal: string): Promise<void> {
+    for (const x of this.h.messages())
+      if (x.job?.state === 'plan') {
+        x.job.state = 'dropped';
+        this.h.changed(x);
+      }
+    const job: Job = { id: Math.random().toString(36).slice(2, 10), title: plan.title, goal: goal.slice(0, 4000), leaderId: m.author, state: 'plan', parts: plan.parts, finish: plan.finish, ms: 0 };
+    m.job = job;
+    await this.act(async () => {
+      const names = await this.h.dirty().catch(() => []);
+      if (names.length) job.dirty = { total: names.length, names: names.slice(0, 30) };
+      this.h.changed(m);
+      if (this.h.settings().taskApproval === false) await this.begin(job, false);
+    }).catch((e) => {
+      job.note = lineOf(String(e?.message ?? e), 300);
+      this.h.changed(m);
+    });
+  }
+
+  /** The user's yes to the plan, with what they changed in it. */
+  async start(id: string, edits?: unknown, commit = false): Promise<void> {
+    const j = this.find(id);
+    if (j.state !== 'plan') throw new Error(j.state === 'dropped' ? '취소한 계획이에요' : '이미 시작한 계획이에요');
+    if (Array.isArray(edits)) {
+      const on = new Set(this.h.members().map((p) => p.id));
+      const next: JobPart[] = [];
+      for (const e of edits.slice(0, MAX_PARTS)) {
+        const old = j.parts[Number(e?.at)];
+        if (!old || next.includes(old)) continue;
+        const title = text(e.title, 80);
+        const work = text(e.work, 8000);
+        if (!title || !work) throw new Error('작업의 제목과 할 일을 적어 주세요');
+        if (!on.has(String(e.agentId))) throw new Error(`「${title}」을(를) 맡을 AI를 골라 주세요`);
+        Object.assign(old, { title, work, done: text(e.done, 1000), agentId: String(e.agentId) });
+        next.push(old);
+      }
+      if (!next.length) throw new Error('남은 작업이 없어요');
+      j.parts = next;
+    }
+    await this.act(() => this.begin(j, commit));
+  }
+
+  private async begin(j: Job, commit: boolean): Promise<void> {
+    // Said before anything is awaited: a second click finds it started.
+    j.state = 'work';
+    j.note = undefined;
+    this.save(j);
+    try {
+      if (commit && j.dirty) {
+        await this.h.commitProject();
+        j.dirty = undefined;
+      }
+      j.base = await this.h.head();
+      if (!j.base) throw new Error('나눠서 하려면 커밋이 하나는 있어야 해요. 「변경」 탭에서 먼저 커밋해 주세요.');
+    } catch (e) {
+      j.state = 'plan';
+      this.save(j);
+      throw e;
+    }
+    // Agents are asked to work on the last commit; what isn't in it would be missed without a word.
+    if (j.dirty) j.note = `커밋하지 않은 파일 ${j.dirty.total}개는 작업에 들어가지 않았어요.`;
+    this.clock(j, true);
+    for (const p of j.parts) await this.tryGo(j, p);
+    this.save(j);
+  }
+
+  /** The user would rather have the leader do it all. */
+  alone(id: string): void {
+    const j = this.find(id);
+    if (j.state !== 'plan') throw new Error('이미 시작했거나 취소한 계획이에요');
+    j.state = 'alone';
+    this.save(j);
+    this.h.callLeader(this.h.leaderId() ?? j.leaderId, ALONE_NOTE);
+  }
+
+  // ---- a part's way: work, check, review, and back or on
+
+  /** One that can't be started waits for the user; the others go on. */
+  private tryGo(j: Job, p: JobPart): Promise<void> {
+    return this.go(j, p).catch((e) => {
+      if (j.state === 'work') this.stuck(j, p, lineOf(String(e?.message ?? e), 200));
+    });
+  }
+
+  /** Starts a part, or takes it up where it stopped. */
+  private async go(j: Job, p: JobPart): Promise<void> {
+    if (j.state !== 'work') return;
+    if (!this.h.agent(p.agentId)) return this.stuck(j, p, `${p.agentId} 연결이 끊겨 있어요.`);
+    const t = this.task(p);
+    const from = p.state;
+    if (t?.status === 'done' && from !== 'work' && from !== 'todo' && from !== 'stuck') return this.step(j, p, (live) => this.examine(j, p, t, live));
+    p.state = 'work';
+    if (from === 'stuck') p.say = p.by = undefined;
+    if (t?.status === 'done') await this.h.again(t, p.last ?? '하던 작업을 이어서 끝내 줘.', asker(p.by));
+    else if (t && p !== j.whole && this.h.canGoOn(t)) await this.h.again(t, `하던 작업을 이어서 끝내 줘.${p.last ? `\n고쳐 달라고 한 것:\n${p.last}` : ''}`, this.leader(j));
+    else {
+      // The whole is put together afresh: its folder may hold half of a merge.
+      if (t) await this.h.discard(t);
+      p.taskId = undefined;
+      await this.h.start(j, p);
+      if (p === j.whole) p.last = undefined;
+    }
+    this.h.startTasks();
+  }
+
+  /** A task's run has ended. */
+  ended(t: TaskInfo, end: RunEnd): void {
+    const at = this.of(t);
+    if (!at) return;
+    const { job: j, part: p } = at;
+    this.spend(j, end.usage);
+    if (j.state !== 'work' || p.state !== 'work') return this.save(j);
+    if (end.stopped) return this.stuck(j, p, '작업을 중단했어요.');
+    if (end.error !== undefined) return this.stuck(j, p, lineOf(end.error, 200) || '작업을 끝내지 못했어요.');
+    p.result = lineOf(t.summary ?? '') || p.result;
+    this.step(j, p, (live) => this.examine(j, p, t, live));
+  }
+
+  /** What agents reported spending outside a task's run (reviews) or in it. */
+  spend(j: Job, u: ChatMessage['usage']): void {
+    if (!u) return;
+    const n = u.tokens ?? (u.input ?? 0) + (u.output ?? 0);
+    if (n) j.tokens = (j.tokens ?? 0) + n;
+    if (u.cost && Number.isFinite(u.cost.amount) && (!j.cost || j.cost.currency === u.cost.currency)) j.cost = { amount: (j.cost?.amount ?? 0) + u.cost.amount, currency: u.cost.currency };
+  }
+
+  /** Runs one of the app's own steps for a part. However it ends, the part is left in a state the user can act on. */
+  private step(j: Job, p: JobPart, fn: (live: () => boolean) => Promise<void>): void {
+    const key = Symbol();
+    this.steps.set(p, key);
+    const live = () => this.steps.get(p) === key && j.state === 'work';
+    void Promise.resolve()
+      .then(() => fn(live))
+      .catch((e) => {
+        if (live()) this.stuck(j, p, lineOf(String(e?.message ?? e), 200));
+      })
+      .finally(() => {
+        if (this.steps.get(p) === key) this.steps.delete(p);
+        this.h.startTasks();
+        this.h.tasksChanged();
+      });
+  }
+
+  private async examine(j: Job, p: JobPart, t: TaskInfo, live: () => boolean): Promise<void> {
+    const command = this.h.settings().hooks?.check;
+    if (command) {
+      p.state = 'check';
+      this.save(j);
+      const r = await this.h.check(t, command);
+      if (!live()) return;
+      if (r.stopped) return this.stuck(j, p, '확인 명령을 중지했어요.', 'check');
+      if (!r.ok)
+        return this.sendBack(j, p, t, 'check', failLine(r.output) || '확인 명령이 실패했어요', `확인 명령(${command})이 실패했어. 네 변경 때문이면 고쳐. 네 변경과 상관없으면 고치지 말고 그렇다고 적어.\n${r.output.slice(-OUTPUT_MAX)}`);
+    }
+    const { diff, files } = await this.h.diff(t);
+    if (!live()) return;
+    // The leader had nothing to add to the parts, and those have been reviewed.
+    if (p === j.whole && !diff.trim()) return this.pass(j, p, undefined);
+    const outside = p === j.whole || !p.files.length ? [] : files.filter((f) => !p.files.some((x) => within(place(x), place(f))));
+    const leader = this.leader(j);
+    // Not the leader where there is somebody else: it decides about what they find.
+    const others = this.h.members().filter((x) => x.id !== p.agentId);
+    const chosen = this.h.settings().reviewerId;
+    others.sort((a, b) => Number(b.id === chosen) - Number(a.id === chosen) || Number(a.id === leader) - Number(b.id === leader));
+    let found: { by: string; text: string } | undefined;
+    let why = '리뷰할 다른 AI가 없어서 리뷰는 건너뛰었어요';
+    for (const r of others) {
+      p.state = 'review';
+      p.reviewer = r.id;
+      this.save(j);
+      try {
+        const answer = await this.h.ask(r.id, t, reviewPrompt(j, p, diff, outside));
+        if (!live()) return;
+        if (isFine(answer)) return this.pass(j, p, r.id);
+        found = { by: r.id, text: answer };
+        break;
+      } catch (e: any) {
+        if (!live()) return;
+        why = `리뷰를 하지 못했어요 (${this.name(r.id)}: ${lineOf(String(e?.message ?? e), 80)})`;
+      }
+    }
+    if (!found) return this.pass(j, p, undefined, why);
+    if (found.by !== leader && p.agentId !== leader && this.h.agent(leader)) {
+      p.state = 'judge';
+      this.save(j);
+      try {
+        const answer = await this.h.ask(leader, t, judgePrompt(j, p, found.by, found.text, diff));
+        if (!live()) return;
+        if (isFine(answer)) return this.pass(j, p, found.by, '리뷰에서 나온 말은 있었지만 리더가 이대로 두기로 했어요');
+        found = { by: leader, text: answer };
+      } catch {
+        // The review itself goes back then.
+        if (!live()) return;
+      }
+    }
+    this.sendBack(j, p, t, found.by, lineOf(found.text), found.text);
+  }
+
+  private pass(j: Job, p: JobPart, reviewer: string | undefined, say?: string): void {
+    p.state = 'passed';
+    p.reviewer = reviewer;
+    p.say = say;
+    p.by = undefined;
+    this.next(j);
+  }
+
+  private sendBack(j: Job, p: JobPart, t: TaskInfo, by: string, say: string, all: string): void {
+    if (p.tries >= this.limit()) return this.stuck(j, p, say, by, all);
+    p.tries++;
+    this.redo(j, p, t, by, say, all);
+  }
+
+  private redo(j: Job, p: JobPart, t: TaskInfo, by: string, say: string, all: string): void {
+    Object.assign(p, { state: 'work', by, say, last: all, reviewer: undefined, asIs: undefined });
+    this.clock(j, true);
+    this.save(j);
+    // In line, not run here: a failure to put it there leaves the part waiting for the user.
+    void this.h.again(t, all, asker(by)).catch((e) => {
+      if (j.state === 'work' && p.state === 'work') this.stuck(j, p, lineOf(String(e?.message ?? e), 200), undefined, all);
+    });
+  }
+
+  private stuck(j: Job, p: JobPart, say: string, by?: string, all?: string): void {
+    Object.assign(p, { state: 'stuck', say, by, last: all ?? p.last });
+    this.next(j);
+    if (j.state === 'work' && jobParts(j).some(partGoing)) this.tell(j, this.stuckText(j));
+  }
+
+  private stuckText(j: Job): string {
+    const list = stuckParts(j);
+    const parts = j.parts.filter((p) => p.state !== 'dropped');
+    const p = list[0];
+    const what = p === j.whole ? '합치는 일이' : `「${p.title}」 작업이`;
+    const again = p.tries ? `${COUNT[p.tries] ?? p.tries} 번 다시 해도 ` : '';
+    const first = p.by ? `${what} ${again}${p.by === 'check' ? '확인 명령을' : '리뷰를'} 통과하지 못했어요.` : `${what} 끝나지 못했어요.`;
+    if (list.length > 1) return `작업 ${list.length}개가 막혔어요.`;
+    const rest = parts.filter((x) => x !== p);
+    if (p === j.whole || !rest.length) return first;
+    return `${first} ${rest.every((x) => x.state === 'passed') ? '나머지는 끝났어요.' : '나머지는 계속하고 있어요.'}`;
+  }
+
+  /** What comes after a part has passed, got stuck or was left out. */
+  private next(j: Job): void {
+    if (j.state !== 'work') return this.save(j);
+    const parts = j.parts.filter((p) => p.state !== 'dropped');
+    if (!parts.length) {
+      j.state = 'dropped';
+      this.clock(j, false);
+      return this.save(j);
+    }
+    const all = j.whole ? [...parts, j.whole] : parts;
+    if (all.some(partGoing)) return this.save(j);
+    if (all.some((p) => p.state === 'stuck')) {
+      // It waits for the user: that is not time the job takes.
+      this.clock(j, false);
+      return this.tell(j, this.stuckText(j));
+    }
+    if (j.whole) return this.ready(j);
+    j.whole = newPart({ title: '합쳐서 확인하기', agentId: this.leader(j), work: j.finish, done: '', files: [] });
+    j.whole.state = 'work';
+    this.clock(j, true);
+    this.save(j);
+    const whole = j.whole;
+    this.step(j, whole, () => this.go(j, whole));
+  }
+
+  private ready(j: Job): void {
+    const t = this.task(j.whole);
+    j.state = 'ready';
+    this.clock(j, false);
+    j.size = sizeOf(t?.diffStat);
+    this.tell(j, t?.summary?.trim() || '다 됐어요. 아직 프로젝트에는 넣지 않았어요.');
+  }
+
+  /** Says how it stands in the conversation, in the leader's name, and takes the card there: to the end, where the user looks. */
+  private tell(j: Job, words: string): void {
+    const seen = this.h.messages().filter((m) => !m.side);
+    const m = seen.find((x) => x.job === j);
+    if (m && m === seen.at(-1) && m.told) {
+      m.text = words;
+      return this.h.changed(m);
+    }
+    if (m) {
+      m.job = undefined;
+      this.h.changed(m);
+    }
+    this.h.add({ author: this.leader(j), kind: 'text', text: words, told: true, job: j, doneTs: Date.now() });
+  }
+
+  // ---- what the user decides on the card
+
+  private stuckPart(j: Job, at: unknown): JobPart {
+    const p = at === 'whole' ? j.whole : j.parts[Number(at)];
+    if (j.state !== 'work' || p?.state !== 'stuck') throw new Error('이 작업은 이제 기다리고 있지 않아요');
+    return p;
+  }
+
+  /** 「한 번 더 시키기」, or with `leader` 「리더가 직접 고치기」. */
+  async again(id: string, at: unknown, leader = false): Promise<void> {
+    const j = this.find(id);
+    const p = this.stuckPart(j, at);
+    const t = this.task(p);
+    await this.act(async () => {
+      if (leader && p.agentId !== this.leader(j)) {
+        const was = p.agentId;
+        p.agentId = this.leader(j);
+        p.last = `@${was}가 하던 작업을 네가 넘겨받았어. 이 폴더에 지금까지 한 것이 있어.${p.last ? ` 남은 문제:\n${p.last}` : ' 이어서 끝내 줘.'}`;
+        p.by = undefined;
+        if (t) t.agentId = p.agentId;
+      }
+      if (t?.status === 'done') {
+        p.tries++;
+        return this.redo(j, p, t, p.by ?? 'user', p.say ?? '', p.last ?? '하던 작업을 이어서 끝내 줘.');
+      }
+      this.clock(j, true);
+      await this.tryGo(j, p);
+      this.save(j);
+    });
+  }
+
+  /** 「이 작업만 빼기」: the task stays in the 작업 tab, on its own, for the user to keep or discard. */
+  skip(id: string, at: unknown): void {
+    const j = this.find(id);
+    const p = this.stuckPart(j, at);
+    if (p === j.whole) throw new Error('합치는 일은 뺄 수 없어요');
+    p.state = 'dropped';
+    const t = this.task(p);
+    if (t) {
+      t.job = undefined;
+      t.note = '나눠 맡긴 일에서 뺀 작업이에요. 필요 없으면 폐기해 주세요.';
+      this.h.tasksChanged();
+    }
+    p.taskId = undefined;
+    this.next(j);
+  }
+
+  /** 「이대로 보기」: the whole as it is, with what it did not pass. */
+  asIs(id: string): void {
+    const j = this.find(id);
+    const p = this.stuckPart(j, 'whole');
+    if (this.task(p)?.status !== 'done') throw new Error('합치는 일이 끝나지 않아서 볼 결과가 없어요');
+    p.asIs = true;
+    p.state = 'passed';
+    p.reviewer = undefined;
+    this.next(j);
+  }
+
+  async stop(id: string): Promise<void> {
+    const j = this.find(id);
+    if (j.state !== 'work') throw new Error('진행 중인 일이 아니에요');
+    j.state = 'stopped';
+    this.clock(j, false);
+    this.save(j);
+    await this.act(() => this.halt(j));
+    this.save(j);
+  }
+
+  private halt(j: Job): Promise<unknown> {
+    for (const p of jobParts(j)) this.steps.delete(p);
+    return (this.halting = Promise.allSettled(jobParts(j).map((p) => this.task(p)).map((t) => t && this.h.halt(t))));
+  }
+
+  /** The conversation is cleared or deleted: what is left goes on as tasks of their own, in the 작업 tab. */
+  async leave(): Promise<void> {
+    for (const m of this.h.messages()) {
+      const j = m.job;
+      if (!j || !jobLive(j)) continue;
+      j.state = 'dropped';
+      await this.act(() => this.halt(j));
+      this.free(new Set([j.id]));
+    }
+  }
+
+  /** Tasks of these jobs belong to no card any more. */
+  free(ids: Set<string>): void {
+    for (const t of this.h.tasks()) {
+      if (!t.job || !ids.has(t.job.id) || t.status === 'merged' || t.status === 'discarded') continue;
+      t.job = undefined;
+      t.note = '나눠 맡긴 일의 대화가 지워져서 따로 남은 작업이에요. 필요 없으면 폐기해 주세요.';
+    }
+    this.h.tasksChanged();
+  }
+
+  async resume(id: string): Promise<void> {
+    const j = this.find(id);
+    if (j.state !== 'stopped') throw new Error('멈춘 일이 아니에요');
+    j.state = 'work';
+    j.note = undefined;
+    this.clock(j, true);
+    this.save(j);
+    await this.act(async () => {
+      await this.halting;
+      for (const p of jobParts(j)) if (partGoing(p)) await this.tryGo(j, p);
+    });
+    this.next(j);
+  }
+
+  /** 「고쳐 달라고 하기」 on what is put together. */
+  async change(id: string, words: string): Promise<void> {
+    const j = this.find(id);
+    const t = this.task(j.whole);
+    if (j.state !== 'ready' || !t || t.stage) throw new Error('지금은 고쳐 달라고 할 수 없어요');
+    const body = words.trim().slice(0, 20000);
+    if (!body) throw new Error('고칠 내용을 적어 주세요');
+    j.state = 'work';
+    j.whole!.tries = 0;
+    this.redo(j, j.whole!, t, 'user', lineOf(body), body);
+  }
+
+  /** 「프로젝트에 합치기」. False when the project has moved on and the leader has to make it fit first. */
+  async merge(id: string, opts: { dropUncommitted?: boolean } = {}): Promise<boolean> {
+    const j = this.find(id);
+    const p = j.whole!;
+    const t = this.task(p);
+    if (j.state !== 'ready' || !t || t.status !== 'done') throw new Error('아직 합칠 수 없어요');
+    if (this.acting) throw new Error('다른 일을 처리하는 중이에요. 잠시 뒤에 다시 해 주세요.');
+    return this.act(async () => {
+      const mine = new Set(await this.h.files(t));
+      const clash = (await this.h.dirty()).filter((f) => mine.has(f));
+      if (clash.length) throw new Error(`프로젝트에 커밋하지 않은 수정이 있는 파일이 겹쳐요: ${clash.slice(0, 5).join(', ')}${clash.length > 5 ? ' …' : ''}. 「변경」 탭에서 커밋하거나 되돌린 뒤에 합쳐 주세요.`);
+      if ((await this.h.head()) !== t.baseCommit) {
+        const fits = await this.h.latest(t);
+        if (!fits) {
+          j.state = 'work';
+          Object.assign(p, { state: 'work', by: undefined, last: undefined, say: '그사이 프로젝트가 바뀌어서 겹친 곳을 맞추고 있어요' });
+          this.clock(j, true);
+          this.save(j);
+          return false;
+        }
+        const command = this.h.settings().hooks?.check;
+        if (command && !p.asIs) {
+          const r = await this.h.check(t, command);
+          if (r.stopped) throw new Error('확인을 멈춰서 합치지 않았어요');
+          if (!r.ok) {
+            j.state = 'work';
+            p.tries = 0;
+            this.sendBack(j, p, t, 'check', failLine(r.output) || '확인 명령이 실패했어요', `프로젝트의 최신 커밋을 받아들였더니 확인 명령(${command})이 실패했어. 고쳐 줘.\n${r.output.slice(-OUTPUT_MAX)}`);
+            return false;
+          }
+        }
+      }
+      await this.h.merge(t, opts);
+      j.state = 'merged';
+      this.save(j);
+      for (const x of j.parts) {
+        const pt = this.task(x);
+        if (pt) await this.h.settle(pt).catch(() => undefined);
+      }
+      const s = j.size;
+      this.h.say(`「${j.title}」 결과를 프로젝트에 합쳤어요.${s ? ` 파일 ${s.files}개, ${s.added}줄 추가, ${s.removed}줄 삭제.` : ''}`);
+      return true;
+    });
+  }
+
+  /** 「취소」 of a plan, 「모두 취소」 and 「버리기」: everything it made goes. */
+  async drop(id: string): Promise<void> {
+    const j = this.find(id);
+    if (!jobLive(j)) throw new Error('이미 끝난 일이에요');
+    if (this.task(j.whole)?.stage === 'merge') throw new Error('프로젝트에 합치는 중이에요');
+    j.state = 'dropped';
+    this.clock(j, false);
+    this.save(j);
+    await this.act(async () => {
+      await this.halt(j);
+      const left: string[] = [];
+      for (const p of jobParts(j)) {
+        const t = this.task(p);
+        if (!t || t.status === 'discarded' || t.status === 'merged') continue;
+        await this.h.discard(t).catch(() => {
+          // It goes on as a task of its own, so that it can still be discarded in the tab.
+          t.job = undefined;
+          left.push(t.id);
+        });
+      }
+      if (left.length) j.note = `작업 #${left.join(', #')}은 폴더를 지우지 못해서 작업 탭에 남겨 뒀어요.`;
+    });
+    this.save(j);
+  }
+}

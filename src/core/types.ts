@@ -188,15 +188,76 @@ export interface ChatMessage {
   reply?: ReplyTo;
   /** Agent message without text: the emoji it reacted with instead of answering. */
   reacted?: string[];
-  /** Agent message: the tasks it proposed with /task lines, waiting for the user (RoomSettings.taskApproval). */
-  proposal?: TaskProposal;
+  /** The leader's message: a goal it splits among agents, from the plan to the merge, shown as one card. */
+  job?: Job;
+  /** A run or a review of a job's part: the card tells how it goes, and the 작업 tab shows it; the conversation doesn't. */
+  side?: boolean;
+  /** Put there by the app in the leader's name, to say how its job went: the leader's own session has not seen it. */
+  told?: boolean;
 }
 
-export interface TaskProposal {
-  items: { agentIds: string[]; description: string }[];
-  state: 'pending' | 'approved' | 'dropped';
-  /** The tasks made when it was approved. */
-  tasks?: string[];
+/**
+ * A goal the leader splits among agents (mode 'parallel'). The parts are tasks of their own; when each has passed its
+ * review, the leader puts them together in one more task (`whole`), and only the user's yes merges that into the project.
+ */
+export interface Job {
+  id: string;
+  title: string;
+  /** What the user asked for, in their words. */
+  goal: string;
+  leaderId: string;
+  /**
+   * plan: waits for the user. work: under way, or waiting for the user at a part that is stuck. stopped: by the user or a
+   * restart, can go on. ready: put together, waits to be merged. alone: the leader does it by itself after all.
+   */
+  state: 'plan' | 'work' | 'stopped' | 'ready' | 'merged' | 'dropped' | 'alone';
+  parts: JobPart[];
+  /** What the leader does once the parts are together (connecting them); may be empty. */
+  finish: string;
+  whole?: JobPart;
+  /** The project's commit the parts start from. */
+  base?: string;
+  /** While planned: the project's files not committed yet, which the parts would not have. */
+  dirty?: { total: number; names: string[] };
+  /** Why it stopped, or something to know about it. */
+  note?: string;
+  /** Time it has taken: finished stretches, and when the one under way began. */
+  ms: number;
+  since?: number;
+  /** What its agents reported spending, together. */
+  tokens?: number;
+  cost?: { amount: number; currency: string };
+  /** What was put together changes: files and lines. */
+  size?: { files: number; added: number; removed: number };
+}
+
+export interface JobPart {
+  title: string;
+  agentId: string;
+  /** What to do, when it is done, and the files it may change: the leader has to say all three. */
+  work: string;
+  done: string;
+  files: string[];
+  taskId?: string;
+  /**
+   * todo: not started. work: its agent works on it. check: the check command runs. review: another agent reads it.
+   * judge: the leader decides about what the review found. passed. stuck: waits for the user. dropped: left out.
+   */
+  state: 'todo' | 'work' | 'check' | 'review' | 'judge' | 'passed' | 'stuck' | 'dropped';
+  /** Times it was sent back. */
+  tries: number;
+  /** One line for the card: what was asked for with the last send-back, or why it is stuck. */
+  say?: string;
+  /** Who said that: an agent, or 'check' for the check command. */
+  by?: string;
+  /** The whole of it, for the agent that works on it next. */
+  last?: string;
+  /** Who reviews it now, or has passed it; none when there was nobody to do so. */
+  reviewer?: string;
+  /** What came of it, in its agent's words. */
+  result?: string;
+  /** The user takes it as it is, whatever the check or the review said. */
+  asIs?: boolean;
 }
 
 export interface PermissionOption {
@@ -285,6 +346,11 @@ export interface TaskInfo {
   pr?: PrStatus;
   /** What its runs took together: time from start to commit, and what the agent reported spending. */
   spent?: TaskSpent;
+  /** It is a part of a job (Job.id), whose card in its conversation decides about it, or the whole put together. */
+  job?: { id: string; title: string; whole?: boolean };
+  /** The whole of a job: the parts' branches it takes in before the leader works on it, and the commit that has them all. */
+  takes?: { branch: string; title: string; agentId: string }[];
+  joined?: string;
 }
 
 export interface TaskSpent {
@@ -329,6 +395,8 @@ export interface DiffComment {
 
 export interface TaskFollowUp {
   text: string;
+  /** Who asks: an agent (a job's part sent back), or the user when empty. */
+  by?: string;
   comments?: DiffComment[];
   /**
    * What the task was before. A follow-up on a done task that doesn't finish leaves it done, its last commit as it was;
@@ -389,8 +457,10 @@ export interface RoomSettings {
   reviewerId?: string;
   /** Setup and merge commands for parallel tasks. */
   hooks?: TaskHooks;
-  /** Parallel mode: tasks an agent splits off with /task lines wait for the user to edit and approve them. */
+  /** Leader mode ('parallel'): the leader's plan waits for the user, who can change it, before it starts. */
   taskApproval?: boolean;
+  /** Leader mode: how often a part is sent back to its agent before the user is asked. */
+  redoLimit?: number;
   /** Tasks started at a time of day, while the app has this project open. */
   schedules?: TaskSchedule[];
 }
@@ -485,6 +555,8 @@ export interface UsageInfo {
   /** API agents: this turn's tokens. */
   input?: number;
   output?: number;
+  /** ACP agents that say so: tokens the session has used so far, without those read from a cache. */
+  tokens?: number;
 }
 
 export interface DriverEvents {
@@ -544,4 +616,6 @@ export const DEFAULT_SETTINGS: RoomSettings = {
   maxHops: 8,
   maxConcurrentTasks: 2,
   autoReview: false,
+  taskApproval: true,
+  redoLimit: 2,
 };

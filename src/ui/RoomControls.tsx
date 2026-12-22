@@ -1,6 +1,7 @@
 // The two choices that decide what happens to the next message, right under the message box: how the agents work
 // together (mode), and what they may do without asking (approval).
 import type { AgentProfile, RoomMode, RoomSettings } from '../core/types';
+import { REDO_LIMITS } from '../core/jobs';
 import { Icon, type IconName } from './icons';
 import { arrowKeys, PopButton } from './Menu';
 import { leaderOf, useApp } from './util';
@@ -8,14 +9,15 @@ import { leaderOf, useApp } from './util';
 export const MODES: { id: RoomMode; label: string; icon: IconName; text: string }[] = [
   { id: 'chat', label: '그룹 채팅', icon: 'chat', text: '여러 에이전트와 한 대화에서 이야기해요. 「수정 가능」인 에이전트만 파일을 고쳐요.' },
   { id: 'lead', label: '리더 + 자문', icon: 'users', text: '리더 한 명이 작업하고, 다른 에이전트는 의견만 내요.' },
-  { id: 'parallel', label: '병렬 개발', icon: 'split', text: '에이전트마다 별도 브랜치에서 여러 작업을 동시에 해요.' },
+  { id: 'parallel', label: '리더에게 맡기기', icon: 'split', text: '목표만 적으면 리더가 나눠 맡기고, 확인하고, 합칠 준비까지 해요.' },
 ];
 
 const HOPS = [2, 4, 8, 12, 20];
 
 export function ModeControl({ profiles }: { profiles: AgentProfile[] }) {
-  const { state, act, showTab } = useApp();
+  const { state, act } = useApp();
   const s = state.room!.settings;
+  const lead = s.mode === 'parallel';
   const mode = MODES.find((m) => m.id === s.mode) ?? MODES[0];
   const patch = (p: Partial<RoomSettings>) => act('room.settings', { patch: p });
   const leader = leaderOf(profiles, s);
@@ -29,11 +31,6 @@ export function ModeControl({ profiles }: { profiles: AgentProfile[] }) {
       ))}
     </select>
   );
-  const pick = async (id: RoomMode) => {
-    if (id === s.mode) return;
-    // The task list is where parallel work happens; this is the only time a panel opens by itself.
-    if ((await patch({ mode: id })) !== undefined && id === 'parallel') showTab('tasks');
-  };
   return (
     <PopButton
       className="ctl mode"
@@ -45,7 +42,7 @@ export function ModeControl({ profiles }: { profiles: AgentProfile[] }) {
           <Icon name={mode.icon} />
           <span className="ctl-text">
             {mode.label}
-            {s.autoReview && ' · 자동 리뷰'}
+            {s.autoReview && !lead && ' · 자동 리뷰'}
           </span>
           <Icon name="chevronDown" size={12} />
         </>
@@ -55,7 +52,7 @@ export function ModeControl({ profiles }: { profiles: AgentProfile[] }) {
         <>
           <div className="choices" role="radiogroup" onKeyDown={(e) => arrowKeys(e, e.currentTarget)} aria-label="대화 방식">
             {MODES.map((m) => (
-              <button key={m.id} type="button" role="radio" aria-checked={s.mode === m.id} className={`choice ${s.mode === m.id ? 'on' : ''}`} onClick={() => void pick(m.id)}>
+              <button key={m.id} type="button" role="radio" aria-checked={s.mode === m.id} className={`choice ${s.mode === m.id ? 'on' : ''}`} onClick={() => m.id !== s.mode && void patch({ mode: m.id })}>
                 <Icon name={m.icon} />
                 <span>
                   <b>{m.label}</b>
@@ -71,34 +68,50 @@ export function ModeControl({ profiles }: { profiles: AgentProfile[] }) {
               {agentSelect(leader ?? '', (id) => void patch({ leaderId: id }))}
             </label>
           )}
-          {s.mode === 'parallel' && (
-            <label className="opt" title="리더가 /task로 나눈 작업을 바로 시작하지 않고, 대화에 계획 카드로 보여 줘요. 고치고 승인하면 시작해요.">
-              <span>작업 계획 승인</span>
-              <input type="checkbox" checked={!!s.taskApproval} onChange={(e) => void patch({ taskApproval: e.target.checked })} />
-            </label>
+          {lead && (
+            <>
+              <label className="opt" title="리더가 나눈 계획을 대화에 카드로 보여 줘요. 고치고 시작을 누르면 시작해요. 끄면 바로 시작해요.">
+                <span>시작 전에 계획 보기</span>
+                <input type="checkbox" checked={s.taskApproval !== false} onChange={(e) => void patch({ taskApproval: e.target.checked })} />
+              </label>
+              <label className="opt" title="확인이나 리뷰를 통과하지 못한 작업을 몇 번까지 다시 시킬지 정해요. 그래도 안 되면 멈추고 어떻게 할지 물어봐요.">
+                <span>다시 시키기</span>
+                <select className="sel" value={s.redoLimit ?? 2} onChange={(e) => void patch({ redoLimit: Number(e.target.value) })}>
+                  {REDO_LIMITS.map((n) => (
+                    <option key={n} value={n}>
+                      {n ? `작업마다 ${n}번까지` : '바로 물어보기'}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </>
           )}
-          <label className="opt" title="에이전트가 파일을 바꾸면 다른 에이전트가 그 변경을 읽기 전용으로 리뷰해요. 고칠 게 있으면 작성자에게 돌려보내요.">
-            <span>자동 리뷰</span>
-            <input type="checkbox" checked={!!s.autoReview} onChange={(e) => void patch({ autoReview: e.target.checked })} />
-          </label>
-          {s.autoReview && (
-            <label className="opt" title="리뷰할 에이전트">
-              <span>리뷰어</span>
-              {agentSelect(s.reviewerId ?? '', (id) => void patch({ reviewerId: id }), '자동')}
-            </label>
+          {!lead && (
+            <>
+              <label className="opt" title="에이전트가 파일을 바꾸면 다른 에이전트가 그 변경을 읽기 전용으로 리뷰해요. 고칠 게 있으면 작성자에게 돌려보내요.">
+                <span>자동 리뷰</span>
+                <input type="checkbox" checked={!!s.autoReview} onChange={(e) => void patch({ autoReview: e.target.checked })} />
+              </label>
+              {s.autoReview && (
+                <label className="opt" title="리뷰할 에이전트">
+                  <span>리뷰어</span>
+                  {agentSelect(s.reviewerId ?? '', (id) => void patch({ reviewerId: id }), '자동')}
+                </label>
+              )}
+              <label className="opt" title="메시지 하나에 에이전트끼리 주고받을 수 있는 최대 횟수">
+                <span>에이전트끼리 최대 왕복</span>
+                <select className="sel" value={s.maxHops} onChange={(e) => void patch({ maxHops: Number(e.target.value) })}>
+                  {[...new Set([...HOPS, s.maxHops])]
+                    .sort((a, b) => a - b)
+                    .map((n) => (
+                      <option key={n} value={n}>
+                        {n}번
+                      </option>
+                    ))}
+                </select>
+              </label>
+            </>
           )}
-          <label className="opt" title="메시지 하나에 에이전트끼리 주고받을 수 있는 최대 횟수">
-            <span>에이전트끼리 최대 왕복</span>
-            <select className="sel" value={s.maxHops} onChange={(e) => void patch({ maxHops: Number(e.target.value) })}>
-              {[...new Set([...HOPS, s.maxHops])]
-                .sort((a, b) => a - b)
-                .map((n) => (
-                  <option key={n} value={n}>
-                    {n}번
-                  </option>
-                ))}
-            </select>
-          </label>
         </>
       )}
     </PopButton>

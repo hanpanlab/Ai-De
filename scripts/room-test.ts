@@ -29,177 +29,7 @@ import { directives, emojiOf, QUICK_EMOJI, shownSoFar } from '../src/core/reacti
 import { Room } from '../src/core/room';
 import { initialState, reducer, type UiState } from '../src/ui/store';
 import { NotSentError, type AgentDriver, type AgentProfile, type ChatMessage, type DriverEvents, type Role, type RoomEvent, type RoomSettings, type TaskInfo } from '../src/core/types';
-
-/** ctx.stop resolves when the room cancels the prompt; a script may ignore it, like an agent that keeps going. */
-type Script = (prompt: string, role: Role, turn: number, ctx: { stop: Promise<void>; cwd: string; ev: DriverEvents }) => Promise<string> | string;
-
-class FakeDriver implements AgentDriver {
-  private busy = false;
-  private role: Role = 'advisor';
-  private turn = 0;
-  private onCancel?: () => void;
-  prompts: string[] = [];
-  roles: Role[] = [];
-  disposed = false;
-  /** Bump to act as if the agent's session started over (crash, kill). */
-  key = 1;
-  /** start() waits for this (a slow cold start). */
-  startGate?: Promise<void>;
-  /** The next prompt is refused before it reaches the agent (e.g. the advisor mode could not be set). */
-  refuseNext?: string;
-  constructor(
-    readonly profile: AgentProfile,
-    readonly cwd: string,
-    private script: Script,
-  ) {}
-  async start() {
-    await this.startGate;
-  }
-  async setRole(r: Role) {
-    this.role = r;
-  }
-  sessionKey() {
-    return String(this.key);
-  }
-  async prompt(text: string, ev: DriverEvents) {
-    if (this.busy) throw new Error('two prompts at once on one session');
-    if (this.refuseNext) {
-      const why = this.refuseNext;
-      this.refuseNext = undefined;
-      throw new NotSentError(why);
-    }
-    this.busy = true;
-    this.prompts.push(text);
-    this.roles.push(this.role);
-    const stop = new Promise<void>((r) => (this.onCancel = r));
-    try {
-      ev.onText(await this.script(text, this.role, ++this.turn, { stop, cwd: this.cwd, ev }));
-      return { stopReason: 'end_turn' };
-    } finally {
-      this.busy = false;
-      this.onCancel = undefined;
-    }
-  }
-  async cancel() {
-    this.onCancel?.();
-  }
-  async dispose() {
-    this.disposed = true;
-  }
-  isBusy() {
-    return this.busy;
-  }
-}
-
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-async function until(cond: () => boolean, what: string, ms = 15000): Promise<void> {
-  const end = Date.now() + ms;
-  while (!cond()) {
-    if (Date.now() > end) throw new Error(`timed out waiting for: ${what}`);
-    await sleep(20);
-  }
-}
-/** The task's own text in a worker prompt. The prompt also lists other tasks' titles ([같은 프로젝트의 다른 작업]), so a
- * script that matches the whole prompt can hit another task's title. */
-const own = (p: string): string => /\[작업 #\w+\] \(요청: .*\)\n(.+)/.exec(p)?.[1] ?? p;
-function gate(): { wait: Promise<void>; open: () => void } {
-  let open!: () => void;
-  const wait = new Promise<void>((r) => (open = r));
-  return { wait, open };
-}
-
-let failures = 0;
-function check(ok: boolean, what: string, detail = ''): void {
-  console.log(`${ok ? 'PASS' : 'FAIL'} ${what}${detail ? ` — ${detail}` : ''}`);
-  if (!ok) failures++;
-}
-
-// "2/3" on the command line runs every third block from the second, so parts can run at once in processes of their own.
-const [part, parts] = (process.argv[2] ?? '1/1').split('/').map(Number);
-if (!(part >= 1 && part <= parts)) throw new Error('usage: room-test.ts [part/parts]');
-let block = 0;
-const mine = (): boolean => block++ % parts === part - 1;
-
-const base = path.join(os.tmpdir(), parts > 1 ? `ai-de-room-test-${part}` : 'ai-de-room-test');
-rmSync(base, { recursive: true, force: true });
-
-const profiles: AgentProfile[] = [
-  { ...DEFAULT_PROFILES.find((p) => p.id === 'claude')!, id: 'a', name: 'A', enabled: true },
-  { ...DEFAULT_PROFILES.find((p) => p.id === 'gemini')!, id: 'b', name: 'B', enabled: true },
-];
-
-interface RoomExtras {
-  git?: boolean;
-  onDriver?: (d: FakeDriver) => void;
-  persist?: () => void;
-  onEvent?: (ev: RoomEvent) => void;
-  release?: (dir: string) => Promise<void>;
-  now?: () => number;
-}
-
-const git = (dir: string, ...args: string[]) => execFileSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'core.autocrlf=false', ...args], { encoding: 'utf8', stdio: 'pipe' });
-
-async function makeRoom(name: string, settings: Partial<RoomSettings>, scripts: Record<string, Script>, extras: RoomExtras = {}) {
-  const dir = path.join(base, name, 'proj');
-  mkdirSync(dir, { recursive: true });
-  writeFileSync(path.join(dir, 'main.ts'), 'export const x = 1;\r\n');
-  if (extras.git) {
-    git(dir, 'init', '-q', '-b', 'main');
-    git(dir, 'add', '.');
-    git(dir, 'commit', '-qm', 'base');
-  }
-  const drivers: Record<string, FakeDriver> = {};
-  const all: FakeDriver[] = [];
-  let idle!: () => void;
-  let wait = new Promise<void>((r) => (idle = r));
-  let sawTurn = false;
-  const room = new Room({
-    projectDir: dir,
-    profiles,
-    settings,
-    worktreeRoot: path.join(base, name, 'wt'),
-    checkpoints: new Checkpoints(dir, path.join(base, name, 'cp.git')),
-    canAsk: () => true,
-    createDriver: (profile, cwd) => {
-      const d = new FakeDriver(profile, cwd, scripts[profile.id] ?? (() => '(없음)'));
-      all.push(d);
-      if (cwd === dir) drivers[profile.id] = d;
-      extras.onDriver?.(d);
-      return d;
-    },
-    persist: extras.persist,
-    releaseFolder: extras.release,
-    now: extras.now,
-    onEvent: (ev) => {
-      extras.onEvent?.(ev);
-      if (ev.type !== 'status') return;
-      if (ev.activeAgentId) sawTurn = true;
-      if (sawTurn && !ev.activeAgentId && !ev.queue.length && !ev.asking) {
-        sawTurn = false;
-        idle();
-      }
-    },
-  });
-  await room.init();
-  const post = async (text: string) => {
-    wait = new Promise<void>((r) => (idle = r));
-    room.postUser(text);
-    await wait;
-  };
-  const agentMsgs = () => room.snapshot().messages.filter((m) => m.author !== 'user' && m.author !== 'system');
-  const systemMsgs = () => room.snapshot().messages.filter((m) => m.author === 'system').map((m) => m.text);
-  /** Waits until no turn runs or waits (for tests that drive the room by hand). */
-  const settled = async () => {
-    const quiet = () => {
-      const s = room.snapshot();
-      return !s.activeAgentId && !s.queue.length && !s.asking;
-    };
-    for (let ok = 0; ok < 3; ok = quiet() ? ok + 1 : 0) await sleep(30);
-  };
-  return { room, dir, drivers, all, post, agentMsgs, systemMsgs, settled };
-}
-
-const fmt = (ms: ChatMessage[]) => ms.map((m) => `${m.author}${m.review ? '(review)' : ''}${m.askedBy ? `(ask:${m.askedBy})` : ''}`).join(' → ');
+import { base, check, failed, fmt, FakeDriver, gate, git, makeRoom, mine, own, profiles, sleep, until } from './fake-room';
 
 // 1. A changes a file, B reviews and sends it back, A answers "@b" without changing files: no further exchange.
 if (mine()) {
@@ -964,7 +794,10 @@ if (mine()) {
   t.room.postUser('/task @a 밖에서 할 일');
   t.room.postUser('/task @all 안에서 할 일');
   await until(() => t.room.snapshot().tasks.length === 7, 'two more tasks', 15000);
-  const [out, inside] = t.room.snapshot().tasks.slice(5);
+  // Whichever was made first.
+  const two = t.room.snapshot().tasks.slice(5);
+  const out = two.find((x) => x.description === '밖에서 할 일')!;
+  const inside = two.find((x) => x.description === '안에서 할 일')!;
   check(out.agentId === 'a' && inside.agentId === 'b' && !inside.group, 'a task may go to an agent outside the conversation, @all stays inside it', `${out.agentId} ${inside.agentId}`);
   const missed = () => t.systemMsgs().filter((m) => m.includes('시작하지 못한 /task')).length;
   check(missed() === 0, 'nothing is said when every line started a task');
@@ -1649,41 +1482,6 @@ if (mine()) {
   await t.room.followUpTask(first.id, '한 번 더');
   await until(() => first.status === 'done' && !first.followUp, 'follow-up done', 30000);
   check((seen['first job'] ?? '').includes(`#${grp[0].id}`), 'a follow-up hears of the others too');
-  await t.room.dispose();
-}
-
-// 30. Plan approval: with it on, the leader's /task lines wait on its message as a plan; the user's edits decide what
-// starts (agents that aren't on are left out), twice can't start them twice, and a dropped plan starts nothing.
-if (mine()) {
-  const t = await makeRoom('plan', { mode: 'parallel', leaderId: 'a', taskApproval: true, maxConcurrentTasks: 2 }, {
-    a: (p) => (p.includes('계획 세워') ? '나눌게요\n/task @b 화면 만들기\n/task @a @b 테스트 쓰기' : p.includes('다시') ? '/task @b 버릴 일' : '네'),
-    b: (_p, _r, _n, { cwd }) => {
-      writeFileSync(path.join(cwd, 'w.ts'), 'w\n');
-      return '했어요';
-    },
-  }, { git: true });
-  await t.post('계획 세워 줘');
-  const lead = t.agentMsgs().find((m) => m.author === 'a')!;
-  check(!t.room.snapshot().tasks.length && lead.proposal?.state === 'pending' && lead.proposal.items.length === 2 && lead.proposal.items[1].agentIds.join() === 'a,b', 'with approval on, /task lines become a plan and nothing starts', JSON.stringify(lead.proposal));
-  check(t.systemMsgs().some((m) => m.includes('작업 2개를 제안했어요')), 'the room says a plan waits');
-  const made = await t.room.approveProposal(lead.id, [{ agentIds: ['b', 'zzz'], description: '화면 만들기 (고침)' }, { agentIds: ['zzz'], description: '아무도 없음' }, { agentIds: ['b'], description: '  ' }]);
-  check(made.length === 1 && made[0].description === '화면 만들기 (고침)' && made[0].createdBy === 'a' && lead.proposal?.state === 'approved' && lead.proposal.tasks?.join() === made[0].id, "approving starts the plan as the user edited it, agents that aren't on left out", JSON.stringify(lead.proposal));
-  await t.room.approveProposal(lead.id).then(
-    () => check(false, 'a plan starts once'),
-    (e) => check(/이미 승인/.test(e.message) && t.room.snapshot().tasks.length === 1, 'a plan starts once', e.message),
-  );
-  await t.post('다시 계획');
-  const second = t.agentMsgs().find((m) => m.author === 'a' && m.text.includes('버릴 일'))!;
-  t.room.dropProposal(second.id);
-  await t.room.approveProposal(second.id).then(
-    () => check(false, 'a dropped plan starts nothing'),
-    (e) => check(/버린/.test(e.message) && second.proposal?.state === 'dropped' && t.room.snapshot().tasks.length === 1, 'a dropped plan starts nothing', e.message),
-  );
-  t.room.updateSettings({ taskApproval: false });
-  await t.post('다시 계획');
-  await until(() => t.room.snapshot().tasks.length === 2, 'task without approval', 10000);
-  check(!t.agentMsgs().filter((m) => m.author === 'a' && m.text.includes('버릴 일')).pop()!.proposal, 'with approval off, /task lines start at once as before');
-  await until(() => t.room.snapshot().tasks.every((x) => x.status !== 'running' && x.status !== 'queued'), 'tasks end', 30000);
   await t.room.dispose();
 }
 
@@ -2496,5 +2294,5 @@ if (mine()) {
 }
 
 rmSync(base, { recursive: true, force: true });
-console.log(failures ? `\n${failures}개 실패` : '\n모두 통과');
-process.exit(failures ? 1 : 0);
+console.log(failed() ? `\n${failed()}개 실패` : '\n모두 통과');
+process.exit(failed() ? 1 : 0);

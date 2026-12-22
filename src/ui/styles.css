@@ -563,11 +563,62 @@ kbd { font: 12px var(--mono); background: var(--panel-2); border: 1px solid var(
 .hooks-form label { display: flex; flex-direction: column; gap: 3px; font-size: 12.5px; color: var(--text-2); }
 .hooks-form .inp { width: 100%; resize: vertical; }
 .inp.mono { font-family: var(--mono); font-size: 12px; }
-.proposal { margin-top: 8px; border: 1px solid var(--line-2); border-radius: 8px; padding: 8px 10px; background: var(--panel-2); }
-.proposal.done { color: var(--text-2); font-size: 12.5px; padding: 5px 10px; }
-.proposal .p-head { font-weight: 600; margin-bottom: 6px; }
-.proposal .p-item { border-top: 1px solid var(--line); padding: 6px 0; }
-.proposal .p-item textarea { width: 100%; margin-top: 4px; }
+/* The card of a goal the leader split (JobCard) */
+.orc { margin-top: 10px; border: 1px solid var(--line-2); border-radius: 10px; background: var(--panel-2); max-width: 640px; overflow: hidden; }
+/* Beside an open panel the steps still fit in one line. */
+.orc { container-type: inline-size; }
+@container (max-width: 380px) { .orc .steps .ln { display: none; } }
+.orc.over { padding: 8px 14px; color: var(--text-2); font-size: 12.5px; }
+.orc.warned { border-color: #6b5426; }
+.orc .top { display: flex; align-items: center; gap: 8px; padding: 10px 14px; font-weight: 650; font-size: 13.5px; }
+.orc.warned .top { color: var(--warn); }
+.orc .top .r { margin-left: auto; font-weight: 400; color: var(--text-2); font-size: 12px; white-space: nowrap; }
+.orc .steps { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; padding: 0 14px 11px; font-size: 12.5px; color: var(--text-3); }
+.orc .steps span { display: inline-flex; align-items: center; gap: 5px; }
+.orc .steps .on { color: var(--text); font-weight: 650; }
+.orc .steps .ok { color: var(--ok); }
+.orc .steps .ln { width: 22px; height: 1px; margin-right: 2px; background: var(--line-2); }
+.orc .steps .dot, .orc .steps .hol { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
+.orc .steps .hol { background: none; border: 1.5px solid var(--text-3); }
+.orc .it { display: grid; grid-template-columns: 22px minmax(0, 1fr) auto; gap: 10px; padding: 10px 14px; border-top: 1px solid var(--line); align-items: start; }
+.orc .it b, .orc .it-open { font-weight: 650; }
+.orc .it-open { padding: 0; background: none; border: 0; color: var(--text); font-size: inherit; text-align: left; overflow-wrap: anywhere; }
+.orc .it-open:hover { text-decoration: underline; text-underline-offset: 3px; }
+.orc .it .d { color: var(--text-2); font-size: 12.5px; margin-top: 1px; overflow-wrap: anywhere; }
+.orc .it .f { color: var(--text-3); font: 11.5px/1.6 var(--mono); margin-top: 2px; overflow-wrap: anywhere; }
+.orc .it .full { margin: 8px 0 0; max-height: 260px; overflow: auto; padding: 8px 10px; border-radius: 7px; background: var(--bg); color: var(--text-2); font: 11.5px/1.55 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+.orc .more-link { margin-left: 6px; padding: 0; background: none; border: 0; color: var(--accent); font: inherit; }
+.orc .more-link:hover { text-decoration: underline; }
+.orc .it-form { display: flex; flex-direction: column; gap: 8px; margin: 8px 0 4px; }
+.orc .it-form label { display: flex; flex-direction: column; gap: 3px; color: var(--text-2); font-size: 12.5px; }
+.orc .it-form .inp { width: 100%; resize: vertical; }
+.orc .who2 { position: relative; display: inline-flex; align-items: center; color: var(--text-2); font-size: 12px; border: 1px solid var(--line-2); border-radius: 6px; white-space: nowrap; }
+.orc .who2:hover, .orc .who2:focus-within { border-color: #46506a; color: var(--text); }
+.orc .who2 select { appearance: none; background: none; border: 0; outline: none; color: inherit; font: inherit; padding: 2px 20px 2px 8px; max-width: 150px; cursor: pointer; field-sizing: content; }
+.orc .who2 option { background: var(--panel); color: var(--text); }
+.orc .who2 .ic { position: absolute; right: 5px; pointer-events: none; }
+.orc .st { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-2); white-space: nowrap; padding-top: 2px; }
+.orc .st.ok { color: var(--ok); }
+.orc .st.warn, .orc .say .warn { color: var(--warn); }
+.orc .say { color: var(--text-2); font-size: 12.5px; padding: 10px 14px; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.orc .say .add { color: var(--ok); }
+.orc .say .del { color: var(--err); }
+.orc .say .commit { display: flex; align-items: flex-start; gap: 7px; margin-top: 8px; color: var(--text); cursor: pointer; }
+.orc .say .commit input { margin-top: 3px; }
+.orc .say .commit small { display: block; color: var(--text-3); font-size: 12px; }
+.orc .acts2 { display: flex; gap: 8px; padding: 11px 14px; border-top: 1px solid var(--line); align-items: center; flex-wrap: wrap; }
+.orc .acts2 .sp { flex: 1; }
+.orc .acts2 .btn { padding: 5px 13px; }
+.orc .acts2 .btn.small { padding: 3px 10px; }
+.orc .ask { padding: 0 14px 12px; display: flex; flex-direction: column; gap: 7px; }
+.orc .ask .inp { width: 100%; resize: vertical; }
+.orc .orc-diff { padding: 0 14px 12px; max-height: 60vh; overflow: auto; }
+.side-work { margin-top: 8px; }
+.side-msg { margin-top: 8px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; }
+.side-msg.error { border-color: var(--err); }
+.side-msg .head { display: flex; align-items: center; gap: 7px; margin-bottom: 4px; }
+.side-msg .who { font-weight: 600; }
+.side-msg .time { color: var(--text-3); font-size: 12px; }
 .task .followup { margin-top: 8px; }
 .task .overlap { color: var(--warn); }
 .task .pr-line .ok { color: var(--ok); }
@@ -601,6 +652,8 @@ details.t-check pre { max-height: 220px; }
 .agent-pick input { margin: 0; }
 .task-group { border: 1px solid var(--line-2); border-radius: 9px; padding: 9px 11px 0; margin-bottom: 10px; }
 .task-group .tg-head { display: flex; gap: 6px; align-items: center; margin-bottom: 2px; }
+.task-group.shut { padding-bottom: 7px; }
+.task-group .tg-head .tools-sum { flex: 1; min-width: 0; color: var(--text); text-align: left; }
 .task-group .tg-head .t-title { font-weight: 600; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* Tasks: the task folder's terminal and files */

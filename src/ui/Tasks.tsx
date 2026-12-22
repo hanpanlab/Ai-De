@@ -1,13 +1,14 @@
 // The tasks tab: parallel tasks in their own git worktrees, and the per-project commands that prepare, check and follow them.
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { jobLive } from '../core/jobs';
 import type { DiffComment, TaskHooks, TaskInfo, TaskSchedule, TaskSpent, TaskStage } from '../core/types';
-import { durationText } from './Chat';
+import { durationText, SideMessage } from './Chat';
 import { call } from './api';
 import { Chevron, Icon } from './icons';
 import { EmptyState } from './Mascot';
 import { MenuButton, type MenuEntry } from './Menu';
 import { TaskFiles } from './TaskFiles';
-import { DiffView, money, NoRepo, timeText, tokens, useApp, useDraft, useOneAtATime } from './util';
+import { DiffView, focusMessage, money, NoRepo, timeText, tokens, useApp, useDraft, useOneAtATime } from './util';
 
 const ST_LABEL: Record<string, string> = { queued: '대기', running: '진행 중', done: '완료', failed: '실패', cancelled: '중단', merged: '병합됨', discarded: '폐기됨' };
 const STAGE_LABEL: Record<TaskStage, string> = { setup: '작업 준비 중', check: '확인 중', merge: '병합 중', postMerge: '병합 후 명령 중', pr: 'PR 만드는 중', sync: '최신 반영 중' };
@@ -366,6 +367,23 @@ function DiffCount({ stat }: { stat: string }) {
 
 const NO_COMMENTS: DiffComment[] = [];
 
+/** What the agents of a job's part said and did, reviews too; the conversation has only the card. */
+function SideWork({ t }: { t: TaskInfo }) {
+  const { state } = useApp();
+  const [open, setOpen] = useState(false);
+  const messages = state.room!.messages;
+  const list = useMemo(() => messages.filter((m) => m.side && m.taskId === t.id), [messages, t.id]);
+  if (!list.length) return null;
+  return (
+    <div className="side-work">
+      <button type="button" className="tools-sum" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <Chevron open={open} /> 한 일 보기 <span className="hint">{list.length}</span>
+      </button>
+      {open && list.map((m) => <SideMessage key={m.id} m={m} />)}
+    </div>
+  );
+}
+
 function TaskCard({ t, diff, onDiff }: { t: TaskInfo; diff: string | null; onDiff: (t: TaskInfo) => void }) {
   const { state, act, toast, confirm, showTab } = useApp();
   const [files, setFiles] = useState(false);
@@ -424,7 +442,9 @@ function TaskCard({ t, diff, onDiff }: { t: TaskInfo; diff: string | null; onDif
   const finished = t.status === 'done' || t.status === 'failed' || t.status === 'cancelled';
   // The folder is there from the start of the run until a merge or discard (a restart cancels a running task, keeps it).
   const hasFolder = t.status === 'running' || finished;
-  const canFollow = finished && !t.prUrl && !busy;
+  // A part of a job the leader split: its card in the conversation decides about it.
+  const locked = !!t.job;
+  const canFollow = finished && !t.prUrl && !busy && !locked;
   const openTodos = (t.todos ?? []).filter((x) => !x.done).length;
   const sendFollow = () =>
     sendOnce(async () => {
@@ -445,19 +465,20 @@ function TaskCard({ t, diff, onDiff }: { t: TaskInfo; diff: string | null; onDif
   const menu: MenuEntry[] = [
     { text: `브랜치 ${t.branch}` },
     canFollow && t.status === 'done' && { label: '후속 지시', icon: 'comment', title: FOLLOW_TIP, onClick: toggleFollow },
-    t.status === 'done' && !t.prUrl && !!t.diffStat && { label: 'PR 만들기', icon: 'pr', disabled: busy, title: '작업 브랜치를 올리고 GitHub PR을 만들어요 (gh 필요)', onClick: () => void pr() },
-    finished && !!hooks.check && { label: '확인 실행', icon: 'check', disabled: busy, title: `작업 폴더에서 실행: ${hooks.check}`, onClick: () => void act('task.check', { id: t.id }) },
+    t.status === 'done' && !locked && !t.prUrl && !!t.diffStat && { label: 'PR 만들기', icon: 'pr', disabled: busy, title: '작업 브랜치를 올리고 GitHub PR을 만들어요 (gh 필요)', onClick: () => void pr() },
+    finished && !locked && !!hooks.check && { label: '확인 실행', icon: 'check', disabled: busy, title: `작업 폴더에서 실행: ${hooks.check}`, onClick: () => void act('task.check', { id: t.id }) },
     t.status === 'done' &&
+      !locked &&
       !!hooks.check &&
       !!t.check &&
       !t.check.ok && { label: t.group ? '확인 없이 이걸로 병합' : '확인 없이 병합', icon: 'alert', disabled: busy || openTodos > 0, onClick: () => void merge(true) },
-    live && { label: '병합 전 할 일 적기', icon: 'list', title: '병합 전에 사람이 직접 할 일(화면 확인, 수동 테스트)을 적어요. 모두 체크해야 병합돼요', onClick: () => setAdding(true) },
+    live && !locked && { label: '병합 전 할 일 적기', icon: 'list', title: '병합 전에 사람이 직접 할 일(화면 확인, 수동 테스트)을 적어요. 모두 체크해야 병합돼요', onClick: () => setAdding(true) },
     'line',
     folder && { label: '작업 폴더 파일 보기', icon: 'folder', title: '작업 폴더의 파일을 읽기 전용으로 봐요', onClick: () => setFiles(true) },
     folder && { label: '작업 폴더 터미널', icon: 'terminal', title: '이 작업 폴더에서 터미널을 열어요', onClick: () => void terminal() },
     folder && !!hooks.dev && { label: '개발 서버 실행', icon: 'eye', title: `작업 폴더의 터미널에서 실행: ${hooks.dev}`, onClick: () => void terminal(true) },
     'line',
-    live && {
+    live && !locked && {
       label: '폐기',
       icon: 'trash',
       danger: true,
@@ -508,7 +529,7 @@ function TaskCard({ t, diff, onDiff }: { t: TaskInfo; diff: string | null; onDif
       {!!t.behind && t.status === 'done' && (
         <div className="row hint" style={{ gap: 8 }}>
           <span>프로젝트에 이 작업에 없는 커밋이 {t.behind}개 있어요.</span>
-          {!t.prUrl && (
+          {!t.prUrl && !locked && (
             <button className="btn small ghost" disabled={busy} onClick={() => act('task.sync', { id: t.id })} title="프로젝트의 최신 커밋을 이 작업 브랜치에 합쳐요. 충돌하면 에이전트가 풀어요">
               최신 반영
             </button>
@@ -526,7 +547,7 @@ function TaskCard({ t, diff, onDiff }: { t: TaskInfo; diff: string | null; onDif
         </details>
       )}
       <div className="t-actions">
-        {t.status === 'done' && (
+        {t.status === 'done' && !locked && (
           <button className="btn small primary" disabled={busy || openTodos > 0} onClick={() => merge()} title={openTodos ? `끝나지 않은 할 일이 ${openTodos}개 있어요` : undefined}>
             {t.group ? '이걸로 병합' : '병합'}
           </button>
@@ -559,6 +580,7 @@ function TaskCard({ t, diff, onDiff }: { t: TaskInfo; diff: string | null; onDif
           </button>
         )}
       </div>
+      {locked && <SideWork t={t} />}
       {follow !== null && canFollow && (
         <div className="followup">
           <textarea
@@ -628,6 +650,44 @@ function TaskGroup({ tasks, diffOf, onDiff }: { tasks: TaskInfo[]; diffOf: { id:
   );
 }
 
+/** The parts of a goal the leader split. What becomes of them is decided on the card, in the conversation it was asked in. */
+function JobGroup({ tasks, diffOf, onDiff }: { tasks: TaskInfo[]; diffOf: { id: string; diff: string } | null; onDiff: (t: TaskInfo) => void }) {
+  const { state } = useApp();
+  const m = state.room!.messages.find((x) => x.job?.id === tasks[0].job!.id);
+  const left = tasks.some((t) => t.status !== 'merged' && t.status !== 'discarded');
+  const [open, setOpen] = useState<boolean | null>(null);
+  // Over: one line, unless the reader opens it.
+  const shown = open ?? left;
+  return (
+    <div className={`task-group${shown ? '' : ' shut'}`}>
+      <div className="tg-head">
+        <button type="button" className="tools-sum" aria-expanded={shown} onClick={() => setOpen(!shown)}>
+          <Chevron open={shown} />
+          <span className="t-title" title={tasks[0].job!.title}>
+            {tasks[0].job!.title}
+          </span>
+          <span className="hint">작업 {tasks.filter((t) => !t.job!.whole).length}개</span>
+        </button>
+        {m && jobLive(m.job!) && (
+          <button type="button" className="btn small ghost" onClick={() => focusMessage(m.id)}>
+            카드로 가기
+          </button>
+        )}
+      </div>
+      {shown && (
+        <>
+          <div className="hint" style={{ marginBottom: 6 }}>
+            {!left ? '리더가 나눠 맡긴 일이에요.' : m ? '리더가 나눠 맡긴 일이에요. 합치거나 버리는 건 대화의 카드에서 정해요.' : '다른 대화에서 리더가 나눠 맡긴 일이에요. 그 대화의 카드에서 정해요.'}
+          </div>
+          {tasks.map((t) => (
+            <TaskCard key={t.id} t={t} diff={diffOf?.id === t.id ? diffOf.diff : null} onDiff={onDiff} />
+          ))}
+        </>
+      )}
+    </div>
+  );
+}
+
 export function TasksPanel() {
   const { state, act } = useApp();
   const room = state.room!;
@@ -664,10 +724,14 @@ export function TasksPanel() {
   const toggle = (id: string) => setPicked(agents.includes(id) ? agents.filter((x) => x !== id) : [...agents, id]);
 
   // Newest first; a group shows once, where its newest task would be.
-  const rows: ({ kind: 'one'; t: TaskInfo } | { kind: 'group'; id: string; tasks: TaskInfo[] })[] = [];
+  const rows: ({ kind: 'one'; t: TaskInfo } | { kind: 'group' | 'job'; id: string; tasks: TaskInfo[] })[] = [];
   const seen = new Set<string>();
   for (const t of [...room.tasks].reverse()) {
-    if (!t.group) rows.push({ kind: 'one', t });
+    if (t.job) {
+      const id = t.job.id;
+      if (!seen.has(id)) rows.push({ kind: 'job', id, tasks: room.tasks.filter((x) => x.job?.id === id) });
+      seen.add(id);
+    } else if (!t.group) rows.push({ kind: 'one', t });
     else if (!seen.has(t.group)) {
       seen.add(t.group);
       rows.push({ kind: 'group', id: t.group, tasks: room.tasks.filter((x) => x.group === t.group) });
@@ -717,6 +781,8 @@ export function TasksPanel() {
       {rows.map((r) =>
         r.kind === 'one' ? (
           <TaskCard key={r.t.id} t={r.t} diff={diffOf?.id === r.t.id ? diffOf.diff : null} onDiff={showDiff} />
+        ) : r.kind === 'job' ? (
+          <JobGroup key={r.id} tasks={r.tasks} diffOf={diffOf} onDiff={showDiff} />
         ) : (
           <TaskGroup key={r.id} tasks={r.tasks} diffOf={diffOf} onDiff={showDiff} />
         ),

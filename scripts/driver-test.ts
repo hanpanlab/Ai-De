@@ -357,7 +357,13 @@ for (const mode of ['nomode', 'modefail']) {
 {
   let open = 0;
   let closedEarly = 0;
+  let plan = '';
   const srv = http.createServer((req, res) => {
+    if (req.url === '/bridge/plan_tasks') {
+      req.on('data', (d) => (plan += d));
+      req.on('end', () => res.end(JSON.stringify(plan.includes('"files"') ? { ok: true, text: '받았어' } : { ok: false, error: '고쳐 줘' })));
+      return;
+    }
     req.resume();
     req.on('end', () => open++);
     res.on('close', () => {
@@ -385,6 +391,17 @@ for (const mode of ['nomode', 'modefail']) {
   await sleep(800);
   check(open === 0 && closedEarly === 1, 'notifications/cancelled closes the call', `open ${open}, closed early ${closedEarly}`);
   check(!out.includes('"id":5'), 'no reply is sent for the cancelled call');
+  // The leader's plan, as it is sent and answered; what is wrong with it comes back as an error to fix.
+  send({ jsonrpc: '2.0', id: 6, method: 'tools/list' });
+  send({ jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name: 'plan_tasks', arguments: { title: 't', tasks: [{ title: 'x', agent: 'b', work: 'w', done: 'd', files: ['a.ts'] }] } } });
+  const reply = (id: number) => out.split('\n').filter(Boolean).map((l) => JSON.parse(l)).find((m) => m.id === id)?.result;
+  for (const end = Date.now() + 5000; !reply(7) && Date.now() < end; ) await sleep(50);
+  check(JSON.parse(plan).args.tasks[0].files[0] === 'a.ts' && JSON.parse(plan).agent === 'a' && reply(7)?.content[0].text === '받았어' && !reply(7).isError, 'plan_tasks reaches the server as it was called', plan);
+  check(reply(6)?.tools.map((x: any) => x.name).join() === 'ask_agent,list_agents,plan_tasks', 'the bridge offers its three tools');
+  send({ jsonrpc: '2.0', id: 8, method: 'tools/call', params: { name: 'plan_tasks', arguments: { title: 't' } } });
+  plan = '';
+  for (const end = Date.now() + 5000; !reply(8) && Date.now() < end; ) await sleep(50);
+  check(reply(8)?.isError === true && reply(8).content[0].text === '고쳐 줘', 'what is wrong with a plan comes back as an error', JSON.stringify(reply(8)));
   child.stdin.end();
   srv.closeAllConnections();
   srv.close();

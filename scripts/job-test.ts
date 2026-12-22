@@ -1,0 +1,485 @@
+// 「리더에게 맡기기」 with scripted fake agents (no AI calls): the leader's plan, the parts' way through check, review and
+// send-backs, what the user decides on the card, putting the parts together and the merge.
+// Usage: npx tsx scripts/job-test.ts [part/parts]   (needs git on PATH)
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import * as G from '../src/core/git';
+import { isFine, lineOf, planFromLines, readPlan, sizeOf, testsPassed } from '../src/core/jobs';
+import type { Room } from '../src/core/room';
+import type { AgentProfile, ChatMessage, DriverEvents, Job, RoomSettings } from '../src/core/types';
+import { base, check, failed, gate, git, makeRoom, mine, profiles, until, type RoomExtras, type Script } from './fake-room';
+
+const three: AgentProfile[] = [...profiles, { ...profiles[1], id: 'c', name: 'C' }];
+
+interface Ctx {
+  cwd: string;
+  stop: Promise<void>;
+  ev: DriverEvents;
+  /** Which agent, and how often it was asked for this kind of thing (for this part) before, from 1. */
+  id: string;
+  n: number;
+}
+type Say = (prompt: string, ctx: Ctx) => Promise<string> | string;
+
+/** What the fake agents do; whatever is left out goes well. */
+interface Play {
+  /** The leader's answer in the conversation. */
+  lead?: (prompt: string, ctx: Ctx, room: Room) => Promise<string> | string;
+  /** A part, by its title. */
+  work?: Record<string, Say>;
+  review?: Say;
+  judge?: Say;
+  whole?: Say;
+  resolve?: Say;
+}
+
+const PLAN = {
+  title: '할 일 앱 다듬기',
+  tasks: [
+    { title: '마감일 넣기', agent: 'b', work: 'due.ts에 마감일을 만들어', done: '마감일을 고를 수 있다', files: ['due.ts'] },
+    { title: '검색 넣기', agent: 'c', work: 'find.ts에 검색을 만들어', done: '제목으로 찾을 수 있다', files: ['find.ts'] },
+  ],
+  finish: 'main.ts에 연결하고 시험하기',
+};
+const put = (cwd: string, file: string, text: string) => writeFileSync(path.join(cwd, file), text);
+const read = (dir: string, file: string) => (existsSync(path.join(dir, file)) ? readFileSync(path.join(dir, file), 'utf8').replace(/\r\n/g, '\n') : undefined);
+
+async function open(name: string, play: Play = {}, settings: Partial<RoomSettings> = {}, extras: RoomExtras = {}) {
+  const asked: { kind: string; id: string; prompt: string; cwd: string }[] = [];
+  const counts = new Map<string, number>();
+  let room!: Room;
+  const script =
+    (id: string): Script =>
+    async (p, role, _n, { cwd, stop, ev }) => {
+      const title = /\[작업 #\w+\] \(요청: .*\)\n(.+)/.exec(p)?.[1] ?? '';
+      const kind = p.includes('[리뷰 요청]') ? 'review' : p.includes('[리더가 정할 차례]') ? 'judge' : p.includes('[충돌 해결 요청]') ? 'resolve' : role !== 'worker' ? 'main' : /전체 목표: /.test(title) ? 'whole' : 'work';
+      const key = `${kind}:${kind === 'work' ? title : kind === 'review' ? (/맡은 일:\n(.+)/.exec(p)?.[1] ?? 'whole') : ''}`;
+      const n = (counts.get(key) ?? 0) + 1;
+      counts.set(key, n);
+      asked.push({ kind, id, prompt: p, cwd });
+      const ctx: Ctx = { cwd, stop, ev, id, n };
+      if (kind === 'review') return play.review?.(p, ctx) ?? 'LGTM';
+      if (kind === 'judge') return play.judge?.(p, ctx) ?? 'LGTM';
+      if (kind === 'resolve') return play.resolve?.(p, ctx) ?? '풀지 못했어요';
+      if (kind === 'whole') {
+        if (play.whole) return play.whole(p, ctx);
+        put(cwd, 'main.ts', 'export const x = 1; // connected\n');
+        return '다 됐어요. 둘을 합쳤고, 아직 프로젝트에는 넣지 않았어요.';
+      }
+      if (kind === 'work') {
+        const own = Object.entries(play.work ?? {}).find(([t]) => title.startsWith(t))?.[1];
+        if (own) return own(p, ctx);
+        put(cwd, title.startsWith('마감일') ? 'due.ts' : 'find.ts', `// ${title} ${n}\n`);
+        return `${title}: 다 했어요.\n- 파일 하나`;
+      }
+      if (id !== 'a') return '네';
+      if (play.lead) return play.lead(p, ctx, room);
+      if (!p.includes('나눠 줘')) return '네';
+      await room.planTasks('a', PLAN);
+      return '둘로 나눴어요.';
+    };
+  const t = await makeRoom(name, { mode: 'parallel', leaderId: 'a', maxConcurrentTasks: 2, ...settings }, { a: script('a'), b: script('b'), c: script('c') }, { git: true, profiles: three, ...extras });
+  room = t.room;
+  const card = (): ChatMessage | undefined => room.snapshot().messages.findLast((m) => m.job);
+  const job = (): Job => card()!.job!;
+  const kinds = (k: string) => asked.filter((x) => x.kind === k);
+  const idle = (what: string) => until(() => !room.isBusy(), what, 60000);
+  return { ...t, asked, kinds, card, job, idle };
+}
+/** The message of what it throws, or '' when it doesn't. */
+const refusal = (fn: () => unknown): Promise<string> => Promise.resolve().then(fn).then(() => '', (e) => String(e?.message ?? e));
+
+// 0. The helpers: a review's yes, one-line texts, test counts, sizes, plans.
+if (mine()) {
+  check(['LGTM', 'lgtm.', '**LGTM**', '통과', '통과.', ' "LGTM"\n좋아'].every(isFine) && !['LGTMish', '통과하지 못했어요', '이건 LGTM이 아니야', '고쳐 주세요'].some(isFine), 'what counts as nothing to fix');
+  check(lineOf('\n## **제목**\n본문') === '제목' && lineOf('- `a.ts`를 고쳐요') === 'a.ts를 고쳐요' && lineOf('가'.repeat(300)).length === 160, 'one line for the card, without Markdown');
+  check(
+    testsPassed(' Test Files  2 passed (2)\n      Tests  12 passed (12)\n') === 12 && testsPassed('# tests 5\n# pass 5\n# fail 0') === 5 && testsPassed('Tests: 1 skipped, 7 passed, 8 total') === 7 && testsPassed('  9 passing (12ms)') === 9 && testsPassed('> echo 12 passed\n4 passed') === 4 && testsPassed('12 passed\n3 passed') === undefined && testsPassed('ok') === undefined,
+    'how many tests passed, only when the output says it once',
+    [testsPassed(' Test Files  2 passed (2)\n      Tests  12 passed (12)\n'), testsPassed('# tests 5\n# pass 5\n# fail 0'), testsPassed('Tests: 1 skipped, 7 passed, 8 total'), testsPassed('  9 passing (12ms)')].join(),
+  );
+  check(JSON.stringify(sizeOf(' a | 2 +-\n 6 files changed, 184 insertions(+), 9 deletions(-)')) === '{"files":6,"added":184,"removed":9}' && sizeOf('') === undefined, 'files and lines from a diffstat');
+  const fix = async (more: object, i = 0) => refusal(() => readPlan({ ...PLAN, tasks: PLAN.tasks.map((t, k) => (k === i ? { ...t, ...more } : t)) }, three, 'a', 'C:\\work\\app'));
+  const gone = await fix({ agent: 'zzz', done: '' });
+  check(gone.includes('참가자가 아니야') && gone.includes('a, b, c') && gone.includes('done가 비어'), 'a plan is refused with everything that is wrong with it', gone);
+  check((await fix({ files: ['./Find.ts'] })).includes('같은 곳을 고쳐') && (await fix({ files: ['src/'] })) === '' && (await fix({ files: ['.'] })).includes('같은 곳을 고쳐'), 'two parts can not change the same file, or a folder around it');
+  check((await fix({ files: ['../x.ts'] })).includes('안의 경로') && (await fix({ files: ['D:/x.ts'] })).includes('안의 경로'), 'files outside the project are refused');
+  const plan = readPlan({ ...PLAN, tasks: JSON.stringify([{ ...PLAN.tasks[0], agent: '@B', files: 'C:\\work\\app\\src\\due.ts, b.ts' }, PLAN.tasks[1]]) }, three, 'a', 'C:\\work\\app');
+  check(plan.parts[0].agentId === 'b' && plan.parts[0].files.join() === 'src/due.ts,b.ts', 'a list sent as text, a name with @ and whole paths are understood', JSON.stringify(plan.parts[0]));
+  check((await refusal(() => readPlan({ title: 't', tasks: [{ ...PLAN.tasks[0], agent: 'a' }] }, three, 'a'))).includes('직접 해') && !(await refusal(() => readPlan({ title: 't', tasks: [PLAN.tasks[0]] }, three, 'a'))), 'one part is a plan only for another agent');
+  const l = planFromLines([{ agentIds: ['b', 'c'], description: '화면 | 화면을 만들어 | 완료 기준: 보인다 | 파일: a.ts, b.ts' }, { agentIds: ['c'], description: '테스트 쓰기' }]).parts;
+  check(l[0].agentId === 'b' && l[0].title === '화면' && l[0].work === '화면을 만들어' && l[0].done === '보인다' && l[0].files.join() === 'a.ts,b.ts' && l[1].work === '테스트 쓰기', 'a plan from /task lines', JSON.stringify(l));
+}
+
+// 1. All goes well: the plan waits, the parts are done side by side and reviewed, the leader puts them together, and only the user's click changes the project.
+if (mine()) {
+  const t = await open('happy', {
+    work: {
+      '마감일 넣기': (_p, { cwd, ev }) => {
+        ev.onUsage?.({ tokens: 1200 });
+        ev.onText('먼저 볼게요.');
+        ev.onTool({ id: 'x', title: 'edit', kind: 'edit', status: 'completed' });
+        put(cwd, 'due.ts', 'export const due = 1;\n');
+        return '**마감일**을 고를 수 있어요.\n- due.ts';
+      },
+    },
+  });
+  await t.post('마감일과 검색을 나눠 줘');
+  const m = t.card()!;
+  check(m.author === 'a' && m.text === '둘로 나눴어요.' && t.job().state === 'plan' && t.job().parts.length === 2 && !t.room.snapshot().tasks.length && !t.room.isBusy(), "the leader's plan waits on its message, nothing has started", JSON.stringify(t.job()));
+  check(t.kinds('main')[0].prompt.includes('plan_tasks') && t.kinds('main')[0].prompt.includes('「리더에게 맡기기」'), 'the leader is told when to split and how');
+  await t.post('어떻게 돼 가?');
+  check(t.kinds('main')[1].prompt.includes('[나눠 맡긴 일]') && t.kinds('main')[1].prompt.includes('카드의 시작 버튼'), "the leader's next turn knows of the plan");
+  const id = t.job().id;
+  await t.room.jobs.start(id, [{ at: 0, title: '마감일 넣기', work: 'due.ts에 마감일을 만들어 (고침)', done: '마감일을 고를 수 있다', agentId: 'b' }, { at: 1, title: '검색 넣기', work: PLAN.tasks[1].work, done: PLAN.tasks[1].done, agentId: 'c' }]);
+  check((await refusal(() => t.room.jobs.start(id))).includes('이미 시작한'), 'a plan starts once');
+  await until(() => t.job().state === 'ready', 'the job is ready', 60000);
+  await t.idle('idle after ready');
+  const work = t.kinds('work');
+  check(work.length === 2 && work[0].prompt.includes('(고침)') && work.every((w) => w.prompt.includes('[전체 목표] 마감일과 검색을 나눠 줘') && w.prompt.includes('완료 기준:') && w.prompt.includes('적힌 파일만') && !w.prompt.includes('[같은 프로젝트의 다른 작업]')), 'each agent gets the goal, its part, when it is done and its files, as the user edited it');
+  const rev = t.kinds('review');
+  check(rev.length === 3 && !rev.some((r) => r.prompt.includes('@b가 맡은') && r.id === 'b') && rev[0].id !== 'a' && rev[1].id !== 'a' && rev[2].id !== 'a' && rev[2].prompt.includes('// connected') && !rev[2].prompt.includes('export const due'), 'each part is reviewed by another agent, not the leader; the last review is about what the leader added', rev.map((r) => r.id).join());
+  const last = t.card()!;
+  check(last !== m && !m.job && last.told === true && last.author === 'a' && last.text.startsWith('다 됐어요') && t.room.snapshot().messages.filter((x) => x.job).length === 1, "the card moves to a new message with the leader's words");
+  const j = t.job();
+  check(j.parts[0].result === '마감일을 고를 수 있어요.' && j.parts.every((p) => p.state === 'passed' && p.reviewer) && j.tokens === 1200 && j.size?.files === 3 && j.ms > 0 && j.since === undefined, 'the card has what came of each part, the size, time and tokens', JSON.stringify([j.parts[0], j.size, j.tokens]));
+  check(read(t.dir, 'due.ts') === undefined && read(t.dir, 'main.ts') === 'export const x = 1;\n' && !(await G.hasChanges(t.dir)), "the project's files are as they were");
+  check(!t.systemMsgs().length && t.room.snapshot().messages.filter((x) => x.taskId).every((x) => x.side), 'the runs and reviews are not news in the conversation', t.systemMsgs().join(' | '));
+  const whole = t.room.snapshot().tasks.find((x) => x.job?.whole)!;
+  for (const [what, fn] of [['merge', () => t.room.mergeTask(whole.id)], ['discard', () => t.room.discardTask(whole.id)], ['follow-up', () => t.room.followUpTask(whole.id, 'x')], ['sync', () => t.room.syncTask(whole.id)], ['PR', () => t.room.beginPr(whole.id)]] as const)
+    check((await refusal(fn)).includes('카드에서 정해'), `the tab leaves it to the card: ${what}`);
+  check((await t.room.taskDiff(whole.id)).includes('due.ts'), 'its changes can be looked at');
+  check((await t.room.jobs.merge(id)) === true && t.job().state === 'merged', 'the user puts it in the project');
+  check(read(t.dir, 'due.ts') === 'export const due = 1;\n' && !!read(t.dir, 'find.ts') && read(t.dir, 'main.ts')!.includes('connected') && !(await G.hasChanges(t.dir)), 'then the project has it all');
+  const s = t.room.snapshot();
+  check(s.tasks.every((x) => x.status === 'merged' && !existsSync(x.worktree)) && !git(t.dir, 'branch', '--list', 'ai-de/*').trim(), 'folders and branches are gone', git(t.dir, 'branch', '--list', 'ai-de/*'));
+  check(t.systemMsgs().length === 1 && t.systemMsgs()[0].includes('「할 일 앱 다듬기」 결과를 프로젝트에 합쳤어요'), 'one notice says so', t.systemMsgs().join(' | '));
+  await t.post('고마워');
+  const now = t.kinds('main').at(-1)!.prompt;
+  check(now.includes('다 됐어요') && now.includes('합쳤어요') && !now.includes('[나눠 맡긴 일]') && !now.includes('LGTM'), 'the leader hears in the conversation how it ended', now.slice(-600));
+  check((await refusal(() => t.room.jobs.merge(id))).includes('합칠 수 없어요') && (await refusal(() => t.room.jobs.drop(id))).includes('끝난'), 'and that is that');
+  await t.room.dispose();
+}
+
+// 2. Who may hand in a plan, and when it counts.
+if (mine()) {
+  const errors: string[] = [];
+  const t = await open('rules', {
+    lead: async (p, { n }, room) => {
+      const plan = (x: any) => room.planTasks('a', x).catch((e) => void errors.push(e.message));
+      if (n === 1) return '작은 일이라 제가 했어요.';
+      if (n === 2) {
+        await plan({ title: 'x', tasks: [] });
+        await room.planTasks('b', PLAN).catch((e) => errors.push(e.message));
+        await plan(PLAN);
+        await plan({ ...PLAN, title: '두 번째' });
+        return '';
+      }
+      if (n === 3) {
+        await plan(PLAN);
+        throw new Error('사용량 한도');
+      }
+      if (p.includes('[사용자의 결정]')) {
+        await plan(PLAN);
+        return '혼자 할게요.\n/task @b 몰래 나누기';
+      }
+      if (p.includes('줄로')) return '이렇게요.\n/task @b 화면 | 화면을 만들어 | 완료 기준: 보인다 | 파일: s.ts\n/task @c 테스트 쓰기';
+      return '네';
+    },
+  });
+  await t.post('오타 고쳐 줘');
+  check(!t.card() && !t.room.snapshot().tasks.length, 'a small job has no card');
+  await t.post('나눠 줘');
+  check(t.job().title === '두 번째' && errors.length === 2 && errors[0].includes('비어') && errors[1].includes('리더만') && !!t.card()!.text.trim(), 'the last plan of a turn counts; only the leader makes one', errors.join(' | '));
+  const first = t.job();
+  await t.post('실패할 차례');
+  check(t.job() === first && first.state === 'plan', 'a turn that failed leaves no plan');
+  await t.post('줄로 써 줘');
+  const lines = t.job();
+  check(lines !== first && first.state === 'dropped' && lines.parts.map((p) => `${p.agentId}:${p.title}`).join() === 'b:화면,c:테스트 쓰기' && t.card()!.text === '이렇게요.', '/task lines of the leader are a plan too, and a new plan replaces the old one', JSON.stringify(lines.parts));
+  check((await refusal(() => t.room.jobs.start(first.id))).includes('취소한'), 'the replaced one can not be started');
+  check((await refusal(() => t.room.jobs.start(lines.id, []))).includes('남은 작업이 없어요') && (await refusal(() => t.room.jobs.start(lines.id, [{ at: 0, title: 'x', work: 'y', agentId: 'zzz' }]))).includes('골라'), 'a plan without parts or with an agent that is not there does not start');
+  t.room.jobs.alone(lines.id);
+  await t.settled();
+  check(lines.state === 'alone' && t.kinds('main').at(-1)!.prompt.includes('너 혼자') && errors.at(-1)!.includes('혼자') && t.job() === lines && !t.room.snapshot().tasks.length, 'told to do it alone, the leader can not split it again', JSON.stringify([lines.state, t.kinds('main').at(-1)!.prompt.includes('너 혼자'), errors.at(-1), t.job() === lines, t.room.snapshot().tasks.length]));
+  check(t.room.updateSettings({ redoLimit: 99 }).redoLimit === 2 && t.room.updateSettings({ redoLimit: 0 }).redoLimit === 0, 'only the offered numbers of send-backs are taken');
+  t.room.updateSettings({ mode: 'lead' });
+  await t.post('이제 혼자');
+  check(t.kinds('main').at(-1)!.prompt.includes('[역할 안내가 바뀌었어') && !t.kinds('main').at(-1)!.prompt.includes('plan_tasks'), 'the way of working is told again when it changes');
+  await t.post('또');
+  check(!t.kinds('main').at(-1)!.prompt.includes('[역할 안내가 바뀌었어'), 'and only then');
+  await t.room.dispose();
+}
+
+// 3. A failing check goes back with its output, a review's finding through the leader; at the limit the user decides.
+if (mine()) {
+  const t = await open(
+    'back',
+    {
+      work: {
+        '마감일 넣기': (_p, { cwd, n }) => (put(cwd, 'due.ts', n >= 2 ? 'ok\n' : 'bad\n'), '마감일을 넣었어요.'),
+        '검색 넣기': (_p, { cwd, n }) => (put(cwd, 'find.ts', `ok ${n}\n`), '검색을 넣었어요.'),
+      },
+      review: (p) => (p.includes('맡은 일:\n검색') ? '대소문자를 가려서 찾아요.\n소문자로 바꿔 비교해.' : 'LGTM'),
+      judge: () => '대소문자를 가리지 않게 해 주세요.\ntoLowerCase를 써.',
+    },
+    { hooks: { copy: [], setup: '', check: `node -e "const f=require('fs');if(f.existsSync('due.ts')&&f.readFileSync('due.ts','utf8').includes('bad')){console.log('fine\\nError: due is bad');process.exit(1)}console.log('Tests  3 passed')"`, postMerge: '', dev: '' }, redoLimit: 2 },
+  );
+  await t.post('나눠 줘');
+  const j = t.job();
+  await t.room.jobs.start(j.id);
+  await until(() => j.parts[0].state === 'passed' && j.parts[1].state === 'stuck', 'one passes, one is stuck', 90000);
+  await t.idle('idle at the stuck part');
+  const due = t.kinds('work').filter((x) => x.prompt.includes('마감일을 만들어'));
+  check(due.length === 2 && due[1].prompt.includes('확인 명령(') && due[1].prompt.includes('Error: due is bad') && due[1].cwd === due[0].cwd && j.parts[0].tries === 1, 'a failed check goes back to the same agent, with the output, in the same folder', due[1]?.prompt.slice(-500));
+  const find = t.kinds('work').filter((x) => x.prompt.includes('검색을 만들어'));
+  check(find.length === 3 && find[1].prompt.includes('(요청: @a (A))') && find[1].prompt.includes('toLowerCase') && t.kinds('judge').length === 3 && t.kinds('judge').every((x) => x.id === 'a'), 'the leader decides about a finding, and its words go back', `${find.length} ${t.kinds('judge').length}`);
+  check(j.state === 'work' && j.parts[1].tries === 2 && j.parts[1].say === '대소문자를 가리지 않게 해 주세요.' && j.parts[1].by === 'a' && !t.room.isBusy() && j.since === undefined, 'after two send-backs it waits for the user, and nothing runs', JSON.stringify(j.parts[1]));
+  check(t.card()!.told === true && t.card()!.text === '「검색 넣기」 작업이 두 번 다시 해도 리뷰를 통과하지 못했어요. 나머지는 끝났어요.', 'the leader says so', t.card()!.text);
+  const told = t.card();
+  await t.room.jobs.again(j.id, 1);
+  await until(() => j.parts[1].state === 'stuck', 'stuck again', 60000);
+  await t.idle('idle after once more');
+  check(j.parts[1].tries === 3 && t.card() === told && t.kinds('work').filter((x) => x.prompt.includes('검색을 만들어')).length === 4, 'once more is one more try; the card stays where it is');
+  await t.room.jobs.again(j.id, 1, true);
+  await until(() => j.parts[1].state === 'stuck', 'stuck with the leader', 60000);
+  await t.idle('idle after the leader');
+  const byLeader = t.kinds('work').at(-1)!;
+  check(j.parts[1].agentId === 'a' && byLeader.id === 'a' && byLeader.prompt.includes('넘겨받았어') && byLeader.prompt.includes('toLowerCase') && byLeader.cwd === find[0].cwd, 'the leader takes it over, in the same folder', byLeader.prompt.slice(-500));
+  t.room.jobs.skip(j.id, 1);
+  await until(() => j.state === 'ready', 'ready without it', 60000);
+  await t.idle('idle when ready');
+  const s = t.room.snapshot();
+  check(!t.kinds('whole')[0].prompt.includes('- 검색 넣기') && t.kinds('whole')[0].prompt.includes('사용자가 뺀 작업(넣지 마): 검색 넣기'), 'the leader puts together what is left');
+  const out = s.tasks.find((x) => x.title === '검색 넣기')!;
+  check(out.status === 'done' && !out.job && existsSync(out.worktree) && !!out.note, 'the one left out is a task of its own now');
+  check((await t.room.jobs.merge(j.id)) && read(t.dir, 'due.ts') === 'ok\n' && read(t.dir, 'find.ts') === undefined && existsSync(out.worktree), 'the merge has only the rest');
+  await t.room.dispose();
+}
+
+// 4. Two agents only, and one only: the leader reviews its helper's work itself; alone nobody does, and it says so.
+if (mine()) {
+  const two = await open('two', { review: (p, { n }) => (p.includes('마감일') && n === 1 ? '이름을 고쳐 주세요.' : 'LGTM') }, {}, { profiles });
+  await two.post('나눠 줘');
+  const errs = await refusal(() => 0);
+  check(errs === '' && !two.card(), 'a plan for an agent that is not there is refused');
+  await two.room.dispose();
+  const plan2 = { ...PLAN, tasks: [PLAN.tasks[0], { ...PLAN.tasks[1], agent: 'a' }] };
+  const lead = async (p: string, _c: Ctx, room: Room) => (p.includes('나눠 줘') ? (await room.planTasks('a', plan2), '나눴어요.') : '네');
+  const t = await open('two2', { lead, review: (_p, { id, n }) => (id === 'a' && n === 1 ? '이름을 고쳐 주세요.' : 'LGTM') }, {}, { profiles });
+  await t.post('나눠 줘');
+  await t.room.jobs.start(t.job().id);
+  await until(() => t.job().state === 'ready', 'ready with two', 60000);
+  check(t.job().parts[0].reviewer === 'a' && t.job().parts[1].reviewer === 'b' && t.job().parts[0].tries === 1 && !t.kinds('judge').length, "with two agents the leader's own finding goes straight back", JSON.stringify(t.job().parts.map((p) => [p.reviewer, p.tries])));
+  await t.idle('idle with two');
+  await t.room.dispose();
+  const both = { ...PLAN, tasks: PLAN.tasks.map((x) => ({ ...x, agent: 'a' })) };
+  const one = await open('one', { lead: async (p, _c, room) => (p.includes('나눠 줘') ? (await room.planTasks('a', both), '나눴어요.') : '네') }, { taskApproval: false }, { profiles: profiles.slice(0, 1) });
+  await one.post('나눠 줘');
+  await until(() => one.job().state === 'ready', 'ready alone', 60000);
+  check(one.job().parts.every((p) => !p.reviewer && p.say?.includes('리뷰할 다른 AI가 없어서')) && !one.kinds('review').length, 'nobody else there: no review, and the card says so; without the approval step it starts by itself', JSON.stringify(one.job().parts[0]));
+  await one.idle('idle alone');
+  await one.room.dispose();
+}
+
+// 5. Two parts change the same file after all: the leader resolves it, and goes on. A setup command that changes a file of a part is no obstacle.
+if (mine()) {
+  let fix = false;
+  const t = await open(
+    'clash',
+    {
+      work: {
+        '마감일 넣기': (_p, { cwd }) => (put(cwd, 'due.ts', 'due\n'), put(cwd, 'main.ts', 'export const x = "due";\n'), '했어요.'),
+        '검색 넣기': (_p, { cwd }) => (put(cwd, 'find.ts', 'find\n'), put(cwd, 'main.ts', 'export const x = "find";\n'), '했어요.'),
+      },
+      resolve: (_p, { cwd }) => (fix && put(cwd, 'main.ts', 'export const x = "due find";\n'), '풀었어요.'),
+      whole: (_p, { cwd }) => (put(cwd, 'app.ts', read(cwd, 'main.ts')!), '다 됐어요.'),
+    },
+    { hooks: { copy: [], setup: `node -e "require('fs').appendFileSync('main.ts','// setup\\n')"`, check: '', postMerge: '', dev: '' } },
+  );
+  await t.post('나눠 줘');
+  const j = t.job();
+  await t.room.jobs.start(j.id);
+  await until(() => j.whole?.state === 'stuck', 'the leader did not resolve it', 90000);
+  await t.idle('idle after the failed join');
+  check(j.whole!.say!.includes('충돌이 남아 있어요') && t.card()!.text.startsWith('합치는 일이 끝나지 못했어요') && (await refusal(() => t.room.jobs.skip(j.id, 'whole'))).includes('뺄 수 없어요') && (await refusal(() => t.room.jobs.asIs(j.id))).includes('볼 결과가 없어요'), 'a conflict left in stops the job there', JSON.stringify(j.whole));
+  check(t.kinds('review').some((r) => r.prompt.includes('맡은 파일이 아닌데 고친 파일: main.ts')), 'the reviewer is told of files that were not its part');
+  const before = t.room.snapshot().tasks.filter((x) => x.job?.whole);
+  fix = true;
+  await t.room.jobs.again(j.id, 'whole');
+  await until(() => j.state === 'ready', 'ready after resolving', 90000);
+  await t.idle('idle after resolving');
+  check(before[0].status === 'discarded' && t.kinds('resolve').length === 2 && t.kinds('resolve')[0].prompt.includes('main.ts'), 'it is put together afresh, and the leader resolves the conflict');
+  await t.room.jobs.merge(j.id);
+  check(read(t.dir, 'main.ts') === 'export const x = "due find";\n' && read(t.dir, 'app.ts')!.includes('due find') && read(t.dir, 'due.ts') === 'due\n' && read(t.dir, 'find.ts') === 'find\n', "both parts' changes are in, and what setup did is not", JSON.stringify([read(t.dir, 'main.ts'), read(t.dir, 'app.ts')]));
+  await t.room.dispose();
+}
+
+// 6. The project moves on before the merge: what the merge would make is checked first; conflicts go to the leader.
+if (mine()) {
+  const t = await open('moved', {
+    resolve: (_p, { cwd }) => (put(cwd, 'main.ts', 'export const x = 2; // connected\n'), '맞췄어요.'),
+  });
+  await t.post('나눠 줘');
+  const j = t.job();
+  await t.room.jobs.start(j.id);
+  await until(() => j.state === 'ready', 'ready', 60000);
+  await t.idle('idle');
+  put(t.dir, 'main.ts', 'export const x = 9; // not committed\n');
+  check((await refusal(() => t.room.jobs.merge(j.id))).includes('겹쳐요: main.ts') && j.state === 'ready', "the user's own uncommitted edits of the same file stop the merge");
+  put(t.dir, 'main.ts', 'export const x = 2;\n');
+  put(t.dir, 'other.ts', 'other\n');
+  git(t.dir, 'add', '.');
+  git(t.dir, 'commit', '-qm', 'the user goes on');
+  check((await t.room.jobs.merge(j.id)) === false, 'a conflict with the project is not merged');
+  await until(() => j.state === 'ready', 'ready again', 60000);
+  await t.idle('idle again');
+  const last = t.kinds('review').at(-1)!;
+  check(t.kinds('resolve').length === 1 && last.prompt.includes('due.ts') && !last.prompt.includes('other.ts'), 'the leader resolves it, and all of the result is reviewed, not what the project had', last.prompt.slice(-700));
+  check((await t.room.jobs.merge(j.id)) === true && read(t.dir, 'main.ts') === 'export const x = 2; // connected\n' && read(t.dir, 'other.ts') === 'other\n' && !!read(t.dir, 'due.ts'), 'then it goes in');
+  await t.room.dispose();
+}
+
+// 7. Stopping, going on, a restart in between, asking for a change, throwing away.
+if (mine()) {
+  let hold = gate();
+  const t = await open('stop', {
+    work: {
+      '마감일 넣기': async (_p, { cwd, n, stop }) => {
+        put(cwd, 'due.ts', `half ${n}\n`);
+        if (n === 1) await stop;
+        return '했어요.';
+      },
+    },
+    review: async (p, { stop, n }) => {
+      if (p.includes('맡은 일:\n검색') && n === 1) {
+        hold.open();
+        await stop;
+        return '중단';
+      }
+      return 'LGTM';
+    },
+  });
+  await t.post('나눠 줘');
+  let j = t.job();
+  await t.room.jobs.start(j.id);
+  await hold.wait;
+  check(t.room.isBusy() && j.parts[1].state === 'review', 'a review counts as busy');
+  await t.room.jobs.stop(j.id);
+  check(j.state === 'stopped' && !t.room.isBusy() && t.all.filter((d) => d.cwd !== t.dir).every((d) => d.disposed) && !t.systemMsgs().length, 'stopping ends its agents and reviews', JSON.stringify([j.state, t.room.isBusy(), t.systemMsgs()]));
+  await t.room.jobs.resume(j.id);
+  await until(() => j.state === 'ready', 'ready after going on', 60000);
+  await t.idle('idle after going on');
+  const due = t.kinds('work').filter((x) => x.prompt.includes('마감일을 만들어'));
+  check(due.length === 2 && due[0].cwd === due[1].cwd && due[1].prompt.includes('이어서') && t.kinds('work').length === 3, 'it goes on where it was: the one half done in its folder, the finished one straight to its review', `${due.length} ${t.kinds('work').length}`);
+  await t.room.jobs.change(j.id, '버튼을 오른쪽으로 옮겨 줘');
+  await until(() => j.state === 'ready', 'ready after the change', 60000);
+  await t.idle('idle after the change');
+  const w = t.kinds('whole').at(-1)!;
+  check(t.kinds('whole').length === 2 && w.prompt.includes('(요청: @user (사용자))\n버튼을 오른쪽으로') && w.cwd === t.kinds('whole')[0].cwd, 'what the user asks for goes to the leader, on the same result', w.prompt.slice(-600));
+  await t.room.jobs.drop(j.id);
+  check(j.state === 'dropped' && t.room.snapshot().tasks.every((x) => x.status === 'discarded' && !existsSync(x.worktree)) && !git(t.dir, 'branch', '--list', 'ai-de/*').trim() && read(t.dir, 'due.ts') === undefined, 'thrown away, nothing is left of it');
+  await t.room.dispose();
+
+  hold = gate();
+  const never: Say = async (_p, { cwd, stop, n }) => (put(cwd, 'due.ts', 'half\n'), n === 1 && (hold.open(), await stop), '했어요.');
+  const r1 = await open('restart', { work: { '마감일 넣기': never } });
+  await r1.post('나눠 줘');
+  await r1.room.jobs.start(r1.job().id);
+  await hold.wait;
+  await until(() => r1.job().parts[1].state === 'passed', 'the other one passes', 30000);
+  const kept = JSON.parse(JSON.stringify({ messages: r1.room.snapshot().messages, tasks: r1.room.snapshot().tasks }));
+  await r1.room.dispose();
+  const r2 = await open('restart', {}, {}, { from: kept });
+  j = r2.job();
+  check(j.state === 'stopped' && !!j.note?.includes('다시 시작') && !r2.room.isBusy() && j.parts[1].state === 'passed', 'after a restart it has stopped, with what was finished', JSON.stringify([j.state, j.note]));
+  await r2.room.jobs.resume(j.id);
+  await until(() => j.state === 'ready', 'ready after a restart', 60000);
+  await r2.idle('idle after a restart');
+  check(r2.kinds('work').length === 1 && r2.kinds('whole').length === 1, 'and goes on from there');
+  await r2.room.clear();
+  check(!r2.room.snapshot().messages.length && r2.room.snapshot().tasks.length === 3 && r2.room.snapshot().tasks.every((x) => !x.job && x.note), 'a cleared conversation leaves the tasks to the tab', JSON.stringify(r2.room.snapshot().tasks.map((x) => [x.status, !!x.job])));
+  await r2.room.dispose();
+}
+
+// 8. Errors: an agent that fails, a reviewer that fails, a task stopped in the tab, a check stopped; another conversation's job is left alone.
+if (mine()) {
+  const t = await open(
+    'errors',
+    {
+      work: {
+        '마감일 넣기': (_p, { n, cwd }) => {
+          if (n === 1) throw new Error('사용량 한도에 닿았어요\n자세히');
+          put(cwd, 'due.ts', 'due\n');
+          return '했어요.';
+        },
+      },
+      review: (p, { id }) => {
+        if (id !== 'a') throw new Error('로그인이 필요해요');
+        return p.includes('맡은 일:\n마감일') ? 'LGTM' : 'LGTM';
+      },
+    },
+    { maxConcurrentTasks: 1 },
+  );
+  await t.post('나눠 줘');
+  const j = t.job();
+  await t.room.jobs.start(j.id);
+  await until(() => j.parts[0].state === 'stuck' && j.parts[1].state === 'passed', 'one failed, one passed', 60000);
+  await t.idle('idle after errors');
+  check(j.parts[0].say === '사용량 한도에 닿았어요' && j.parts[0].tries === 0 && t.card()!.text === '「마감일 넣기」 작업이 끝나지 못했어요. 나머지는 끝났어요.', 'a part whose agent failed waits for the user at once', `${j.parts[0].say} / ${t.card()!.text}`);
+  check(j.parts[1].reviewer === 'a', 'a reviewer that fails is replaced by the next one');
+  await t.room.jobs.again(j.id, 0);
+  await until(() => j.state === 'ready', 'ready after once more', 60000);
+  await t.idle('idle after once more');
+  const other = await open('errors', {}, {}, { from: { messages: [], tasks: JSON.parse(JSON.stringify(t.room.snapshot().tasks)) } });
+  check((await refusal(() => other.room.discardTask(t.room.snapshot().tasks[0].id))).includes('맡긴 대화의 카드'), "another conversation can't take a job's task apart");
+  await other.room.dispose();
+  await t.room.dispose();
+
+  const s = await open('cancel', { work: { '마감일 넣기': async (_p, { stop }) => (await stop, '중단') } });
+  await s.post('나눠 줘');
+  await s.room.jobs.start(s.job().id);
+  await until(() => s.kinds('work').some((x) => x.prompt.includes('마감일을 만들어')), 'the part runs', 30000);
+  await s.room.cancelTask(s.job().parts[0].taskId!);
+  await until(() => s.job().parts[0].state === 'stuck' && s.job().parts[1].state === 'passed', 'stopped in the tab', 30000);
+  check(s.job().parts[0].say === '작업을 중단했어요.', 'a part stopped in the tab waits for the user');
+  await s.idle('idle after the cancel');
+  await s.room.jobs.drop(s.job().id);
+  await s.room.dispose();
+}
+
+// 9. Files not committed yet: named on the plan, committed only when the user ticks it, never one that may hold a secret.
+if (mine()) {
+  const t = await open('dirty', {}, {}, { risky: (f) => f.filter((x) => x === '.env') });
+  put(t.dir, 'new.ts', 'new\n');
+  put(t.dir, '.env', 'KEY=1\n');
+  await t.post('나눠 줘');
+  const j = t.job();
+  check(j.dirty?.total === 2 && j.dirty.names.join() === '.env,new.ts', 'the plan names what is not committed', JSON.stringify(j.dirty));
+  const no = await refusal(() => t.room.jobs.start(j.id, undefined, true));
+  check(no.includes('.env') && j.state === 'plan' && git(t.dir, 'log', '--oneline').trim().split('\n').length === 1, 'a file that may hold a secret is not committed, and nothing starts', no);
+  put(t.dir, '.gitignore', '.env\n');
+  await t.room.jobs.start(j.id, undefined, true);
+  await until(() => j.state === 'ready', 'ready', 60000);
+  await t.idle('idle');
+  check(!j.dirty && git(t.dir, 'show', '--name-only', '--format=', 'HEAD').trim().split('\n').sort().join() === '.gitignore,new.ts' && t.kinds('work').every((w) => existsSync(path.join(w.cwd, 'new.ts'))), 'ticked, the files are committed first and the parts have them', git(t.dir, 'show', '--name-only', '--format=', 'HEAD'));
+  await t.room.dispose();
+
+  const u = await open('undirty');
+  put(u.dir, 'new.ts', 'new\n');
+  await u.post('나눠 줘');
+  await u.room.jobs.start(u.job().id);
+  check(u.job().note === '커밋하지 않은 파일 1개는 작업에 들어가지 않았어요.' && git(u.dir, 'status', '--porcelain').trim() === '?? new.ts', 'not ticked, they stay as they are and the card says so', u.job().note);
+  await u.room.jobs.drop(u.job().id);
+  await u.room.dispose();
+
+  // Without git the leader is not told to split, and its lines start nothing.
+  const n = await open('nogit', { lead: async (p, _c, room) => `${await room.planTasks('a', PLAN).catch((e) => e.message)}\n/task @b 나누기` }, {}, { git: false });
+  await n.post('나눠 줘');
+  check(!n.kinds('main')[0].prompt.includes('plan_tasks') && n.agentMsgs()[0].text.includes('git 커밋이 없어서') && !n.card() && n.systemMsgs().some((m) => m.includes('커밋이 하나는')), 'without git nothing is split', n.systemMsgs().join(' | '));
+  await n.room.dispose();
+}
+
+void base;
+console.log(failed() ? `\n${failed()}개 실패` : '\n모두 통과');
+process.exit(failed() ? 1 : 0);

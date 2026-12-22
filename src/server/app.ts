@@ -15,7 +15,7 @@ import { PROFILE_UPGRADES, upgradeSavedProfiles } from '../core/presets';
 import { killTree, nodeRuntime, onEnded, programPath, resolveCommand, run, runtimeDir, setToolsDir, startApart, which } from '../core/proc';
 import { TOOL_COMMANDS, TOOLS, type ToolId } from '../core/providers';
 import { BRIDGE_SERVER, Room, taskDir } from '../core/room';
-import { envCheck, gitIdentity, initRepo, setGitIdentity, type EnvItem, type WindowInfo } from './envcheck';
+import { envCheck, gitIdentity, initRepo, risky, setGitIdentity, type EnvItem, type WindowInfo } from './envcheck';
 import { castOf, type AgentProfile, type Attachment, type Cast, type ChatMessage, type PrStatus, type RoomEvent, type RoomSettings, type StartSetup, type TaskInfo, type ToolDetail } from '../core/types';
 import { acpMcpServers, BROWSER_MANIFEST, EXAMPLE_MANIFEST, expandCommand, loadPlugins, MANIFEST, pluginFingerprint, pluginInfo, type LoadedPlugin } from './plugins';
 import { readJsonFile, writeFileAtomic } from './files';
@@ -799,6 +799,7 @@ export class App {
             }),
       checkpoints: proj.checkpoints,
       canAsk: (profile) => profile.driver !== 'api' && !!this.bridge,
+      risky: (files) => files.filter((f) => risky(proj.dir, f)),
       onEvent: (ev: RoomEvent) => {
         if (ev.type === 'agent-log') {
           this.log?.agent(ev.agentId, ev.line);
@@ -825,7 +826,7 @@ export class App {
     this.saveProjectData();
   }
 
-  /** Ai-De's own MCP server for one agent's session (ask_agent, list_agents). */
+  /** Ai-De's own MCP server for one agent's session (ask_agent, list_agents, plan_tasks). */
   private bridgeServers(profile: AgentProfile): any[] {
     const b = this.bridge;
     if (!b || !existsSync(b.script)) return [];
@@ -844,6 +845,7 @@ export class App {
     const room = this.room;
     if (!room) throw new Error('열린 대화방이 없어');
     if (tool === 'list_agents') return room.listAgents(agentId);
+    if (tool === 'plan_tasks') return room.planTasks(agentId, args);
     if (tool === 'ask_agent') return room.askAgent(agentId, String(args?.agent ?? ''), String(args?.question ?? ''), signal);
     throw new Error(`없는 도구야: ${tool}`);
   }
@@ -892,11 +894,15 @@ export class App {
     });
   }
 
+  /** What a conversation shows: not what went on inside the parts of a job. */
   private sessionMessages(id: string): ChatMessage[] {
     const proj = this.project;
     if (!proj) return [];
-    if (id === proj.data.activeSession && this.room) return this.room.snapshot().messages;
-    return readJsonFile<{ messages: ChatMessage[] }>(this.sessionFile(id), (d) => !!d && Array.isArray(d.messages)).value?.messages ?? [];
+    const all =
+      id === proj.data.activeSession && this.room
+        ? this.room.snapshot().messages
+        : (readJsonFile<{ messages: ChatMessage[] }>(this.sessionFile(id), (d) => !!d && Array.isArray(d.messages)).value?.messages ?? []);
+    return all.filter((m) => !m.side);
   }
 
   /** A conversation as Markdown, for the user to keep or share. Thought processes are left out. */
@@ -920,6 +926,7 @@ export class App {
       if (m.reply) lines.push(`> ${who(m.reply.author)}에게 답장: ${m.reply.text.replace(/\s+/g, ' ')}`, '');
       if (m.plan?.length) lines.push(...m.plan.map((e) => `- [${e.status === 'completed' ? 'x' : ' '}] ${e.content}`), '');
       lines.push(m.text || (m.reacted ? `${m.reacted.join(' ')} 로 반응했어요` : ''), '');
+      if (m.job) lines.push(`*나눠 맡긴 일: ${m.job.title}*`, '', ...m.job.parts.map((p) => `- ${p.title} (${who(p.agentId)})${p.result ? `: ${p.result}` : ''}`), '');
       if (m.reactions?.length) lines.push(m.reactions.map((r) => `${r.emoji} ${r.by.map((x) => (x === 'user' ? '나' : (names.get(x) ?? x))).join(', ')}`).join(' · '), '');
       if (m.attachments?.length) lines.push(...m.attachments.map((a) => `*(첨부 이미지: ${a.name})*`), '');
       if (m.tools?.length) lines.push(`<details><summary>도구 ${m.tools.length}개</summary>`, '', ...m.tools.map((t) => `- ${t.title}${t.status === 'failed' ? ' (실패)' : ''}`), '', '</details>', '');
@@ -1024,11 +1031,16 @@ export class App {
     const active = proj.data.activeSession === id;
     if (active) this.assertIdle();
     if (active && this.room) {
+      await this.room.jobs.leave();
       await this.room.dispose();
       this.room = undefined;
     }
     proj.data.sessions.splice(idx, 1);
-    const atts: { id: string }[] = readJsonFile<{ messages: ChatMessage[] }>(this.sessionFile(id), (d) => !!d && Array.isArray(d.messages)).value?.messages.flatMap((m) => m.attachments ?? []) ?? [];
+    const old = readJsonFile<{ messages: ChatMessage[] }>(this.sessionFile(id), (d) => !!d && Array.isArray(d.messages)).value?.messages ?? [];
+    // Tasks are the project's: those of a job whose card goes now are decided about in the 작업 tab.
+    const jobs = new Set(old.flatMap((m) => (m.job ? [m.job.id] : [])));
+    if (jobs.size) this.room?.jobs.free(jobs);
+    const atts: { id: string }[] = old.flatMap((m) => m.attachments ?? []);
     atts.push(...this.toolImages(this.toolsFile(id)));
     for (const a of atts) {
       if (!ATTACHMENT_RE.test(a.id)) continue;

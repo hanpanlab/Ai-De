@@ -1,5 +1,6 @@
 // Desktop notifications while the window is in the background: agents finished, an approval is waiting, a task ended.
 import { useEffect, useRef, useState } from 'react';
+import { stuckParts } from '../core/jobs';
 import type { UiState } from './store';
 
 const PREF_KEY = 'ai-de.notify';
@@ -25,7 +26,7 @@ export function useNotifications(state: UiState) {
   const [pref, setPref] = useState<NotifyPref>(readPref);
   const [perm, setPerm] = useState(permission);
   const unseen = useRef(0);
-  const prev = useRef<{ busy: boolean; perms: Set<string>; tasks: Map<string, string>; project?: string } | null>(null);
+  const prev = useRef<{ busy: boolean; perms: Set<string>; tasks: Map<string, string>; job?: string; project?: string } | null>(null);
 
   // Back in front: clear the count in the title.
   useEffect(() => {
@@ -57,6 +58,9 @@ export function useNotifications(state: UiState) {
   };
 
   const room = state.room;
+  // The latest job the leader split, and where it is: its card asks the user when a part is stuck and when all is ready.
+  const job = room?.messages.findLast((m) => m.job)?.job;
+  const jobAt = job && `${job.id}:${stuckParts(job).length ? 'stuck' : job.state}`;
   useEffect(() => {
     if (!room) {
       prev.current = null;
@@ -66,7 +70,7 @@ export function useNotifications(state: UiState) {
     const perms = new Set(room.permissions.map((p) => p.id));
     const tasks = new Map(room.tasks.map((t) => [t.id, t.status]));
     const was = prev.current;
-    prev.current = { busy, perms, tasks, project: room.projectDir };
+    prev.current = { busy, perms, tasks, job: jobAt, project: room.projectDir };
     // First look at a room (connect, project switch): what is already there is not news.
     if (!was || was.project !== room.projectDir) return;
     const name = (id: string) => state.config?.profiles.find((p) => p.id === id)?.name ?? id;
@@ -74,17 +78,23 @@ export function useNotifications(state: UiState) {
     for (const p of room.permissions) {
       if (!was.perms.has(p.id)) show(`승인이 필요해요 · ${name(p.agentId)}`, p.about ?? p.title, 'ai-de-perm');
     }
+    if (job && jobAt !== was.job) {
+      if (jobAt!.endsWith(':stuck')) show('막힌 작업이 있어요. 어떻게 할지 정해 주세요', job.title, 'ai-de-job');
+      if (job.state === 'ready') show('다 됐어요. 합칠지 정해 주세요', job.title, 'ai-de-job');
+    }
     for (const t of room.tasks) {
+      // A part of a job: its card says it all.
+      if (t.job) continue;
       const before = was.tasks.get(t.id);
       if (before === t.status) continue;
       if (t.status === 'done') show(`작업 #${t.id} 끝났어요 · ${name(t.agentId)}`, t.description, 'ai-de-task');
       if (t.status === 'failed') show(`작업 #${t.id} 실패했어요 · ${name(t.agentId)}`, t.error ?? t.description, 'ai-de-task');
     }
     if (was.busy && !busy) {
-      const last = [...room.messages].reverse().find((m) => m.author !== 'user' && m.author !== 'system');
-      show(last ? `${name(last.author)} 답이 끝났어요` : '에이전트 답이 끝났어요', (last?.text || last?.reacted?.join(' ') || '').replace(/\s+/g, ' ').trim(), 'ai-de-done');
+      const last = [...room.messages].reverse().find((m) => m.author !== 'user' && m.author !== 'system' && !m.side);
+      show(last?.job?.state === 'plan' ? '계획이 나왔어요. 확인해 주세요' : last ? `${name(last.author)} 답이 끝났어요` : '에이전트 답이 끝났어요', (last?.text || last?.reacted?.join(' ') || '').replace(/\s+/g, ' ').trim(), 'ai-de-done');
     }
-  }, [room?.activeAgentId, room?.queue.length, room?.asking, room?.permissions, room?.tasks, room?.projectDir]);
+  }, [room?.activeAgentId, room?.queue.length, room?.asking, room?.permissions, room?.tasks, room?.projectDir, jobAt]);
 
   const click = async (): Promise<string | undefined> => {
     const p = permission();

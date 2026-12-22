@@ -54,7 +54,7 @@ function Members({ members, close }: { members: AgentProfile[]; close: () => voi
   // Each agent's latest context report in this conversation.
   const usage = useMemo(() => {
     const out = new Map<string, UsageInfo>();
-    for (const m of state.room?.messages ?? []) if (m.usage && (m.usage.used || m.usage.cost || m.usage.output)) out.set(m.author, m.usage);
+    for (const m of state.room?.messages ?? []) if (!m.side && m.usage && (m.usage.used || m.usage.cost || m.usage.output)) out.set(m.author, m.usage);
     return out;
   }, [state.room?.messages]);
   return (

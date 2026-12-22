@@ -36,8 +36,8 @@
     </td>
     <td align="center" valign="top" width="33%">
       <img src="docs/images/feature-parallel.png" height="130" alt=""><br>
-      <b>동시에 일해요</b><br><br>
-      같은 일을 여럿에게 맡기고, 결과를 비교해 마음에 드는 쪽을 골라 합쳐요.
+      <b>나눠서 동시에 일해요</b><br><br>
+      목표만 적으면 리더가 일을 나누고, 서로 리뷰한 결과를 합쳐 줘요. 합칠지는 내가 정해요.
     </td>
     <td align="center" valign="top" width="33%">
       <img src="docs/images/feature-install.png" height="130" alt=""><br>

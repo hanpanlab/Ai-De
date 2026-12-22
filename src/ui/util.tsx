@@ -24,19 +24,22 @@ export interface Ctx {
   pickFolder: (o: FolderPickOpts) => Promise<string | null>;
 }
 
-/** A name with 이 or 가 as it is read out: Korean by its last letter, English roughly by its sound (GPT가, Grok이). */
-export function subject(name: string): string {
+/** Whether a name ends in a consonant as it is read out: Korean by its last letter, English roughly by its sound (GPT, Grok). */
+function closed(name: string): boolean {
   const word = /[\p{L}\p{N}]+(?=[^\p{L}\p{N}]*$)/u.exec(name)?.[0] ?? '';
   const c = word.at(-1) ?? '';
-  const closed = /[가-힣]/.test(c)
+  return /[가-힣]/.test(c)
     ? (c.charCodeAt(0) - 0xac00) % 28 > 0
     : /\d/.test(c)
       ? '013678'.includes(c)
       : word === word.toUpperCase()
         ? /[LMNR]$/.test(word)
         : /([lmn]|ng|o[kt]|[aio]p)$/i.test(word);
-  return name + (closed ? '이' : '가');
 }
+/** With 이 or 가: GPT가, Grok이. */
+export const subject = (name: string): string => name + (closed(name) ? '이' : '가');
+/** With 을 or 를: main.ts를, package.json을. */
+export const object = (name: string): string => name + (closed(name) ? '을' : '를');
 
 /** In the place of what couldn't be loaded (why was in the notice), with a way to try again. */
 export function LoadFailed({ again }: { again: () => void }) {

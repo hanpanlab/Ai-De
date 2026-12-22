@@ -14,6 +14,7 @@
     "test:headless": "tsx scripts/headless-room.ts",
     "test:mock-api": "tsx scripts/mock-api-test.ts",
     "test:room": "tsx scripts/room-test.ts",
+    "test:job": "tsx scripts/job-test.ts",
     "test:command": "tsx scripts/command-test.ts",
     "test:safety": "tsx scripts/safety-test.ts",
     "test:driver": "node scripts/build.mjs && tsx scripts/driver-test.ts",

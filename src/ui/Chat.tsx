@@ -9,6 +9,7 @@ import { token } from './api';
 import { Boundary } from './Boundary';
 import { FilesChip, UserRestore } from './Checkpoints';
 import { Chevron, Icon, type IconName } from './icons';
+import { JobCard } from './JobCard';
 import { Mascot, MascotFace } from './Mascot';
 import { PopButton } from './Menu';
 import { MembersControl } from './Members';
@@ -46,7 +47,8 @@ export function Chat() {
   const top = useRef<string | undefined>(undefined);
   const last = useRef<string | undefined>(undefined);
   const [, redraw] = useReducer((n: number) => n + 1, 0);
-  const all = room.messages;
+  // What agents did for a job's parts is told on its card and in the 작업 tab.
+  const all = useMemo(() => room.messages.filter((m) => !m.side), [room.messages]);
   let start = all.findIndex((m) => m.id === top.current);
   // Gone: the oldest of a very long conversation were dropped, or this is another conversation, which opens at its end.
   const other = start < 0 && !all.some((m) => m.id === last.current);
@@ -147,7 +149,7 @@ export function Chat() {
     <section className="chat">
       {finding && <FindBar listRef={listRef} onClose={() => setFinding(false)} />}
       <div className="messages" ref={listRef} onScroll={onScroll} onClick={onLink}>
-        {room.messages.length === 0 && <EmptyHint />}
+        {all.length === 0 && <EmptyHint />}
         {start > 0 && (
           <button type="button" className="btn small older" onClick={older}>
             이전 메시지 {start}개 더 보기
@@ -229,8 +231,10 @@ function LongHint({ onSummarize }: { onSummarize: () => void }) {
   const [hidden, setHidden] = useState<string | null>(null);
   const sid = state.sessions?.activeId ?? '';
   let pct = 0;
-  for (const m of room.messages) if (m.usage?.used && m.usage.size) pct = Math.max(pct, m.usage.used / m.usage.size);
-  const long = room.messages.length >= 200 || pct >= 0.7;
+  // A job's parts have sessions of their own, which end with them.
+  const own = room.messages.filter((m) => !m.side);
+  for (const m of own) if (m.usage?.used && m.usage.size) pct = Math.max(pct, m.usage.used / m.usage.size);
+  const long = own.length >= 200 || pct >= 0.7;
   if (!long || hidden === sid || room.activeAgentId) return null;
   return (
     <div className="long-hint">
@@ -364,16 +368,17 @@ function EmptyHint() {
   return (
     <div className="empty-chat">
       <Mascot pose="hello" size={120} />
-      <b>무엇을 함께 만들까요?</b>
+      <b>{room.settings.mode === 'parallel' ? '무엇을 맡길까요?' : '무엇을 함께 만들까요?'}</b>
       {room.settings.mode === 'chat' && names.length === 1 && <p>하고 싶은 일을 적으면 {names[0]}에게 가요. AI를 더 연결하면 함께 답해요.</p>}
       {room.settings.mode === 'chat' && names.length > 1 && <p>그냥 쓰면 {names.join(', ')} 순서로 모두 답해요. @이름을 붙이면 그 에이전트만 답해요.</p>}
       {room.settings.mode === 'lead' && <p>메시지는 리더 @{leader}에게 가요. 리더가 필요할 때 다른 에이전트에게 의견을 물어요.</p>}
       {room.settings.mode === 'parallel' && (
         <p>
-          <code>/task @{names[0]?.slice(1) ?? '이름'} 할 일</code>이라고 쓰면 별도 브랜치에서 작업해요. 이름을 여럿 쓰면 같은 일을 각자 해서 비교할 수 있어요.
-          {!room.isGitRepo && (
+          목표만 적어 주세요. {room.isGitRepo ? '리더가 나눌지 정해요.' : '이 폴더는 git 저장소가 아니라서 나누지 않고 리더가 혼자 해요.'}
+          {room.isGitRepo && room.settings.taskApproval !== false && (
             <>
-              <br />이 폴더는 아직 git 저장소가 아니라서 병렬 작업은 못 해요.
+              <br />
+              시작하기 전에 계획을 먼저 보여 줘요.
             </>
           )}
         </p>
@@ -533,71 +538,33 @@ const Message = memo(function Message({ m, profile, acts }: { m: ChatMessage; pr
           {m.streaming && <span className="cursor" />}
         </div>
         {m.files && <FilesChip m={m} />}
-        {m.proposal && <ProposalCard m={m} />}
+        {m.job && <JobCard j={m.job} />}
         <Reactions m={m} acts={acts} />
       </div>
     </div>
   );
 });
 
-/** Tasks an agent proposed, waiting for the user: who does what can be changed before they start. */
-function ProposalCard({ m }: { m: ChatMessage }) {
-  const { state, act, toast } = useApp();
-  const p = m.proposal!;
-  const enabled = (state.config?.profiles ?? []).filter((x) => x.enabled);
-  const [items, setItems] = useState(p.items);
-  const [busy, setBusy] = useState(false);
-  // The same message arrives again as a new object (a reconnect, another update): keep edits unless the plan changed.
-  const sig = JSON.stringify(p.items);
-  useEffect(() => setItems(p.items), [sig]);
-  if (p.state !== 'pending')
-    return (
-      <div className="proposal done">
-        작업 계획 {p.items.length}개 ·{' '}
-        {p.state === 'approved' ? `승인했어요${p.tasks?.length ? ` (작업 ${p.tasks.map((id) => `#${id}`).join(', ')})` : ''}` : '버렸어요'}
-      </div>
-    );
-  const set = (i: number, patch: Partial<(typeof items)[number]>) => setItems(items.map((x, k) => (k === i ? { ...x, ...patch } : x)));
-  const ok = items.some((x) => x.description.trim() && x.agentIds.some((id) => enabled.some((p) => p.id === id)));
-  const approve = async () => {
-    setBusy(true);
-    const r = await act<string[]>('task.approve', { msgId: m.id, items });
-    setBusy(false);
-    if (r) toast(`작업 ${r.length}개를 맡겼어요`, 'info');
-  };
+/** What an agent did for a part of a job, or said in its review: for the 작업 tab, since the conversation doesn't show it. */
+export function SideMessage({ m }: { m: ChatMessage }) {
+  const { state } = useApp();
+  const p = profileOf(state, m.author);
+  const name = p?.name ?? m.author;
   return (
-    <div className="proposal">
-      <div className="p-head">작업 계획 {items.length}개 · 승인하면 시작해요</div>
-      {items.map((it, i) => (
-        <div key={i} className="p-item">
-          <div className="row" style={{ flexWrap: 'wrap', gap: 6 }}>
-            {enabled.map((a) => (
-              <label key={a.id} className={`agent-pick ${it.agentIds.includes(a.id) ? 'on' : ''}`}>
-                <input
-                  type="checkbox"
-                  checked={it.agentIds.includes(a.id)}
-                  onChange={() => set(i, { agentIds: it.agentIds.includes(a.id) ? it.agentIds.filter((x) => x !== a.id) : [...it.agentIds, a.id] })}
-                />
-                {a.name}
-              </label>
-            ))}
-            <button className="btn small ghost" onClick={() => setItems(items.filter((_, k) => k !== i))} title="이 작업을 계획에서 빼요">
-              빼기
-            </button>
-          </div>
-          <textarea className="inp" rows={2} value={it.description} onChange={(e) => set(i, { description: e.target.value })} />
-        </div>
-      ))}
-      <div className="t-actions">
-        <button className="btn small primary" disabled={!ok || busy} onClick={approve}>
-          승인하고 시작
-        </button>
-        <button className="btn small ghost" disabled={busy} onClick={() => setItems([...items, { agentIds: enabled[0] ? [enabled[0].id] : [], description: '' }])}>
-          작업 추가
-        </button>
-        <button className="btn small ghost" disabled={busy} onClick={() => act('task.dropPlan', { msgId: m.id })}>
-          버리기
-        </button>
+    <div className={`side-msg${m.kind === 'error' ? ' error' : ''}`}>
+      <div className="head">
+        <Avatar name={name} color={p?.color ?? '#888'} icon={agentIcon(p)} size={18} />
+        <span className="who">{name}</span>
+        {m.review && <span className="task-tag review">{m.review.authorId === m.author ? '확인' : '리뷰'}</span>}
+        <span className="time">{timeText(m.ts)}</span>
+        <Elapsed m={m} />
+      </div>
+      {!!m.tools?.length && <ToolList m={m} />}
+      <div className="md">
+        {mdParts(m.streaming ? shownSoFar(m.text) : m.text).map((part, i) => (
+          <MdPart key={i} text={part} next={i > 0} />
+        ))}
+        {m.streaming && <span className="cursor" />}
       </div>
     </div>
   );
@@ -1111,7 +1078,7 @@ function Composer({ profiles }: { profiles: AgentProfile[] }) {
           className="composer-input"
           value={text}
           rows={2}
-          placeholder="할 일이나 질문을 적어 주세요. @로 에이전트, /로 명령을 골라요."
+          placeholder={state.room!.settings.mode === 'parallel' ? '목표를 적어 주세요. 예: 할 일 앱에 마감일과 검색을 넣어 줘.' : '할 일이나 질문을 적어 주세요. @로 에이전트, /로 명령을 골라요.'}
           onPaste={(e) => {
             const files = [...e.clipboardData.files].filter((f) => f.type.startsWith('image/'));
             if (!files.length) return;

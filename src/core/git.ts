@@ -134,6 +134,17 @@ export async function commitAll(wt: string, message: string, agentName: string, 
   return { committed: true, held };
 }
 
+/**
+ * Commits everything a folder holds that git doesn't have yet, and nothing outside it (a project may be a folder inside a
+ * larger repository). The user's own hooks run, as with any commit of theirs.
+ */
+export async function commitFolder(dir: string, message: string): Promise<void> {
+  const busy = await operationInProgress(dir);
+  if (busy) throw new Error(`진행 중인 git 작업(${busy})이 있어요. 그걸 끝내거나 취소한 뒤에 커밋해 주세요.`);
+  await gitLong(dir, ['add', '-A', '--', '.'], '커밋하지 못했어요');
+  await gitLong(dir, [...(await identityArgs(dir, 'Ai-De')), 'commit', '-m', message, '--', '.'], '커밋하지 못했어요');
+}
+
 /** A merge stopped on conflicts in this folder, waiting to be finished (MERGE_HEAD is there). */
 export async function merging(dir: string): Promise<boolean> {
   return (await git(dir, ['rev-parse', '-q', '--verify', 'MERGE_HEAD'])).code === 0;
