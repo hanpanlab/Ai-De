@@ -33,6 +33,9 @@ export function lineOf(text: string, max = 160): string {
   return '';
 }
 
+/** A text of the plan as the card shows it: without Markdown's signs for code and bold. */
+export const plain = (text: string): string => text.replace(/\*\*|`/g, '');
+
 /** The review's "nothing to fix". */
 export const isFine = (text: string): boolean => /^[\s*_`"'「>]*(LGTM(?![A-Za-z])|통과(?=[\s.!"'`*_」]|$))/i.test(text);
 
@@ -263,7 +266,9 @@ function reviewPrompt(j: Job, p: JobPart, diff: string, outside: string[]): stri
     ...(p.result ? [`작업한 AI의 말: ${p.result}`] : []),
     ...(p.last ? [`지난번에 고쳐 달라고 한 것: ${p.last.slice(0, 1500)}`] : []),
     ...(outside.length ? [`맡은 파일이 아닌데 고친 파일: ${outside.slice(0, 10).join(', ')}`] : []),
-    `- ${whole ? '' : '완료 기준을 채웠는지, '}버그나 빠진 처리가 있는지만 봐. 취향 차이와 맡은 일 밖의 것은 적지 마.`,
+    `- ${whole ? '' : '완료 기준을 채웠는지, '}버그나 빠진 처리가 있는지만 봐. 취향 차이와 맡은 일 밖의 것, 드물게만 생기는 작은 불편은 적지 마.`,
+    // Read afresh each time, an agent finds something smaller every time: it would go round until the limit.
+    ...(p.last && p.tries && p.by !== 'check' && p.by !== 'user' ? ['- 다시 보는 거야. 지난번에 고쳐 달라고 한 것이 고쳐졌는지와, 고치면서 새로 생긴 큰 문제만 봐. 지난번에 적지 않은 것을 이제 와서 적지 마.'] : []),
     '- 고칠 게 없으면 "LGTM" 한 단어로만 답해.',
     '- 고칠 게 있으면 첫 줄에 사용자도 볼 한 문장을 존댓말(해요체)로 쓰고, 다음 줄부터 무엇을 어떻게 고칠지 짧게 적어. 이 글이 그대로 전달돼.',
     '- 파일을 고치거나 명령을 실행하지 마. 필요하면 읽기만 해. @이름은 쓰지 마.',
@@ -320,6 +325,8 @@ export interface JobHost {
   again(t: TaskInfo, text: string, by?: string): Promise<void>;
   /** Whether again() can go on in the folder of a task that stopped halfway. */
   canGoOn(t: TaskInfo): boolean;
+  /** The part is done with, or waits for the user: what was allowed "until the task ends" ends. */
+  over(t: TaskInfo): void;
   /** Stops the task, its check and its review, and waits until they let go of its folder. */
   halt(t: TaskInfo): Promise<void>;
   check(t: TaskInfo, command: string): Promise<CheckOutcome>;
@@ -382,6 +389,17 @@ export class Jobs {
     const job = this.h.messages().find((m) => m.job?.id === t.job!.id)?.job;
     const part = job && jobParts(job).find((p) => p.taskId === t.id);
     return part && { job, part };
+  }
+
+  /** Its run has ended, but not the part: the check and the review come next, and may send it back. */
+  goesOn(t: TaskInfo): boolean {
+    const at = this.of(t);
+    return at?.job.state === 'work' && at.part.state === 'work';
+  }
+
+  private over(p: JobPart): void {
+    const t = this.task(p);
+    if (t) this.h.over(t);
   }
 
   private find(id: string): Job {
@@ -572,6 +590,8 @@ export class Jobs {
       p.taskId = undefined;
       await this.h.start(j, p);
       if (p === j.whole) p.last = undefined;
+      // The card follows a part by its task, which it has only now.
+      this.save(j);
     }
     this.h.startTasks();
   }
@@ -672,6 +692,7 @@ export class Jobs {
   private pass(j: Job, p: JobPart, reviewer: string | undefined, say?: string): void {
     p.state = 'passed';
     p.reviewer = reviewer;
+    this.over(p);
     p.say = say;
     p.by = undefined;
     this.next(j);
@@ -695,6 +716,7 @@ export class Jobs {
 
   private stuck(j: Job, p: JobPart, say: string, by?: string, all?: string): void {
     Object.assign(p, { state: 'stuck', say, by, last: all ?? p.last });
+    this.over(p);
     this.next(j);
     if (j.state === 'work' && jobParts(j).some(partGoing)) this.tell(j, this.stuckText(j));
   }
@@ -830,7 +852,10 @@ export class Jobs {
   }
 
   private halt(j: Job): Promise<unknown> {
-    for (const p of jobParts(j)) this.steps.delete(p);
+    for (const p of jobParts(j)) {
+      this.steps.delete(p);
+      this.over(p);
+    }
     return (this.halting = Promise.allSettled(jobParts(j).map((p) => this.task(p)).map((t) => t && this.h.halt(t))));
   }
 

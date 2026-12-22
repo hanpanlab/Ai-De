@@ -1,7 +1,7 @@
 // The card of a goal the leader split (「리더에게 맡기기」): the plan to say yes to, how the parts go, what to do about one that
 // is stuck, and the last decision. One card, which changes in place; see src/core/jobs.ts for what happens behind it.
 import { useEffect, useState, type ReactNode } from 'react';
-import { jobParts, partGoing, stuckParts, testsPassed } from '../core/jobs';
+import { jobParts, partGoing, plain, stuckParts, testsPassed } from '../core/jobs';
 import type { ChatMessage, Job, JobPart, TaskInfo } from '../core/types';
 import { call } from './api';
 import { Icon } from './icons';
@@ -156,13 +156,13 @@ function PlanCard({ j }: { j: Job }) {
               </div>
             </div>
           ) : (
-            x.done && <div className="d">완료 기준: {x.done}</div>
+            x.done && <div className="d">완료 기준: {plain(x.done)}</div>
           )}
           {!!j.parts[x.at]?.files.length && <div className="f">{j.parts[x.at].files.join(' · ')}</div>}
         </Row>
       ))}
       <div className="say">
-        {j.finish && <div>다 끝나면 리더가 할 일: {j.finish}</div>}
+        {j.finish && <div>다 끝나면 리더가 할 일: {plain(j.finish)}</div>}
         <div>나눠서 하면 사용량을 더 써요.{members.length < 2 && ' 참가하는 AI가 하나뿐이라 리뷰는 건너뛰어요.'}</div>
         {j.dirty && (
           <label className="commit" title={j.dirty.names.join('\n')}>
@@ -221,7 +221,7 @@ function doing(messages: ChatMessage[], task: TaskInfo | undefined): string {
   if (!t) return '무엇을 고칠지 보고 있어요';
   const file = t.edits?.at(-1)?.path ?? (t.kind === 'edit' ? t.brief : undefined);
   if (t.kind === 'edit' && file) return `${object(inFolder(file, task.worktree))} 고치고 있어요`;
-  if (t.kind === 'execute') return '명령을 실행하고 있어요';
+  if (t.kind === 'execute') return t.status === 'completed' || t.status === 'failed' ? '명령 결과를 보고 있어요' : '명령을 실행하고 있어요';
   if (t.kind === 'read' || t.kind === 'search') return '파일을 살펴보고 있어요';
   return '일하고 있어요';
 }
@@ -245,6 +245,7 @@ function PartRow({ j, p, limit }: { j: Job; p: JobPart; limit: number }) {
   const name = (id: string | undefined) => profileOf(state, id ?? '')?.name ?? id ?? '';
   const t = room.tasks.find((x) => x.id === p.taskId);
   const whole = p === j.whole;
+  const asks = !!t && room.permissions.some((x) => x.taskId === t.id);
   const from = p.by === 'user' ? '나' : p.by === 'check' ? '확인 명령' : p.by === j.leaderId ? '리더' : name(p.by);
   // After the last decision only what came of it counts.
   if (j.state === 'ready' || j.state === 'merged') {
@@ -266,6 +267,9 @@ function PartRow({ j, p, limit }: { j: Job; p: JobPart; limit: number }) {
   } else if (j.state === 'stopped') {
     line = p.state === 'todo' ? '아직 시작하지 않았어요' : '하던 중에 멈췄어요';
     right = <span className="st">멈춤</span>;
+  } else if (asks) {
+    line = '아래 카드에서 허락을 기다리고 있어요';
+    right = <span className="st warn">허락 필요</span>;
   } else if (p.state === 'check') {
     line = '확인 명령을 실행하고 있어요';
     right = <Going>확인 중</Going>;

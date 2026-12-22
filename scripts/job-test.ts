@@ -113,7 +113,19 @@ if (mine()) {
 
 // 1. All goes well: the plan waits, the parts are done side by side and reviewed, the leader puts them together, and only the user's click changes the project.
 if (mine()) {
+  // The card as a window has it: what was last sent, not what the room holds.
+  let sent = '';
+  let seen = '';
   const t = await open('happy', {
+    review: (_p, { ev }) => {
+      ev.onTool({ id: 'r', title: 'cat due.ts', kind: 'execute', status: 'completed' });
+      return 'LGTM';
+    },
+    whole: (_p, { cwd }) => {
+      seen = sent;
+      put(cwd, 'main.ts', 'export const x = 1; // connected\n');
+      return '다 됐어요. 둘을 합쳤고, 아직 프로젝트에는 넣지 않았어요.';
+    },
     work: {
       '마감일 넣기': (_p, { cwd, ev }) => {
         ev.onUsage?.({ tokens: 1200 });
@@ -123,7 +135,7 @@ if (mine()) {
         return '**마감일**을 고를 수 있어요.\n- due.ts';
       },
     },
-  });
+  }, {}, { onEvent: (e) => e.type === 'message' && e.message.job && (sent = JSON.stringify(e.message.job)) });
   await t.post('마감일과 검색을 나눠 줘');
   const m = t.card()!;
   check(m.author === 'a' && m.text === '둘로 나눴어요.' && t.job().state === 'plan' && t.job().parts.length === 2 && !t.room.snapshot().tasks.length && !t.room.isBusy(), "the leader's plan waits on its message, nothing has started", JSON.stringify(t.job()));
@@ -146,6 +158,8 @@ if (mine()) {
   check(read(t.dir, 'due.ts') === undefined && read(t.dir, 'main.ts') === 'export const x = 1;\n' && !(await G.hasChanges(t.dir)), "the project's files are as they were");
   check(!t.systemMsgs().length && t.room.snapshot().messages.filter((x) => x.taskId).every((x) => x.side), 'the runs and reviews are not news in the conversation', t.systemMsgs().join(' | '));
   const whole = t.room.snapshot().tasks.find((x) => x.job?.whole)!;
+  check(JSON.parse(seen).whole.taskId === whole.id, 'while the leader puts it together, the card knows which task to follow', seen.slice(-200));
+  check(t.room.snapshot().messages.some((x) => x.text === '먼저 볼게요.\n\n**마감일**을 고를 수 있어요.\n- due.ts'), 'what is said after a step is a paragraph of its own');
   for (const [what, fn] of [['merge', () => t.room.mergeTask(whole.id)], ['discard', () => t.room.discardTask(whole.id)], ['follow-up', () => t.room.followUpTask(whole.id, 'x')], ['sync', () => t.room.syncTask(whole.id)], ['PR', () => t.room.beginPr(whole.id)]] as const)
     check((await refusal(fn)).includes('카드에서 정해'), `the tab leaves it to the card: ${what}`);
   check((await t.room.taskDiff(whole.id)).includes('due.ts'), 'its changes can be looked at');
@@ -213,17 +227,26 @@ if (mine()) {
 
 // 3. A failing check goes back with its output, a review's finding through the leader; at the limit the user decides.
 if (mine()) {
+  // Who was asked about a command, each time a card came up; every card is answered "until the task ends".
+  const cards: string[] = [];
+  const ask = { title: 'Bash', kind: 'execute', detail: 'npm test', raw: 'npm test', command: 'npm test', options: [{ optionId: 'once', name: 'Yes', kind: 'allow_once' }, { optionId: 'no', name: 'No', kind: 'reject_once' }] };
   const t = await open(
     'back',
     {
       work: {
         '마감일 넣기': (_p, { cwd, n }) => (put(cwd, 'due.ts', n >= 2 ? 'ok\n' : 'bad\n'), '마감일을 넣었어요.'),
-        '검색 넣기': (_p, { cwd, n }) => (put(cwd, 'find.ts', `ok ${n}\n`), '검색을 넣었어요.'),
+        '검색 넣기': async (_p, { cwd, n, ev }) => (await ev.onPermission(ask), put(cwd, 'find.ts', `ok ${n}\n`), '검색을 넣었어요.'),
       },
       review: (p) => (p.includes('맡은 일:\n검색') ? '대소문자를 가려서 찾아요.\n소문자로 바꿔 비교해.' : 'LGTM'),
       judge: () => '대소문자를 가리지 않게 해 주세요.\ntoLowerCase를 써.',
     },
     { hooks: { copy: [], setup: '', check: `node -e "const f=require('fs');if(f.existsSync('due.ts')&&f.readFileSync('due.ts','utf8').includes('bad')){console.log('fine\\nError: due is bad');process.exit(1)}console.log('Tests  3 passed')"`, postMerge: '', dev: '' }, redoLimit: 2 },
+    {
+      onEvent: (e) => {
+        if (e.type !== 'permissions') return;
+        for (const c of e.permissions) cards.push(c.agentId), queueMicrotask(() => t.room.answerPermission(c.id, c.options.find((o) => o.name === '이 작업이 끝날 때까지 허용')!.optionId));
+      },
+    },
   );
   await t.post('나눠 줘');
   const j = t.job();
@@ -235,12 +258,16 @@ if (mine()) {
   const find = t.kinds('work').filter((x) => x.prompt.includes('검색을 만들어'));
   check(find.length === 3 && find[1].prompt.includes('(요청: @a (A))') && find[1].prompt.includes('toLowerCase') && t.kinds('judge').length === 3 && t.kinds('judge').every((x) => x.id === 'a'), 'the leader decides about a finding, and its words go back', `${find.length} ${t.kinds('judge').length}`);
   check(j.state === 'work' && j.parts[1].tries === 2 && j.parts[1].say === '대소문자를 가리지 않게 해 주세요.' && j.parts[1].by === 'a' && !t.room.isBusy() && j.since === undefined, 'after two send-backs it waits for the user, and nothing runs', JSON.stringify(j.parts[1]));
+  check(cards.join() === 'c', 'what is allowed until the task ends holds while the app sends the part back', cards.join());
+  const looks = (what: string) => t.kinds('review').filter((x) => x.prompt.includes(`맡은 일:\n${what}`)).map((x) => x.prompt.includes('다시 보는 거야')).join();
+  check(looks('마감일') === 'false' && looks('검색') === 'false,true,true', 'a second look is about what was found before; after a failed check it is the first look', `${looks('마감일')} | ${looks('검색')}`);
   check(t.card()!.told === true && t.card()!.text === '「검색 넣기」 작업이 두 번 다시 해도 리뷰를 통과하지 못했어요. 나머지는 끝났어요.', 'the leader says so', t.card()!.text);
   const told = t.card();
   await t.room.jobs.again(j.id, 1);
   await until(() => j.parts[1].state === 'stuck', 'stuck again', 60000);
   await t.idle('idle after once more');
   check(j.parts[1].tries === 3 && t.card() === told && t.kinds('work').filter((x) => x.prompt.includes('검색을 만들어')).length === 4, 'once more is one more try; the card stays where it is');
+  check(cards.join() === 'c,c', 'and once it waited for the user, it is asked again', cards.join());
   await t.room.jobs.again(j.id, 1, true);
   await until(() => j.parts[1].state === 'stuck', 'stuck with the leader', 60000);
   await t.idle('idle after the leader');

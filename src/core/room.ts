@@ -648,6 +648,24 @@ export class Room {
     this.opts.persist({ settings: this.settings, messages: card && !last.includes(card) ? [card, ...last] : last, tasks: this.tasks });
   }
 
+  /**
+   * Takes what an agent says into its message. Many say a word before they start and more at the end, with their steps in
+   * between, and send no line break of their own: what follows a step is a paragraph of its own.
+   */
+  private textInto(msg: ChatMessage): (c: string) => void {
+    const steps = () => msg.tools?.filter((t) => !t.parentId).length ?? 0;
+    let seen = steps();
+    return (c) => {
+      const n = steps();
+      if (n > seen && c.trim()) {
+        seen = n;
+        if (msg.text.trim() && !/\n\s*\n\s*$/.test(msg.text)) msg.text += '\n\n';
+      }
+      msg.text += c;
+      this.emitMessage(msg);
+    };
+  }
+
   /** A tool call started or changed: update the message's tool list and keep its detail apart. */
   private trackTool(msg: ChatMessage, t: ToolEvent, d?: ToolDetail): void {
     const tools = (msg.tools ??= []);
@@ -1462,10 +1480,7 @@ export class Room {
     try {
       if (startError) throw startError;
       const r = await driver.prompt(prompt, {
-        onText: (c) => {
-          msg.text += c;
-          this.emitMessage(msg);
-        },
+        onText: this.textInto(msg),
         onThought: (c) => {
           msg.thought = (msg.thought ?? '') + c;
           this.emitMessage(msg);
@@ -1728,10 +1743,7 @@ export class Room {
         // Recent room messages as context only: the target's cursor stays, so its own turn still gets them.
         const prompt = this.buildPrompt(target, 'advisor', { history: [], fresh: this.collectDelta(target.id).fresh.slice(-8) }, ask, true);
         const r = await driver.prompt(prompt, {
-          onText: (c) => {
-            msg.text += c;
-            this.emitMessage(msg);
-          },
+          onText: this.textInto(msg),
           onThought: (c) => {
             msg.thought = (msg.thought ?? '') + c;
             this.emitMessage(msg);
@@ -1995,6 +2007,7 @@ export class Room {
         if (!existsSync(t.worktree)) throw new Error(`작업 폴더가 없어요: ${t.worktree}`);
         this.queueFollowUp(t, { text: text.slice(0, 20000), by, from: t.status as TaskFollowUp['from'] });
       },
+      over: (t) => this.forgetAllowed(t.agentId, t.id),
       canGoOn: (t) => (t.status === 'failed' || t.status === 'cancelled') && existsSync(t.worktree) && !!this.keepOf(t),
       halt: async (t) => {
         await this.cancelTask(t.id);
@@ -2109,14 +2122,12 @@ export class Room {
     const begin = msg.text.length;
     let said = begin;
     const r = await driver.prompt(prompt, {
-      onText: (c) => {
-        msg.text += c;
-        this.emitMessage(msg);
-      },
+      onText: this.textInto(msg),
       onTool: (t, d) => {
         if (!msg.tools?.some((x) => x.id === t.id)) said = msg.text.length;
         this.trackTool(msg, t, d);
-        if (role === 'advisor') this.checkAdvisorTool(profile, role, t);
+        // A review reads with commands too, and goes on out of sight: only a file it changes is worth a word in the conversation.
+        if (role === 'advisor' && t.kind !== 'execute') this.checkAdvisorTool(profile, role, t);
         this.emitMessage(msg);
         // An edit may make this task share a file with another one.
         if (t.status === 'completed' && (t.kind === 'edit' || t.kind === 'delete' || t.kind === 'move')) this.scheduleOverlaps(3000);
@@ -2493,8 +2504,8 @@ export class Room {
       // The list is on disk; keepOf reads it again when it is needed.
       this.setupKeep.delete(task.id);
       const stopped = taskEnded(task);
-      // A follow-up is a new session: it asks again.
-      this.forgetAllowed(profile.id, task.id);
+      // A follow-up is a new session: it asks again. Not a part of a job, which the app itself sends back: to the user it is still the same task.
+      if (!this.jobs.goesOn(task)) this.forgetAllowed(profile.id, task.id);
       await this.endTaskSession(task);
       // A follow-up on a done task that didn't finish leaves the task done, as its last commit has it.
       if (f?.from === 'done' && !this.discarding.has(task.id) && (failure !== undefined || (task.status as TaskInfo['status']) === 'cancelled')) await this.backToDone(task, f, failure);

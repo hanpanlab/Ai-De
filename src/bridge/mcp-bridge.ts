@@ -56,7 +56,7 @@ const TOOLS = [
             required: ['title', 'agent', 'work', 'done', 'files'],
           },
         },
-        finish: { type: 'string', description: 'What you will do yourself once the parts are together, e.g. connecting them in a file they all need: one plain sentence, in the user\'s language, since the user reads it on the card. Leave it out when there is nothing.' },
+        finish: { type: 'string', description: 'What you will do yourself once the parts are together, e.g. connecting them in a file they all need: one plain sentence, in the user\'s language, since the user reads it on the card after "when all is done, the leader will": say only what, not when or who. Leave it out when there is nothing.' },
       },
       required: ['title', 'tasks'],
     },
