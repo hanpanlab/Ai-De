@@ -22,32 +22,60 @@
 
 <p align="center">
   <img src="docs/images/screen-main.png" alt="Claude가 고친 코드를 Gemini가 살펴보고, 그 의견대로 Claude가 다시 고치는 대화. 오른쪽에는 바뀐 코드가 보여요." width="900"><br>
-  <sub>예시 대화를 넣은 화면이에요.</sub>
+  <sub>예시 대화 화면이에요.</sub>
 </p>
 
-## 무엇을 할 수 있나요
+## 핵심 기능
 
 <table>
   <tr>
-    <td align="center" valign="top" width="33%">
+    <td align="center" valign="top" width="50%">
       <img src="docs/images/feature-chat.png" height="130" alt=""><br>
       <b>함께 이야기해요</b><br><br>
-      AI들이 서로의 답을 보며 의견을 보태요. <code>@이름</code>으로 한 명만 부를 수도 있어요.
+      여러 AI가 한 대화방에서 서로의 답을 읽고 의견을 보태요. <code>@이름</code>으로 한 명만 부를 수도 있어요.
     </td>
-    <td align="center" valign="top" width="33%">
+    <td align="center" valign="top" width="50%">
       <img src="docs/images/feature-parallel.png" height="130" alt=""><br>
       <b>나눠서 동시에 일해요</b><br><br>
-      목표만 적으면 리더가 일을 나누고, 서로 리뷰한 결과를 합쳐 줘요. 합칠지는 내가 정해요.
+      AI마다 다른 일을 맡기거나, 같은 일을 여럿에게 맡긴 뒤 결과를 비교해서 하나를 골라요.
     </td>
-    <td align="center" valign="top" width="33%">
-      <img src="docs/images/feature-install.png" height="130" alt=""><br>
-      <b>바로 시작해요</b><br><br>
-      git, GitHub CLI, Node.js가 들어 있어요. AI 연결은 앱이 차례로 안내해요.
+  </tr>
+  <tr>
+    <td align="center" valign="top" width="50%">
+      <img src="docs/images/feature-approve.png" height="130" alt=""><br>
+      <b>먼저 묻고, 되돌릴 수 있어요</b><br><br>
+      조심할 명령은 무엇을 하는지 알려 주고 물어요. AI가 바꾼 파일은 답하기 전으로 되돌릴 수 있어요.
+    </td>
+    <td align="center" valign="top" width="50%">
+      <img src="docs/images/feature-tools.png" height="130" alt=""><br>
+      <b>한 창에서 끝내요</b><br><br>
+      파일 편집, 커밋과 PR, 터미널, 웹 미리보기가 다 있어요. 창을 닫아도 작업 표시줄에 남아 일을 계속하고, 끝나면 알려 줘요.
     </td>
   </tr>
 </table>
 
-마음에 안 드는 변경은 AI가 답하기 전으로 되돌릴 수 있어요. 파일 편집, 커밋과 PR, 터미널, 웹 미리보기도 한 창에서 해요. 창을 닫아도 AI는 하던 일을 계속하고, 끝나면 알림으로 알려 줘요.
+## 목표만 적고 리더에게 맡기기
+
+<p align="center">
+  <img src="docs/images/screen-job-card.png" width="720" alt="마감일, 검색, 다크 모드를 세 AI가 나눠서 끝낸 카드. 작업마다 리뷰 통과라고 적혀 있고, 아래에 테스트 12개 통과와 프로젝트에 합치기 버튼이 있어요.">
+</p>
+
+1. **계획**: 리더 AI가 일을 나눠서 보여 줘요. 확인하고, 필요하면 고친 뒤 시작해요.
+2. **작업**: 여러 AI가 각자 다른 작업 폴더에서 동시에 일하고, 테스트와 다른 AI의 리뷰를 거쳐요.
+3. **합치기**: 합친 결과를 보고 `프로젝트에 합치기`를 눌러야 내 파일이 바뀌어요.
+
+여러 AI가 함께 일해서 혼자 시킬 때보다 사용량이 더 들어요. [더 자세히](docs/GUIDE.md#리더에게-맡기기)
+
+## 시작하기
+
+64비트 Windows 10이나 11이 필요해요. 앱은 무료고, AI 사용료는 각 회사의 요금제를 따라요.
+
+1. [최신 릴리스](https://github.com/hanpanlab/Ai-De/releases/latest)에서 `Ai-De-Setup-<버전>.exe`를 받아 실행하세요.
+2. 처음 뜨는 안내를 따라 폴더를 열고 AI를 하나 이상 연결하세요. git, GitHub CLI, Node.js는 앱에 들어 있어요.
+3. 대화창에 하고 싶은 일을 적으세요.
+
+> [!NOTE]
+> 서명하지 않은 설치 파일이라 "Windows의 PC 보호" 창이 뜰 수 있어요. `추가 정보` → `실행`을 누르세요.
 
 ## 연결할 수 있는 AI
 
@@ -55,19 +83,10 @@
 
 쓰던 계정으로 로그인하거나 API 키를 넣어요. AI마다 되는 방법은 [설명서의 표](docs/GUIDE.md#ai-연결)에 있어요.
 
-## 시작하기
-
-1. [최신 릴리스](https://github.com/hanpanlab/Ai-De/releases/latest)에서 `Ai-De-Setup-<버전>.exe`를 받아 실행하세요.
-2. 처음 뜨는 안내를 따라 폴더를 열고 AI를 하나 이상 연결하세요.
-3. 대화창에 하고 싶은 일을 적으세요.
-
-> [!NOTE]
-> 서명하지 않은 설치 파일이라 "Windows의 PC 보호" 창이 뜰 수 있어요. `추가 정보` → `실행`을 누르세요.
-
 ## 더 알아보기
 
 - [자세한 설명서](docs/GUIDE.md): 모든 기능과 설정
-- [보안과 개인정보](docs/GUIDE.md#보안과-개인정보): 무엇이 어디에 저장되고 어디로 가는지
+- [보안과 개인정보](docs/GUIDE.md#보안과-개인정보): 대화는 내 PC에 저장되고, 외부 AI에게 보낸 내용은 그 회사로 가요
 - [문제가 생기면](docs/GUIDE.md#문제가-생기면): 자주 막히는 곳
 - [소스로 실행하고 개발하기](docs/GUIDE.md#소스로-실행하고-개발하기)
 
