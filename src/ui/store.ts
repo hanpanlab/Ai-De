@@ -1,4 +1,5 @@
-import type { AgentProfile, ChatMessage, PermissionRequestInfo, RoomSettings, RoomSnapshot, TaskInfo } from '../core/types';
+import type { SessionNow } from '../core/now';
+import type { AgentProfile, Cast, ChatMessage, PermissionRequestInfo, RoomSettings, RoomSnapshot, TaskInfo } from '../core/types';
 import type { GitHubLogin } from '../server/github';
 import type { InstallInfo, ToolState } from '../server/tools';
 import type { PluginInfo } from '../server/plugins';
@@ -20,11 +21,19 @@ export interface SessionMeta {
   createdAt: number;
   updatedAt: number;
   count: number;
+  /** Who takes part, and as what. */
+  cast?: Partial<Cast>;
+  /** What goes on in it now. Until the server tells it, only the open one is known, from its room. */
+  now?: SessionNow;
+  /** The session whose summary it began with. */
+  from?: string;
 }
 
 export interface SessionsState {
   activeId?: string;
   list: SessionMeta[];
+  /** Several sessions can work at the same time: another one can be opened while this one is at it. */
+  parallel?: boolean;
 }
 
 export interface TermRun {

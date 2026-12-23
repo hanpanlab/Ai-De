@@ -20,11 +20,16 @@ import { SetupsPanel } from './SetupsPanel';
 import { EnvPanel } from './EnvPanel';
 import { ReportPanel } from './ReportPanel';
 import { Icon } from './icons';
+import type { Place } from './hex';
+import { SessionBar } from './SessionBar';
+import { SessionMap } from './SessionMap';
+import { canLeave, summarizer, waitingIn } from './sessions';
 import { Sidebar } from './Sidebar';
 import { useNotifications } from './notify';
-import { initialState, reducer } from './store';
+import { nowOf } from '../core/now';
+import { initialState, reducer, type SessionMeta } from './store';
 import type { GitStatus } from '../server/gitops';
-import { AppCtx, sendUiCommand, useApp, useGitVersion, useModalKeys, type Ctx, type DialogOpts, type FolderPickOpts, type Panel, type RightTab } from './util';
+import { AppCtx, focusMessage, membersOf, offerDraft, onUiCommand, sendUiCommand, subject, useApp, useGitVersion, useModalKeys, type Ctx, type DialogOpts, type FolderPickOpts, type Panel, type RightTab } from './util';
 
 interface DialogState extends DialogOpts {
   input?: { value: string; placeholder?: string };
@@ -50,6 +55,8 @@ function TopLine({ on }: { on: boolean }) {
   }, [on, shown]);
   return shown ? <div className="top-line" role="progressbar" aria-label="여는 중" /> : null;
 }
+
+const LAYOUT_KEY = 'ai-de.layout';
 
 /** Whether the right panel is open: closed the first time, then as the user left it. */
 const RIGHT_KEY = 'ai-de.right';
@@ -79,6 +86,18 @@ export function App() {
     localStorage.setItem(RIGHT_KEY, open ? '1' : '0');
     setRightState(open);
   }, []);
+  /** How the sessions are shown: as rooms of a map, or as the list with the open conversation next to it. */
+  const [layout, setLayoutState] = useState<'map' | 'list'>(() => (localStorage.getItem(LAYOUT_KEY) === 'list' ? 'list' : 'map'));
+  /** On the map: the open session's conversation is beside it. The app starts with the map alone. */
+  const [inSession, setInSession] = useState(false);
+  const setLayout = (l: 'map' | 'list') => {
+    localStorage.setItem(LAYOUT_KEY, l);
+    setLayoutState(l);
+    // The list always has a conversation open: that one stays open on the map.
+    setInSession(l === 'map');
+  };
+  /** The place on the map that was picked for the next new session. */
+  const wantedPlace = useRef<Place | null>(null);
   const [everConnected, setEverConnected] = useState(false);
   const [panel, setPanel] = useState<Panel | null>(null);
   /** The first-run guide: open, out of the way while a terminal login runs, or closed. */
@@ -307,14 +326,18 @@ export function App() {
         e.preventDefault();
         f();
       };
-      if (!e.shiftKey && k === 'f' && st.room) hit(() => sendUiCommand('find'));
+      if (!e.shiftKey && k === 'f' && st.room) hit(() => inChat.current('find'));
       else if (!e.shiftKey && k === 'p' && st.room) hit(() => setQuickOpen(true));
       else if (!e.shiftKey && k === 'n' && st.room)
         hit(() => {
-          if (busy) toast('에이전트가 답하는 중에는 새 대화를 만들 수 없어요');
-          else void act('session.new');
+          if (!canLeave(st)) toast('에이전트가 답하는 중에는 새 세션을 만들 수 없어요');
+          else {
+            wantedPlace.current = null;
+            void newSession.current();
+          }
         });
-      else if (!e.shiftKey && k === 'l' && st.room) hit(() => sendUiCommand('focus-composer'));
+      else if (!e.shiftKey && k === 'm' && st.room) hit(() => backToMap.current());
+      else if (!e.shiftKey && k === 'l' && st.room) hit(() => inChat.current('focus-composer'));
       else if (!e.shiftKey && k === 'b') hit(() => void toggleRight.current());
       else if (k === '/' || e.code === 'Slash') hit(() => setKeysHelp(true));
     };
@@ -392,6 +415,87 @@ export function App() {
   };
 
   const room = state.room;
+
+  // ---------------------------------------------------------------- the map
+  const activeId = state.sessions?.activeId;
+  /** An AI whose desk was clicked: its last words are looked for once its session is here. */
+  const wantedAgent = useRef<{ session: string; agent: string } | null>(null);
+  const openSession = async (id: string, agent?: string) => {
+    wantedAgent.current = agent ? { session: id, agent } : null;
+    if (id !== activeId) {
+      if (!canLeave(state)) return toast('에이전트가 답하는 중에는 다른 세션을 열 수 없어요');
+      if ((await act('session.switch', { id })) === undefined) return;
+    }
+    setInSession(true);
+    if (id === activeId) findAgent.current();
+  };
+  const findAgent = useRef<() => void>(() => undefined);
+  findAgent.current = () => {
+    const w = wantedAgent.current;
+    if (!w || !room || w.session !== activeId) return;
+    wantedAgent.current = null;
+    const wait = nowOf(room).wait;
+    // It holds up a card, which is over the message box: there is nothing to write.
+    if (wait && wait.agentId === w.agent && wait.kind !== 'question') return;
+    if (membersOf(state.config?.profiles ?? [], room.settings).length > 1) offerDraft(room.projectDir, `chat:${w.session}:text`, `@${w.agent} `);
+    const own = room.messages.filter((m) => !m.side);
+    const last = own.findLast((m) => m.author === w.agent);
+    if (last && last !== own.at(-1)) focusMessage(last.id);
+    inChat.current('focus-composer');
+  };
+  useEffect(() => findAgent.current(), [activeId, room]);
+  const newSession = useRef<(from?: SessionMeta) => Promise<void>>(async () => undefined);
+  newSession.current = async (from) => {
+    if (from) {
+      const cast = { ...state.room!.settings, ...(from.id === activeId ? {} : from.cast) };
+      const agentId = summarizer(state.config?.profiles ?? [], cast);
+      if (!agentId) return toast('이 세션에 참가하는 AI가 없어요');
+      const p = state.config?.profiles.find((x) => x.id === agentId);
+      const ok = await ctx.confirm({
+        title: '이어받아서 시작하기',
+        body: `${subject(p?.name ?? agentId)} 「${from.title}」의 대화를 요약하고, 그 요약으로 새 세션을 시작해요. AI가 한 번 답하는 만큼 사용량이 들어요. 원래 세션은 그대로 남아요.`,
+        ok: '이어받기',
+      });
+      if (!ok) return;
+      if (from.id !== activeId && (await act('session.switch', { id: from.id })) === undefined) return;
+      setInSession(true);
+      toast(`「${from.title}」을 요약하고 있어요. 끝나면 새 세션이 열려요`, 'info');
+      await act('session.summarize', { agentId });
+      return;
+    }
+    if ((await act('session.new')) !== undefined) inChat.current('focus-composer');
+  };
+  /** For the conversation: opened first when only the map is there. */
+  const inChat = useRef<(c: 'find' | 'focus-composer') => void>(() => undefined);
+  const wantedInChat = useRef<'find' | 'focus-composer' | null>(null);
+  inChat.current = (c) => {
+    if (showChat) return sendUiCommand(c);
+    wantedInChat.current = c;
+    setInSession(true);
+  };
+  const backToMap = useRef<() => void>(() => undefined);
+  backToMap.current = () => {
+    if (layout === 'list') setLayout('map');
+    else setInSession(!inSession);
+  };
+  useEffect(() => onUiCommand((c) => c === 'to-map' && setInSession(false)), []);
+  // Another project starts on its map.
+  useEffect(() => setInSession(false), [projectDir]);
+  const waiting = waitingIn(state);
+  const nextWaiting = () => {
+    const at = waiting.findIndex((x) => x.id === activeId && (inSession || layout === 'list'));
+    const to = waiting[(at + 1) % waiting.length];
+    if (to) void openSession(to.id);
+  };
+  const onMap = !!room && layout === 'map';
+  const showChat = !onMap || inSession;
+  // After the conversation is there to hear it.
+  useEffect(() => {
+    if (!showChat || !wantedInChat.current) return;
+    sendUiCommand(wantedInChat.current);
+    wantedInChat.current = null;
+  });
+
   // Before a project is open there is nothing to show there but the agents' logs.
   const showRight = rightOpen && (!!room || tab === 'logs');
   const running = room?.tasks.filter((t) => t.status === 'running' || t.status === 'queued').length ?? 0;
@@ -464,6 +568,13 @@ export function App() {
           </PopButton>
           {room && <BranchChip />}
           <div className="spacer" />
+          {waiting.length > 0 && (
+            <button className="head-btn waiting" onClick={nextWaiting} title={`내 답이나 결정을 기다리는 세션이에요. 누르면 급한 것부터 하나씩 열어요\n${waiting.map((x) => `· ${x.title}`).join('\n')}`}>
+              <Icon name="alert" />
+              <span>기다리는 일</span>
+              <span className="count">{waiting.length}</span>
+            </button>
+          )}
           {!state.connected && everConnected && <span className="conn-off">서버 연결 끊김</span>}
           {running > 0 && !(showRight && tab === 'tasks') && (
             <button className="head-btn" onClick={() => ctx.showTab('tasks')} title="작업 탭 열기">
@@ -474,7 +585,7 @@ export function App() {
           <MenuButton
             title="메뉴"
             items={[
-              room && { label: '이 대화에서 찾기', icon: 'search', hint: 'Ctrl+F', onClick: () => sendUiCommand('find') },
+              room && { label: '이 대화에서 찾기', icon: 'search', hint: 'Ctrl+F', onClick: () => inChat.current('find') },
               'line',
               { label: 'AI 연결', icon: 'users', title: 'Claude, GPT, Gemini 같은 AI를 연결하거나 연결을 끊어요', onClick: () => setConnect('open') },
               { label: '지침', icon: 'book', title: '에이전트가 따를 지침 (전체, 프로젝트, 에이전트별)', onClick: () => setPanel('instructions') },
@@ -500,6 +611,11 @@ export function App() {
               !!appWindow() && keeps && { label: 'Ai-De 끝내기', icon: 'power', title: '창을 닫고 하던 일도 모두 멈춰요', onClick: () => void askClose.current(true) },
             ]}
           />
+          {room && (
+            <button className="icon-btn" title={layout === 'map' ? '세션을 목록으로 보기' : '세션을 지도로 보기 (Ctrl+M)'} aria-label={layout === 'map' ? '세션을 목록으로 보기' : '세션을 지도로 보기'} onClick={() => setLayout(layout === 'map' ? 'list' : 'map')}>
+              <Icon name={layout === 'map' ? 'list' : 'map'} />
+            </button>
+          )}
           {/* Without a project the panel has nothing to show, except the log once it was asked for. */}
           {(room || tab === 'logs') && (
             <button className={`icon-btn${showRight ? ' on' : ''}`} aria-pressed={showRight} aria-label="오른쪽 패널" title="오른쪽 패널: 변경, 작업, 미리보기, 터미널 (Ctrl+B)" onClick={() => void toggleRight.current()}>
@@ -507,18 +623,43 @@ export function App() {
             </button>
           )}
         </header>
-        <div className={`main${room ? '' : ' no-side'}${showRight ? '' : ' right-closed'}`}>
-          {room && (
-            <Boundary name="왼쪽 목록" of={room.projectDir}>
-              <Sidebar selectedFile={fileRel} />
+        <div className={`main${onMap ? ` on-map${inSession ? ' in-session' : ''}` : room ? '' : ' no-side'}${showRight ? '' : ' right-closed'}`}>
+          {onMap ? (
+            <Boundary name="지도" of={room.projectDir}>
+              <SessionMap
+                open={inSession}
+                onOpen={(id, agent) => void openSession(id, agent)}
+                onNew={(place, from) => {
+                  wantedPlace.current = place;
+                  void newSession.current(from);
+                }}
+                wanted={wantedPlace}
+              />
+            </Boundary>
+          ) : (
+            room && (
+              <Boundary name="왼쪽 목록" of={room.projectDir}>
+                <Sidebar selectedFile={fileRel} />
+              </Boundary>
+            )
+          )}
+          {showChat && (
+            <Boundary name="대화" of={`${room?.projectDir} ${activeId}`}>
+              {onMap ? (
+                <div className="session-view">
+                  <SessionBar onBack={() => setInSession(false)} />
+                  <Chat />
+                </div>
+              ) : room ? (
+                <Chat />
+              ) : (
+                <Welcome onPick={pickProject} onGuide={() => setGuide('open')} />
+              )}
             </Boundary>
           )}
-          <Boundary name="대화" of={`${room?.projectDir} ${state.sessions?.activeId}`}>
-            {room ? <Chat /> : <Welcome onPick={pickProject} onGuide={() => setGuide('open')} />}
-          </Boundary>
           {showRight && (
             <Boundary name="오른쪽 패널" of={`${room?.projectDir} ${tab} ${fileRel}`}>
-              <RightPanel tab={tab} setTab={setTab} fileRel={fileRel} />
+              <RightPanel tab={tab} setTab={setTab} fileRel={fileRel} tree={onMap} />
             </Boundary>
           )}
         </div>
@@ -710,7 +851,8 @@ const SHORTCUTS: [string, string][] = [
   ['Esc', '답하는 중인 에이전트 멈추기 (대화 화면에서)'],
   ['Ctrl+F', '대화에서 찾기'],
   ['Ctrl+P', '파일 빠르게 열기'],
-  ['Ctrl+N', '새 대화'],
+  ['Ctrl+N', '새 세션'],
+  ['Ctrl+M', '지도와 대화 오가기'],
   ['Ctrl+L', '입력창으로 가기'],
   ['Ctrl+B', '오른쪽 패널 열고 닫기'],
   ['Ctrl+/', '이 단축키 목록'],

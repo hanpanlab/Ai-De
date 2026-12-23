@@ -13,5 +13,5 @@
     "resolveJsonModule": true,
     "types": ["node"]
   },
-  "include": ["src", "scripts/*.ts"]
+  "include": ["src", "scripts/*.ts", "scripts/ui-demo"]
 }

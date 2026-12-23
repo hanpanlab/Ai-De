@@ -6,6 +6,7 @@ import { MenuButton } from './Menu';
 import { Preview } from './Preview';
 import { TasksPanel } from './Tasks';
 import { TerminalPanel } from './Terminal';
+import { Files } from './Sidebar';
 import type { GitStatus } from '../server/gitops';
 import { bumpGit, DiffView, LoadFailed, membersOf, NoRepo, useApp, useDraft, useGitVersion, type RightTab } from './util';
 
@@ -19,7 +20,8 @@ const TABS: { id: RightTab; label: string }[] = [
   { id: 'logs', label: '로그' },
 ];
 
-export function RightPanel({ tab, setTab, fileRel }: { tab: RightTab; setTab: (t: RightTab) => void; fileRel: string | null }) {
+/** `tree`: the project's files are shown here, there is no list on the left that has them. */
+export function RightPanel({ tab, setTab, fileRel, tree }: { tab: RightTab; setTab: (t: RightTab) => void; fileRel: string | null; tree?: boolean }) {
   const { state } = useApp();
   const running = state.room?.tasks.filter((t) => t.status === 'running' || t.status === 'queued').length ?? 0;
   // The preview stays loaded behind other tabs once opened, so the page keeps its state; a new project starts over.
@@ -30,7 +32,7 @@ export function RightPanel({ tab, setTab, fileRel }: { tab: RightTab; setTab: (t
   return (
     <aside className="right">
       <div className="tabs">
-        {TABS.filter((t) => (t.id === 'file' ? !!fileRel || tab === 'file' : t.id !== 'logs' || tab === 'logs')).map((t) => (
+        {TABS.filter((t) => (t.id === 'file' ? tree || !!fileRel || tab === 'file' : t.id !== 'logs' || tab === 'logs')).map((t) => (
           <button key={t.id} className={tab === t.id ? 'on' : ''} onClick={() => setTab(t.id)}>
             {t.label}
             {t.id === 'tasks' && running > 0 && <span className="count">{running}</span>}
@@ -42,6 +44,7 @@ export function RightPanel({ tab, setTab, fileRel }: { tab: RightTab; setTab: (t
         {/* The editor stays behind other tabs too, so a look at the diff or the terminal keeps unsaved edits. */}
         {state.room && (
           <div style={{ display: tab === 'file' ? 'contents' : 'none' }}>
+            {tree && <Files selectedFile={fileRel} />}
             <FileEditor key={state.room.projectDir} rel={fileRel} />
           </div>
         )}

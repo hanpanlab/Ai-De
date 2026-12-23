@@ -62,7 +62,7 @@ function Editor({ draft, shells, onSave, onCancel, onChanged }: { draft: StartSe
         <input className="inp" value={s.name} maxLength={40} placeholder="예: 평소 개발" onChange={(e) => setS({ ...s, name: e.target.value })} autoFocus />
       </label>
       <div className="field">
-        참가할 에이전트 <span className="hint">적용하면 지금 연 대화의 참가자가 돼요. 하나도 고르지 않으면 참가자는 그대로 둬요.</span>
+        참가할 에이전트 <span className="hint">적용하면 지금 연 세션의 참가자가 돼요. 하나도 고르지 않으면 참가자는 그대로 둬요.</span>
         <div className="row" style={{ flexWrap: 'wrap', gap: 6 }}>
           {profiles.map((p) => (
             <label key={p.id} className={`agent-pick ${agents.includes(p.id) ? 'on' : ''}`}>

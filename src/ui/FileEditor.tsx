@@ -189,7 +189,7 @@ export function FileEditor({ rel }: { rel: string | null }) {
   if (!rel)
     return (
       <EmptyState pose="look" size={104}>
-        왼쪽 「파일」을 펼쳐서 고르거나 Ctrl+P로 찾아 주세요.
+        「파일」을 펼쳐서 고르거나 Ctrl+P로 찾아 주세요.
         <br />
         여기에서 바로 읽고 고칠 수 있어요.
       </EmptyState>

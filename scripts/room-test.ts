@@ -27,10 +27,12 @@ import { Terminals } from '../src/server/terminals';
 import { copyIntoTask } from '../src/core/hooks';
 import { directives, emojiOf, QUICK_EMOJI, shownSoFar } from '../src/core/reactions';
 import { Room } from '../src/core/room';
+import { nowOf } from '../src/core/now';
 import { closeStep } from '../src/ui/closing';
+import { around, edge, key, next, type Place } from '../src/ui/hex';
 import { PtyFeeds } from '../src/ui/ptyfeed';
 import { initialState, reducer, type UiState } from '../src/ui/store';
-import { NotSentError, type AgentDriver, type AgentProfile, type ChatMessage, type DriverEvents, type Role, type RoomEvent, type RoomSettings, type TaskInfo } from '../src/core/types';
+import { NotSentError, type AgentDriver, type AgentProfile, type ChatMessage, type DriverEvents, type Job, type Role, type RoomEvent, type RoomSettings, type TaskInfo } from '../src/core/types';
 import { base, check, failed, fmt, FakeDriver, gate, git, makeRoom, mine, own, profiles, sleep, until } from './fake-room';
 
 // 1. A changes a file, B reviews and sends it back, A answers "@b" without changing files: no further exchange.
@@ -2646,6 +2648,35 @@ if (mine()) {
   seen.length = 0;
   await t.room.oneOff('a', '요약해 줘');
   check(seen.join() === 'a starting,a answers,none', 'a question outside the conversation only starts and answers', seen.join());
+}
+
+// The session map: what a session shows of itself, and where a new one goes.
+if (mine()) {
+  const m = (author: string, text: string, more: Partial<ChatMessage> = {}): ChatMessage => ({ id: `${author}${text}`, ts: 1, author, kind: 'text', text, ...more });
+  const room = (messages: ChatMessage[], more: Record<string, unknown> = {}) =>
+    nowOf({ projectDir: '', settings: { mode: 'chat', memberIds: ['a', 'b'], executorIds: ['a'], listenerIds: ['b'] } as unknown as RoomSettings, messages, tasks: [], permissions: [], queue: [], isGitRepo: false, ...more });
+  const idle = room([m('user', '해 줘'), m('a', '다 했어요.')]);
+  check(!idle.wait && !Object.keys(idle.agents).length && idle.quiet?.join() === 'b', 'a session at rest waits for nothing', JSON.stringify(idle));
+  const asks = [m('user', '해 줘'), m('a', '둘 중에 골라 주세요.\n\n**어느 쪽으로 할까요?**')];
+  check(room(asks).wait?.kind === 'question' && room(asks).agents.a?.doing === 'wait', 'an answer that ends in a question waits for the user');
+  check(!room([...asks, m('user', '첫째')]).wait && !room(asks, { activeAgentId: 'a' }).wait, 'answered, or at work again, it does not');
+  const p = (careful: boolean) => ({ id: `${careful}`, agentId: 'a', title: 'rm x', about: '지워요', careful, wants: '', options: [] });
+  const two = room(asks, { permissions: [p(false), p(true)], activeAgentId: 'a' });
+  check(two.wait?.kind === 'careful' && two.agents.a?.doing === 'wait', 'a dangerous command comes before all else', JSON.stringify(two));
+  const part = (state: string, more = {}) => ({ title: state, agentId: 'a', work: '', done: '', files: [], tries: 0, state, ...more });
+  const job = (state: string, parts: unknown[], more = {}) => room([m('a', '', { job: { id: 'j', title: 't', goal: '', leaderId: 'a', state, parts, finish: '', ms: 0, ...more } as unknown as Job })]);
+  const at = (n: ReturnType<typeof nowOf>) => `${n.job?.step}:${n.job?.parts.map((x) => x.at).join('')}:${n.job?.done}:${n.wait?.kind ?? ''}`;
+  const seen = [job('plan', [part('todo')]), job('work', [part('todo'), part('work'), part('review', { reviewer: 'b' }), part('passed'), part('dropped')]), job('work', [part('stuck'), part('work')]), job('work', [part('passed')], { whole: part('work') }), job('ready', [part('passed')]), job('merged', [part('passed')])].map(at);
+  check(seen.join(' ') === '0:0:0:plan 1:0123:1: 1:11:0:stuck 2:2:1: 3:3:1:ready undefined:undefined:undefined:', 'a split goal shows its step, its parts and what it asks', seen.join(' '));
+
+  const taken: Place[] = [];
+  let alone = 0;
+  for (let i = 0; i < 40; i++) {
+    const n = next(taken);
+    if (i && !around(n).some((x) => taken.some((y) => key(x) === key(y)))) alone++;
+    taken.push(n);
+  }
+  check(new Set(taken.map(key)).size === 40 && !alone && !edge(taken).some((x) => taken.some((y) => key(x) === key(y))), 'each new session gets a free place next to another one', `${alone} alone`);
 }
 
 // Files at places .gitignore covers go with a task's folder, and git says nothing of them. What the app's own work left

@@ -14,6 +14,7 @@ import { Mascot, MascotFace } from './Mascot';
 import { PopButton } from './Menu';
 import { MembersControl } from './Members';
 import { ApprovalControl, ModeControl } from './RoomControls';
+import { summarizer } from './sessions';
 import { agentIcon, Avatar, clearWantedMessage, DiffView, exportConversation, leaderOf, membersOf, onFocusMessage, onUiCommand, profileOf, roleOf, sendUiCommand, subject, takeWantedMessage, timeText, usageText, useApp, useDraft, useModalKeys, useOneAtATime } from './util';
 
 const KIND_LABEL: Record<string, string> = { edit: '파일 수정', execute: '명령 실행', delete: '삭제', move: '이동', read: '읽기', search: '검색', fetch: '웹', switch_mode: '모드 전환' };
@@ -241,10 +242,10 @@ function LongHint({ onSummarize }: { onSummarize: () => void }) {
   return (
     <div className="long-hint">
       <span>
-        대화가 길어졌어요{pct >= 0.7 ? ` (컨텍스트 ${Math.round(pct * 100)}%)` : ''}. 요약해서 새 대화로 이어가면 에이전트가 더 정확하고 빨라져요.
+        대화가 길어졌어요{pct >= 0.7 ? ` (컨텍스트 ${Math.round(pct * 100)}%)` : ''}. 요약해서 새 세션으로 이어가면 에이전트가 더 정확하고 빨라져요.
       </span>
       <button className="btn small" onClick={onSummarize}>
-        요약해서 새 대화로
+        요약해서 새 세션으로
       </button>
       <button className="icon-btn" title="닫기" aria-label="닫기" onClick={() => setHidden(sid)}>
         <Icon name="close" />
@@ -354,7 +355,7 @@ function EmptyHint() {
       <div className="empty-chat">
         <Mascot pose="hello" size={120} />
         <b>누구와 함께할까요?</b>
-        <p>입력창 아래의 「참가자 고르기」에서 이 대화에 참가할 AI를 골라 주세요.</p>
+        <p>입력창 아래의 「참가자 고르기」에서 이 세션에 참가할 AI를 골라 주세요.</p>
       </div>
     );
   if (!names.length)
@@ -955,7 +956,7 @@ function Composer({ profiles }: { profiles: AgentProfile[] }) {
   const commands = useMemo(() => {
     const list: { id: string; name: string; color: string; icon?: IconName }[] = [
       { id: 'task', name: '병렬 작업: /task @이름 할 일', color: '#f0b44c' },
-      { id: 'summary', name: '대화를 요약해서 새 대화로 이어가기: /summary [@이름]', color: '#7fb4ff' },
+      { id: 'summary', name: '대화를 요약해서 새 세션으로 이어가기: /summary [@이름]', color: '#7fb4ff' },
       { id: 'export', name: '이 대화를 Markdown 파일로 내보내기', color: '#7fb4ff' },
     ];
     for (const p of state.plugins) {
@@ -1002,17 +1003,15 @@ function Composer({ profiles }: { profiles: AgentProfile[] }) {
   const summarize = async (agentId?: string): Promise<boolean> => {
     const room = state.room;
     if (!room) return false;
-    // One that only listens does it only when it is named, or when there is nobody else.
-    const lead = leaderOf(profiles, room.settings);
-    const id = agentId ?? [lead, ...profiles.map((x) => x.id)].find((x) => x && !listens(room.settings, x)) ?? lead;
+    const id = agentId ?? summarizer(profiles, room.settings);
     const p = profiles.find((x) => x.id === id);
     if (!p) {
-      toast('이 대화에 참가하는 AI가 없어요');
+      toast('이 세션에 참가하는 AI가 없어요');
       return false;
     }
     const ok = await confirm({
-      title: '요약해서 새 대화로',
-      body: `${p.name}이(가) 지금 대화를 요약하고, 그 요약으로 새 대화를 시작해요. 에이전트가 한 번 답하는 만큼 사용량이 들어요. 지금 대화는 그대로 남아요.`,
+      title: '요약해서 새 세션으로',
+      body: `${p.name}이(가) 지금 대화를 요약하고, 그 요약으로 새 세션을 시작해요. 에이전트가 한 번 답하는 만큼 사용량이 들어요. 지금 세션은 그대로 남아요.`,
       ok: '요약하기',
     });
     if (!ok) return false;
@@ -1060,7 +1059,7 @@ function Composer({ profiles }: { profiles: AgentProfile[] }) {
     <div className="composer">
       {summarizing ? (
         <div className="long-hint">
-          <span>대화를 요약하는 중이에요. 끝나면 새 대화가 열려요. 취소하려면 「중단」이나 Esc를 눌러 주세요.</span>
+          <span>대화를 요약하는 중이에요. 끝나면 새 세션이 열려요. 취소하려면 「중단」이나 Esc를 눌러 주세요.</span>
         </div>
       ) : (
         <LongHint onSummarize={() => void summarize()} />

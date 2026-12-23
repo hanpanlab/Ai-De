@@ -30,7 +30,7 @@ export function MembersControl() {
       className={`ctl members${members.length ? '' : ' cta'}`}
       side="top"
       popClass="members-pop"
-      title="이 대화에 참가하는 AI"
+      title="이 세션에 참가하는 AI"
       button={
         <>
           {members.length ? (
@@ -63,7 +63,7 @@ function Members({ members, close }: { members: AgentProfile[]; close: () => voi
   }, [state.room?.messages]);
   return (
     <>
-      <div className="pop-title">이 대화에 참가하는 AI</div>
+      <div className="pop-title">이 세션에 참가하는 AI</div>
       {/* In the order they answer in, which joining and leaving doesn't change: a row never jumps from under the mouse. */}
       {profiles.map((p) => (
         <Member key={p.id} p={p} on={members.includes(p)} usage={usage.get(p.id)} close={close} />
@@ -127,7 +127,7 @@ function Member({ p, on, usage, close }: { p: AgentProfile; on: boolean; usage?:
         role="switch"
         aria-checked={on}
         aria-label={`${p.name} 참가`}
-        title={busy ? '답하는 중에는 내보낼 수 없어요' : on ? '이 대화에서 내보내기' : '이 대화에 참가시키기'}
+        title={busy ? '답하는 중에는 내보낼 수 없어요' : on ? '이 세션에서 내보내기' : '이 세션에 참가시키기'}
         disabled={busy}
         onClick={() => void act('room.member', { id: p.id, on: !on })}
       />
@@ -189,7 +189,7 @@ function ModelPick({ p, models, busy }: { p: AgentProfile; models: { id: string;
       value={p.model ?? ''}
       disabled={busy}
       aria-label={`${p.name} 모델`}
-      title={busy ? '답하는 중에는 모델을 바꿀 수 없어요' : '모델 (대화는 이어져요. 다른 대화에서도 이 모델을 써요)'}
+      title={busy ? '답하는 중에는 모델을 바꿀 수 없어요' : '모델 (대화는 이어져요. 다른 세션에서도 이 모델을 써요)'}
       onChange={(e) => void act('agents.setModel', { id: p.id, model: e.target.value })}
     >
       {p.driver === 'acp' && <option value="">기본 모델</option>}

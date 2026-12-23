@@ -176,6 +176,15 @@ export function roleOf(profiles: AgentProfile[], settings: RoomSettings, id: str
   return id === leaderOf(profiles, settings) ? 'leader' : 'advisor';
 }
 
+/** Puts a name in a message box that holds nothing, or only another name put there before: `key` as in useDraft. */
+export function offerDraft(project: string, key: string, text: string): void {
+  const full = `${project}\n${key}`;
+  const was = drafts.get(full);
+  if (typeof was === 'string' && !/^@[\w-]+ $/.test(was)) return;
+  drafts.set(full, text);
+  for (const l of draftListeners) l();
+}
+
 /** The picture of each AI the app connects, by its id in PROVIDERS. */
 const AI_ICONS: Record<string, IconName> = {
   claude: 'quill',
@@ -389,7 +398,7 @@ export function onFocusMessage(l: (id: string | null) => void): () => void {
 }
 
 // Commands the keyboard shortcuts send to parts of the window.
-type UiCommand = 'find' | 'focus-composer' | 'quick-open';
+type UiCommand = 'find' | 'focus-composer' | 'quick-open' | 'to-map';
 const commandListeners = new Set<(c: UiCommand) => void>();
 export function sendUiCommand(c: UiCommand): void {
   for (const l of commandListeners) l(c);
@@ -399,6 +408,16 @@ export function onUiCommand(l: (c: UiCommand) => void): () => void {
   return () => {
     commandListeners.delete(l);
   };
+}
+
+/** How long ago, in one word or two. */
+export function ago(ts: number): string {
+  const s = Math.max(0, (Date.now() - ts) / 1000);
+  if (s < 60) return '방금';
+  if (s < 3600) return `${Math.floor(s / 60)}분 전`;
+  if (s < 86400) return `${Math.floor(s / 3600)}시간 전`;
+  if (s < 86400 * 30) return `${Math.floor(s / 86400)}일 전`;
+  return new Date(ts).toLocaleDateString('ko-KR');
 }
 
 export const tokens = (n: number) => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1)}M` : n >= 1000 ? `${Math.round(n / 1000)}k` : String(n));

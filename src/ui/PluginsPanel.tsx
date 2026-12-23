@@ -23,8 +23,8 @@ export function PluginsPanel({ onClose }: { onClose: () => void }) {
       if (!ok) return;
     }
     const r = await act<{ restarted: boolean | null }>('plugins.toggle', { key: p.key, enabled: !p.enabled });
-    if (r?.restarted === true) toast('MCP 서버를 반영하려고 에이전트 세션을 새로 시작했어요. 대화 기록은 그대로예요.', 'info');
-    if (r?.restarted === false) toast('에이전트가 일하는 중이라 MCP 서버 변경은 새 대화나 앱 재시작 뒤에 반영돼요.', 'info');
+    if (r?.restarted === true) toast('MCP 서버를 반영하려고 에이전트를 새로 시작했어요. 대화 기록은 그대로예요.', 'info');
+    if (r?.restarted === false) toast('에이전트가 일하는 중이라 MCP 서버 변경은 새 세션이나 앱 재시작 뒤에 반영돼요.', 'info');
   };
 
   const install = async () => {
@@ -86,7 +86,7 @@ export function PluginsPanel({ onClose }: { onClose: () => void }) {
     if (!r) return;
     toast(
       r.restarted === false
-        ? '브라우저 검증 플러그인을 추가했어요. 에이전트가 일하는 중이라, 지금 턴이 끝나고 새 대화를 시작하거나 플러그인을 껐다 켜면 playwright 도구가 생겨요.'
+        ? '브라우저 검증 플러그인을 추가했어요. 에이전트가 일하는 중이라, 지금 턴이 끝나고 새 세션을 시작하거나 플러그인을 껐다 켜면 playwright 도구가 생겨요.'
         : '브라우저 검증 플러그인을 추가했어요. 에이전트의 다음 세션부터 playwright 도구와 /browser-check 명령을 쓸 수 있어요.',
       'info',
     );
