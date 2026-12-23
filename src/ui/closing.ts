@@ -26,7 +26,7 @@ export function closeStep(f: CloseFacts): CloseStep {
   const lines = [
     f.lost.length ? `저장하지 않은 것: ${f.lost.join(', ')}` : '',
     work.length ? `${end} 멈추는 것: ${work.join(', ')}` : '',
-    silent ? `지금 돌고 있는 일이 있는지 확인하지 못했어요. ${end} 에이전트의 작업과 터미널 명령이 모두 멈춰요.` : '',
+    silent ? `지금 돌고 있는 일이 있는지 확인하지 못했어요. ${end} AI의 작업과 터미널 명령이 모두 멈춰요.` : '',
   ].filter(Boolean);
   const about = [...f.lost, ...work, ...(silent ? ['?'] : [])];
   return about.some((x) => !f.agreed?.includes(x)) ? { do: 'ask', body: lines.join('\n'), about } : { do: 'close' };

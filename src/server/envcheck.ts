@@ -81,7 +81,7 @@ async function checkGit(cwd: string): Promise<EnvItem[]> {
           group: 'tools',
           label: 'git 사용자',
           status: 'warn',
-          detail: `커밋에 쓸 ${!name && !email ? '이름과 이메일이' : !name ? '이름이' : '이메일이'} 없어요. 에이전트 작업은 대신 이름을 붙여 커밋하지만, 변경 탭에서 직접 커밋하면 git이 거절해요.`,
+          detail: `커밋에 쓸 ${!name && !email ? '이름과 이메일이' : !name ? '이름이' : '이메일이'} 없어요. AI 작업은 대신 이름을 붙여 커밋하지만, 변경 탭에서 직접 커밋하면 git이 거절해요.`,
           fix: 'git-identity',
         };
   return [{ id: 'git', group: 'tools', label: 'git', status: 'ok', detail: gitDetail(v.out) }, id];
@@ -110,7 +110,7 @@ async function checkNode(cwd: string): Promise<EnvItem[]> {
         group: 'tools',
         label: 'Node.js',
         status: 'warn',
-        detail: `PATH에 Node.js가 없어요. npx로 띄우는 에이전트(ACP 레지스트리)와 npm을 쓰는 작업 명령이 안 돼요. 앱 자체는 내장 런타임(${process.version})으로 돌아가요. https://nodejs.org 에서 LTS를 설치해 주세요.`,
+        detail: `PATH에 Node.js가 없어요. npx로 띄우는 AI(ACP 레지스트리)와 npm을 쓰는 작업 명령이 안 돼요. 앱 자체는 내장 런타임(${process.version})으로 돌아가요. https://nodejs.org 에서 LTS를 설치해 주세요.`,
       },
     ];
   return [{ id: 'node', group: 'tools', label: 'Node.js', status: 'ok', detail: `${firstLine(v.out)}${npx ? ' · npx 있음' : ' · npx 없음'}${isBundled(which('node')) ? ' · 앱에 들어 있는 Node.js' : ''}` }];

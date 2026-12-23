@@ -140,7 +140,7 @@ export function Preview({ hidden }: { hidden: boolean }) {
         </button>
       </form>
       <div className="preview-opts">
-        <label className="check" title="에이전트가 답을 마치면 페이지를 다시 불러와요">
+        <label className="check" title="AI가 답을 마치면 페이지를 다시 불러와요">
           <input
             type="checkbox"
             checked={autoReload}
@@ -160,7 +160,7 @@ export function Preview({ hidden }: { hidden: boolean }) {
           ))}
       </div>
       {error && <div className="note">{error}</div>}
-      {url && reach === 'down' && <div className="note">{url} 에서 응답이 없어요. 개발 서버가 켜져 있는지 확인해 주세요. (에이전트에게 "개발 서버 띄워 줘"라고 해도 돼요)</div>}
+      {url && reach === 'down' && <div className="note">{url} 에서 응답이 없어요. 개발 서버가 켜져 있는지 확인해 주세요. (AI에게 "개발 서버 띄워 줘"라고 해도 돼요)</div>}
       {url ? (
         <iframe
           key={nonce}
@@ -173,7 +173,7 @@ export function Preview({ hidden }: { hidden: boolean }) {
         />
       ) : (
         <EmptyState pose="look" size={104}>
-          에이전트가 띄운 개발 서버 주소(예: http://localhost:5173)를 넣으면 여기서 바로 볼 수 있어요.
+          AI가 띄운 개발 서버 주소(예: http://localhost:5173)를 넣으면 여기서 바로 볼 수 있어요.
         </EmptyState>
       )}
     </div>

@@ -82,12 +82,13 @@ export function PastSessions({ list, onOpen }: { list: SessionMeta[]; onOpen: (i
     <MenuButton
       className="past"
       align="start"
-      title="며칠 동안 안 쓴 세션이에요. 고르면 다시 열려요"
+      title={`지난 세션 ${list.length}개: 며칠 동안 안 쓴 세션이에요. 고르면 다시 열려요`}
       items={list.map((x) => ({ label: x.title, hint: ago(x.updatedAt), title: x.title, onClick: () => onOpen(x.id) }))}
       button={
         <>
           <Icon name="clock" size={12} />
-          지난 세션 {list.length}
+          <span>지난 세션</span>
+          {list.length}
         </>
       }
     />
@@ -152,6 +153,7 @@ export function StartBox({ sectors, colors, first, onStart, onFolder, ref }: { s
           align="start"
           side="top"
           title="어느 폴더에서 시작할지"
+          now={folderName(target.dir)}
           items={[
             ...sectors.map((s) => ({
               label: folderName(s.dir),
@@ -180,6 +182,7 @@ export function StartBox({ sectors, colors, first, onStart, onFolder, ref }: { s
             side="top"
             popClass="cast-pop"
             title="새 세션에 참가할 AI"
+            now={members.map((p) => p.name).join(', ') || '없음'}
             button={
               <>
                 <Icon name="users" />

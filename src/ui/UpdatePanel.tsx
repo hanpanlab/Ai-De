@@ -57,7 +57,7 @@ export function UpdatePanel({ onClose }: { onClose: () => void }) {
           <Mascot pose="star" size={64} />
           <div>
             <h2>Ai-De</h2>
-            <div className="hint">여러 AI 에이전트가 한 대화방에서 같이 일하는 IDE예요.</div>
+            <div className="hint">여러 AI가 한 대화방에서 같이 일하는 IDE예요.</div>
           </div>
         </div>
         <div className="form" style={{ gridTemplateColumns: '120px 1fr' }}>

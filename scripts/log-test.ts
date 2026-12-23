@@ -168,7 +168,7 @@ async function ordinary(): Promise<void> {
   const secret = [CHAT, FILE, KEY, 'another-made-up-secret-31', 'a1a1a1a1', JSON.parse(readFileSync(path.join(data, 'server.json'), 'utf8')).token];
   const leaks = secret.filter((x) => (written + text + agents).includes(x));
   check(!leaks.length, 'no chat, file contents, keys or tokens in the logs or the report', leaks.join(', '));
-  check(/연결됨/.test(agents) && !/## 에이전트 로그/.test(text), "the agents' log comes only when asked for", agents);
+  check(/연결됨/.test(agents) && !/## AI 로그/.test(text), "the agents' log comes only when asked for", agents);
   check(/WebView2 140\.0\.1\.2/.test(text) && /- @fake: \$node · 모델 기본 · 켜짐/.test(text) && /## 환경 점검/.test(text) && /## 최근 로그/.test(text), 'the report has versions, agents, the environment check and the log', text.slice(0, 1500));
   const names = [os.userInfo().username, proj].filter((x) => text.toLowerCase().includes(x.toLowerCase()));
   check(!names.length, "the report names neither the user's folder nor the project's", names.join(', '));

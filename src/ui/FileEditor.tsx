@@ -308,7 +308,7 @@ function FileEditor({ project, rel, hidden }: { project: string; rel: string; hi
       </div>
       {changedOnDisk && (
         <div className="note warn-note">
-          이 파일이 디스크에서 바뀌었어요 (에이전트가 고쳤을 수 있어요). 저장하면 덮어쓸지 물어볼게요. 디스크 내용을 보려면 ⋯ 메뉴의 「디스크에서 다시 읽기」를 눌러 주세요.
+          이 파일이 디스크에서 바뀌었어요 (AI가 고쳤을 수 있어요). 저장하면 덮어쓸지 물어볼게요. 디스크 내용을 보려면 ⋯ 메뉴의 「디스크에서 다시 읽기」를 눌러 주세요.
         </div>
       )}
       {loadErr ? (

@@ -17,7 +17,7 @@ interface Shell {
 
 function summary(s: StartSetup, names: Map<string, string>): string {
   return [
-    s.agents ? `에이전트 ${s.agents.map((id) => names.get(id) ?? id).join(', ') || '없음'}` : '',
+    s.agents ? `AI ${s.agents.map((id) => names.get(id) ?? id).join(', ') || '없음'}` : '',
     s.settings?.mode ? MODE_LABEL[s.settings.mode] : '',
     s.terminals.length ? `터미널 ${s.terminals.length}개${s.terminals.some((t) => t.command) ? ` (${s.terminals.filter((t) => t.command).map((t) => t.command.split('\n')[0]).join(', ')})` : ''}` : '',
     s.previewUrl ? `미리보기 ${s.previewUrl}` : '',
@@ -46,7 +46,7 @@ function Editor({ draft, shells, onSave, onCancel, onChanged }: { draft: StartSe
     st.listenerIds?.length ? `듣기 ${st.listenerIds.map(name).join(', ')}` : '',
     st.reviewerId ? `리뷰어 ${name(st.reviewerId)}` : '',
     st.maxConcurrentTasks !== undefined ? `동시 작업 ${st.maxConcurrentTasks}개` : '',
-    st.maxHops !== undefined ? `에이전트끼리 최대 ${st.maxHops}턴` : '',
+    st.maxHops !== undefined ? `AI끼리 최대 ${st.maxHops}턴` : '',
     st.taskApproval !== undefined ? `시작 전에 계획 보기 ${st.taskApproval ? '켬' : '끔'}` : '',
     st.redoLimit !== undefined ? `다시 시키기 ${st.redoLimit ? `${st.redoLimit}번까지` : '안 함'}` : '',
   ].filter(Boolean);
@@ -62,7 +62,7 @@ function Editor({ draft, shells, onSave, onCancel, onChanged }: { draft: StartSe
         <input className="inp" value={s.name} maxLength={40} placeholder="예: 평소 개발" onChange={(e) => setS({ ...s, name: e.target.value })} autoFocus />
       </label>
       <div className="field">
-        참가할 에이전트 <span className="hint">적용하면 지금 연 세션의 참가자가 돼요. 하나도 고르지 않으면 참가자는 그대로 둬요.</span>
+        참가할 AI <span className="hint">적용하면 지금 연 세션의 참가자가 돼요. 하나도 고르지 않으면 참가자는 그대로 둬요.</span>
         <div className="row" style={{ flexWrap: 'wrap', gap: 6 }}>
           {profiles.map((p) => (
             <label key={p.id} className={`agent-pick ${agents.includes(p.id) ? 'on' : ''}`}>
@@ -250,7 +250,7 @@ export function SetupsPanel({ onClose }: { onClose: () => void }) {
       <div className="modal wide setups">
         <h2>시작 구성</h2>
         <div className="hint" style={{ marginBottom: 10 }}>
-          에이전트, 대화 방식과 승인, 터미널 명령, 미리보기 주소를 저장해 두고 한 번에 되돌려요. 「열 때 자동」을 켜면 프로젝트를 열 때마다 적용돼요.
+          AI, 대화 방식과 승인, 터미널 명령, 미리보기 주소를 저장해 두고 한 번에 되돌려요. 「열 때 자동」을 켜면 프로젝트를 열 때마다 적용돼요.
         </div>
         {editing ? (
           <Editor draft={editing} shells={shells} onSave={save} onCancel={() => setEditing(null)} onChanged={(v) => (changed.current = v)} />
@@ -261,7 +261,7 @@ export function SetupsPanel({ onClose }: { onClose: () => void }) {
             ) : !data ? (
               <div className="hint">불러오는 중…</div>
             ) : data.list.length === 0 ? (
-              <div className="note">저장한 시작 구성이 없어요. 지금 상태(참가하는 에이전트, 모드, 열린 터미널, 미리보기 주소)로 하나 만들어 보세요.</div>
+              <div className="note">저장한 시작 구성이 없어요. 지금 상태(참가하는 AI, 모드, 열린 터미널, 미리보기 주소)로 하나 만들어 보세요.</div>
             ) : (
               data.list.map((s) => (
                 <div key={s.id} className="task setup-row">
@@ -271,7 +271,7 @@ export function SetupsPanel({ onClose }: { onClose: () => void }) {
                   </div>
                   <div className="hint">{summary(s, names) || '바꾸는 것이 없어요'}</div>
                   <div className="t-actions">
-                    <button className="btn small primary" disabled={busy} onClick={() => apply(s)} title={busy ? '에이전트가 응답 중이거나 작업이 돌고 있어요' : ''}>
+                    <button className="btn small primary" disabled={busy} onClick={() => apply(s)} title={busy ? 'AI가 응답 중이거나 작업이 돌고 있어요' : ''}>
                       적용
                     </button>
                     <button className="btn small" onClick={() => setEditing(s)}>

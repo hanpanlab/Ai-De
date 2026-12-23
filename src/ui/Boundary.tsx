@@ -61,7 +61,7 @@ export class Boundary extends Component<Props, State> {
     const notice = (
       <div className="broken" role="alert">
         <b>{name ? `「${name}」 화면에 문제가 생겼어요` : '화면에 문제가 생겼어요'}</b>
-        <p>{name ? '다른 곳은 그대로 쓸 수 있고, 하던 작업도 계속 돌아요.' : '에이전트와 작업은 계속 돌고 있어요. 다시 열면 보통 풀려요.'}</p>
+        <p>{name ? '다른 곳은 그대로 쓸 수 있고, 하던 작업도 계속 돌아요.' : 'AI와 작업은 계속 돌고 있어요. 다시 열면 보통 풀려요.'}</p>
         <pre>{error.message || String(error)}</pre>
         <div className="row">
           {name ? (

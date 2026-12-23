@@ -77,7 +77,7 @@ export function parseRegistry(json: any): RegistryEntry[] {
       e.why =
         tried[0] ??
         (e.download
-          ? 'Windows용 실행 파일로만 나와 있어요. 직접 받아서 압축을 푼 뒤, 「빈 CLI(ACP) 에이전트」에 그 실행 파일을 지정해 주세요.'
+          ? 'Windows용 실행 파일로만 나와 있어요. 직접 받아서 압축을 푼 뒤, 「빈 CLI(ACP) 설정」에 그 실행 파일을 지정해 주세요.'
           : 'Windows에서 실행할 방법이 레지스트리에 없어요.');
     }
     out.push(e);
@@ -90,7 +90,7 @@ const RESERVED = new Set(['user', 'system', 'all']);
 
 /** A new, turned-off profile for a registry agent; its call name doesn't clash with one in use. */
 export function profileFromEntry(e: RegistryEntry, taken: Iterable<string>): AgentProfile {
-  if (!e.run) throw new Error(e.why ?? '여기서 추가할 수 없는 에이전트예요');
+  if (!e.run) throw new Error(e.why ?? '여기서 추가할 수 없는 AI예요');
   const used = new Set(taken);
   const stem = (e.id.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^[^a-z0-9]+/, '') || 'agent').slice(0, 28);
   let id = stem;

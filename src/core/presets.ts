@@ -43,7 +43,7 @@ export const DEFAULT_PROFILES: AgentProfile[] = [
   },
 ];
 
-/** More agents to start from in 에이전트 직접 추가. Earlier versions saved them in a new config, switched off. */
+/** More agents to start from in AI 직접 추가. Earlier versions saved them in a new config, switched off. */
 export const EXTRA_PRESETS: AgentProfile[] = [
   {
     id: 'codex',
@@ -109,7 +109,7 @@ export const EXTRA_PRESETS: AgentProfile[] = [
   },
 ];
 
-/** Every preset 에이전트 직접 추가 offers. */
+/** Every preset AI 직접 추가 offers. */
 export const ALL_PRESETS: AgentProfile[] = [...DEFAULT_PROFILES, ...EXTRA_PRESETS];
 
 /**

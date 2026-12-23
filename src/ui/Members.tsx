@@ -31,6 +31,7 @@ export function MembersControl() {
       side="top"
       popClass="members-pop"
       title="이 세션에 참가하는 AI"
+      now={members.map((p) => (listens(settings, p.id) ? `${p.name}(듣기)` : p.name)).join(', ') || '없음'}
       button={
         <>
           {members.length ? (
@@ -168,7 +169,7 @@ function RoleChip({ p }: { p: AgentProfile }) {
   }
   if (lead)
     return (
-      <span className="role on" title="파일을 고치는 에이전트예요">
+      <span className="role on" title="파일을 고치는 AI예요">
         {ROLE_LABEL.leader}
       </span>
     );

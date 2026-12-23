@@ -174,7 +174,7 @@ function cleanSchedules(raw: unknown, old: TaskSchedule[], now: number): TaskSch
     const days = [...new Set((Array.isArray(r?.days) ? r.days : []).map(Number).filter((d: number) => Number.isInteger(d) && d >= 0 && d <= 6))].sort() as number[];
     if (!days.length) throw new Error('예약할 요일을 하나 이상 골라 주세요');
     const agentIds = [...new Set((Array.isArray(r?.agentIds) ? r.agentIds : []).map(String).filter(Boolean))].slice(0, 10) as string[];
-    if (!agentIds.length) throw new Error('예약할 에이전트를 골라 주세요');
+    if (!agentIds.length) throw new Error('예약할 AI를 골라 주세요');
     const id = typeof r?.id === 'string' && /^[a-z0-9]{1,16}$/.test(r.id) && !out.some((x) => x.id === r.id) ? r.id : shortId();
     const before = old.find((x) => x.id === id);
     const same = before && before.time === time && before.days.join() === days.join();
@@ -402,7 +402,7 @@ function cutShort(reason: string): string | undefined {
     case 'content_filter':
       return '모델이 요청을 거절해서 작업을 끝내지 못했어요.';
     case 'cancelled':
-      return '에이전트가 중간에 멈춰서 작업을 끝내지 못했어요.';
+      return 'AI가 중간에 멈춰서 작업을 끝내지 못했어요.';
   }
   return undefined;
 }
@@ -1272,8 +1272,8 @@ export class Room implements FolderSession {
    */
   async oneOff(agentId: string, text: string): Promise<string> {
     const profile = this.profile(agentId);
-    if (!profile || !this.isMember(agentId)) throw new Error('이 대화에 참가하는 에이전트를 골라 주세요');
-    if (this.turnRunning() || this.pumping) throw new Error('에이전트가 답하는 중이에요. 끝나거나 ■ 중단한 뒤에 해 주세요.');
+    if (!profile || !this.isMember(agentId)) throw new Error('이 대화에 참가하는 AI를 골라 주세요');
+    if (this.turnRunning() || this.pumping) throw new Error('AI가 답하는 중이에요. 끝나거나 ■ 중단한 뒤에 해 주세요.');
     const driver = this.mainDriver(profile);
     const turn = newTurn();
     this.turn = turn;
@@ -1977,9 +1977,9 @@ export class Room implements FolderSession {
 
   /** Puts the project's files back to a checkpoint and tells the agents which files changed. */
   async checkpointRestore(id: string): Promise<{ total: number; failed: number }> {
-    if (this.turnRunning()) throw new Error('에이전트가 답하는 중에는 되돌릴 수 없어요. 끝나거나 중단한 뒤에 해 주세요.');
+    if (this.turnRunning()) throw new Error('AI가 답하는 중에는 되돌릴 수 없어요. 끝나거나 중단한 뒤에 해 주세요.');
     const other = this.folder.turning(this);
-    if (other) throw new Error(`「${other.title()}」 세션에서 에이전트가 답하는 중이에요. 끝나거나 중단한 뒤에 되돌려 주세요.`);
+    if (other) throw new Error(`「${other.title()}」 세션에서 AI가 답하는 중이에요. 끝나거나 중단한 뒤에 되돌려 주세요.`);
     if (this.folder.mergeDepth > 0) throw new Error('병합이나 병합 후 명령이 도는 중에는 되돌릴 수 없어요. 끝난 뒤에 해 주세요.');
     const cp = this.requireCheckpoints();
     // Merges wait for it, and so do files saved in the app: a change made between the backup and the restore would be
@@ -1989,7 +1989,7 @@ export class Room implements FolderSession {
     const names = r.changes.slice(0, 8).map((c) => c.path).join(', ') + (n > 8 ? ` 외 ${n - 8}개` : '');
     const failed = r.failed ? `\n파일 ${r.failed}개는 되돌리지 못했어요. 파일을 쓰는 프로그램을 닫고 다시 해 주세요.` : '';
     const left = keptNote(r.kept);
-    const told = `사용자가 프로젝트 파일 ${n}개를 이전 상태로 되돌렸어요: ${names}. 에이전트들은 이 파일들을 다시 읽고 작업하세요.`;
+    const told = `사용자가 프로젝트 파일 ${n}개를 이전 상태로 되돌렸어요: ${names}. AI들은 이 파일들을 다시 읽고 작업하세요.`;
     if (n) for (const s of this.folder.sessions) if (s !== this) s.hear(told);
     this.addMessage({
       author: 'system',
@@ -2237,7 +2237,7 @@ export class Room implements FolderSession {
         continue;
       }
       if (this.hopsLeft <= 0) {
-        this.system(`에이전트끼리 주고받는 횟수 한도(${this.settings.maxHops}회)에 닿아서 멈췄어요. 이어가려면 메시지를 보내 주세요.`);
+        this.system(`AI끼리 주고받는 횟수 한도(${this.settings.maxHops}회)에 닿아서 멈췄어요. 이어가려면 메시지를 보내 주세요.`);
         return;
       }
       this.hopsLeft--;
@@ -2327,11 +2327,11 @@ export class Room implements FolderSession {
     if (ask.kind === 'edit') {
       const root = this.folderOf(taskId);
       if (!root || !ask.paths?.length || !ask.paths.every((p) => plainFile(root, p))) return undefined;
-      return { keys: [`${who}edit`], option: option('파일 수정은 계속 허용', '이 에이전트가 작업 폴더의 파일을 고칠 때 묻지 않아요(이름이 점으로 시작하는 건 빼고요).') };
+      return { keys: [`${who}edit`], option: option('파일 수정은 계속 허용', '이 AI가 작업 폴더의 파일을 고칠 때 묻지 않아요(이름이 점으로 시작하는 건 빼고요).') };
     }
     // Only where the agent offers it too. Without its details, or with them cut short, another request could look the same.
     if (!ask.options.some((o) => o.kind === 'allow_always') || !ask.raw || !ask.detail || ask.detail.length > MAX_INPUT) return undefined;
-    return { keys: [who + JSON.stringify([ask.kind, ask.title, ask.detail, ask.raw, ask.paths, ask.mcpServer])], option: option('똑같은 요청은 계속 허용', '이 에이전트가 이것과 똑같은 요청을 할 때 묻지 않아요.') };
+    return { keys: [who + JSON.stringify([ask.kind, ask.title, ask.detail, ask.raw, ask.paths, ask.mcpServer])], option: option('똑같은 요청은 계속 허용', '이 AI가 이것과 똑같은 요청을 할 때 묻지 않아요.') };
   }
 
   private folderOf(taskId?: string): string | undefined {
@@ -2735,7 +2735,7 @@ export class Room implements FolderSession {
     const on = new Set(this.connected());
     const agents = s.agentIds.filter((id) => on.has(id));
     if (!agents.length) {
-      this.system(`예약 「${s.name}」: 맡길 에이전트(${s.agentIds.map((a) => `@${a}`).join(', ')})가 연결돼 있지 않아서 건너뛰었어요.`, true);
+      this.system(`예약 「${s.name}」: 맡길 AI(${s.agentIds.map((a) => `@${a}`).join(', ')})가 연결돼 있지 않아서 건너뛰었어요.`, true);
       return [];
     }
     this.system(manual ? `예약 「${s.name}」을 지금 실행해요.` : `예약 「${s.name}」을 실행해요 (${s.time}).`, true);
@@ -2755,7 +2755,7 @@ export class Room implements FolderSession {
     if (this.disposed) return undefined;
     const profile = this.profile(agentId);
     if (!profile || !profile.enabled) {
-      this.system(`작업을 만들 수 없어요: @${agentId} 에이전트가 연결돼 있지 않아요.`);
+      this.system(`작업을 만들 수 없어요: @${agentId} AI가 연결돼 있지 않아요.`);
       return undefined;
     }
     if (!this.gitRepo) this.gitRepo = await G.isGitRepo(this.projectDir).catch(() => false);
@@ -2843,7 +2843,7 @@ export class Room implements FolderSession {
    * busy for ever.
    */
   private async endWithoutAgent(t: TaskInfo): Promise<void> {
-    const why = this.profile(t.agentId) ? `맡은 에이전트(@${t.agentId})의 연결이 끊겨 있어서 시작하지 못했어요.` : `맡은 에이전트(@${t.agentId})가 목록에 없어서 시작하지 못했어요.`;
+    const why = this.profile(t.agentId) ? `맡은 AI(@${t.agentId})의 연결이 끊겨 있어서 시작하지 못했어요.` : `맡은 AI(@${t.agentId})가 목록에 없어서 시작하지 못했어요.`;
     const f = t.followUp;
     if (f) {
       const left = await this.dropFollowUp(t, f);
@@ -3153,7 +3153,7 @@ export class Room implements FolderSession {
     if (t.prUrl) throw new Error('PR을 만든 작업이라 후속 지시를 할 수 없어요. PR에서 이어 가거나 새 작업으로 맡겨 주세요.');
     if (!existsSync(t.worktree)) throw new Error(`작업 폴더가 없어요: ${t.worktree}`);
     const profile = this.profile(t.agentId);
-    if (!profile || !profile.enabled) throw new Error(`@${t.agentId} 에이전트가 연결돼 있지 않아요`);
+    if (!profile || !profile.enabled) throw new Error(`@${t.agentId} AI가 연결돼 있지 않아요`);
     const list = cleanComments(comments);
     const body = text.trim().slice(0, 20000);
     if (!body && !list.length) throw new Error('후속 지시를 적어 주세요');
@@ -3173,7 +3173,7 @@ export class Room implements FolderSession {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const ended = await Promise.race([run.then(() => true, () => true), new Promise<false>((r) => (timer = setTimeout(() => r(false), 20_000)))]);
     clearTimeout(timer);
-    if (!ended) throw new Error(`작업 #${t.id}의 에이전트가 아직 멈추는 중이에요. 잠시 뒤에 다시 해 주세요.`);
+    if (!ended) throw new Error(`작업 #${t.id}의 AI가 아직 멈추는 중이에요. 잠시 뒤에 다시 해 주세요.`);
   }
 
   private queueFollowUp(t: TaskInfo, f: TaskFollowUp): void {
@@ -3602,7 +3602,7 @@ export class Room implements FolderSession {
           if (c.stopped || (t.status as string) !== 'done' || this.discarding.has(t.id)) throw new Error('병합 전 확인을 멈춰서 병합하지 않았어요');
           if (!c.ok) {
             this.system(
-              `작업 #${t.id} 병합 전 확인이 실패해서 병합하지 않았어요 (${failText(c)}). 작업 탭에서 결과를 본 뒤, 「에이전트에게 고치게 하기」나 「확인 없이 병합」을 눌러 주세요.`,
+              `작업 #${t.id} 병합 전 확인이 실패해서 병합하지 않았어요 (${failText(c)}). 작업 탭에서 결과를 본 뒤, 「AI에게 고치게 하기」나 「확인 없이 병합」을 눌러 주세요.`,
               true,
               t.id,
               c.output.slice(-1500),
@@ -3642,7 +3642,7 @@ export class Room implements FolderSession {
           });
           if (!r.ok) {
             const what = r.aborted
-              ? '충돌이 나서 병합을 취소했고, 프로젝트는 병합 전 그대로예요. 작업 탭의 「최신 반영」을 누르면 에이전트가 충돌을 풀어요.'
+              ? '충돌이 나서 병합을 취소했고, 프로젝트는 병합 전 그대로예요. 작업 탭의 「최신 반영」을 누르면 AI가 충돌을 풀어요.'
               : r.stuck
                 ? `⚠ 충돌이 나서 병합을 취소하려 했는데 취소하지 못했어요. 프로젝트가 병합 도중인 채로 남아 있어요. 프로젝트의 파일을 쓰는 프로그램을 닫고, 터미널에서 git merge --abort 를 실행해 주세요. 작업은 그대로 있어요.`
                 : r.half
@@ -3697,7 +3697,7 @@ export class Room implements FolderSession {
     if (!r.conflicts) return r.head;
     const left = await this.takeBackMerge(t);
     this.system(
-      `작업 #${t.id}: 병합 전 확인을 하려고 프로젝트의 최신 커밋을 합쳐 보니 충돌이 났어요 (${r.conflicts.join(', ')}). 병합하지 않았어요. 작업 탭의 「최신 반영」을 누르면 에이전트가 충돌을 풀어요.${left}`,
+      `작업 #${t.id}: 병합 전 확인을 하려고 프로젝트의 최신 커밋을 합쳐 보니 충돌이 났어요 (${r.conflicts.join(', ')}). 병합하지 않았어요. 작업 탭의 「최신 반영」을 누르면 AI가 충돌을 풀어요.${left}`,
       false,
       t.id,
     );
@@ -3754,7 +3754,7 @@ export class Room implements FolderSession {
       if (r.conflicts) {
         if (!profile || !profile.enabled) {
           const left = await this.takeBackMerge(t);
-          throw new Error(`충돌이 났는데 @${t.agentId} 에이전트가 연결돼 있지 않아서 반영하지 않았어요 (${r.conflicts.join(', ')}).${left}`);
+          throw new Error(`충돌이 났는데 @${t.agentId} AI가 연결돼 있지 않아서 반영하지 않았어요 (${r.conflicts.join(', ')}).${left}`);
         }
         conflict = { head: r.head, files: r.conflicts };
       } else this.system(`작업 #${t.id}에 프로젝트의 최신 커밋을 반영했어요.` + (t.diffStat ? '' : ' 이제 이 작업만의 변경은 없어요.'), true, t.id);

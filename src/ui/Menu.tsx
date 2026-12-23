@@ -85,8 +85,11 @@ export function Popover({ anchor, onClose, children, align = 'start', side = 'bo
   );
 }
 
-/** A button that opens a popover. `children` is the popover's content; it gets a function that closes it. */
-export function PopButton({ button, title, className = 'icon-btn', disabled, children, role, ...pop }: { button: ReactNode; title: string; className?: string; disabled?: boolean; children: (close: () => void) => ReactNode; align?: 'start' | 'end'; side?: 'top' | 'bottom'; popClass?: string; role?: 'dialog' | 'menu' }) {
+/**
+ * A button that opens a popover. `children` is the popover's content; it gets a function that closes it. `now` is what is
+ * chosen in there: a screen reader hears the button's name, not the text on it.
+ */
+export function PopButton({ button, title, now, className = 'icon-btn', disabled, children, role, ...pop }: { button: ReactNode; title: string; now?: string; className?: string; disabled?: boolean; children: (close: () => void) => ReactNode; align?: 'start' | 'end'; side?: 'top' | 'bottom'; popClass?: string; role?: 'dialog' | 'menu' }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLButtonElement>(null);
   const close = () => setOpen(false);
@@ -97,7 +100,7 @@ export function PopButton({ button, title, className = 'icon-btn', disabled, chi
         type="button"
         className={`${className}${open ? ' open' : ''}`}
         title={title}
-        aria-label={title}
+        aria-label={now ? `${title}, 지금은 ${now}` : title}
         aria-haspopup={role === 'menu' ? 'menu' : 'dialog'}
         aria-expanded={open}
         disabled={disabled}
@@ -122,10 +125,10 @@ export function PopButton({ button, title, className = 'icon-btn', disabled, chi
 }
 
 /** A button with a list of actions (⋯ by default); nothing when there is nothing to do. */
-export function MenuButton({ items, title, button, className, align = 'end', side, disabled }: { items: MenuEntry[]; title: string; button?: ReactNode; className?: string; align?: 'start' | 'end'; side?: 'top' | 'bottom'; disabled?: boolean }) {
+export function MenuButton({ items, title, now, button, className, align = 'end', side, disabled }: { items: MenuEntry[]; title: string; now?: string; button?: ReactNode; className?: string; align?: 'start' | 'end'; side?: 'top' | 'bottom'; disabled?: boolean }) {
   if (!items.some((x) => x && x !== 'line' && 'onClick' in x)) return null;
   return (
-    <PopButton button={button ?? <Icon name="more" />} title={title} className={className} align={align} side={side} disabled={disabled} popClass="menu" role="menu">
+    <PopButton button={button ?? <Icon name="more" />} title={title} now={now} className={className} align={align} side={side} disabled={disabled} popClass="menu" role="menu">
       {(close) => <MenuList items={items} close={close} />}
     </PopButton>
   );

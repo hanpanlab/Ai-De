@@ -37,7 +37,7 @@ export function LoginChoices({ methods, canTerminal, busy, onRun }: { methods: L
       className={`btn small${primary ? ' primary' : ''}`}
       disabled={!!busy || (m.kind === 'terminal' && !canTerminal)}
       onClick={() => onRun(m)}
-      title={`${m.description ? m.description + '\n' : ''}${m.kind === 'terminal' ? (canTerminal ? '오른쪽 터미널 탭에서 로그인 명령을 실행해요' : '터미널 로그인은 폴더를 연 뒤에 할 수 있어요') : '에이전트에게 로그인을 맡겨요. 브라우저가 열릴 수 있어요.'}`}
+      title={`${m.description ? m.description + '\n' : ''}${m.kind === 'terminal' ? (canTerminal ? '오른쪽 터미널 탭에서 로그인 명령을 실행해요' : '터미널 로그인은 폴더를 연 뒤에 할 수 있어요') : 'AI에게 로그인을 맡겨요. 브라우저가 열릴 수 있어요.'}`}
     >
       {busy === m.id ? '로그인하는 중…' : m.name}
       {m.kind === 'terminal' && <span className="hint"> · 터미널</span>}
@@ -47,7 +47,7 @@ export function LoginChoices({ methods, canTerminal, busy, onRun }: { methods: L
     <>
       {main && button(main, true)}
       {rest.length > 0 && (
-        <button className="btn small ghost" onClick={() => setMore((x) => !x)} title="에이전트가 알려 준 다른 로그인 방법이에요 (API 키, 회사 계정 등)">
+        <button className="btn small ghost" onClick={() => setMore((x) => !x)} title="AI가 알려 준 다른 로그인 방법이에요 (API 키, 회사 계정 등)">
           {more ? '다른 방법 접기' : `다른 방법 ${rest.length}개`}
         </button>
       )}

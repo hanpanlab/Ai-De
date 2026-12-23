@@ -10,7 +10,7 @@ const MARKUP = {
   plus: '<path d="M4 8 H12 M8 4 V12"/>',
   minus: '<path d="M4 8 H12"/>',
   fit: '<path d="M3 6 V3.75 Q3 3 3.75 3 H6 M10 3 H12.25 Q13 3 13 3.75 V6 M13 10 V12.25 Q13 13 12.25 13 H10 M6 13 H3.75 Q3 13 3 12.25 V10"/>',
-  map: '<path d="M8 2.75 L12.5 5.35 V10.65 L8 13.25 L3.5 10.65 V5.35 Z M8 6 L9.75 7 V9 L8 10 L6.25 9 V7 Z"/>',
+  map: '<path d="M2.5 4.4 L6 2.9 L10 4.4 L13.5 2.9 V11.6 L10 13.1 L6 11.6 L2.5 13.1 Z M6 2.9 V11.6 M10 4.4 V13.1"/>',
   back: '<path d="M12.75 8 H3.5 M7 4.25 L3.25 8 L7 11.75"/>',
   more: '<circle cx="4" cy="8" r="1" fill="currentColor" stroke="none"/><circle cx="8" cy="8" r="1" fill="currentColor" stroke="none"/><circle cx="12" cy="8" r="1" fill="currentColor" stroke="none"/>',
   chevronDown: '<polyline points="5 6.75 8 9.75 11 6.75"/>',

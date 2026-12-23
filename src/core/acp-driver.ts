@@ -369,13 +369,13 @@ export class AcpDriver implements AgentDriver {
   private init: any;
 
   private async doConnect(): Promise<{ exited: Promise<never> }> {
-    if (this.disposed) throw new Error('이미 종료된 에이전트예요');
+    if (this.disposed) throw new Error('이미 종료된 AI예요');
     if (!this.profile.command) throw new Error(`${this.profile.name}: 실행 명령이 비어 있어요`);
     // In-turn questions to another agent (ask_agent) can take minutes; Claude Code's MCP client honours this.
     const rc = resolveCommand(this.profile.command, this.profile.args ?? [], { MCP_TOOL_TIMEOUT: '1800000', ...(this.profile.env ?? {}) });
     const missing = missingProgram(this.profile.name, rc) ?? (await tooOld(this.profile.command));
     if (missing) throw new Error(missing);
-    if (this.disposed) throw new Error('이미 종료된 에이전트예요');
+    if (this.disposed) throw new Error('이미 종료된 AI예요');
     const child = spawnResolved(rc, this.cwd);
     this.child = child;
     // An agent that dies while a message is still being written breaks the pipe. Its exit is reported below; unhandled,
@@ -482,7 +482,7 @@ export class AcpDriver implements AgentDriver {
         this.log(`모델: ${want}`);
         return;
       }
-      this.log(`모델 "${want}"을 이 에이전트가 지원하지 않아서 기본 모델을 써요`);
+      this.log(`모델 "${want}"을 이 AI가 지원하지 않아서 기본 모델을 써요`);
     } catch (e: any) {
       this.log(`모델 설정 실패: ${e.message}`);
     }
@@ -550,8 +550,8 @@ export class AcpDriver implements AgentDriver {
     const want = this.modeFor('advisor');
     if (!want || this.appliedMode === want) return undefined;
     const ids = ((this.session?.modes?.availableModes ?? []) as any[]).map((m) => m?.id).filter(Boolean);
-    const brief = `${this.profile.name}을(를) 자문용 모드 "${want}"로 바꾸지 못해서 이번 자문 차례는 보내지 않았어요. 다른 모드로는 파일을 고칠 수 있어서예요. 에이전트 설정에서 자문 모드를 고쳐 주세요.`;
-    const modes = ids.length ? `이 에이전트가 지원하는 모드: ${ids.join(', ')}` : '';
+    const brief = `${this.profile.name}을(를) 자문용 모드 "${want}"로 바꾸지 못해서 이번 자문 차례는 보내지 않았어요. 다른 모드로는 파일을 고칠 수 있어서예요. AI 설정에서 자문 모드를 고쳐 주세요.`;
+    const modes = ids.length ? `이 AI가 지원하는 모드: ${ids.join(', ')}` : '';
     return inShort(new NotSentError(`${brief} ${modes}`.trim()), brief, modes);
   }
 

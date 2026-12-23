@@ -270,7 +270,7 @@ export function missingProgram(name: string, rc: ResolvedCommand): string | unde
   if (isAgy(file)) {
     return `${name}: Antigravity CLI(agy)가 이 PC에 설치돼 있지 않아요. 「AI 연결」에서 Gemini를 누르면 앱이 설치해 줘요. (직접 설치: ${AGY_INSTALL_URL})`;
   }
-  return `${name}: 실행 파일을 찾지 못했어요 (${file}). 에이전트 설정의 실행 명령을 확인해 주세요.`;
+  return `${name}: 실행 파일을 찾지 못했어요 (${file}). AI 설정의 실행 명령을 확인해 주세요.`;
 }
 
 export function nodeRuntime(): { file: string; env: Record<string, string> } {

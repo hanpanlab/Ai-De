@@ -659,6 +659,7 @@ kbd { font: 12px var(--mono); background: var(--panel-2); border: 1px solid var(
 .orc .st.ok { color: var(--ok); }
 .orc .st.warn, .orc .say .warn { color: var(--warn); }
 .orc .say { color: var(--text-2); font-size: 12.5px; padding: 10px 14px; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.orc .say.merged { display: flex; align-items: center; gap: 7px; color: var(--ok); }
 .orc .say .add { color: var(--ok); }
 .orc .say .del { color: var(--err); }
 .orc .say .commit { display: flex; align-items: flex-start; gap: 7px; margin-top: 8px; color: var(--text); cursor: pointer; }
@@ -910,7 +911,9 @@ a.btn { text-decoration: none; }
 .map-sector b .ic { color: var(--edge); }
 .map-sector .past { flex-direction: row; align-items: center; gap: 5px; margin-top: -4px; padding-top: 3px; color: var(--text-3); }
 .map-sector .past:hover { color: var(--text); }
-.map.far .map-sector span, .map.far .map-sector .past { display: none; }
+.map.far .map-sector span { display: none; }
+.map.far .map-sector { flex-direction: row; }
+.map.far .map-sector .past { margin: 0; padding: 5px 9px 6px 5px; }
 .map.far .map-steps { display: none; }
 .map-name .dot.small, .map.far .says { display: none; }
 /* Nothing goes on there: its name is enough until it is looked at. */

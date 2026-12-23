@@ -48,7 +48,7 @@ export function InstructionsPanel({ onClose }: { onClose: () => void }) {
     const r = await act('instructions.save', body);
     setSaving(false);
     if (r !== undefined) {
-      toast('지침을 저장했어요. 다음 차례부터 에이전트에게 전달돼요.', 'info');
+      toast('지침을 저장했어요. 다음 차례부터 AI에게 전달돼요.', 'info');
       onClose();
     }
   };
@@ -69,7 +69,7 @@ export function InstructionsPanel({ onClose }: { onClose: () => void }) {
             프로젝트 지침
           </button>
           <button className={tab === 'agents' ? 'on' : ''} onClick={() => setTab('agents')}>
-            에이전트별·플러그인
+            AI별·플러그인
           </button>
         </div>
         {failed ? (
@@ -78,14 +78,14 @@ export function InstructionsPanel({ onClose }: { onClose: () => void }) {
           <div className="hint">불러오는 중…</div>
         ) : tab === 'global' ? (
           <>
-            <p className="hint">모든 프로젝트, 모든 에이전트에게 전달돼요. 앱 데이터 폴더의 config.json에 저장돼요.</p>
+            <p className="hint">모든 프로젝트, 모든 AI에게 전달돼요. 앱 데이터 폴더의 config.json에 저장돼요.</p>
             <textarea className="inp big-text" value={global} onChange={(e) => setGlobal(e.target.value)} placeholder={'예)\n- 한국어로 답해\n- 코드를 고치기 전에 계획을 먼저 말해'} />
           </>
         ) : tab === 'project' ? (
           data.projectFile ? (
             <>
               <p className="hint">
-                이 프로젝트의 모든 에이전트에게 전달돼요. 프로젝트 폴더의 <code>AI-DE.md</code>에 저장되니 git으로 팀과 같이 쓸 수 있어요.
+                이 프로젝트의 모든 AI에게 전달돼요. 프로젝트 폴더의 <code>AI-DE.md</code>에 저장되니 git으로 팀과 같이 쓸 수 있어요.
                 {!data.projectExists && ' (아직 파일이 없어요. 내용을 쓰고 저장하면 만들어져요.)'}
               </p>
               <textarea className="inp big-text" value={project} onChange={(e) => setProject(e.target.value)} placeholder={'예)\n- 테스트는 npm test 로 돌려\n- src/legacy 폴더는 건드리지 마'} />
@@ -95,7 +95,7 @@ export function InstructionsPanel({ onClose }: { onClose: () => void }) {
           )
         ) : (
           <div className="plain-list">
-            <p className="hint" style={{ margin: 0 }}>에이전트 한 명에게만 주는 지침은 에이전트 설정에서 고치세요.</p>
+            <p className="hint" style={{ margin: 0 }}>AI 한 명에게만 주는 지침은 AI 설정에서 고치세요.</p>
             {profiles.map((p) => (
               <div key={p.id} className="card">
                 <div className="c-head">
@@ -131,7 +131,7 @@ export function InstructionsPanel({ onClose }: { onClose: () => void }) {
           </div>
         )}
         <div className="modal-foot">
-          <span className="hint">순서: 전체 → 프로젝트 → 플러그인 → 에이전트별. 고치면 진행 중인 에이전트에게도 다음 차례에 다시 전달돼요.</span>
+          <span className="hint">순서: 전체 → 프로젝트 → 플러그인 → AI별. 고치면 진행 중인 AI에게도 다음 차례에 다시 전달돼요.</span>
           <div className="spacer" />
           <button className="btn" onClick={onClose}>
             {dirty ? '취소' : '닫기'}

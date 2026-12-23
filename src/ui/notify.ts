@@ -111,7 +111,7 @@ export function useNotifications(state: UiState) {
     }
     if (was.busy && !busy) {
       const last = [...room.messages].reverse().find((m) => m.author !== 'user' && m.author !== 'system' && !m.side);
-      show(last?.job?.state === 'plan' ? '계획이 나왔어요. 확인해 주세요' : last?.kind === 'error' ? `${name(last.author)} 오류로 멈췄어요` : last ? `${name(last.author)} 답이 끝났어요` : '에이전트 답이 끝났어요', (last?.text || last?.reacted?.join(' ') || '').replace(/\s+/g, ' ').trim(), 'ai-de-done');
+      show(last?.job?.state === 'plan' ? '계획이 나왔어요. 확인해 주세요' : last?.kind === 'error' ? `${name(last.author)} 오류로 멈췄어요` : last ? `${name(last.author)} 답이 끝났어요` : 'AI 답이 끝났어요', (last?.text || last?.reacted?.join(' ') || '').replace(/\s+/g, ' ').trim(), 'ai-de-done');
     }
   }, [room?.activeAgentId, room?.queue.length, room?.asking, room?.permissions, room?.tasks, session, jobAt]);
 

@@ -1929,7 +1929,7 @@ if (mine()) {
   };
   bad([{ time: '25:00', days: [1], agentIds: ['b'], description: 'x' }], /HH:MM/, 'a time that is not HH:MM is refused');
   bad([{ time: '09:00', days: [9], agentIds: ['b'], description: 'x' }], /요일/, 'no valid day is refused');
-  bad([{ time: '09:00', days: [1], agentIds: [], description: 'x' }], /에이전트/, 'no agent is refused');
+  bad([{ time: '09:00', days: [1], agentIds: [], description: 'x' }], /예약할 AI/, 'no agent is refused');
   t.room.updateSettings({ schedules: [{ id: '', name: '', time: '09:00', days: [1, 3], agentIds: ['b'], description: '아침 점검\n자세히', enabled: true } as any] });
   const s = t.room.snapshot().settings.schedules![0];
   check(!!s.id && s.name === '아침 점검' && s.lastRun === clock, 'a new schedule gets an id and a name, and waits for its next time', JSON.stringify(s));

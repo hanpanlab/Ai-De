@@ -1150,7 +1150,7 @@ async function badPlugins(): Promise<void> {
   const list = JSON.parse(JSON.stringify(app.state().plugins)) as { id: string; name: string; error?: string; mcpServers: { name: string }[]; agents: unknown[]; version?: string; description?: string }[];
   const by = (id: string) => list.find((p) => p.id === id)!;
   check(/MCP/.test(by('p1').error ?? '') && by('p1').mcpServers.map((s) => s.name).join() === 'ok', 'a server with wrong arguments is left out and named', by('p1').error);
-  check(/에이전트/.test(by('p2').error ?? '') && !by('p2').agents.length && !by('p2').mcpServers.length, 'so is an agent', by('p2').error);
+  check(/잘못된 AI/.test(by('p2').error ?? '') && !by('p2').agents.length && !by('p2').mcpServers.length, 'so is an agent', by('p2').error);
   check(by('p3').name === 'p3' && by('p3').version === undefined && by('p3').description === undefined, 'a name that is no text is not shown');
   await app.shutdown();
 }

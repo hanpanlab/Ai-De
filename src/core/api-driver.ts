@@ -32,7 +32,7 @@ function refusal(status: unknown, text: string): string {
   if (status === 401 || (status === 400 && /api[ _-]?key/i.test(text))) return `API 키가 없거나 틀렸어요 (${status})`;
   if (status === 402 || /credit balance|insufficient[ _](quota|balance|funds|credits?)/i.test(text)) return `API에 남은 금액이 없어요 (${status})`;
   if (status === 403) return `이 API 키로는 할 수 없대요. 키의 권한을 확인해 주세요 (${status})`;
-  if (status === 404) return `API에 이런 모델이나 주소가 없대요. 에이전트 설정을 확인해 주세요 (${status})`;
+  if (status === 404) return `API에 이런 모델이나 주소가 없대요. AI 설정을 확인해 주세요 (${status})`;
   if (status === 429) return `API 요청 한도에 걸렸어요. 잠시 뒤 다시 해 주세요 (${status})`;
   if (Number(status) >= 500) return `API 서버에 문제가 있어요. 잠시 뒤 다시 해 주세요 (${status})`;
   return `API가 요청을 거절했어요 (${status})`;
@@ -91,7 +91,7 @@ export class ApiDriver implements AgentDriver {
   }
 
   async start(): Promise<void> {
-    if (!this.profile.model?.trim()) throw new Error(`${this.profile.name}: 모델 이름이 비어 있어요. 에이전트 설정에서 넣어 주세요.`);
+    if (!this.profile.model?.trim()) throw new Error(`${this.profile.name}: 모델 이름이 비어 있어요. AI 설정에서 넣어 주세요.`);
   }
 
   async setRole(role: Role): Promise<void> {

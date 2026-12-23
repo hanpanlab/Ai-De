@@ -40,7 +40,7 @@ export function AgentEditor({ id, onClose }: { id: string; onClose: () => void }
   const [saving, setSaving] = useState(false);
   const asIs = JSON.stringify([p, argsText, envText, apiKey]);
   const [opened] = useState(asIs);
-  useUnsaved(existing ? `${existing.name} 설정` : '새 에이전트', asIs !== opened);
+  useUnsaved(existing ? `${existing.name} 설정` : '새 AI', asIs !== opened);
   /** A click beside the window: what was changed in it is asked about first. */
   const leave = async () => {
     if (asIs === opened || (await confirm({ title: '저장 안 한 설정', body: '바꾼 내용을 저장하지 않고 닫을까요?', ok: '버리고 닫기', danger: true }))) onClose();
@@ -101,7 +101,7 @@ export function AgentEditor({ id, onClose }: { id: string; onClose: () => void }
   };
 
   const remove = async () => {
-    if (!existing || !(await confirm({ title: '에이전트 삭제', body: `${existing.name} 에이전트를 목록에서 지울까요?`, ok: '삭제', danger: true }))) return;
+    if (!existing || !(await confirm({ title: 'AI 삭제', body: `${existing.name} AI를 목록에서 지울까요?`, ok: '삭제', danger: true }))) return;
     const ok = await act('agents.save', { profiles: profiles.filter((x) => x.id !== existing.id) });
     if (ok !== undefined) onClose();
   };
@@ -146,7 +146,7 @@ export function AgentEditor({ id, onClose }: { id: string; onClose: () => void }
         return;
       }
       if (r.notYet) {
-        setLogin((l) => ({ ...l, busy: undefined, error: `${m.name}을(를) 골랐지만 아직 세션을 열 수 없어요. API 키 방법이면 에이전트의 환경 변수에 키를 넣어 주세요.\n\n${r.notYet}` }));
+        setLogin((l) => ({ ...l, busy: undefined, error: `${m.name}을(를) 골랐지만 아직 세션을 열 수 없어요. API 키 방법이면 AI의 환경 변수에 키를 넣어 주세요.\n\n${r.notYet}` }));
         return;
       }
       setLogin((l) => ({ ...l, info: l?.info && { ...l.info, status: 'authenticated' }, busy: undefined, done: `${m.name}(으)로 로그인했어요. 세션도 열려요.` }));
@@ -178,7 +178,7 @@ export function AgentEditor({ id, onClose }: { id: string; onClose: () => void }
   return (
     <div ref={back} className="modal-back" onMouseDown={(e) => e.target === e.currentTarget && void leave()}>
       <div className="modal">
-        <h2>{existing ? `${existing.name} 설정` : '에이전트 직접 추가'}</h2>
+        <h2>{existing ? `${existing.name} 설정` : 'AI 직접 추가'}</h2>
         {p.note && <div className="note" style={{ marginBottom: 12 }}>{p.note}</div>}
         <div className="form">
           {!existing && (
@@ -198,12 +198,12 @@ export function AgentEditor({ id, onClose }: { id: string; onClose: () => void }
                     {x.label}
                   </option>
                 ))}
-                <option value="blank-acp">빈 CLI(ACP) 에이전트</option>
-                <option value="blank-api">빈 API 에이전트</option>
+                <option value="blank-acp">빈 CLI(ACP) 설정</option>
+                <option value="blank-api">빈 API 설정</option>
               </select>
               <label>ACP 레지스트리</label>
               <div>
-                <button className="btn small" onClick={() => setRegistry(true)} title="Agent Client Protocol 레지스트리에 올라온 에이전트를 골라 채워요. 저장하기 전에 명령과 환경 변수를 확인할 수 있어요">
+                <button className="btn small" onClick={() => setRegistry(true)} title="Agent Client Protocol 레지스트리에 올라온 AI를 골라 채워요. 저장하기 전에 명령과 환경 변수를 확인할 수 있어요">
                   레지스트리에서 고르기…
                 </button>
               </div>
@@ -212,7 +212,7 @@ export function AgentEditor({ id, onClose }: { id: string; onClose: () => void }
           <label>이름</label>
           <input className="inp" value={p.name} onChange={(e) => set('name', e.target.value)} placeholder="Claude" />
           <label>모델</label>
-          <input className="inp" value={p.model ?? ''} onChange={(e) => set('model', e.target.value)} placeholder={p.driver === 'acp' ? '비우면 에이전트 기본 모델' : '모델 이름'} />
+          <input className="inp" value={p.model ?? ''} onChange={(e) => set('model', e.target.value)} placeholder={p.driver === 'acp' ? '비우면 AI 기본 모델' : '모델 이름'} />
           {keyName && (
             <>
               <label>API 키</label>
@@ -220,7 +220,7 @@ export function AgentEditor({ id, onClose }: { id: string; onClose: () => void }
             </>
           )}
           <label>지침</label>
-          <textarea className="inp" value={p.instructions ?? ''} onChange={(e) => set('instructions', e.target.value)} placeholder="이 에이전트에게만 주는 지침 (예: 리뷰할 때 보안 문제를 먼저 봐)" />
+          <textarea className="inp" value={p.instructions ?? ''} onChange={(e) => set('instructions', e.target.value)} placeholder="이 AI에게만 주는 지침 (예: 리뷰할 때 보안 문제를 먼저 봐)" />
           <div className="full">
             <button className="btn small ghost" onClick={() => setAdvanced((x) => !x)}>
               <Chevron open={advanced} />
@@ -258,7 +258,7 @@ export function AgentEditor({ id, onClose }: { id: string; onClose: () => void }
                   <label>환경변수</label>
                   <textarea className="inp" value={envText} onChange={(e) => setEnvText(e.target.value)} placeholder="KEY=VALUE (줄마다 하나)" />
                   <div className="full hint">
-                    $claude·$codex·$grok·$kimi·$qwen은 이 PC에 깔린 각 회사의 프로그램이고, 뒤에 -app을 붙이면(예: $claude-app) 앱 전용으로 설치한 프로그램이에요. Gemini는 Antigravity CLI(%LOCALAPPDATA%\agy\bin\agy.exe, 인자 acp)를 써요. 모드 이름은 에이전트마다 달라요. 틀리면 로그 탭에 쓸 수 있는 모드 목록이 나와요.
+                    $claude·$codex·$grok·$kimi·$qwen은 이 PC에 깔린 각 회사의 프로그램이고, 뒤에 -app을 붙이면(예: $claude-app) 앱 전용으로 설치한 프로그램이에요. Gemini는 Antigravity CLI(%LOCALAPPDATA%\agy\bin\agy.exe, 인자 acp)를 써요. 모드 이름은 AI마다 달라요. 틀리면 로그 탭에 쓸 수 있는 모드 목록이 나와요.
                   </div>
                 </>
               ) : (
@@ -292,11 +292,11 @@ export function AgentEditor({ id, onClose }: { id: string; onClose: () => void }
                     <input type="checkbox" checked={p.sendImages ?? p.apiFormat === 'anthropic'} onChange={(e) => set('sendImages', e.target.checked)} />
                     첨부한 이미지를 모델에 보내요 (이미지를 받는 모델만 켜 주세요)
                   </label>
-                  <div className="full hint">API 에이전트에는 Ai-De의 도구(파일 목록·읽기·검색·쓰기·수정·명령 실행)가 붙어요. 쓰기와 실행은 역할과 승인 규칙을 따라요.</div>
+                  <div className="full hint">API로 연결한 AI에는 Ai-De의 도구(파일 목록·읽기·검색·쓰기·수정·명령 실행)가 붙어요. 쓰기와 실행은 역할과 승인 규칙을 따라요.</div>
                 </>
               )}
               <label>메모</label>
-              <input className="inp" value={p.note ?? ''} onChange={(e) => set('note', e.target.value)} placeholder="화면에만 보여요. 에이전트에게는 안 보내요." />
+              <input className="inp" value={p.note ?? ''} onChange={(e) => set('note', e.target.value)} placeholder="화면에만 보여요. AI에게는 안 보내요." />
             </>
           )}
         </div>
@@ -306,19 +306,19 @@ export function AgentEditor({ id, onClose }: { id: string; onClose: () => void }
               확인 멈추기
             </button>
           ) : (
-            <button className="btn small" title="저장하기 전에 이 설정으로 에이전트가 뜨는지 확인해요. 메시지는 보내지 않아서 사용량이 들지 않아요." onClick={runCheck}>
+            <button className="btn small" title="저장하기 전에 이 설정으로 AI가 뜨는지 확인해요. 메시지는 보내지 않아서 사용량이 들지 않아요." onClick={runCheck}>
               연결 확인
             </button>
           )}
           {p.driver === 'acp' && (
-            <button className="btn small" disabled={!!login && !login.info && !login.error} title="이 에이전트가 알려 주는 로그인 방법을 보여 줘요. 메시지는 보내지 않아요." onClick={() => void loadLogin()}>
+            <button className="btn small" disabled={!!login && !login.info && !login.error} title="이 AI가 알려 주는 로그인 방법을 보여 줘요. 메시지는 보내지 않아요." onClick={() => void loadLogin()}>
               로그인
             </button>
           )}
         </div>
         {check && (
           <div className={`check-result ${check.error ? 'bad' : check.result ? 'good' : ''}`}>
-            {checking && <>확인 중이에요… 에이전트를 띄워서 세션을 만들어 보고 바로 끌게요. 메시지는 보내지 않아요.</>}
+            {checking && <>확인 중이에요… AI를 띄워서 세션을 만들어 보고 바로 끌게요. 메시지는 보내지 않아요.</>}
             {check.error && (
               <>
                 <b>연결하지 못했어요</b>
@@ -345,7 +345,7 @@ export function AgentEditor({ id, onClose }: { id: string; onClose: () => void }
         )}
         {login && (
           <div className={`check-result login-box ${login.error ? 'bad' : login.done || login.info?.status === 'authenticated' ? 'good' : ''}`}>
-            {!login.info && !login.error && <>로그인 방법을 확인하는 중이에요… 에이전트를 띄워서 물어보고 바로 끌게요.</>}
+            {!login.info && !login.error && <>로그인 방법을 확인하는 중이에요… AI를 띄워서 물어보고 바로 끌게요.</>}
             {login.info && (
               <>
                 <b>
@@ -356,7 +356,7 @@ export function AgentEditor({ id, onClose }: { id: string; onClose: () => void }
                       : '로그인 방법'}
                 </b>
                 {login.info.methods.length === 0 ? (
-                  <div>이 에이전트는 앱에서 로그인할 방법을 알려 주지 않아요. 에이전트의 CLI에서 직접 로그인해 주세요.</div>
+                  <div>이 AI는 앱에서 로그인할 방법을 알려 주지 않아요. 그 AI의 CLI에서 직접 로그인해 주세요.</div>
                 ) : (
                   <>
                     <div className="hint">로그인은 {login.info.agent}이(가) 직접 하고, 앱은 비밀번호나 토큰을 보지 않아요.</div>
@@ -417,7 +417,7 @@ function RegistryPicker({ onPick, onClose }: { onPick: (e: RegistryEntry) => voi
       <div className="modal registry">
         <h2>ACP 레지스트리</h2>
         <div className="hint" style={{ marginBottom: 8 }}>
-          agentclientprotocol.com의 에이전트 목록이에요. 고르면 에이전트 설정에 채워지고, 저장은 직접 해요. 앱이 확인해 본 에이전트가 아니에요. 고른 명령은 npx나 uvx가 패키지를 받아 실행해요.
+          agentclientprotocol.com의 AI 목록이에요. 고르면 AI 설정에 채워지고, 저장은 직접 해요. 앱이 확인해 본 AI가 아니에요. 고른 명령은 npx나 uvx가 패키지를 받아 실행해요.
         </div>
         <div className="row" style={{ gap: 6, marginBottom: 8 }}>
           <input className="inp" style={{ flex: 1 }} placeholder="이름으로 찾기" value={q} onChange={(e) => setQ(e.target.value)} autoFocus />

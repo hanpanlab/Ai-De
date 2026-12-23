@@ -271,7 +271,7 @@ const noop = () => undefined;
   const lines = [await why('openai', 404, 'no such model'), await why('openai', 402, 'pay'), await why('anthropic', 404, 'no such model'), await why('openai', 400, 'prompt is too long')];
   check(
     '오류는 한 줄로 말하고 API가 한 말은 따로 둠',
-    lines[0].text === 'API에 이런 모델이나 주소가 없대요. 에이전트 설정을 확인해 주세요 (404)' && !!lines[0].detail?.includes('no such model') && lines[1].text === 'API에 남은 금액이 없어요 (402)' && lines[2].text.endsWith('확인해 주세요 (404)') && lines[3].text === '이 모델이 받기에는 글이 너무 길어요 (400)' && lines.every((x) => !/[{}]/.test(x.text)),
+    lines[0].text === 'API에 이런 모델이나 주소가 없대요. AI 설정을 확인해 주세요 (404)' && !!lines[0].detail?.includes('no such model') && lines[1].text === 'API에 남은 금액이 없어요 (402)' && lines[2].text.endsWith('확인해 주세요 (404)') && lines[3].text === '이 모델이 받기에는 글이 너무 길어요 (400)' && lines.every((x) => !/[{}]/.test(x.text)),
     JSON.stringify(lines),
   );
 

@@ -22,7 +22,7 @@ const STEPS: { id: StepId; label: string }[] = [
 
 const MODES: { id: RoomMode; label: string; text: string }[] = [
   { id: 'chat', label: '그룹 채팅', text: '참가하는 AI가 차례로 답해요. 의견을 두루 들을 때 좋아요. 「듣기」로 바꾼 AI는 부를 때만 답해요.' },
-  { id: 'lead', label: '리더 + 자문', text: '리더 한 명이 답하고 파일을 고쳐요. 필요하면 다른 에이전트에게 의견을 물어요.' },
+  { id: 'lead', label: '리더 + 자문', text: '리더 한 명이 답하고 파일을 고쳐요. 필요하면 다른 AI에게 의견을 물어요.' },
   { id: 'parallel', label: '리더에게 맡기기', text: '목표만 적으면 리더가 여러 AI에게 나눠 맡기고, 서로 확인하게 한 뒤 합칠 준비까지 해요.' },
 ];
 
@@ -54,6 +54,8 @@ export function Guide({ hidden, onClose, onAway }: { hidden: boolean; onClose: (
 
   const named = !!git?.name && !!git?.email;
   const done: Record<StepId, boolean> = { hello: true, folder: !!room, ai: on.length > 0, git: named, done: false };
+  /** What a first message cannot do without. */
+  const missing = (['folder', 'ai'] as const).filter((x) => !done[x]);
   const i = STEPS.findIndex((s) => s.id === step);
   const go = (n: number) => setStep(STEPS[Math.max(0, Math.min(STEPS.length - 1, n))].id);
 
@@ -180,15 +182,22 @@ export function Guide({ hidden, onClose, onAway }: { hidden: boolean; onClose: (
           </div>
         )}
 
-        {step === 'done' && (
+        {step === 'done' && missing.length > 0 && (
+          <div className="guide-body">
+            <Mascot pose="hello" size={140} />
+            <h2>{missing.length > 1 ? '두 가지만 더 하면 돼요' : '하나만 더 하면 돼요'}</h2>
+            <p>{missing.length > 1 ? '프로젝트 폴더를 열고 AI를 하나 이상 연결하면' : missing[0] === 'folder' ? '프로젝트 폴더를 열면' : 'AI를 하나 이상 연결하면'} 바로 대화할 수 있어요.</p>
+            <div className="hint">이 안내는 오른쪽 위 ⋯ 메뉴의 「처음 설정 안내」로 다시 볼 수 있어요.</div>
+          </div>
+        )}
+        {step === 'done' && !missing.length && (
           <div className="guide-body">
             <Mascot pose="star" size={140} />
             <h2>준비 끝! 이제 말을 걸어 보세요</h2>
-            {on.length === 0 && <div className="guide-note bad">아직 연결된 AI가 없어요. 「AI 연결」 단계에서 하나 이상 연결해야 대화할 수 있어요.</div>}
-            <p>아래 대화창에 하고 싶은 일을 적으면 돼요. 대화 방식은 대화창 아래에서 언제든 바꿀 수 있어요{room ? '. 여기서 골라도 돼요.' : '.'}</p>
+            <p>아래 입력창에 하고 싶은 일을 적으면 돼요. 대화 방식은 세션의 입력창 아래에서 언제든 바꿀 수 있어요. 여기서 골라도 돼요.</p>
             <div className="guide-modes">
               {MODES.map((m) => (
-                <button key={m.id} className={`guide-mode ${room?.settings.mode === m.id ? 'on' : ''}`} disabled={!room} onClick={() => void act('room.settings', { patch: { mode: m.id } })}>
+                <button key={m.id} className={`guide-mode ${room?.settings.mode === m.id ? 'on' : ''}`} onClick={() => void act('room.settings', { patch: { mode: m.id } })}>
                   <b>{m.label}</b>
                   <span>{m.text}</span>
                 </button>
@@ -209,7 +218,16 @@ export function Guide({ hidden, onClose, onAway }: { hidden: boolean; onClose: (
             </button>
           )}
           <div className="spacer" />
-          {step === 'done' ? (
+          {step === 'done' && missing.length ? (
+            <>
+              <button className="btn ghost" onClick={onClose}>
+                나중에 하기
+              </button>
+              <button className="btn primary" onClick={() => setStep(missing[0])}>
+                {missing[0] === 'folder' ? '폴더 고르기' : 'AI 연결하기'}
+              </button>
+            </>
+          ) : step === 'done' ? (
             <button className="btn primary" onClick={onClose}>
               대화 시작하기
             </button>

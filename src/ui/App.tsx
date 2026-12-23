@@ -504,10 +504,12 @@ export function App() {
     const inSession = blank ? activeId : await act<string>('session.new');
     if (!inSession) return false;
     inChat.current('focus-composer');
+    // A step that fails from here on leaves the words in that session's message box, not behind on the map.
+    const keep = () => offerDraft(dir, `chat:${inSession}:text`, text);
     // Those that join come first: a session is never without any.
     const all = (state.config?.profiles ?? []).filter((p) => p.enabled && !(blank && room!.settings.memberIds.includes(p.id) === ids.includes(p.id)));
-    for (const on of [true, false]) for (const p of all) if (ids.includes(p.id) === on && (await act('room.member', { id: p.id, on, inSession })) === undefined) return false;
-    return (await act('room.post', { text, inSession })) !== undefined;
+    for (const on of [true, false]) for (const p of all) if (ids.includes(p.id) === on && (await act('room.member', { id: p.id, on, inSession })) === undefined) return keep();
+    return (await act('room.post', { text, inSession })) !== undefined || keep();
   };
   /** For the conversation: opened first when only the map is there. */
   const inChat = useRef<(c: 'find' | 'focus-composer' | 'focus-card') => void>(() => undefined);
@@ -644,13 +646,13 @@ export function App() {
               room && { label: '이 대화에서 찾기', icon: 'search', hint: 'Ctrl+F', onClick: () => inChat.current('find') },
               'line',
               { label: 'AI 연결', icon: 'users', title: 'Claude, GPT, Gemini 같은 AI를 연결하거나 연결을 끊어요', onClick: () => setConnect('open') },
-              { label: '지침', icon: 'book', title: '에이전트가 따를 지침 (전체, 프로젝트, 에이전트별)', onClick: () => setPanel('instructions') },
-              { label: '플러그인', icon: 'puzzle', title: '명령, 지침, 에이전트, MCP 서버를 더해요', onClick: () => setPanel('plugins') },
-              room && { label: '시작 구성', icon: 'layers', title: '참가할 에이전트, 모드, 터미널과 명령, 미리보기를 저장해 두고 한 번에 적용해요', onClick: () => setPanel('setups') },
+              { label: '지침', icon: 'book', title: 'AI가 따를 지침 (전체, 프로젝트, AI별)', onClick: () => setPanel('instructions') },
+              { label: '플러그인', icon: 'puzzle', title: '명령, 지침, AI, MCP 서버를 더해요', onClick: () => setPanel('plugins') },
+              room && { label: '시작 구성', icon: 'layers', title: '참가할 AI, 모드, 터미널과 명령, 미리보기를 저장해 두고 한 번에 적용해요', onClick: () => setPanel('setups') },
               'line',
               { label: '알림', icon: bell.active ? 'bell' : 'bellOff', hint: bell.active ? '켜짐' : '꺼짐', title: bell.title, onClick: () => void toggleBell() },
-              { label: '환경 점검', icon: 'pulse', title: 'git, GitHub CLI, Node.js, 에이전트, 터미널이 제대로 준비됐는지 확인해요', onClick: () => setPanel('env') },
-              { label: '에이전트 로그', icon: 'list', title: '에이전트 프로세스의 로그 (문제 진단용)', onClick: () => ctx.showTab('logs') },
+              { label: '환경 점검', icon: 'pulse', title: 'git, GitHub CLI, Node.js, AI, 터미널이 제대로 준비됐는지 확인해요', onClick: () => setPanel('env') },
+              { label: 'AI 로그', icon: 'list', title: 'AI 프로세스의 로그 (문제 진단용)', onClick: () => ctx.showTab('logs') },
               { label: '문제 알리기', icon: 'flag', title: '무슨 일이 있었는지 적고, 버전과 최근 로그를 모아 복사하거나 저장해요', onClick: () => setPanel('report') },
               'line',
               { label: '처음 설정 안내', icon: 'help', title: '폴더 열기, AI 연결, git과 GitHub, 대화 방식', onClick: () => setGuide('open') },
@@ -913,7 +915,7 @@ function QuickOpen({ onClose }: { onClose: () => void }) {
 
 const SHORTCUTS: [string, string][] = [
   ['Enter', '보내기 (Shift+Enter 줄바꿈)'],
-  ['Esc', '답하는 중인 에이전트 멈추기 (대화 화면에서)'],
+  ['Esc', '답하는 중인 AI 멈추기 (대화 화면에서)'],
   ['Ctrl+F', '대화에서 찾기'],
   ['Ctrl+P', '파일 빠르게 열기'],
   ['Ctrl+N', '새 세션'],
@@ -922,7 +924,7 @@ const SHORTCUTS: [string, string][] = [
   ['Ctrl+L', '입력창으로 가기'],
   ['Ctrl+B', '오른쪽 패널 열고 닫기'],
   ['Ctrl+/', '이 단축키 목록'],
-  ['@이름', '특정 에이전트 부르기'],
+  ['@이름', '특정 AI 부르기'],
   ['/', '명령 고르기'],
 ];
 
@@ -1031,7 +1033,7 @@ function Welcome({ onPick, onGuide }: { onPick: () => void; onGuide: () => void 
         <div className="welcome-hero">
           <Mascot pose="star" size={128} />
           <div>
-            <h1>여러 AI 에이전트와 함께 개발하기</h1>
+            <h1>여러 AI와 함께 개발하기</h1>
             <p>프로젝트 폴더를 열면 Claude, GPT, Gemini 같은 AI들이 한 대화방에서 서로 의견을 나누고 코드를 고쳐요.</p>
           </div>
         </div>

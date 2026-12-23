@@ -44,7 +44,7 @@ function clean(text: string, log: AppLog, projects: string[]): string {
 }
 
 /** What the agents' programs printed. It may hold parts of the conversation, so it is asked for by itself. */
-export const agentReport = (log: AppLog, projects: string[]): string => clean(['## 에이전트 로그', '', ...block(log.agentTail(120, 16_000))].join('\n'), log, projects);
+export const agentReport = (log: AppLog, projects: string[]): string => clean(['## AI 로그', '', ...block(log.agentTail(120, 16_000))].join('\n'), log, projects);
 
 export function makeReport(f: ReportFacts, log: AppLog): string {
   const engine = /Edg\/([\d.]+)/.exec(f.browser)?.[1];
@@ -57,7 +57,7 @@ export function makeReport(f: ReportFacts, log: AppLog): string {
     `- 켜진 지 ${Math.round(process.uptime() / 60)}분 · 서버 메모리 ${Math.round(process.memoryUsage().rss / 1048576)}MB`,
     `- 대화 방식 ${f.settings?.mode ?? '프로젝트 없음'}${f.settings?.autoReview ? ' · 자동 리뷰' : ''} · 작업 ${Object.entries(f.tasks).map(([k, n]) => `${k} ${n}`).join(', ') || '없음'}`,
     '',
-    '## 에이전트',
+    '## AI',
     '',
     ...(f.profiles.length
       ? f.profiles.map((p) => `- @${p.id}: ${p.driver === 'api' ? `API ${p.apiFormat ?? ''}` : path.basename(p.command ?? '')} · 모델 ${p.model || '기본'} · ${p.enabled ? '켜짐' : '꺼짐'}`)

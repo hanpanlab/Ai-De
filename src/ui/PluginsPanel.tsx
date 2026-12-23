@@ -16,15 +16,15 @@ export function PluginsPanel({ onClose }: { onClose: () => void }) {
     if (!p.enabled && p.scope === 'project' && p.mcpServers.length) {
       const ok = await confirm({
         title: '프로젝트 플러그인 켜기',
-        body: `${p.changed ? '켜 둔 뒤에 파일이 바뀐 플러그인이에요.\n' : ''}${p.name}은(는) 이 프로젝트 폴더에 들어 있는 플러그인이고, 에이전트가 아래 프로그램을 실행하게 해요:\n\n${p.mcpServers.map((s) => `• ${s.name}: ${s.target}`).join('\n')}\n\n믿을 수 있는 프로젝트일 때만 켜세요.`,
+        body: `${p.changed ? '켜 둔 뒤에 파일이 바뀐 플러그인이에요.\n' : ''}${p.name}은(는) 이 프로젝트 폴더에 들어 있는 플러그인이고, AI가 아래 프로그램을 실행하게 해요:\n\n${p.mcpServers.map((s) => `• ${s.name}: ${s.target}`).join('\n')}\n\n믿을 수 있는 프로젝트일 때만 켜세요.`,
         ok: '켜기',
         danger: true,
       });
       if (!ok) return;
     }
     const r = await act<{ restarted: boolean | null }>('plugins.toggle', { key: p.key, enabled: !p.enabled });
-    if (r?.restarted === true) toast('MCP 서버를 반영하려고 에이전트를 새로 시작했어요. 대화 기록은 그대로예요.', 'info');
-    if (r?.restarted === false) toast('에이전트가 일하는 중이라 MCP 서버 변경은 새 세션이나 앱 재시작 뒤에 반영돼요.', 'info');
+    if (r?.restarted === true) toast('MCP 서버를 반영하려고 AI를 새로 시작했어요. 대화 기록은 그대로예요.', 'info');
+    if (r?.restarted === false) toast('AI가 일하는 중이라 MCP 서버 변경은 새 세션이나 앱 재시작 뒤에 반영돼요.', 'info');
   };
 
   const install = async () => {
@@ -69,7 +69,7 @@ export function PluginsPanel({ onClose }: { onClose: () => void }) {
         {[
           p.commands.length ? `명령 ${p.commands.map((c) => '/' + c.name).join(' ')}` : '',
           p.instructions ? '지침' : '',
-          p.agents.length ? `에이전트 프리셋 ${p.agents.map((a) => a.name).join(', ')}` : '',
+          p.agents.length ? `AI 프리셋 ${p.agents.map((a) => a.name).join(', ')}` : '',
           p.mcpServers.length ? `MCP ${p.mcpServers.map((s) => s.name).join(', ')}` : '',
         ]
           .filter(Boolean)
@@ -86,8 +86,8 @@ export function PluginsPanel({ onClose }: { onClose: () => void }) {
     if (!r) return;
     toast(
       r.restarted === false
-        ? '브라우저 검증 플러그인을 추가했어요. 에이전트가 일하는 중이라, 지금 턴이 끝나고 새 세션을 시작하거나 플러그인을 껐다 켜면 playwright 도구가 생겨요.'
-        : '브라우저 검증 플러그인을 추가했어요. 에이전트의 다음 세션부터 playwright 도구와 /browser-check 명령을 쓸 수 있어요.',
+        ? '브라우저 검증 플러그인을 추가했어요. AI가 일하는 중이라, 지금 턴이 끝나고 새 세션을 시작하거나 플러그인을 껐다 켜면 playwright 도구가 생겨요.'
+        : '브라우저 검증 플러그인을 추가했어요. AI의 다음 세션부터 playwright 도구와 /browser-check 명령을 쓸 수 있어요.',
       'info',
     );
   };
@@ -109,7 +109,7 @@ export function PluginsPanel({ onClose }: { onClose: () => void }) {
               !global.some((p) => p.id === 'browser-check') && {
                 label: '브라우저 검증 추가',
                 icon: 'external',
-                title: 'Playwright MCP 서버로 에이전트가 Edge를 화면 없이 띄워 페이지를 열고 스크린샷을 찍게 해요. 처음 쓸 때 npx가 @playwright/mcp를 받아요.',
+                title: 'Playwright MCP 서버로 AI가 Edge를 화면 없이 띄워 페이지를 열고 스크린샷을 찍게 해요. 처음 쓸 때 npx가 @playwright/mcp를 받아요.',
                 onClick: () => void addBrowserCheck(),
               },
               !global.some((p) => p.id === 'example') && { label: '예제 만들기', icon: 'plus', onClick: () => void addExample() },
@@ -143,7 +143,7 @@ export function PluginsPanel({ onClose }: { onClose: () => void }) {
           )}
         </div>
         <div className="modal-foot">
-          <span className="hint">MCP 서버는 CLI(ACP) 에이전트에만 전달돼요. API 키 에이전트는 MCP를 못 써요.</span>
+          <span className="hint">MCP 서버는 CLI(ACP)로 연결한 AI에만 전달돼요. API로 연결한 AI는 MCP를 못 써요.</span>
           <div className="spacer" />
           <button className="btn" onClick={onClose}>
             닫기
@@ -163,17 +163,17 @@ function PluginHelp() {
   "name": "내 플러그인",
   "version": "1.0.0",
   "description": "설명",
-  "instructions": "모든 에이전트가 따를 지침",
+  "instructions": "모든 AI가 따를 지침",
   "instructionsFile": "RULES.md", // 플러그인 폴더 안의 파일 (선택)
   "commands": [                  // 채팅에서 /review 처럼 써요
     { "name": "review", "description": "리뷰",
       "prompt": "@all 변경 사항을 리뷰해 줘. {{args}}" }
   ],
-  "agents": [                    // 에이전트 추가 화면의 프리셋
+  "agents": [                    // AI 추가 화면의 프리셋
     { "id": "codex", "name": "Codex", "driver": "acp",
       "command": "codex-acp", "args": [] }
   ],
-  "mcpServers": [                // CLI 에이전트에게 주는 MCP 서버
+  "mcpServers": [                // CLI로 연결한 AI에게 주는 MCP 서버
     { "name": "files", "command": "$node",
       "args": ["\${pluginDir}/server.js"], "env": {} },
     { "name": "docs", "url": "https://example.com/mcp" }

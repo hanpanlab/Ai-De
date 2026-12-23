@@ -473,7 +473,7 @@ try {
   const goneAp = goneSetup.ok ? await api('setups.apply', { id: goneSetup.result.id }) : goneSetup;
   const afterGone = (await api('state', {})).result.config.profiles.map((p: any) => `${p.id}:${p.enabled}`).join();
   check(
-    addTemp.ok && goneSetup.ok && goneAp.ok && afterGone === before && goneAp.result.failed.some((f: string) => /저장된 에이전트가 이제 없어서/.test(f)),
+    addTemp.ok && goneSetup.ok && goneAp.ok && afterGone === before && goneAp.result.failed.some((f: string) => /저장된 AI가 이제 없어서/.test(f)),
     "a setup whose agents are all gone leaves the agents as they are, and says so",
     `${addTemp.error ?? ''} ${goneSetup.error ?? ''} ${JSON.stringify(goneAp.result ?? goneAp.error)} ${before} → ${afterGone}`,
   );

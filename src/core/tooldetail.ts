@@ -7,7 +7,7 @@ export const MAX_DIFF = 6000;
 const MAX_DIFFS = 4;
 const MAX_EDITS = 6;
 /** Stands for output that only the agent's own terminal has. */
-export const IN_TERMINAL = '(터미널 출력은 에이전트 쪽 터미널에 있어요)';
+export const IN_TERMINAL = '(터미널 출력은 AI 쪽 터미널에 있어요)';
 
 export function cap(text: string, max: number): string {
   return text.length > max ? text.slice(0, max) + `\n… (${text.length - max}자 더 있음)` : text;

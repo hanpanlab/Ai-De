@@ -7,8 +7,8 @@ import { arrowKeys, PopButton } from './Menu';
 import { leaderOf, useApp } from './util';
 
 export const MODES: { id: RoomMode; label: string; icon: IconName; text: string }[] = [
-  { id: 'chat', label: '그룹 채팅', icon: 'chat', text: '여러 에이전트와 한 대화에서 이야기해요. 「수정 가능」인 에이전트만 파일을 고치고, 「듣기」인 에이전트는 부를 때만 답해요.' },
-  { id: 'lead', label: '리더 + 자문', icon: 'users', text: '리더 한 명이 작업하고, 다른 에이전트는 의견만 내요.' },
+  { id: 'chat', label: '그룹 채팅', icon: 'chat', text: '여러 AI와 한 대화에서 이야기해요. 「수정 가능」인 AI만 파일을 고치고, 「듣기」인 AI는 부를 때만 답해요.' },
+  { id: 'lead', label: '리더 + 자문', icon: 'users', text: '리더 한 명이 작업하고, 다른 AI는 의견만 내요.' },
   { id: 'parallel', label: '리더에게 맡기기', icon: 'split', text: '목표만 적으면 리더가 나눠 맡기고, 확인하고, 합칠 준비까지 해요.' },
 ];
 
@@ -40,6 +40,7 @@ export function ModeControl({ profiles }: { profiles: AgentProfile[] }) {
       side="top"
       popClass="ctl-pop"
       title="대화 방식"
+      now={`${mode.label}${s.autoReview && !lead ? ', 자동 리뷰' : ''}`}
       button={
         <>
           <Icon name={mode.icon} />
@@ -66,7 +67,7 @@ export function ModeControl({ profiles }: { profiles: AgentProfile[] }) {
           </div>
           <hr />
           {s.mode !== 'chat' && (
-            <label className="opt" title="파일을 고치는 에이전트">
+            <label className="opt" title="파일을 고치는 AI">
               <span>리더</span>
               {agentSelect(leader ?? '', (id) => void patch({ leaderId: id }))}
             </label>
@@ -91,19 +92,19 @@ export function ModeControl({ profiles }: { profiles: AgentProfile[] }) {
           )}
           {!lead && (
             <>
-              <label className="opt" title="에이전트가 파일을 바꾸면 다른 에이전트가 그 변경을 읽기 전용으로 리뷰해요. 고칠 게 있으면 작성자에게 돌려보내요.">
+              <label className="opt" title="AI가 파일을 바꾸면 다른 AI가 그 변경을 읽기 전용으로 리뷰해요. 고칠 게 있으면 작성자에게 돌려보내요.">
                 <span>자동 리뷰</span>
                 <input type="checkbox" checked={!!s.autoReview} onChange={(e) => void patch({ autoReview: e.target.checked })} />
               </label>
               {s.autoReview && (
-                <label className="opt" title="리뷰할 에이전트">
+                <label className="opt" title="리뷰할 AI">
                   <span>리뷰어</span>
                   {agentSelect(s.reviewerId ?? '', (id) => void patch({ reviewerId: id }), '자동')}
                 </label>
               )}
-              {s.autoReview && !s.reviewerId && profiles.some((p) => listens(s, p.id)) && <div className="hint quiet-note">「듣기」인 에이전트는 리뷰어로 고를 때만 리뷰해요.</div>}
-              <label className="opt" title="메시지 하나에 에이전트끼리 주고받을 수 있는 최대 횟수">
-                <span>에이전트끼리 최대 왕복</span>
+              {s.autoReview && !s.reviewerId && profiles.some((p) => listens(s, p.id)) && <div className="hint quiet-note">「듣기」인 AI는 리뷰어로 고를 때만 리뷰해요.</div>}
+              <label className="opt" title="메시지 하나에 AI끼리 주고받을 수 있는 최대 횟수">
+                <span>AI끼리 최대 왕복</span>
                 <select className="sel" value={s.maxHops} onChange={(e) => void patch({ maxHops: Number(e.target.value) })}>
                   {[...new Set([...HOPS, s.maxHops])]
                     .sort((a, b) => a - b)
@@ -143,7 +144,8 @@ export function ApprovalControl() {
       className={`ctl${now.commands ? ' caution' : ''}`}
       side="top"
       popClass="ctl-pop"
-      title="승인: 에이전트가 묻지 않고 할 수 있는 일"
+      title="승인: AI가 묻지 않고 할 수 있는 일"
+      now={now.label}
       button={
         <>
           <Icon name={now.commands ? 'shieldAlert' : 'shield'} />

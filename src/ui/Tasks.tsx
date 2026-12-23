@@ -70,7 +70,7 @@ function HookSettings() {
             <textarea className="inp mono" rows={3} placeholder={'.env\n.env.local\nconfig/*.local.json'} value={d.copy} onChange={set('copy')} />
           </label>
           <label>
-            작업 준비 명령 <span className="hint">새 작업 폴더에서, 에이전트가 시작하기 전에</span>
+            작업 준비 명령 <span className="hint">새 작업 폴더에서, AI가 시작하기 전에</span>
             <textarea className="inp mono" rows={2} placeholder="npm ci" value={d.setup} onChange={set('setup')} />
           </label>
           <label>
@@ -87,7 +87,7 @@ function HookSettings() {
           </label>
           <div className="hint">
             명령은 Windows PowerShell로 한 줄씩 차례로 실행하고, 실패한 줄(종료 코드가 0이 아니거나 오류가 난 명령)에서 멈춰요. 입력을 기다리는 명령은 쓸 수 없어요. 환경 변수 AI_DE_PROJECT, AI_DE_TASK_DIR,
-            AI_DE_TASK_BRANCH, AI_DE_TASK_ID를 쓸 수 있어요. 복사하거나 준비 명령이 만든 파일은 에이전트가 고치지 않는 한 작업 커밋에 들어가지 않아요. 이 설정은 이 컴퓨터의 앱 데이터에만 저장돼요.
+            AI_DE_TASK_BRANCH, AI_DE_TASK_ID를 쓸 수 있어요. 복사하거나 준비 명령이 만든 파일은 AI가 고치지 않는 한 작업 커밋에 들어가지 않아요. 이 설정은 이 컴퓨터의 앱 데이터에만 저장돼요.
           </div>
           <div className="t-actions">
             <button className="btn small primary" disabled={!changed} onClick={save}>
@@ -189,7 +189,7 @@ function Schedules() {
                     {DAYS[d]}
                   </label>
                 ))}
-                <span className="hint" style={{ marginLeft: 8 }}>맡길 에이전트</span>
+                <span className="hint" style={{ marginLeft: 8 }}>맡길 AI</span>
                 {enabled.map((p) => (
                   <label key={p.id} className={`agent-pick ${draft.agentIds.includes(p.id) ? 'on' : ''}`}>
                     <input
@@ -251,7 +251,7 @@ function Totals({ tasks }: { tasks: TaskInfo[] }) {
   if (cost.size) parts.push(`비용 ${[...cost].map(([currency, amount]) => money({ currency, amount })).join(' + ')}`);
   if (input || output) parts.push(`입력 ${tokens(input)} · 출력 ${tokens(output)}`);
   return (
-    <div className="hint totals" title="이 프로젝트의 작업이 지금까지 쓴 시간과, 에이전트가 알려 준 비용·토큰의 합이에요. 비용을 알려 주지 않는 에이전트는 빠져요.">
+    <div className="hint totals" title="이 프로젝트의 작업이 지금까지 쓴 시간과, AI가 알려 준 비용·토큰의 합이에요. 비용을 알려 주지 않는 AI는 빠져요.">
       합계: {parts.join(' · ')}
     </div>
   );
@@ -363,7 +363,7 @@ function Todos({ t, adding, onClose }: { t: TaskInfo; adding: boolean; onClose: 
 }
 
 const FIX_IT = '병합 전 확인이 실패했어요. 원인을 찾아 고쳐 주세요.';
-const FOLLOW_TIP = '같은 작업 폴더에서 에이전트에게 더 시켜요. 변경을 열고 줄을 누르면 코멘트를 달 수 있어요';
+const FOLLOW_TIP = '같은 작업 폴더에서 AI에게 더 시켜요. 변경을 열고 줄을 누르면 코멘트를 달 수 있어요';
 
 /** How much a task changed, from the last line of git's own summary: "1 file changed, 10 insertions(+), 2 deletions(-)". */
 function DiffCount({ stat }: { stat: string }) {
@@ -561,7 +561,7 @@ function TaskCard({ t, diff, onDiff }: { t: TaskInfo; diff: string | null; onDif
         <div className="row hint" style={{ gap: 8 }}>
           <span>프로젝트에 이 작업에 없는 커밋이 {t.behind}개 있어요.</span>
           {!t.prUrl && !locked && (
-            <button className="btn small ghost" disabled={busy} onClick={() => act('task.sync', { id: t.id })} title="프로젝트의 최신 커밋을 이 작업 브랜치에 합쳐요. 충돌하면 에이전트가 풀어요">
+            <button className="btn small ghost" disabled={busy} onClick={() => act('task.sync', { id: t.id })} title="프로젝트의 최신 커밋을 이 작업 브랜치에 합쳐요. 충돌하면 AI가 풀어요">
               최신 반영
             </button>
           )}
@@ -584,8 +584,8 @@ function TaskCard({ t, diff, onDiff }: { t: TaskInfo; diff: string | null; onDif
           </button>
         )}
         {canFollow && t.check && !t.check.ok && (
-          <button className="btn small" onClick={askToFix} title="확인 결과를 붙여 같은 에이전트에게 고치게 해요">
-            에이전트에게 고치게 하기
+          <button className="btn small" onClick={askToFix} title="확인 결과를 붙여 같은 AI에게 고치게 해요">
+            AI에게 고치게 하기
           </button>
         )}
         {/* A task that did not finish: carrying on is the next step. For a done one it is in the menu. */}
@@ -618,7 +618,7 @@ function TaskCard({ t, diff, onDiff }: { t: TaskInfo; diff: string | null; onDif
             className="inp"
             rows={3}
             autoFocus
-            placeholder="에이전트에게 더 시킬 일이나 고칠 점을 적어 주세요. 「변경 보기」에서 줄을 누르면 그 줄에 코멘트를 달 수 있어요."
+            placeholder="AI에게 더 시킬 일이나 고칠 점을 적어 주세요. 「변경 보기」에서 줄을 누르면 그 줄에 코멘트를 달 수 있어요."
             value={follow}
             readOnly={sending}
             onChange={(e) => setFollow(e.target.value)}
@@ -671,7 +671,7 @@ function TaskGroup({ tasks, diffOf, onDiff }: { tasks: TaskInfo[]; diffOf: { id:
         {picked
           ? `@${picked.agentId}의 결과(#${picked.id})를 병합했어요.`
           : open.some((t) => t.status === 'running' || t.status === 'queued')
-            ? '에이전트마다 따로 작업하고 있어요. 끝나면 결과를 비교해 하나를 「이걸로 병합」하면 나머지는 폐기돼요.'
+            ? 'AI마다 따로 작업하고 있어요. 끝나면 결과를 비교해 하나를 「이걸로 병합」하면 나머지는 폐기돼요.'
             : '결과를 비교하고 하나를 「이걸로 병합」하면 나머지는 폐기돼요.'}
       </div>
       {tasks.map((t) => (
@@ -782,7 +782,7 @@ export function TasksPanel() {
         <textarea
           className="inp"
           rows={2}
-          placeholder={agents.length > 1 ? '맡길 일을 적어 주세요. 고른 에이전트마다 따로 해서 비교할 수 있어요.' : '맡길 일을 적어 주세요. 별도 브랜치에서 작업해요.'}
+          placeholder={agents.length > 1 ? '맡길 일을 적어 주세요. 고른 AI마다 따로 해서 비교할 수 있어요.' : '맡길 일을 적어 주세요. 별도 브랜치에서 작업해요.'}
           value={desc}
           onChange={(e) => setDesc(e.target.value)}
         />

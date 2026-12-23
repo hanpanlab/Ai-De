@@ -298,7 +298,7 @@ export class App {
   async envGitInit(): Promise<{ initialized: boolean; committed: boolean; files: number; risky: string[] }> {
     const room = this.requireRoom();
     const rooms = this.rooms(this.project);
-    if (rooms.some((r) => r.isBusy())) throw new Error('에이전트가 응답 중이거나 작업이 돌고 있어요. 끝난 뒤에 해 주세요.');
+    if (rooms.some((r) => r.isBusy())) throw new Error('AI가 응답 중이거나 작업이 돌고 있어요. 끝난 뒤에 해 주세요.');
     const r = await initRepo(room.projectDir);
     for (const x of rooms) await x.recheckGit();
     this.broadcast({ type: 'state', state: this.state() });
@@ -316,7 +316,7 @@ export class App {
     const r = readJsonFile<AppConfig>(this.configFile, (c) => !!c && typeof c === 'object' && Array.isArray(c.profiles));
     if (r.moved) {
       this.warn(
-        `설정 파일을 읽지 못해서 ${path.basename(r.moved)}(으)로 옮겨 두고 기본 설정으로 시작했어요. 에이전트 설정과 전체 지침을 확인해 주세요. 옛 파일은 ${path.dirname(r.moved)}에 있어요.`,
+        `설정 파일을 읽지 못해서 ${path.basename(r.moved)}(으)로 옮겨 두고 기본 설정으로 시작했어요. AI 설정과 전체 지침을 확인해 주세요. 옛 파일은 ${path.dirname(r.moved)}에 있어요.`,
       );
     }
     const c = r.value;
@@ -719,15 +719,15 @@ export class App {
     const room = this.requireRoom();
     const s = proj.data.setups?.find((x) => x.id === id);
     if (!s) throw new Error('없는 시작 구성이에요');
-    if (room.isBusy()) throw new Error('에이전트가 응답 중이거나 병렬 작업이 돌고 있어요. 끝나거나 중단한 뒤에 적용해 주세요.');
+    if (room.isBusy()) throw new Error('AI가 응답 중이거나 병렬 작업이 돌고 있어요. 끝나거나 중단한 뒤에 적용해 주세요.');
     const failed: string[] = [];
     // Agents removed since the setup was saved are skipped; with none of its agents left, the members stay as they are.
     const known = new Set(this.config.profiles.map((p) => p.id));
     const on = new Set((s.agents ?? []).filter((x) => known.has(x)));
-    if (s.agents?.length && !on.size) failed.push('에이전트: 저장된 에이전트가 이제 없어서 에이전트는 그대로 뒀어요');
+    if (s.agents?.length && !on.size) failed.push('AI: 저장된 AI가 이제 없어서 AI는 그대로 뒀어요');
     else if (on.size) {
       const gone = s.agents!.filter((x) => !known.has(x));
-      if (gone.length) failed.push(`에이전트: 이제 없는 ${gone.join(', ')}은 빼고 적용했어요`);
+      if (gone.length) failed.push(`AI: 이제 없는 ${gone.join(', ')}은 빼고 적용했어요`);
       await this.setMembers([...on]);
     }
     // Saved before there was listening: it says who edits, so nobody was only listening.
@@ -1302,7 +1302,7 @@ export class App {
     if (idx < 0) throw new Error('없는 대화예요');
     const active = proj.data.activeSession === id;
     const room = proj.rooms.get(id);
-    if (room?.isBusy()) throw new Error('이 세션에서 에이전트가 응답 중이거나 작업이 돌고 있어요. 끝나거나 중단한 뒤에 지울 수 있어요.');
+    if (room?.isBusy()) throw new Error('이 세션에서 AI가 응답 중이거나 작업이 돌고 있어요. 끝나거나 중단한 뒤에 지울 수 있어요.');
     if (room) {
       await room.jobs.leave();
       if (active) this.room = undefined;
@@ -1621,7 +1621,7 @@ export class App {
         }
       };
       await this.secrets.set(key.name, key.value, ok).catch((e: any) => {
-        throw refused ?? new Error(`API 키를 저장하지 못해서 에이전트 설정도 바꾸지 않았어요: ${e?.message ?? e}`);
+        throw refused ?? new Error(`API 키를 저장하지 못해서 AI 설정도 바꾸지 않았어요: ${e?.message ?? e}`);
       });
     }
     try {
@@ -1670,8 +1670,8 @@ export class App {
   async setModel(id: string, model: string): Promise<void> {
     const profiles = this.config.profiles.map((p) => (p.id === id ? { ...p, model: model.trim() || undefined } : p));
     const p = profiles.find((x) => x.id === id);
-    if (!p) throw new Error('없는 에이전트예요');
-    if (p.driver === 'api' && !p.model) throw new Error('API 에이전트는 모델을 골라야 해요');
+    if (!p) throw new Error('없는 AI예요');
+    if (p.driver === 'api' && !p.model) throw new Error('API로 연결한 AI는 모델을 골라야 해요');
     await this.saveProfiles(profiles);
   }
 
@@ -1761,7 +1761,7 @@ export class App {
   }
 
   private acpProfile(raw: any): AgentProfile {
-    if (!raw || typeof raw !== 'object' || raw.driver !== 'acp') throw new Error('CLI(ACP) 에이전트만 이렇게 로그인해요');
+    if (!raw || typeof raw !== 'object' || raw.driver !== 'acp') throw new Error('CLI(ACP)로 연결하는 AI만 이렇게 로그인해요');
     return raw as AgentProfile;
   }
 
@@ -1776,7 +1776,7 @@ export class App {
    * folder up to its session (no prompt, so no usage) and stopped; an API agent's model list is read.
    */
   async checkAgent(raw: any, apiKey: string, checkId: string): Promise<{ agent: string; models: { id: string; name: string }[]; currentModel?: string; modes: string[]; images: boolean; modelFound?: boolean; ms: number }> {
-    if (!raw || typeof raw !== 'object' || (raw.driver !== 'acp' && raw.driver !== 'api')) throw new Error('에이전트 설정이 이상해요');
+    if (!raw || typeof raw !== 'object' || (raw.driver !== 'acp' && raw.driver !== 'api')) throw new Error('AI 설정이 이상해요');
     const profile = raw as AgentProfile;
     const started = Date.now();
     let fail: (e: Error) => void = () => undefined;
@@ -1846,7 +1846,7 @@ export class App {
 
   /** One agent joins or leaves: by itself, so that two quick clicks don't undo each other. */
   async setMember(id: string, on: boolean, room = this.requireRoom()): Promise<void> {
-    if (!this.config.profiles.some((p) => p.id === id)) throw new Error('없는 에이전트예요');
+    if (!this.config.profiles.some((p) => p.id === id)) throw new Error('없는 AI예요');
     const now = room.snapshot().settings.memberIds.filter((x) => x !== id);
     // One the user has disconnected may still be on the list: only the one that joins is connected.
     await this.setMembers(on ? [...now, id] : now, on ? [id] : [], room);
@@ -2040,7 +2040,7 @@ export class App {
     if (!st.isFile()) throw new Error('파일이 아니에요');
     if (st.size > READ_LIMIT) throw new Error('200KB가 넘는 파일은 앱에서 저장할 수 없어요. VS Code로 열어 주세요.');
     if (typeof opts.baseMtime === 'number' && Math.abs(st.mtimeMs - opts.baseMtime) > 1) {
-      const e: any = new Error('열어 둔 뒤에 디스크의 파일이 바뀌었어요 (에이전트가 고쳤을 수 있어요).');
+      const e: any = new Error('열어 둔 뒤에 디스크의 파일이 바뀌었어요 (AI가 고쳤을 수 있어요).');
       e.code = 'CONFLICT';
       throw e;
     }
@@ -2155,9 +2155,9 @@ export class App {
   /** Git changes the files agents work on: not while a turn runs. */
   private gitIdle(): Room {
     const room = this.requireRoom();
-    if (room.turnRunning()) throw new Error('에이전트가 답하는 중이에요. 끝나거나 ■ 중단한 뒤에 해 주세요.');
+    if (room.turnRunning()) throw new Error('AI가 답하는 중이에요. 끝나거나 ■ 중단한 뒤에 해 주세요.');
     const other = room.folder.turning(room);
-    if (other) throw new Error(`「${other.title()}」 세션에서 에이전트가 답하는 중이에요. 끝나거나 중단한 뒤에 해 주세요.`);
+    if (other) throw new Error(`「${other.title()}」 세션에서 AI가 답하는 중이에요. 끝나거나 중단한 뒤에 해 주세요.`);
     return room;
   }
 
@@ -2192,7 +2192,7 @@ export class App {
     try {
       const body =
         `${t.description}\n\n---\n` +
-        (t.summary ? `에이전트 요약:\n${t.summary}\n\n` : '') +
+        (t.summary ? `AI 요약:\n${t.summary}\n\n` : '') +
         `Ai-De 병렬 작업 #${t.id} (@${t.agentId})에서 만들었어요.`;
       url = await prForBranch(room.projectDir, { branch: t.branch, base: t.baseBranch, baseCommit: t.baseCommit, title: t.title, body, draft });
       return url;
@@ -2273,7 +2273,7 @@ export class App {
   /** What stops when the app ends, for the question before it does. */
   async work(): Promise<string[]> {
     const commands = (await this.userCommands()).names;
-    return [...(this.busy() ? ['에이전트의 응답이나 작업'] : []), ...(commands.length ? [`터미널 명령(${commands.join(', ')})`] : [])];
+    return [...(this.busy() ? ['AI의 응답이나 작업'] : []), ...(commands.length ? [`터미널 명령(${commands.join(', ')})`] : [])];
   }
 
   async shutdown(): Promise<void> {

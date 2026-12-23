@@ -9,7 +9,7 @@ import { useApp, useModalKeys } from './util';
 
 const GROUPS: { id: EnvItem['group'] | 'agents'; label: string }[] = [
   { id: 'tools', label: '도구' },
-  { id: 'agents', label: '에이전트' },
+  { id: 'agents', label: 'AI' },
   { id: 'app', label: '앱' },
   { id: 'project', label: '프로젝트' },
 ];
@@ -122,11 +122,11 @@ export function EnvPanel({ onClose }: { onClose: () => void }) {
       <div className="modal wide env">
         <h2>환경 점검</h2>
         <div className="hint" style={{ marginBottom: 10 }}>
-          앱이 쓰는 도구와 설정, 프로젝트의 git 상태를 확인해요. 에이전트는 켜지는지만 보고, 무엇이든 버튼을 눌렀을 때만 바꿔요.
+          앱이 쓰는 도구와 설정, 프로젝트의 git 상태를 확인해요. AI는 켜지는지만 보고, 무엇이든 버튼을 눌렀을 때만 바꿔요.
         </div>
         <div className="env-body">
           {!items && !running ? (
-            <div className="note">「점검 시작」을 누르면 확인해요. 에이전트를 띄워 보느라 몇십 초 걸릴 수 있어요.</div>
+            <div className="note">「점검 시작」을 누르면 확인해요. AI를 띄워 보느라 몇십 초 걸릴 수 있어요.</div>
           ) : (
             GROUPS.filter((g) => (g.id !== 'project' || room) && (!items || rows(g.id).length > 0)).map((g) => (
               <div key={g.id} className="env-group">
@@ -172,7 +172,7 @@ export function EnvPanel({ onClose }: { onClose: () => void }) {
                             openAgent(x.agentId!);
                           }}
                         >
-                          에이전트 설정
+                          AI 설정
                         </button>
                       )}
                     </span>

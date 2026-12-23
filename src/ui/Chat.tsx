@@ -266,7 +266,7 @@ function LongHint({ onSummarize }: { onSummarize: () => void }) {
   return (
     <div className="long-hint">
       <span>
-        대화가 길어졌어요{pct >= 0.7 ? ` (컨텍스트 ${Math.round(pct * 100)}%)` : ''}. 요약해서 새 세션으로 이어가면 에이전트가 더 정확하고 빨라져요.
+        대화가 길어졌어요{pct >= 0.7 ? ` (컨텍스트 ${Math.round(pct * 100)}%)` : ''}. 요약해서 새 세션으로 이어가면 AI가 더 정확하고 빨라져요.
       </span>
       <button className="btn small" onClick={onSummarize}>
         요약해서 새 세션으로
@@ -402,11 +402,11 @@ function EmptyHint() {
       {room.settings.mode === 'chat' && names.length === 1 && talking.length === 1 && <p>하고 싶은 일을 적으면 {names[0]}에게 가요. AI를 더 연결하면 함께 답해요.</p>}
       {room.settings.mode === 'chat' && names.length > 1 && talking.length > 1 && (
         <p>
-          그냥 쓰면 {talking.join(', ')} 순서로 {talking.length < names.length ? '' : '모두 '}답해요. @이름을 붙이면 그 에이전트만 답해요.
+          그냥 쓰면 {talking.join(', ')} 순서로 {talking.length < names.length ? '' : '모두 '}답해요. @이름을 붙이면 그 AI만 답해요.
         </p>
       )}
-      {room.settings.mode === 'chat' && names.length > 1 && talking.length === 1 && <p>그냥 쓰면 {talking[0]}만 답해요. 듣고 있는 에이전트는 @이름으로 부르면 답해요.</p>}
-      {room.settings.mode === 'lead' && <p>메시지는 리더 @{leader}에게 가요. 리더가 필요할 때 다른 에이전트에게 의견을 물어요.</p>}
+      {room.settings.mode === 'chat' && names.length > 1 && talking.length === 1 && <p>그냥 쓰면 {talking[0]}만 답해요. 듣고 있는 AI는 @이름으로 부르면 답해요.</p>}
+      {room.settings.mode === 'lead' && <p>메시지는 리더 @{leader}에게 가요. 리더가 필요할 때 다른 AI에게 의견을 물어요.</p>}
       {room.settings.mode === 'parallel' && (
         <p>
           목표만 적어 주세요. {room.isGitRepo ? '리더가 나눌지 정해요.' : '이 폴더는 git 저장소가 아니라서 나누지 않고 리더가 혼자 해요.'}
@@ -860,7 +860,7 @@ function Permission({ p, profile }: { p: PermissionRequestInfo; profile?: AgentP
         {p.sub !== undefined && <span className="hint">하위 에이전트{p.sub && `: ${p.sub}`}</span>}
         {p.taskId && <span className="hint">작업 #{p.taskId}</span>}
       </div>
-      <div className="about" title={p.said ? '에이전트가 적은 설명이에요. 실제 명령은 「명령 보기」에서 볼 수 있어요.' : undefined}>
+      <div className="about" title={p.said ? 'AI가 적은 설명이에요. 실제 명령은 「명령 보기」에서 볼 수 있어요.' : undefined}>
         {p.about ?? p.title}
       </div>
       {!!p.facts?.length && (
@@ -884,7 +884,7 @@ function Permission({ p, profile }: { p: PermissionRequestInfo; profile?: AgentP
           <button
             key={o.optionId}
             className={`btn small ${o.optionId === main ? 'primary' : ''}`}
-            title={o.hint ?? (o.kind === 'allow_always' ? '다시 묻지 않는 범위는 에이전트가 정해요' : undefined)}
+            title={o.hint ?? (o.kind === 'allow_always' ? '다시 묻지 않는 범위는 AI가 정해요' : undefined)}
             onClick={() => answer(o.optionId)}
           >
             {label(o)}
@@ -1051,7 +1051,7 @@ function Composer({ profiles }: { profiles: AgentProfile[] }) {
     }
     const ok = await confirm({
       title: '요약해서 새 세션으로',
-      body: `${p.name}이(가) 지금 대화를 요약하고, 그 요약으로 새 세션을 시작해요. 에이전트가 한 번 답하는 만큼 사용량이 들어요. 지금 세션은 그대로 남아요.`,
+      body: `${p.name}이(가) 지금 대화를 요약하고, 그 요약으로 새 세션을 시작해요. AI가 한 번 답하는 만큼 사용량이 들어요. 지금 세션은 그대로 남아요.`,
       ok: '요약하기',
     });
     if (!ok) return false;
@@ -1151,7 +1151,7 @@ function Composer({ profiles }: { profiles: AgentProfile[] }) {
           className="composer-input"
           value={text}
           rows={2}
-          placeholder={state.room!.settings.mode === 'parallel' ? '목표를 적어 주세요. 예: 할 일 앱에 마감일과 검색을 넣어 줘.' : '할 일이나 질문을 적어 주세요. @로 에이전트, /로 명령을 골라요.'}
+          placeholder={state.room!.settings.mode === 'parallel' ? '목표를 적어 주세요. 예: 할 일 앱에 마감일과 검색을 넣어 줘.' : '할 일이나 질문을 적어 주세요. @로 AI, /로 명령을 골라요.'}
           onPaste={(e) => {
             const files = [...e.clipboardData.files].filter((f) => f.type.startsWith('image/'));
             if (!files.length) return;

@@ -358,7 +358,7 @@ let told = new Set<string>();
 async function applyUpdate(stopCommands: boolean): Promise<{ restarting: boolean }> {
   // Stopping the project mid-merge or mid-command would leave it half done (a merge with its folder gone, a command
   // nobody can stop).
-  if (app.busy()) throw new Error('에이전트가 응답 중이거나 병렬 작업·명령이 돌고 있어요. 끝나거나 중단한 뒤에 업데이트해 주세요.');
+  if (app.busy()) throw new Error('AI가 응답 중이거나 병렬 작업·명령이 돌고 있어요. 끝나거나 중단한 뒤에 업데이트해 주세요.');
   const agreed = stopCommands ? told : new Set<string>();
   const others = async () => {
     const now = await app.userCommands();
@@ -371,7 +371,7 @@ async function applyUpdate(stopCommands: boolean): Promise<{ restarting: boolean
   }
   /** What was started while the new version came down and was built, or undefined. */
   const startedMeanwhile = async () => {
-    if (app.busy()) return '에이전트가 응답을 시작했거나 작업·명령이 돌기 시작해서';
+    if (app.busy()) return 'AI가 응답을 시작했거나 작업·명령이 돌기 시작해서';
     const running = await others();
     return running && `터미널에서 명령이 돌기 시작해서(${running.names.join(', ')})`;
   };

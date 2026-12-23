@@ -474,6 +474,12 @@ function ReadyCard({ j }: { j: Job }) {
       <Steps j={j} />
       {j.parts.map((p) => p.state !== 'dropped' && <PartRow key={p.taskId ?? p.title} j={j} p={p} limit={0} />)}
       <Result j={j} t={t} />
+      {merged && (
+        <div className="say merged">
+          <Icon name="check" size={14} />
+          프로젝트에 합쳤어요. 커밋도 되어 있어요.
+        </div>
+      )}
       {!merged && (
         <div className="acts2">
           <button className="btn primary" disabled={busy} onClick={merge}>

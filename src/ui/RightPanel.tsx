@@ -206,7 +206,7 @@ function GitFlow({ viewed, onView, onFiles, onReady, onDone, onReload }: { viewe
             <MenuButton
               className="btn small"
               align="start"
-              title="고른 파일의 변경을 보고 에이전트가 커밋 메시지를 써요. 파일은 고치지 않아요."
+              title="고른 파일의 변경을 보고 AI가 커밋 메시지를 써요. 파일은 고치지 않아요."
               disabled={!!busy || turnBusy || !picked.size || !members.length}
               button={
                 <>
@@ -338,7 +338,7 @@ function WorkingDiff() {
         <EmptyState pose="clean" size={104}>
           커밋하지 않은 변경이 없어요.
           <br />
-          에이전트가 파일을 고치면 여기에서 바로 볼 수 있어요.
+          AI가 파일을 고치면 여기에서 바로 볼 수 있어요.
         </EmptyState>
       )}
     </>
@@ -429,12 +429,12 @@ function Logs() {
             </option>
           ))}
         </select>
-        <span className="hint">에이전트 프로세스 로그 (문제 진단용)</span>
+        <span className="hint">AI 프로세스 로그 (문제 진단용)</span>
       </div>
       {lines.length ? (
         <div className="log-view">{lines.join('\n')}</div>
       ) : (
-        <EmptyState face>아직 기록된 로그가 없어요. 에이전트가 실행되면 여기에 쌓여요.</EmptyState>
+        <EmptyState face>아직 기록된 로그가 없어요. AI가 실행되면 여기에 쌓여요.</EmptyState>
       )}
     </>
   );

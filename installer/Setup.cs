@@ -398,7 +398,7 @@ static class Setup
         st.InvokeMember("TargetPath", BindingFlags.SetProperty, null, sc, new object[] { exe });
         st.InvokeMember("WorkingDirectory", BindingFlags.SetProperty, null, sc, new object[] { Dir });
         st.InvokeMember("IconLocation", BindingFlags.SetProperty, null, sc, new object[] { exe + ",0" });
-        st.InvokeMember("Description", BindingFlags.SetProperty, null, sc, new object[] { "여러 AI 에이전트와 함께 개발하기" });
+        st.InvokeMember("Description", BindingFlags.SetProperty, null, sc, new object[] { "여러 AI와 함께 개발하기" });
         st.InvokeMember("Save", BindingFlags.InvokeMethod, null, sc, null);
     }
 

@@ -20,7 +20,7 @@ function turnBusy(ctx: Ctx): boolean {
 async function restoreTo(ctx: Ctx, id: string, title: string, working: (what?: string) => void): Promise<void> {
   if (turnBusy(ctx)) {
     const other = answering(ctx.state);
-    ctx.toast(other ? `「${other.title}」 세션에서 에이전트가 답하는 중이에요. 끝나거나 중단한 뒤에 되돌려 주세요.` : '에이전트가 답하는 중에는 되돌릴 수 없어요. 끝나거나 중단한 뒤에 해 주세요.');
+    ctx.toast(other ? `「${other.title}」 세션에서 AI가 답하는 중이에요. 끝나거나 중단한 뒤에 되돌려 주세요.` : 'AI가 답하는 중에는 되돌릴 수 없어요. 끝나거나 중단한 뒤에 해 주세요.');
     return;
   }
   working('바뀔 파일을 찾는 중…');

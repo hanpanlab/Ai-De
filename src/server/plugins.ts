@@ -137,7 +137,7 @@ function readManifest(dir: string): { manifest?: PluginManifest; instructions: s
   }
   const agents: Partial<AgentProfile>[] = [];
   for (const a of Array.isArray(m.agents) ? m.agents : []) {
-    if (!isAgent(a)) problems.push(`잘못된 에이전트: ${JSON.stringify(a)?.slice(0, 80)}`);
+    if (!isAgent(a)) problems.push(`잘못된 AI: ${JSON.stringify(a)?.slice(0, 80)}`);
     else agents.push(a);
   }
   return {
@@ -378,7 +378,7 @@ export const BROWSER_MANIFEST: PluginManifest = {
   name: '브라우저 검증 (Playwright)',
   version: '1.0.0',
   description:
-    '에이전트가 Microsoft Edge를 화면 없이 띄워 페이지를 열고, 눌러 보고, 스크린샷을 찍어요. Playwright MCP 서버(@playwright/mcp)를 npx로 받아 실행해요. 스크린샷은 도구 상세에 보이고, 파일은 이 플러그인 폴더의 output에 남아요.',
+    'AI가 Microsoft Edge를 화면 없이 띄워 페이지를 열고, 눌러 보고, 스크린샷을 찍어요. Playwright MCP 서버(@playwright/mcp)를 npx로 받아 실행해요. 스크린샷은 도구 상세에 보이고, 파일은 이 플러그인 폴더의 output에 남아요.',
   instructions:
     '웹 화면이나 프론트엔드를 바꿨으면 끝내기 전에 playwright 도구로 직접 확인해: browser_navigate로 개발 서버 주소를 열고, browser_snapshot으로 화면 구조를 보고, 바꾼 부분을 browser_take_screenshot으로 찍어. 개발 서버가 안 떠 있으면 먼저 띄우거나 주소를 물어. 요약에 무엇을 열어 어떻게 확인했는지 적어.',
   commands: [

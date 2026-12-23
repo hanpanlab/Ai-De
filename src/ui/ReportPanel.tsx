@@ -94,9 +94,9 @@ export function ReportPanel({ onClose }: { onClose: () => void }) {
           <button
             className="btn small report-more"
             onClick={() => void addAgents()}
-            title="에이전트 프로그램이 출력한 글이라 대화나 파일의 일부가 섞여 있을 수 있어요. 넣은 뒤에 꼭 읽어 보세요."
+            title="AI 프로그램이 출력한 글이라 대화나 파일의 일부가 섞여 있을 수 있어요. 넣은 뒤에 꼭 읽어 보세요."
           >
-            에이전트 로그도 넣기
+            AI 로그도 넣기
           </button>
         )}
         <div className="modal-foot">

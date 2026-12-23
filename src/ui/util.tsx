@@ -192,13 +192,14 @@ export function roleOf(profiles: AgentProfile[], settings: RoomSettings, id: str
   return id === leaderOf(profiles, settings) ? 'leader' : 'advisor';
 }
 
-/** Puts a name in a message box that holds nothing, or only another name put there before: `key` as in useDraft. */
-export function offerDraft(project: string, key: string, text: string): void {
+/** Puts a text in a message box that holds nothing, or only a name put there before; tells if it did. `key` as in useDraft. */
+export function offerDraft(project: string, key: string, text: string): boolean {
   const full = `${project}\n${key}`;
   const was = drafts.get(full);
-  if (typeof was === 'string' && !/^@[\w-]+ $/.test(was)) return;
+  if (typeof was === 'string' && !/^@[\w-]+ $/.test(was)) return false;
   drafts.set(full, text);
   for (const l of draftListeners) l();
+  return true;
 }
 
 /** The picture of each AI the app connects, by its id in PROVIDERS. */

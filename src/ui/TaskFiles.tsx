@@ -88,7 +88,7 @@ export function TaskFiles({ task, onClose }: { task: TaskInfo; onClose: () => vo
           <div className="tf-view">
             {!file ? (
               <div className="hint" style={{ padding: 8 }}>
-                왼쪽에서 파일을 고르면 내용이 보여요. 에이전트가 아직 커밋하지 않은 변경도 그대로 보여요.
+                왼쪽에서 파일을 고르면 내용이 보여요. AI가 아직 커밋하지 않은 변경도 그대로 보여요.
               </div>
             ) : file.binary ? (
               <div className="hint" style={{ padding: 8 }}>

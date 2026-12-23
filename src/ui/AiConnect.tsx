@@ -86,7 +86,7 @@ export function AiConnect({ hidden, onAway, onManual }: { hidden: boolean; onAwa
         </button>
       </div>
       {more && (
-        <button className="btn small ghost" onClick={onManual} title="목록에 없는 CLI 에이전트나 API를 직접 적어서 추가해요">
+        <button className="btn small ghost" onClick={onManual} title="목록에 없는 CLI나 API를 직접 적어서 추가해요">
           직접 설정해서 추가하기
         </button>
       )}
