@@ -440,11 +440,16 @@ export interface TaskHooks {
 }
 
 /** The settings that belong to one conversation: who takes part, and as what. The others are the project's. */
-export const CAST_KEYS = ['memberIds', 'leaderId', 'executorIds', 'reviewerId'] as const;
+export const CAST_KEYS = ['memberIds', 'leaderId', 'executorIds', 'listenerIds', 'reviewerId'] as const;
 export type Cast = Pick<RoomSettings, (typeof CAST_KEYS)[number]>;
 
 export function castOf(s: Partial<RoomSettings>): Partial<Cast> {
-  return { memberIds: s.memberIds, leaderId: s.leaderId, executorIds: s.executorIds, reviewerId: s.reviewerId };
+  return { memberIds: s.memberIds, leaderId: s.leaderId, executorIds: s.executorIds, listenerIds: s.listenerIds, reviewerId: s.reviewerId };
+}
+
+/** Whether a member only listens: it hears the conversation, and answers when it is called by name. The other modes have no such thing: there only the leader answers uncalled. */
+export function listens(s: Pick<RoomSettings, 'mode' | 'listenerIds'>, id: string): boolean {
+  return s.mode === 'chat' && !!s.listenerIds?.includes(id);
 }
 
 export interface RoomSettings {
@@ -454,6 +459,8 @@ export interface RoomSettings {
   leaderId?: string;
   /** Chat mode: agents allowed to edit files. */
   executorIds: string[];
+  /** Chat mode: agents that only listen until they are called by name; then they give opinions, whatever `executorIds` says. */
+  listenerIds?: string[];
   autoApproveEdits: boolean;
   autoApproveCommands: boolean;
   /** Max agent turns triggered by one user message. */
@@ -493,7 +500,7 @@ export interface StartSetup {
   name: string;
   /** Agents switched on; the others go off. Agents are shared by every project. */
   agents?: string[];
-  settings?: Partial<Pick<RoomSettings, 'mode' | 'leaderId' | 'executorIds' | 'autoApproveEdits' | 'autoApproveCommands' | 'autoReview' | 'reviewerId' | 'maxConcurrentTasks' | 'maxHops' | 'taskApproval' | 'redoLimit'>>;
+  settings?: Partial<Pick<RoomSettings, 'mode' | 'leaderId' | 'executorIds' | 'listenerIds' | 'autoApproveEdits' | 'autoApproveCommands' | 'autoReview' | 'reviewerId' | 'maxConcurrentTasks' | 'maxHops' | 'taskApproval' | 'redoLimit'>>;
   /** Shells opened in the project folder, each typing its command (none: just the shell). */
   terminals: { shell: string; command: string }[];
   previewUrl?: string;

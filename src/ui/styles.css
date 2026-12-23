@@ -149,8 +149,12 @@ select.sel:focus, input.inp:focus, textarea.inp:focus { border-color: var(--acce
 .live.wait { background: var(--warn); animation: none; }
 .role { flex: none; padding: 1px 7px; border: 1px solid transparent; border-radius: 9px; background: none; color: var(--text-3); font-size: 11.5px; line-height: 16px; white-space: nowrap; }
 .role.on { background: #22314d; color: #9ec5ff; }
-button.role:not(.on) { border-color: var(--line-2); }
-button.role:hover { border-color: #46506a; color: var(--text); }
+:is(button, select).role:not(.on) { border-color: var(--line-2); }
+:is(button, select).role:hover { border-color: #46506a; color: var(--text); }
+select.role { padding-right: 2px; font-family: inherit; cursor: pointer; }
+select.role option { background: var(--panel-2); color: var(--text); }
+.role.listen { border-style: dashed; }
+.quiet-note { padding: 4px 9px 2px; }
 .avatar { display: grid; place-items: center; border-radius: 28%; font-weight: 700; font-size: 12px; color: #0c0e13; flex: none; }
 .toggle:disabled { opacity: .5; }
 .toggle { position: relative; width: 30px; height: 17px; border-radius: 9px; background: #2b3243; border: 0; padding: 0; flex: none; }

@@ -43,6 +43,7 @@ function Editor({ draft, shells, onSave, onCancel, onChanged }: { draft: StartSe
   const more = [
     st.leaderId ? `리더 ${name(st.leaderId)}` : '',
     st.executorIds ? `수정 가능 ${st.executorIds.map(name).join(', ') || '없음'}` : '',
+    st.listenerIds?.length ? `듣기 ${st.listenerIds.map(name).join(', ')}` : '',
     st.reviewerId ? `리뷰어 ${name(st.reviewerId)}` : '',
     st.maxConcurrentTasks !== undefined ? `동시 작업 ${st.maxConcurrentTasks}개` : '',
     st.maxHops !== undefined ? `에이전트끼리 최대 ${st.maxHops}턴` : '',
@@ -51,7 +52,7 @@ function Editor({ draft, shells, onSave, onCancel, onChanged }: { draft: StartSe
   ].filter(Boolean);
   const dropMore = () => {
     const rest = { ...st };
-    for (const k of ['leaderId', 'executorIds', 'reviewerId', 'maxConcurrentTasks', 'maxHops', 'taskApproval', 'redoLimit'] as const) delete rest[k];
+    for (const k of ['leaderId', 'executorIds', 'listenerIds', 'reviewerId', 'maxConcurrentTasks', 'maxHops', 'taskApproval', 'redoLimit'] as const) delete rest[k];
     setS({ ...s, settings: rest });
   };
   return (
@@ -199,6 +200,7 @@ export function SetupsPanel({ onClose }: { onClose: () => void }) {
         mode: st.mode,
         leaderId: st.leaderId,
         executorIds: st.executorIds,
+        listenerIds: st.listenerIds ?? [],
         autoApproveEdits: st.autoApproveEdits,
         autoApproveCommands: st.autoApproveCommands,
         autoReview: st.autoReview,

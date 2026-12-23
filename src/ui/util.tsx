@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react';
 import { providerOf } from '../core/providers';
-import type { AgentProfile, DiffComment, Role, RoomSettings, UsageInfo } from '../core/types';
+import { listens, type AgentProfile, type DiffComment, type Role, type RoomSettings, type UsageInfo } from '../core/types';
 import { Icon, type IconName } from './icons';
 import type { Action, UiState } from './store';
 import { drafts } from './unsaved';
@@ -172,7 +172,7 @@ export function leaderOf(profiles: AgentProfile[], settings: RoomSettings): stri
 }
 
 export function roleOf(profiles: AgentProfile[], settings: RoomSettings, id: string): Role {
-  if (settings.mode === 'chat') return settings.executorIds.includes(id) ? 'leader' : 'advisor';
+  if (settings.mode === 'chat') return settings.executorIds.includes(id) && !listens(settings, id) ? 'leader' : 'advisor';
   return id === leaderOf(profiles, settings) ? 'leader' : 'advisor';
 }
 

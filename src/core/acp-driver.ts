@@ -705,7 +705,7 @@ export class AcpDriver implements AgentDriver {
       const title = String(tc.title ?? tc.name ?? known?.title ?? '도구 실행');
       const kind = tc.kind ?? known?.kind;
       const told = id ? this.details.get(id) : undefined;
-      const mcpServer = mcpServerOf(tc) ?? known?.mcpServer;
+      const mcpServer = mcpServerOf(tc, params?._meta) ?? known?.mcpServer;
       const parent = parentOf(tc) ?? known?.parentId;
       const choice = await ev.onPermission({
         title,
@@ -834,11 +834,15 @@ function planFromMarkdown(md: string): PlanEntry[] {
 
 /**
  * The MCP server a tool call belongs to. Claude's adapter puts it in _meta.claudeCode.mcpServer (and names tools
- * mcp__<server>__<tool>); agy calls MCP tools through call_mcp_tool with rawInput.ServerName.
+ * mcp__<server>__<tool>); agy calls MCP tools through call_mcp_tool with rawInput.ServerName. Codex's adapter marks the
+ * call as one and gives the server in its input; a request it can't match to a call has its mark beside it (`asked`: the
+ * request's own _meta).
  */
-export function mcpServerOf(tc: any): string | undefined {
+export function mcpServerOf(tc: any, asked?: any): string | undefined {
   const fromMeta = tc?._meta?.claudeCode?.mcpServer?.name;
   if (typeof fromMeta === 'string' && fromMeta) return fromMeta;
+  const codex = tc?._meta?.is_mcp_tool_call === true ? tc.rawInput?.server : asked?.is_mcp_tool_approval === true ? tc?.rawInput?.serverName : undefined;
+  if (typeof codex === 'string' && codex) return codex;
   const toolName = tc?._meta?.claudeCode?.toolName ?? tc?.name;
   const m = typeof toolName === 'string' ? /^mcp__([^_].*?)__/.exec(toolName) : null;
   if (m) return m[1];

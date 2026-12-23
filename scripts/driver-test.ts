@@ -254,6 +254,9 @@ for (const mode of ['nomode', 'modefail']) {
   check(where.detail === '파일:\nsrc/a.ts' && where.raw === undefined, 'a request that tells only its file shows that', JSON.stringify(where));
   check(bare.title === 'Editing a.txt' && bare.kind === 'edit' && bare.detail === 'path: a.txt\ntext: new\n\n파일:\nC:\\p\\a.txt' && bare.paths?.join() === 'C:\\p\\a.txt,a.txt', 'a request that only names its call is shown with what the call said', JSON.stringify(bare));
   check(text.title === 'Bash' && text.kind === 'execute' && text.detail === 'npm test', 'a command told as text is shown', JSON.stringify(text));
+  const [mcp, lone, not] = await Promise.all(['askmcp', 'askmcplone', 'askmcpnot'].map(asked));
+  check(mcp.mcpServer === 'ai-de' && mcp.title === 'ai-de: ask_agent' && lone.mcpServer === 'ai-de', "a tool of an MCP server is known for one in Codex's requests too, with its call or without", JSON.stringify([mcp.mcpServer, mcp.title, lone.mcpServer]));
+  check(not.mcpServer === undefined, 'but a call that only says so in its input is not', String(not.mcpServer));
   check(vague.detail === 'command: npm publish\n\nDo you want to proceed?', 'a request that only says "proceed?" shows the command it is about', JSON.stringify(vague));
   check(moved.paths?.join() === '.git/config,src/a.ts' && moved.detail === 'file_path: .git/config\n\n파일:\nsrc/a.ts', 'a file named only in the input counts, beside the one told before', JSON.stringify(moved));
 }

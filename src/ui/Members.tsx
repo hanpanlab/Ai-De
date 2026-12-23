@@ -1,7 +1,7 @@
 // Who takes part in this conversation, and as what: the first button under the message box. Its panel also holds what
 // belongs to one AI (model, how full its context is, its settings) and the way to connect another.
 import { useMemo } from 'react';
-import type { AgentProfile, UsageInfo } from '../core/types';
+import { listens, type AgentProfile, type UsageInfo } from '../core/types';
 import { Icon } from './icons';
 import { PopButton } from './Menu';
 import { agentIcon, Avatar, membersOf, money, ROLE_LABEL, roleOf, tokens, usageText, useApp } from './util';
@@ -20,7 +20,9 @@ export function MembersControl() {
         AI 연결하기
       </button>
     );
-  const members = membersOf(profiles, state.room.settings);
+  const settings = state.room.settings;
+  const members = membersOf(profiles, settings);
+  const quiet = members.filter((p) => listens(settings, p.id)).length;
   return (
     <PopButton
       // It is about the conversation it was opened in: another one closes it.
@@ -40,7 +42,7 @@ export function MembersControl() {
           ) : (
             <Icon name="users" />
           )}
-          <span className="ctl-text">{members.length ? `${members.length}명 참가` : '참가자 고르기'}</span>
+          <span className="ctl-text">{members.length ? `${members.length}명 참가${quiet ? ` · 듣기 ${quiet}` : ''}` : '참가자 고르기'}</span>
           <Icon name="chevronDown" size={12} />
         </>
       }
@@ -66,6 +68,7 @@ function Members({ members, close }: { members: AgentProfile[]; close: () => voi
       {profiles.map((p) => (
         <Member key={p.id} p={p} on={members.includes(p)} usage={usage.get(p.id)} close={close} />
       ))}
+      {members.some((p) => listens(state.room!.settings, p.id)) && <div className="hint quiet-note">듣기인 AI는 대화를 듣고 있다가 @이름으로 부르면 답해요.</div>}
       <hr />
       <button
         type="button"
@@ -132,25 +135,37 @@ function Member({ p, on, usage, close }: { p: AgentProfile; on: boolean; usage?:
   );
 }
 
-/** What the agent may do here. A click changes it: who edits in group chat, who leads in the other modes. */
+/** What an agent does in group chat. */
+const PARTS = {
+  edit: { label: '수정 가능', title: '차례가 되면 답하고, 파일을 고치고 명령을 실행할 수 있어요.' },
+  talk: { label: '의견만', title: '차례가 되면 의견만 내요.' },
+  listen: { label: '듣기', title: '듣기만 하다가 @이름으로 부르면 의견을 내요.' },
+} as const;
+
+/** What the agent may do here, and how to change it: a choice in group chat, who leads in the other modes. */
 function RoleChip({ p }: { p: AgentProfile }) {
   const { state, act } = useApp();
   const s = state.room!.settings;
   const role = roleOf(state.config?.profiles ?? [], s, p.id);
   const lead = role === 'leader';
-  if (s.mode === 'chat')
+  if (s.mode === 'chat') {
+    const part = listens(s, p.id) ? 'listen' : lead ? 'edit' : 'talk';
+    const change = (to: string) => {
+      const but = (ids: string[] = []) => ids.filter((x) => x !== p.id);
+      void act('room.settings', {
+        patch: { executorIds: [...but(s.executorIds), ...(to === 'edit' ? [p.id] : [])], listenerIds: [...but(s.listenerIds), ...(to === 'listen' ? [p.id] : [])] },
+      });
+    };
     return (
-      <button
-        type="button"
-        className={`role${lead ? ' on' : ''}`}
-        aria-pressed={lead}
-        aria-label={`${p.name}: ${lead ? '수정 가능' : '의견만'}`}
-        title={lead ? '파일을 고치고 명령을 실행할 수 있어요. 누르면 의견만 내요.' : '의견만 내요. 누르면 파일을 고치고 명령을 실행할 수 있어요.'}
-        onClick={() => void act('room.settings', { patch: { executorIds: lead ? s.executorIds.filter((x) => x !== p.id) : [...s.executorIds, p.id] } })}
-      >
-        {lead ? '수정 가능' : '의견만'}
-      </button>
+      <select className={`role ${part}${lead ? ' on' : ''}`} value={part} aria-label={`${p.name} 역할`} title={PARTS[part].title} onChange={(e) => change(e.target.value)}>
+        {Object.entries(PARTS).map(([id, x]) => (
+          <option key={id} value={id} title={x.title}>
+            {x.label}
+          </option>
+        ))}
+      </select>
     );
+  }
   if (lead)
     return (
       <span className="role on" title="파일을 고치는 에이전트예요">

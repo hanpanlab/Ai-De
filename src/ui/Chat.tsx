@@ -4,7 +4,7 @@ import remarkGfm from 'remark-gfm';
 import { isFileLink, linkedFile } from '../core/links';
 import { mdParts } from '../core/mdparts';
 import { QUICK_EMOJI, shownSoFar } from '../core/reactions';
-import type { AgentProfile, Attachment, ChatMessage, PermissionRequestInfo, PlanEntry, ReplyTo, ToolDetail, ToolEvent, TurnStep } from '../core/types';
+import { listens, type AgentProfile, type Attachment, type ChatMessage, type PermissionRequestInfo, type PlanEntry, type ReplyTo, type ToolDetail, type ToolEvent, type TurnStep } from '../core/types';
 import { token } from './api';
 import { Boundary } from './Boundary';
 import { FilesChip, UserRestore } from './Checkpoints';
@@ -14,7 +14,7 @@ import { Mascot, MascotFace } from './Mascot';
 import { PopButton } from './Menu';
 import { MembersControl } from './Members';
 import { ApprovalControl, ModeControl } from './RoomControls';
-import { agentIcon, Avatar, clearWantedMessage, DiffView, exportConversation, leaderOf, membersOf, onFocusMessage, onUiCommand, profileOf, sendUiCommand, subject, takeWantedMessage, timeText, usageText, useApp, useDraft, useModalKeys, useOneAtATime } from './util';
+import { agentIcon, Avatar, clearWantedMessage, DiffView, exportConversation, leaderOf, membersOf, onFocusMessage, onUiCommand, profileOf, roleOf, sendUiCommand, subject, takeWantedMessage, timeText, usageText, useApp, useDraft, useModalKeys, useOneAtATime } from './util';
 
 const KIND_LABEL: Record<string, string> = { edit: '파일 수정', execute: '명령 실행', delete: '삭제', move: '이동', read: '읽기', search: '검색', fetch: '웹', switch_mode: '모드 전환' };
 
@@ -348,6 +348,7 @@ function EmptyHint() {
   const profiles = state.config?.profiles ?? [];
   const leader = leaderOf(profiles, room.settings);
   const names = membersOf(profiles, room.settings).map((p) => '@' + p.id);
+  const talking = names.filter((n) => !listens(room.settings, n.slice(1)));
   if (!names.length && profiles.some((p) => p.enabled))
     return (
       <div className="empty-chat">
@@ -371,8 +372,13 @@ function EmptyHint() {
     <div className="empty-chat">
       <Mascot pose="hello" size={120} />
       <b>{room.settings.mode === 'parallel' ? '무엇을 맡길까요?' : '무엇을 함께 만들까요?'}</b>
-      {room.settings.mode === 'chat' && names.length === 1 && <p>하고 싶은 일을 적으면 {names[0]}에게 가요. AI를 더 연결하면 함께 답해요.</p>}
-      {room.settings.mode === 'chat' && names.length > 1 && <p>그냥 쓰면 {names.join(', ')} 순서로 모두 답해요. @이름을 붙이면 그 에이전트만 답해요.</p>}
+      {room.settings.mode === 'chat' && names.length === 1 && talking.length === 1 && <p>하고 싶은 일을 적으면 {names[0]}에게 가요. AI를 더 연결하면 함께 답해요.</p>}
+      {room.settings.mode === 'chat' && names.length > 1 && talking.length > 1 && (
+        <p>
+          그냥 쓰면 {talking.join(', ')} 순서로 {talking.length < names.length ? '' : '모두 '}답해요. @이름을 붙이면 그 에이전트만 답해요.
+        </p>
+      )}
+      {room.settings.mode === 'chat' && names.length > 1 && talking.length === 1 && <p>그냥 쓰면 {talking[0]}만 답해요. 듣고 있는 에이전트는 @이름으로 부르면 답해요.</p>}
       {room.settings.mode === 'lead' && <p>메시지는 리더 @{leader}에게 가요. 리더가 필요할 때 다른 에이전트에게 의견을 물어요.</p>}
       {room.settings.mode === 'parallel' && (
         <p>
@@ -902,7 +908,9 @@ function Composer({ profiles }: { profiles: AgentProfile[] }) {
   const [sending, sendOnce] = useOneAtATime();
   // Group chat with no agent allowed to edit: every answer is an opinion, which a request to change files doesn't expect.
   const rs = state.room?.settings;
-  const noEditor = rs?.mode === 'chat' && profiles.length > 0 && !profiles.some((p) => rs.executorIds.includes(p.id));
+  const noEditor = rs?.mode === 'chat' && profiles.length > 0 && !profiles.some((p) => roleOf(profiles, rs, p.id) === 'leader');
+  // And with all of them only listening, nobody answers at all.
+  const allListen = !!rs && profiles.length > 0 && profiles.every((p) => listens(rs, p.id));
   const [dragging, setDragging] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
 
@@ -988,7 +996,9 @@ function Composer({ profiles }: { profiles: AgentProfile[] }) {
   const summarize = async (agentId?: string): Promise<boolean> => {
     const room = state.room;
     if (!room) return false;
-    const id = agentId ?? leaderOf(profiles, room.settings) ?? profiles[0]?.id;
+    // One that only listens does it only when it is named, or when there is nobody else.
+    const lead = leaderOf(profiles, room.settings);
+    const id = agentId ?? [lead, ...profiles.map((x) => x.id)].find((x) => x && !listens(room.settings, x)) ?? lead;
     const p = profiles.find((x) => x.id === id);
     if (!p) {
       toast('이 대화에 참가하는 AI가 없어요');
@@ -1050,7 +1060,11 @@ function Composer({ profiles }: { profiles: AgentProfile[] }) {
       )}
       {noEditor && (
         <div className="long-hint">
-          <span>지금은 모두 의견만 내요. 파일을 고치게 하려면 아래 「{profiles.length}명 참가」를 열고 「의견만」을 눌러 「수정 가능」으로 바꿔 주세요.</span>
+          <span>
+            {allListen
+              ? '지금은 모두 듣기 중이에요. @이름으로 부르면 답해요.'
+              : `지금은 아무도 파일을 고칠 수 없어요. 고치게 하려면 아래 「${profiles.length}명 참가」를 열고 이름 옆을 「수정 가능」으로 바꿔 주세요.`}
+          </span>
         </div>
       )}
       {pop && candidates.length > 0 && (

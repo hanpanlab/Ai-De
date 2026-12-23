@@ -484,6 +484,111 @@ if (mine()) {
   check(mcpServerOf(shell) === undefined && mcpServerOf(agy) === 'ai-de', 'ServerName counts only on the MCP call tool', `${mcpServerOf(shell)} / ${mcpServerOf(agy)}`);
 }
 
+// An advisor that reads by commands, as Codex does, is no news; one that changes something is.
+if (mine()) {
+  const tool = (ev: any, id: string, brief: string, more: object = {}) => ev.onTool({ id, title: brief, kind: 'execute', status: 'completed', brief, ...more });
+  const asked: (string | null)[] = [];
+  const t = await makeRoom('reader', { mode: 'chat', memberIds: ['a', 'b'], executorIds: ['a'], maxHops: 4 }, {
+    a: async (p) => (p.includes('물어봐') ? `들은 답: ${await t.room.askAgent('a', 'b', '읽어 봐')}` : 'A'),
+    b: async (_p, _r, n, { ev }) => {
+      tool(ev, `r${n}`, 'git log --oneline -5');
+      tool(ev, `s${n}`, 'rg walnut src');
+      tool(ev, `m${n}`, 'ai-de: ask_agent', { mcpServer: 'ai-de' });
+      if (n === 3) tool(ev, 'w', 'git push');
+      const options: any[] = [{ optionId: 'yes', name: 'Yes', kind: 'allow_once' }, { optionId: 'no', name: 'No', kind: 'reject_once' }];
+      if (n === 3) asked.push(await ev.onPermission({ title: 'ai-de: ask_agent', kind: 'execute', mcpServer: 'ai-de', options }), await ev.onPermission({ title: 'npm test', kind: 'execute', command: 'npm test', options }));
+      return 'B';
+    },
+  });
+  await t.post('@b 읽어 봐');
+  const how = t.drivers.b.prompts[0];
+  check(/읽거나 찾기만 하는 명령은 써도 돼/.test(how) && /바꾸는 명령도 실행하지 마/.test(how), 'an advisor is told that it may read by commands');
+  await t.post('@a 물어봐');
+  check(t.drivers.b.prompts.length === 2 && !t.systemMsgs().some((m) => m.includes('⚠')), 'commands that only read are no news, in its turn or asked by another agent', t.systemMsgs().join(' | '));
+  await t.post('@b 다시');
+  check(asked.join() === 'yes,no', "the app's own tool is allowed an advisor, a command that is not is refused", asked.join());
+  check(t.systemMsgs().filter((m) => m.includes('⚠')).join() === '⚠ B은(는) 자문 역할인데 명령 실행 도구를 썼어요: git push', 'one that changes something is told', t.systemMsgs().join(' | '));
+  await t.room.dispose();
+}
+
+// 듣기: a member that hears all and answers only when it is called.
+if (mine()) {
+  const hold = gate();
+  const t = await makeRoom('listen', { mode: 'chat', memberIds: ['a', 'b'], executorIds: ['a', 'b'], listenerIds: ['b'], maxHops: 8 }, {
+    a: async (p) => {
+      if (p.includes('천천히')) await hold.wait;
+      return p.includes('B에게 물어') ? '@b 네 생각은?' : p.includes('자세히') ? `A의 답 ${'가'.repeat(45000)}` : 'A의 답';
+    },
+    b: () => 'B의 답',
+  });
+  const who = (from: number) => t.agentMsgs().slice(from).map((m) => m.author).join();
+  const heard = () => t.drivers.b?.prompts ?? [];
+  await t.post('첫째 이야기');
+  await t.post('둘째 이야기');
+  check(who(0) === 'a,a' && !heard().length, 'one that listens is not started, let alone asked', who(0));
+  await t.post('@b 어떻게 생각해?');
+  const p = heard()[0] ?? '';
+  check(who(2) === 'b' && ['첫째 이야기', '둘째 이야기', 'A의 답', '어떻게 생각해?', '듣기 중'].every((x) => p.includes(x)), 'called by name it answers, having heard what was said', who(2));
+  check(t.drivers.b.roles[0] === 'advisor' && /지금 네 역할: 자문/.test(p) && t.room.roleOf('b') === 'advisor', 'and gives an opinion, though it is in the list of those who edit');
+  await t.post('셋째 이야기');
+  await t.post('B에게 물어 봐');
+  check(who(3) === 'a,a,b' && heard().length === 2 && heard()[1].includes('셋째 이야기') && !heard()[1].includes('첫째 이야기'), 'another agent calls it the same way, and it hears nothing twice', who(3));
+  await t.post('@모두 한마디씩');
+  check(who(6) === 'a,b' || who(6) === 'b,a', 'called with all, it answers too', who(6));
+  t.room.postUser('이건?', undefined, t.agentMsgs().filter((m) => m.author === 'b').at(-1)!.id);
+  await t.settled();
+  check(who(8) === 'b', 'a reply to what it said calls it', who(8));
+  check(/@b \(B\) · 역할: 자문\(듣기 중/.test(t.room.listAgents('a')) && !/@a .*듣기/.test(t.room.listAgents('a')), 'the others can see that it listens', t.room.listAgents('a'));
+  const reviewer = () => (t.room as any).pickReviewer('a');
+  const none = reviewer();
+  t.room.updateSettings({ reviewerId: 'b' });
+  check(none === undefined && reviewer() === 'b', 'it reviews only where it was chosen for that', String(none));
+
+  // A long time unheard: the newest of it, and always the whole of what the user said last.
+  await t.post('자세히 1');
+  await t.post('자세히 2');
+  await t.post(`@b 정리해 줘 ${'나'.repeat(70000)}`);
+  const long = heard().at(-1)!;
+  check(!long.includes('가'.repeat(45000)) && long.includes('나'.repeat(70000)) && /그 앞의 메시지 4개는 길어서 뺐어/.test(long), 'of too long a conversation it hears the newest, with the call itself whole', String(long.length));
+
+  // Changed while the others talk: a turn it only had like everybody else is off, one it was called for stays.
+  t.room.updateSettings({ listenerIds: [] });
+  const at = t.agentMsgs().length;
+  t.room.postUser('@a 천천히');
+  await until(() => t.room.snapshot().activeAgentId === 'a', 'a answers');
+  t.room.postUser('모두에게');
+  const both = t.room.snapshot().queue.join();
+  t.room.updateSettings({ listenerIds: ['b'] });
+  const off = t.room.snapshot().queue.join();
+  t.room.updateSettings({ listenerIds: [] });
+  t.room.postUser('이것도');
+  t.room.postUser('@b 이건 꼭');
+  t.room.updateSettings({ listenerIds: ['b'] });
+  const kept = t.room.snapshot().queue.join();
+  hold.open();
+  await t.settled();
+  check(/b/.test(both) && !/b/.test(off) && /b/.test(kept) && who(at).split(',').filter((x) => x === 'b').length === 1, 'made to listen, it loses the turn it waited for, unless it was called', `${both} | ${off} | ${kept} | ${who(at)}`);
+
+  // All listen: said once, not after every note; what was said is there when one is called.
+  t.room.updateSettings({ listenerIds: ['a', 'b'] });
+  const said = t.agentMsgs().length;
+  const told = () => t.systemMsgs().filter((m) => m.includes('모두 듣기 중')).length;
+  t.room.postUser('메모 하나');
+  t.room.postUser('메모 둘');
+  check(!t.room.isBusy() && t.agentMsgs().length === said && told() === 1, 'where all listen nobody answers, and that is said once', String(told()));
+  await t.post('@a 정리해 줘');
+  check(who(said) === 'a' && ['메모 하나', '메모 둘'].every((x) => t.drivers.a.prompts.at(-1)!.includes(x)), 'and the one called has heard the notes', who(said));
+  t.room.postUser('메모 셋');
+  check(told() === 2, 'after an answer it is said again');
+
+  // The other modes have no listening: there only the leader answers uncalled.
+  t.room.updateSettings({ mode: 'lead', leaderId: 'b' });
+  const lead = t.agentMsgs().length;
+  await t.post('리더에게');
+  check(t.room.roleOf('b') === 'leader' && who(lead) === 'b' && !heard().at(-1)!.includes('듣기 중'), 'the leader of another mode answers, whatever it does in group chat', who(lead));
+  await t.room.dispose();
+}
+
 // 16. Clearing the conversation while a turn runs: the stopped turn neither comes back nor hides the next message.
 if (mine()) {
   const g = gate();

@@ -10,6 +10,8 @@
 //   askbatch  tells of several edits in one call, then of its text only, then asks naming only that call; askwhere
 //             tells and asks no more than which file
 //   askclaude asks to run a command as Claude's adapter does, with what it is for; askcwd as Codex's does
+//   askmcp    calls an MCP tool and asks as Codex's adapter does: the call says which server, the request names only the
+//             call; askmcplone asks without a call, askmcpnot with the same words but no mark that it is an MCP call
 //   subs      starts two sub-agents, marked as Claude's adapter does and as Qwen Code does: each talks and uses a tool, and
 //             the second asks to run a command; then the agent's own answer
 //   asklate   asks to run a command only when it is cancelled, and says what it was told
@@ -151,6 +153,15 @@ createInterface({ input: process.stdin }).on('line', (line) => {
         ? { toolCallId: 'c5', title: '`cat a.txt`', kind: 'execute', rawInput: { command, description: 'Clean  up\nthe test', timeout: 5000 }, content: [{ type: 'content', content: { type: 'text', text: 'Clean  up\nthe test' } }] }
         : { toolCallId: 'c6', title: 'Read todo.html', kind: 'execute', rawInput: { command: ['git', 'status'], cwd: 'C:\\p' }, locations: [{ path: 'C:\\p\\todo.html' }], content: [{ type: 'content', content: { type: 'text', text: 'Network: on' } }] };
       return send({ jsonrpc: '2.0', id: 'ask', method: 'session/request_permission', params: { sessionId: 's1', toolCall, options: [{ optionId: 'yes', name: 'Yes', kind: 'allow_once' }] } });
+    }
+    if (mode === 'askmcp' || mode === 'askmcplone' || mode === 'askmcpnot') {
+      const mark = mode === 'askmcpnot' ? undefined : { is_mcp_tool_approval: true };
+      const call = { toolCallId: 'c1', title: 'ai-de: ask_agent', kind: 'execute', status: 'in_progress', rawInput: { server: 'ai-de', serverName: 'ai-de', tool: 'ask_agent', arguments: {} } };
+      if (mode !== 'askmcplone') raw({ sessionUpdate: 'tool_call', ...call, ...(mark ? { _meta: { is_mcp_tool_call: true } } : {}) });
+      const toolCall = mode === 'askmcplone'
+        ? { toolCallId: 'elicitation-1', title: 'MCP tool call approval', kind: 'execute', status: 'pending', rawInput: { serverName: 'ai-de', description: null, schema: {} } }
+        : { toolCallId: 'c1', kind: 'execute', status: 'pending' };
+      return send({ jsonrpc: '2.0', id: 'ask', method: 'session/request_permission', params: { sessionId: 's1', ...(mark ? { _meta: mark } : {}), toolCall, options: [{ optionId: 'yes', name: 'Yes', kind: 'allow_once' }, { optionId: 'no', name: 'No', kind: 'reject_once' }] } });
     }
     if (mode === 'askbare' || mode === 'asktext') {
       const call = { toolCallId: 'c1', title: 'Editing a.txt', kind: 'edit', status: 'pending', rawInput: { path: 'a.txt', text: 'new' }, locations: [{ path: 'C:\\p\\a.txt' }] };

@@ -103,7 +103,7 @@ interface ProjectData {
 }
 
 const SETUP_TABS = ['diff', 'tasks', 'file', 'preview', 'term', 'logs'];
-const SETUP_KEYS = ['mode', 'leaderId', 'executorIds', 'autoApproveEdits', 'autoApproveCommands', 'autoReview', 'reviewerId', 'maxConcurrentTasks', 'maxHops', 'taskApproval', 'redoLimit'] as const;
+const SETUP_KEYS = ['mode', 'leaderId', 'executorIds', 'listenerIds', 'autoApproveEdits', 'autoApproveCommands', 'autoReview', 'reviewerId', 'maxConcurrentTasks', 'maxHops', 'taskApproval', 'redoLimit'] as const;
 
 /** A preview address the window will open (the same rule as its address bar): http(s) on this computer. */
 function previewAddress(raw: string): string {
@@ -448,7 +448,7 @@ export class App {
       for (const k of ['maxConcurrentTasks', 'maxHops']) if (st[k] !== undefined) st[k] = Math.max(1, Math.min(k === 'maxHops' ? 50 : 8, Math.round(Number(st[k]) || 1)));
       if (!REDO_LIMITS.includes(st.redoLimit as number)) delete st.redoLimit;
       for (const k of ['leaderId', 'reviewerId']) if (st[k] !== undefined && (typeof st[k] !== 'string' || !ids.has(st[k] as string))) delete st[k];
-      if (st.executorIds !== undefined) st.executorIds = Array.isArray(st.executorIds) ? (st.executorIds as unknown[]).map(String).filter((id) => ids.has(id)) : [];
+      for (const k of ['executorIds', 'listenerIds']) if (st[k] !== undefined) st[k] = Array.isArray(st[k]) ? (st[k] as unknown[]).map(String).filter((id) => ids.has(id)) : [];
       out.settings = st as StartSetup['settings'];
     }
     if (Array.isArray(raw?.terminals))
@@ -515,7 +515,8 @@ export class App {
       if (gone.length) failed.push(`에이전트: 이제 없는 ${gone.join(', ')}은 빼고 적용했어요`);
       await this.setMembers([...on]);
     }
-    if (s.settings && Object.keys(s.settings).length) room.updateSettings(s.settings);
+    // Saved before there was listening: it says who edits, so nobody was only listening.
+    if (s.settings && Object.keys(s.settings).length) room.updateSettings({ ...(s.settings.executorIds ? { listenerIds: [] } : {}), ...s.settings });
     let opened = 0;
     let kept = 0;
     // Windows paths: the same folder may come back in another case.

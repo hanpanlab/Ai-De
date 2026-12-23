@@ -355,14 +355,14 @@ try {
   const badUrl = await api('setups.save', { setup: { name: 'x', terminals: [], previewUrl: 'javascript:alert(1)' } });
   const farUrl = await api('setups.save', { setup: { name: 'x', terminals: [], previewUrl: 'http://example.com:5173' } });
   check(!noName.ok && !badUrl.ok && !farUrl.ok, 'a setup without a name, or with a preview address the preview would not open, is refused', `${noName.error} / ${badUrl.error} / ${farUrl.error}`);
-  const noAgents = await api('setups.save', { setup: { name: '에이전트 없음', agents: [], settings: { redoLimit: 9 }, terminals: [] } });
-  check(noAgents.ok && !('agents' in noAgents.result) && !('redoLimit' in noAgents.result.settings), 'no agents picked means the agents stay as they are, not all off; an odd limit is left out', JSON.stringify(noAgents.result ?? noAgents.error));
+  const noAgents = await api('setups.save', { setup: { name: '에이전트 없음', agents: [], settings: { redoLimit: 9, listenerIds: [ids[1], 'nobody'] }, terminals: [] } });
+  check(noAgents.ok && !('agents' in noAgents.result) && !('redoLimit' in noAgents.result.settings) && noAgents.result.settings.listenerIds?.join() === ids[1], 'no agents picked means the agents stay as they are, not all off; an odd limit is left out', JSON.stringify(noAgents.result ?? noAgents.error));
   if (noAgents.ok) await api('setups.delete', { id: noAgents.result.id });
   const saved = await api('setups.save', {
     setup: {
       name: '평소 개발',
       agents: [ids[0], 'nobody'],
-      settings: { mode: 'lead', autoApproveCommands: true, bogus: 1, leaderId: 'nobody', taskApproval: false, redoLimit: 1 },
+      settings: { mode: 'lead', executorIds: [ids[0]], autoApproveCommands: true, bogus: 1, leaderId: 'nobody', taskApproval: false, redoLimit: 1 },
       terminals: [{ shell: 'powershell', command: "node -e \"console.log('setup-' + 'ok')\"" }, { shell: 'nosuch', command: '' }],
       previewUrl: 'http://localhost:5173',
       tab: 'preview',
@@ -374,10 +374,12 @@ try {
     'a saved setup keeps only known agents, settings and shells',
     JSON.stringify(sv ?? saved.error),
   );
+  // As a setup saved before there was listening: it names who edits, and nobody who only listens.
+  await api('room.settings', { patch: { listenerIds: [ids[0]] } });
   const ap = await api('setups.apply', { id: sv.id });
   const after = (await api('state', {})).result;
   check(
-    ap.ok && after.room.settings.memberIds.join() === ids[0] && after.config.profiles.every((p: any) => p.enabled) && after.room.settings.mode === 'lead' && after.room.settings.autoApproveCommands === true && after.room.settings.taskApproval === false && after.room.settings.redoLimit === 1,
+    ap.ok && after.room.settings.memberIds.join() === ids[0] && after.config.profiles.every((p: any) => p.enabled) && after.room.settings.mode === 'lead' && after.room.settings.autoApproveCommands === true && after.room.settings.taskApproval === false && after.room.settings.redoLimit === 1 && !after.room.settings.listenerIds.length,
     'applying changes who takes part here (nobody is disconnected) and the room settings',
     JSON.stringify(ap.error ?? after.room.settings),
   );
@@ -449,23 +451,23 @@ try {
     const still = (await st()).config.profiles.map((p: any) => p.enabled).join();
     check(left === still && (await st()).config.profiles.find((p: any) => p.id === ids[1]).enabled === false, 'one the user disconnected is not connected by another one leaving or joining', `${left} | ${still}`);
     await api('room.member', { id: ids[1], on: true });
-    await api('room.settings', { patch: { memberIds: [], executorIds: [ids[1]] } });
+    await api('room.settings', { patch: { memberIds: [], executorIds: [ids[1]], listenerIds: [ids[0]] } });
     check((await members()) === ids.join(), "changing the room's settings doesn't change who takes part", await members());
     const one = joined.sessions.activeId;
     await api('session.new', {});
     const two = (await st()).sessions.activeId;
     const same = (await st()).room.settings;
     await api('room.member', { id: ids[0], on: false });
-    await api('room.settings', { patch: { executorIds: [] } });
+    await api('room.settings', { patch: { executorIds: [], listenerIds: [] } });
     const there = await members();
     await api('session.switch', { id: one });
     const first = (await st()).room.settings;
     await api('session.switch', { id: two });
     const second = (await st()).room.settings;
     check(
-      two !== one && same.memberIds.join() === ids.join() && there === ids[1] && first.memberIds.join() === ids.join() && first.executorIds.join() === ids[1] && second.memberIds.join() === ids[1] && !second.executorIds.length,
+      two !== one && same.memberIds.join() === ids.join() && there === ids[1] && first.memberIds.join() === ids.join() && first.executorIds.join() === ids[1] && first.listenerIds.join() === ids[0] && second.memberIds.join() === ids[1] && !second.executorIds.length && !second.listenerIds.length,
       'each conversation keeps its own members and roles',
-      JSON.stringify([same.memberIds, there, first.memberIds, first.executorIds, second.memberIds, second.executorIds]),
+      JSON.stringify([same.memberIds, there, first.memberIds, first.executorIds, first.listenerIds, second.memberIds, second.executorIds, second.listenerIds]),
     );
     const nobody = await api('room.member', { id: 'nobody', on: true });
     check(!nobody.ok && (await members()) === ids[1], 'an agent that is not there can not join', nobody.error);

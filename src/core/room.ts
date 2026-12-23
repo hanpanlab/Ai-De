@@ -14,6 +14,7 @@ import { directives, emojiOf, MAX_GIVEN, MAX_REACTIONS } from './reactions';
 import { MAX_INPUT } from './tooldetail';
 import {
   DEFAULT_SETTINGS,
+  listens,
   type AgentDriver,
   type AgentProfile,
   type Attachment,
@@ -197,9 +198,13 @@ interface QueueItem {
   reviewedBy?: string;
   /** The user has decided that the leader does its plan alone: what it is told, and it can't split the work again. */
   note?: string;
+  /** Its turn comes from a message to nobody in particular, not from its name. */
+  open?: true;
 }
 
 const RECENT_CONTEXT = 20;
+/** The most characters of new messages one prompt carries. What the user said last, and all after it, goes whole. */
+const MAX_NEWS = 60_000;
 /** Images one prompt carries at most (the newest), and their total size. */
 const MAX_PROMPT_IMAGES = 8;
 const MAX_PROMPT_IMAGE_BYTES = 20_000_000;
@@ -956,6 +961,12 @@ export class Room {
     if (patch.schedules !== undefined) patch = { ...patch, schedules: cleanSchedules(patch.schedules, this.settings.schedules ?? [], this.now()) };
     const leading = this.turn?.leads && this.active && this.roleOf(this.active);
     this.settings = { ...this.settings, ...patch };
+    // One that only listens from now on loses the turn it was waiting for, unless it was called by name.
+    const waiting = this.queue.filter((q) => !(q.open && listens(this.settings, q.agentId)));
+    if (waiting.length < this.queue.length) {
+      this.queue = waiting;
+      this.emitStatus();
+    }
     // Made an advisor while it answers: what it asked is refused now, and it goes on in the mode of its new role.
     if (leading && this.roleOf(this.active!) !== leading) {
       const id = this.active!;
@@ -974,7 +985,7 @@ export class Room {
   }
 
   roleOf(agentId: string): Role {
-    if (this.settings.mode === 'chat') return this.settings.executorIds.includes(agentId) ? 'leader' : 'advisor';
+    if (this.settings.mode === 'chat') return this.settings.executorIds.includes(agentId) && !listens(this.settings, agentId) ? 'leader' : 'advisor';
     return agentId === this.leaderId() ? 'leader' : 'advisor';
   }
 
@@ -1066,15 +1077,24 @@ export class Room {
     let recipients = called;
     // A reply to an agent's message is for that agent, whatever the mode.
     if (!recipients.length && target && members.some((p) => p.id === target.author)) recipients = [target.author];
-    if (!recipients.length) {
-      if (this.settings.mode === 'chat') recipients = members.map((p) => p.id);
+    const open = !recipients.length;
+    if (open) {
+      if (this.settings.mode === 'chat') recipients = members.map((p) => p.id).filter((id) => !listens(this.settings, id));
       else recipients = [this.leaderId()!];
+      if (!recipients.length) return this.allListen();
       if (target && target.author !== 'user')
         this.system(`@${target.author}에게 한 답장이지만, 지금은 이 대화에 참가하지 않아서 ${recipients.map((id) => `@${id}`).join(', ')}에게 보냈어요.`);
     }
     this.hopsLeft = this.settings.maxHops;
-    for (const id of recipients) this.enqueue({ agentId: id, askedBy: 'user' });
+    for (const id of recipients) this.enqueue({ agentId: id, askedBy: 'user', ...(open ? { open } : {}) });
     void this.pump();
+  }
+
+  /** A message to nobody in particular where all only listen: said once, not after each of the user's notes. */
+  private allListen(): void {
+    const text = '참가하는 AI가 모두 듣기 중이라 답하지 않아요. 답을 들으려면 @이름으로 불러 주세요.';
+    const said = this.messages.findLastIndex((m) => m.kind === 'system' && m.text === text);
+    if (said < 0 || this.messages.slice(said + 1).some((m) => m.author !== 'user')) this.system(text);
   }
 
   /** A turn of this agent is waiting; reviews are separate turns and counted apart. */
@@ -1083,7 +1103,11 @@ export class Room {
   }
 
   private enqueue(item: QueueItem): boolean {
-    if (this.queued(item.agentId, !!item.review)) return false;
+    const waiting = this.queue.find((q) => q.agentId === item.agentId && !!q.review === !!item.review);
+    if (waiting) {
+      if (!item.open) waiting.open = undefined;
+      return false;
+    }
     this.queue.push(item);
     this.emitStatus();
     return true;
@@ -1415,7 +1439,10 @@ export class Room {
     const others = this.members().filter((p) => p.id !== profile.id);
     const advisors = others.map((p) => '@' + p.id).join(', ') || '(없음)';
     if (role === 'advisor') {
-      return '역할: 자문. 파일을 수정하거나 명령을 실행하지 마. 코드를 읽고 의견, 리뷰, 대안을 내.';
+      // Codex has no other way to read a file than a command. An API agent has tools for it, and no commands as an advisor.
+      return profile.driver === 'api'
+        ? '역할: 자문. 파일을 수정하거나 명령을 실행하지 마. 코드를 읽고 의견, 리뷰, 대안을 내.'
+        : '역할: 자문. 파일을 수정하지 말고, 무언가를 바꾸는 명령도 실행하지 마. 파일을 읽거나 찾기만 하는 명령은 써도 돼(거부되면 그 명령 없이 이어서 해). 코드를 직접 읽고 의견, 리뷰, 대안을 내.';
     }
     if (role === 'worker') {
       return '역할: 작업자. 지정된 작업 폴더(별도 git worktree)에서만 파일을 수정하고 명령을 실행해.';
@@ -1498,8 +1525,17 @@ export class Room {
     } else {
       out += '[대화방 새 메시지]\n';
       if (!delta.length) out += '(새 메시지 없음)\n';
-      for (const m of delta) out += this.line(m, profile.id);
+      // One that has not been called for long has missed much: it gets the newest, as much as fits beside its work.
+      const lines = delta.map((m) => this.line(m, profile.id));
+      const own = delta.findLastIndex((m) => m.author === 'user');
+      let from = own < 0 ? Math.max(0, lines.length - 1) : own;
+      let size = lines.slice(from).reduce((n, l) => n + l.length, 0);
+      while (from > 0 && (size += lines[from - 1].length) <= MAX_NEWS) from--;
+      if (from) out += `(그 앞의 메시지 ${from}개는 길어서 뺐어)\n\n`;
+      out += lines.slice(from).join('');
       out += '[끝]\n';
+      if (!extra && listens(this.settings, profile.id))
+        out += '(너는 듣기 중이라 부를 때만 차례가 돼. 위 대화에서 너를 부른 말에만 답하고, 이미 답이 끝난 내용에는 다시 답하지 마.)\n';
       out += this.reactionNews(profile.id, [...history, ...delta]);
     }
     if (extra) out += extra;
@@ -1729,7 +1765,8 @@ export class Room {
   private pickReviewer(authorId: string): string | undefined {
     const others = this.members().filter((p) => p.id !== authorId);
     const chosen = this.settings.reviewerId ? others.find((p) => p.id === this.settings.reviewerId) : undefined;
-    return (chosen ?? others[0])?.id;
+    // One that only listens costs nothing until it is called: it reviews only when the user has chosen it for that.
+    return (chosen ?? others.find((p) => !listens(this.settings, p.id)))?.id;
   }
 
   /** Puts a review of the author's changes at the front of the queue. */
@@ -1774,7 +1811,7 @@ export class Room {
           '- 문제가 없으면 "LGTM" 한 단어로만 답해.',
           `- 고쳐야 할 게 있으면 답 맨 앞에 ${who} 를 붙여. 그러면 ${who}가 고쳐.`,
         ];
-    lines.push('- 파일을 고치거나 명령을 실행하지 마. 필요하면 파일을 읽기만 해.');
+    lines.push('- 파일을 고치거나 무언가를 바꾸는 명령을 실행하지 마. 필요하면 파일을 읽기만 해.');
     if (truncated) lines.push('- 변경이 길어서 앞부분만 보여 줘. 나머지는 파일을 직접 읽어.');
     return `${lines.join('\n')}\n\`\`\`diff\n${diff || '(변경 내용을 읽지 못했어)'}\n\`\`\`\n`;
   }
@@ -1785,7 +1822,7 @@ export class Room {
   listAgents(callerId: string): string {
     const role: Record<Role, string> = { leader: '리더/실행 담당', advisor: '자문', worker: '작업자' };
     return this.members()
-      .map((p) => `@${p.id} (${p.name})${p.id === callerId ? ' - 너' : ''} · 역할: ${role[this.roleOf(p.id)]}${p.driver === 'api' ? ' · API' : ''}`)
+      .map((p) => `@${p.id} (${p.name})${p.id === callerId ? ' - 너' : ''} · 역할: ${role[this.roleOf(p.id)]}${listens(this.settings, p.id) ? '(듣기 중. @로 부르면 답해)' : ''}${p.driver === 'api' ? ' · API' : ''}`)
       .join('\n');
   }
 
@@ -1809,7 +1846,7 @@ export class Room {
     const turn = this.turn;
     const ask =
       `[질문] ${this.label(callerId)}가 자기 턴 도중에 너에게 묻고 있어. 네 답은 @${callerId}에게 바로 전달되고 대화방에도 보여.\n` +
-      '- 이 질문에만 짧고 정확하게 답해.\n- 파일을 고치거나 명령을 실행하지 마. 필요하면 파일을 읽기만 해.\n- 답에 @이름 을 쓰지 마.\n' +
+      '- 이 질문에만 짧고 정확하게 답해.\n- 파일을 고치거나 무언가를 바꾸는 명령을 실행하지 마. 필요하면 파일을 읽기만 해.\n- 답에 @이름 을 쓰지 마.\n' +
       `질문: ${q}\n`;
     const msg = this.addMessage({ author: target.id, kind: 'text', text: '', streaming: true, askedBy: callerId, question: q.slice(0, 2000) });
     // Ends the question: the asker gave up (bridge call closed), the user pressed stop, or the asker's turn ended.
@@ -1943,6 +1980,7 @@ export class Room {
       if (waiting) {
         // Already called by the user ("@leader @advisor"): its answer should still come back to the agent asking now.
         if (waiting.askedBy === 'user') waiting.askedBy = t.askedBy;
+        waiting.open = undefined;
         continue;
       }
       if (this.hopsLeft <= 0) {
@@ -1960,12 +1998,14 @@ export class Room {
     return !t.brief.endsWith('…') && onlyReads(t.brief, cwd);
   }
 
-  private checkAdvisorTool(profile: AgentProfile, role: Role, t: ToolEvent): void {
+  /** Tells the user of an advisor that did more than read. `cwd`: the folder it is in. */
+  private checkAdvisorTool(profile: AgentProfile, role: Role, t: ToolEvent, cwd = this.projectDir): void {
     const { kind, status, title } = t;
     if (role !== 'advisor') return;
     if (t.mcpServer === BRIDGE_SERVER) return; // asking another agent is not an edit
     if (!kind || !['edit', 'delete', 'move', 'execute'].includes(kind)) return;
     if (status === 'failed' || status === 'pending') return;
+    if (kind === 'execute' && this.looks(t, cwd)) return;
     const key = `${profile.id}:${t.id}`;
     if (this.warned.has(key)) return;
     this.warned.add(key);
@@ -2254,7 +2294,7 @@ export class Room {
         if (!msg.tools?.some((x) => x.id === t.id)) said = msg.text.length;
         this.trackTool(msg, t, d);
         // A review reads with commands too, and goes on out of sight: one that only looks is not worth a word in the conversation.
-        if (role === 'advisor' && !(t.kind === 'execute' && this.looks(t, taskDir(task)))) this.checkAdvisorTool(profile, role, t);
+        this.checkAdvisorTool(profile, role, t, taskDir(task));
         this.emitMessage(msg);
         // An edit may make this task share a file with another one.
         if (t.status === 'completed' && (t.kind === 'edit' || t.kind === 'delete' || t.kind === 'move')) this.scheduleOverlaps(3000);

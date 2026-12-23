@@ -1,13 +1,13 @@
 // The two choices that decide what happens to the next message, right under the message box: how the agents work
 // together (mode), and what they may do without asking (approval).
-import type { AgentProfile, RoomMode, RoomSettings } from '../core/types';
+import { listens, type AgentProfile, type RoomMode, type RoomSettings } from '../core/types';
 import { REDO_LIMITS } from '../core/jobs';
 import { Icon, type IconName } from './icons';
 import { arrowKeys, PopButton } from './Menu';
 import { leaderOf, useApp } from './util';
 
 export const MODES: { id: RoomMode; label: string; icon: IconName; text: string }[] = [
-  { id: 'chat', label: '그룹 채팅', icon: 'chat', text: '여러 에이전트와 한 대화에서 이야기해요. 「수정 가능」인 에이전트만 파일을 고쳐요.' },
+  { id: 'chat', label: '그룹 채팅', icon: 'chat', text: '여러 에이전트와 한 대화에서 이야기해요. 「수정 가능」인 에이전트만 파일을 고치고, 「듣기」인 에이전트는 부를 때만 답해요.' },
   { id: 'lead', label: '리더 + 자문', icon: 'users', text: '리더 한 명이 작업하고, 다른 에이전트는 의견만 내요.' },
   { id: 'parallel', label: '리더에게 맡기기', icon: 'split', text: '목표만 적으면 리더가 나눠 맡기고, 확인하고, 합칠 준비까지 해요.' },
 ];
@@ -98,6 +98,7 @@ export function ModeControl({ profiles }: { profiles: AgentProfile[] }) {
                   {agentSelect(s.reviewerId ?? '', (id) => void patch({ reviewerId: id }), '자동')}
                 </label>
               )}
+              {s.autoReview && !s.reviewerId && profiles.some((p) => listens(s, p.id)) && <div className="hint quiet-note">「듣기」인 에이전트는 리뷰어로 고를 때만 리뷰해요.</div>}
               <label className="opt" title="메시지 하나에 에이전트끼리 주고받을 수 있는 최대 횟수">
                 <span>에이전트끼리 최대 왕복</span>
                 <select className="sel" value={s.maxHops} onChange={(e) => void patch({ maxHops: Number(e.target.value) })}>
