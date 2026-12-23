@@ -496,6 +496,9 @@ function sayError(msg: ChatMessage, e: any): void {
   msg.detail = told.detail;
 }
 
+/** What a tool did: its command or its file. The title may be no more than the tool's name, and `command` is there only when `brief` cuts it. */
+const didWhat = (t: ToolEvent, d?: ToolDetail): string => d?.command?.trim() || t.brief || t.title;
+
 /** What a notice keeps folded, at most: it is saved with the conversation. */
 const clip = (s: string): string => (s.length > 4000 ? `${s.slice(0, 4000)}…` : s);
 
@@ -1869,7 +1872,7 @@ export class Room implements FolderSession {
       if (turn.edits !== this.folder.edits) this.beginAt(turn, this.folder.lastEdit);
     } else if (t.status === 'completed') {
       turn.loose = true;
-      this.system(`⚠ 「${this.folder.editing?.title() ?? ''}」 세션이 파일을 고치는 동안 ${profile.name}도 이 앱에 묻지 않고 ${t.kind === 'execute' ? '명령을 실행했어요' : '파일을 고쳤어요'}. 서로 덮어쓴 곳이 없는지 「변경」 탭에서 확인해 주세요.`, false, undefined, t.title);
+      this.system(`⚠ 「${this.folder.editing?.title() ?? ''}」 세션이 파일을 고치는 동안 ${profile.name}도 이 앱에 묻지 않고 ${t.kind === 'execute' ? '명령을 실행했어요' : '파일을 고쳤어요'}. 서로 덮어쓴 곳이 없는지 「변경」 탭에서 확인해 주세요.`, false, undefined, clip(didWhat(t, d)));
     }
   }
 
@@ -2244,8 +2247,7 @@ export class Room implements FolderSession {
     if (seen.tools.has(t.id)) return;
     seen.tools.add(t.id);
     const edited = t.kind !== 'execute';
-    // The title may be no more than the tool's name.
-    const what = (!edited && d?.command?.trim()) || t.title;
+    const what = didWhat(t, d);
     const text = `⚠ ${profile.name}은(는) 의견만 내는 역할인데 파일을 ${edited ? '고쳤어요' : '바꿨을 수도 있어요'}.`;
     const said = seen.notice;
     if (!said || !this.messages.includes(said)) {

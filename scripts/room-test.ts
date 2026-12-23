@@ -512,7 +512,7 @@ if (mine()) {
       const options: any[] = [{ optionId: 'yes', name: 'Yes', kind: 'allow_once' }, { optionId: 'no', name: 'No', kind: 'reject_once' }];
       if (n === 3) asked.push(await ev.onPermission({ title: 'ai-de: ask_agent', kind: 'execute', mcpServer: 'ai-de', options }), await refuse());
       // A tool in between, one the agent only names, and another refusal.
-      if (n === 3) (await refuse(), ev.onTool({ id: 'y', title: 'Bash', kind: 'execute', status: 'completed', brief: 'rm a' }, { input: '', output: '', command: 'rm a' }), ev.onTool({ id: 'z', title: 'src/a.ts', kind: 'edit', status: 'completed' }));
+      if (n === 3) (await refuse(), ev.onTool({ id: 'y', title: 'Bash', kind: 'execute', status: 'completed', brief: 'rm a' }, { input: '', output: '', command: 'rm a' }), ev.onTool({ id: 'v', title: 'Bash', kind: 'execute', status: 'completed', brief: 'npm run zap' }), ev.onTool({ id: 'z', title: 'Edit', kind: 'edit', status: 'completed', brief: 'src/a.ts' }));
       return 'B';
     },
   });
@@ -524,7 +524,7 @@ if (mine()) {
   await t.post('@b 다시');
   check(asked.join() === 'yes,no', "the app's own tool is allowed an advisor, a command that is not is refused", asked.join());
   const notices = t.room.snapshot().messages.filter((m) => m.kind === 'system');
-  check(notices.filter((m) => m.text.includes('⚠')).map((m) => `${m.text} [${m.detail}]`).join() === '⚠ B은(는) 의견만 내는 역할인데 파일을 고쳤어요. [git push\nnpm test\nrm a\nsrc/a.ts]', 'those that may change something are told of once, in a short line with the commands apart', JSON.stringify(notices));
+  check(notices.filter((m) => m.text.includes('⚠')).map((m) => `${m.text} [${m.detail}]`).join() === '⚠ B은(는) 의견만 내는 역할인데 파일을 고쳤어요. [git push\nnpm test\nrm a\nnpm run zap\nsrc/a.ts]', 'those that may change something are told of once, in a short line with the commands apart', JSON.stringify(notices));
   await t.post('@b 또');
   await t.post('@b 한 번 더');
   const [short, long] = t.room.snapshot().messages.filter((m) => m.kind === 'error');
