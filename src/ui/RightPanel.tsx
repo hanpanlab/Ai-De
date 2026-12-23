@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { FileEditor } from './FileEditor';
+import { FilePane } from './FileEditor';
+import { editedIn } from './openfiles';
 import { Icon } from './icons';
 import { EmptyState } from './Mascot';
 import { MenuButton } from './Menu';
@@ -39,6 +40,7 @@ export function RightPanel({ tab, setTab, fileRel, tree }: { tab: RightTab; setT
           <button key={t.id} className={tab === t.id ? 'on' : ''} onClick={() => setTab(t.id)}>
             {t.label}
             {t.id === 'tasks' && running > 0 && <span className="count">{running}</span>}
+            {t.id === 'file' && tab !== 'file' && editedIn(state.room?.projectDir).length > 0 && <i className="dirty-dot" role="img" aria-label="저장 안 한 파일이 있어요" title="저장 안 한 파일이 있어요" />}
           </button>
         ))}
       </div>
@@ -46,9 +48,9 @@ export function RightPanel({ tab, setTab, fileRel, tree }: { tab: RightTab; setT
         {state.room && previewFor === state.room.projectDir && <Preview key={previewFor} hidden={tab !== 'preview'} />}
         {/* The editor stays behind other tabs too, so a look at the diff or the terminal keeps unsaved edits. */}
         {state.room && (
-          <div style={{ display: tab === 'file' ? 'contents' : 'none' }}>
+          <div className="file-pane" hidden={tab !== 'file'}>
             {tree && <Files selectedFile={fileRel} />}
-            <FileEditor key={state.room.projectDir} rel={fileRel} />
+            <FilePane key={state.room.projectDir} project={state.room.projectDir} />
           </div>
         )}
         {tab === 'preview' && state.room ? null : !state.room && tab !== 'logs' ? (
@@ -237,7 +239,10 @@ function OneFile({ f, diff, again, onAll }: { f: GitFile; diff: string; again: u
   const [read, setRead] = useState<{ path: string; text?: string; say?: string } | null>(null);
   const box = useRef<HTMLDivElement>(null);
   const fresh = f.xy === '??';
-  useEffect(() => box.current?.scrollIntoView({ block: 'nearest' }), [f.path]);
+  // In braces: newer browsers answer a scroll with a promise, which React would take for a clean-up.
+  useEffect(() => {
+    box.current?.scrollIntoView({ block: 'nearest' });
+  }, [f.path]);
   useEffect(() => {
     if (!fresh) return;
     let live = true;

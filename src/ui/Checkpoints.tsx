@@ -1,7 +1,7 @@
 // Turn checkpoints in the chat: which files a turn changed, its diff, and putting files back.
 import { useEffect, useRef, useState } from 'react';
 import type { ChatMessage, FileChange, KeptFile, TurnFiles } from '../core/types';
-import { editorGuard } from './FileEditor';
+import { editedIn } from './openfiles';
 import { Icon, type IconName } from './icons';
 import { answering } from './sessions';
 import { bumpFs, DiffView, LoadFailed, useApp, useModalKeys, type Ctx } from './util';
@@ -45,7 +45,7 @@ async function restoreTo(ctx: Ctx, id: string, title: string, working: (what?: s
         .join('\n') +
       (kept.length > 6 ? `\n… 외 ${kept.length - 6}개` : '')
     : '';
-  const dirty = editorGuard.dirty ? '\n\n편집기에 저장하지 않은 편집이 있어요. 같은 파일이면 디스크 내용과 달라져요.' : '';
+  const dirty = editedIn(ctx.state.room?.projectDir).length ? '\n\n편집기에 저장하지 않은 편집이 있어요. 같은 파일이면 디스크 내용과 달라져요.' : '';
   const ok = await ctx.confirm({
     title,
     body: `파일 ${p.changes.length}개가 바뀌어요:\n${list}${more}${keptList}\n\n지금 상태는 따로 저장해 둬서 '되돌리기 취소'로 다시 돌아올 수 있어요. 되돌린 뒤의 .gitignore에 있는 파일은 지우지 않아요.${dirty}`,

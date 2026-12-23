@@ -13,8 +13,8 @@ import { Chat } from './Chat';
 import { closeStep } from './closing';
 import { FolderPicker } from './FolderPicker';
 import { Guide } from './Guide';
-import { editorGuard } from './FileEditor';
-import { drafted, keptEdit, keptEdits, longDraft, unsavedForms } from './unsaved';
+import { editedFiles, editedIn, showFile, useOpenFiles } from './openfiles';
+import { drafted, longDraft, unsavedForms } from './unsaved';
 import { RightPanel } from './RightPanel';
 import { SetupsPanel } from './SetupsPanel';
 import { EnvPanel } from './EnvPanel';
@@ -83,7 +83,6 @@ export function App() {
   const undone = useRef<string | null>(null);
   const [editing, setEditing] = useState<string | 'new' | null>(null);
   const [tab, setTab] = useState<RightTab>('diff');
-  const [fileRel, setFileRel] = useState<string | null>(null);
   const [rightOpen, setRightState] = useState(() => localStorage.getItem(RIGHT_KEY) === '1');
   const setRightOpen = useCallback((open: boolean) => {
     localStorage.setItem(RIGHT_KEY, open ? '1' : '0');
@@ -143,41 +142,29 @@ export function App() {
   const [newBuild, setNewBuild] = useState(false);
   /** The question before the window closes is open. */
   const closing = useRef(false);
-  const fileRelRef = useRef<string | null>(null);
-  fileRelRef.current = fileRel;
 
-  /**
-   * Unsaved edits in the open file are asked about before they are dropped. True: none, or the user lets them go. The
-   * editor clears its own flag when it really drops them (another file, unmounted), so a switch that then fails leaves
-   * them guarded.
-   */
-  const dropEdits = useCallback(async (then: string): Promise<boolean> => {
-    if (!editorGuard.dirty) return true;
-    return new Promise<boolean>((resolve) =>
-      ask({ title: '저장 안 한 편집', body: `${fileRelRef.current ?? ''}\n저장하지 않은 편집을 버리고 ${then}?`, ok: '버리고 계속', danger: true, resolve: (v) => resolve(v === true) }),
-    );
-  }, []);
-
-  // The editor lives in the right panel: closing the panel drops it, so its unsaved edits are asked about first.
-  const toggleRight = useRef<() => Promise<void>>(async () => undefined);
-  toggleRight.current = async () => {
-    if (rightOpen && !(await dropEdits('오른쪽 패널을 닫을까요'))) return;
+  const projectDir = state.room?.projectDir;
+  const fileRel = useOpenFiles(projectDir)?.recent[0] ?? null;
+  const unsavedHere = editedIn(projectDir).length;
+  const toggleRight = useRef<() => void>(() => undefined);
+  toggleRight.current = () => {
+    if (rightOpen && unsavedHere) toast('저장 안 한 편집은 남겨 뒀어요. 패널을 다시 열면 이어서 고칠 수 있어요', 'info');
     setRightOpen(!rightOpen);
   };
 
-  // Another project: the open file was the other one's (its edits were asked about before the switch, or are kept when
-  // another window made it), and so was an open question. Edits kept from before open again.
-  const projectDir = state.room?.projectDir;
+  // Another project: an open question was the other one's. So were the open files; edits in them wait there (openfiles.ts).
+  const filesWere = useRef<string | undefined>(undefined);
   useEffect(() => {
     if (openDialog.current && askedIn.current !== projectDir) {
       openDialog.current.resolve(null);
       ask(null);
     }
-    const kept = keptEdit(projectDir);
-    setFileRel(kept?.rel ?? null);
-    if (!kept) return;
-    setTab('file');
-    setRightOpen(true);
+    if (!projectDir) return;
+    const left = filesWere.current;
+    filesWere.current = projectDir;
+    const n = left && left !== projectDir ? editedIn(left).length : 0;
+    if (n) toast(`${folderName(left!)}의 저장 안 한 파일 ${n}개는 남겨 뒀어요. 돌아가면 이어서 고칠 수 있어요`, 'info');
+    if (editedIn(projectDir).length) setTab('file');
   }, [projectDir]);
 
   // After an update the server restarts with a new build; reload so the window runs the new UI too.
@@ -186,7 +173,7 @@ export function App() {
     if (!firstBuild.current) firstBuild.current = state.buildId;
     else if (firstBuild.current !== state.buildId) {
       // Edits and changed settings would go with the page: the user reloads it when they are ready.
-      if (editorGuard.dirty || keptEdits().length || unsavedForms().length) setNewBuild(true);
+      if (editedFiles().length || unsavedForms().length) setNewBuild(true);
       else location.reload();
     }
   }, [state.buildId]);
@@ -204,7 +191,7 @@ export function App() {
   };
 
   /** What a close or a reload of the page would lose. */
-  const unsavedNow = () => [...(editorGuard.dirty ? [`${fileRelRef.current ?? '파일'} 편집`] : []), ...keptEdits().map((e) => `${e.rel} 편집`), ...unsavedForms()];
+  const unsavedNow = () => [...editedFiles().map((e) => `${e.rel} 편집${e.project === page.project ? '' : ` (${folderName(e.project)})`}`), ...unsavedForms()];
 
   // The app window's close button (and Alt+F4) asks here first: see installer/Window.cs. The last window hides, with
   // everything in it as it is, and the app goes on; `quit` (the menu, or the icon by the clock) ends it.
@@ -355,7 +342,8 @@ export function App() {
         });
       else if (!e.shiftKey && k === 'm' && st.room) hit(() => backToMap.current());
       else if (!e.shiftKey && k === 'l' && st.room) hit(() => (mapAlone.current ? sendUiCommand('focus-composer') : inChat.current('focus-composer')));
-      else if (!e.shiftKey && k === 'b') hit(() => void toggleRight.current());
+      else if (k === 'tab' && st.room) hit(() => lastSession.current());
+      else if (!e.shiftKey && k === 'b') hit(() => toggleRight.current());
       else if (k === '/' || e.code === 'Slash') hit(() => setKeysHelp(true));
     };
     window.addEventListener('keydown', onKey);
@@ -383,11 +371,6 @@ export function App() {
 
   const act = useCallback(
     async <T,>(action: string, body: Record<string, unknown> = {}): Promise<T | undefined> => {
-      // Wherever a project switch starts, the open file's unsaved edits are asked about first.
-      if (action === 'project.open') {
-        if (!(await dropEdits('다른 프로젝트를 열까요'))) return undefined;
-        editorGuard.letGo = editorGuard.dirty;
-      }
       for (;;) {
         if (OPENING.has(action)) setOpening((n) => n + 1);
         try {
@@ -401,21 +384,17 @@ export function App() {
             const yes = await new Promise<boolean>((resolve) =>
               ask({ title: '믿는 폴더인가요?', body: e.message, ok: '믿고 열기', danger: true, resolve: (v) => resolve(v === true) }),
             );
-            if (!yes) {
-              editorGuard.letGo = false;
-              return undefined;
-            }
+            if (!yes) return undefined;
             body = { ...body, trustGit: true };
             continue;
           }
-          if (action === 'project.open') editorGuard.letGo = false;
           toast(e);
           undone.current = action;
           return undefined;
         }
       }
     },
-    [toast, dropEdits],
+    [toast],
   );
 
   const ctx: Ctx = {
@@ -423,13 +402,11 @@ export function App() {
     dispatch,
     act,
     toast,
-    openFile: async (rel) => {
-      if (rel !== fileRel && !(await dropEdits('다른 파일을 열까요'))) return;
-      setFileRel(rel);
-      if (rel) {
-        setTab('file');
-        setRightOpen(true);
-      }
+    openFile: (rel) => {
+      if (!projectDir) return;
+      showFile(projectDir, rel);
+      setTab('file');
+      setRightOpen(true);
     },
     openAgent: (id) => setEditing(id),
     openConnect: () => setConnect('open'),
@@ -487,6 +464,16 @@ export function App() {
     inChat.current('focus-composer');
   };
   useEffect(() => arrive.current(), [activeId, room]);
+  /** Sessions whose conversation was in the window, the last one first. */
+  const lately = useRef<{ dir: string; id: string }[]>([]);
+  useEffect(() => {
+    if (inView && projectDir) lately.current = [{ dir: projectDir, id: inView }, ...lately.current.filter((x) => x.id !== inView)].slice(0, 10);
+  }, [inView, projectDir]);
+  const lastSession = useRef<() => void>(() => undefined);
+  lastSession.current = () => {
+    const to = lately.current.find((x) => x.id !== inView && sectorsOf(state).some((s) => s.dir === x.dir && s.list.some((y) => y.id === x.id)));
+    if (to) void openSession(to.dir, to.id);
+  };
   const newSession = useRef<(from?: SessionMeta) => Promise<void>>(async () => undefined);
   newSession.current = async (from) => {
     if (from) {
@@ -687,8 +674,9 @@ export function App() {
           )}
           {/* Without a project the panel has nothing to show, except the log once it was asked for. */}
           {(room || tab === 'logs') && (
-            <button className={`icon-btn${showRight ? ' on' : ''}`} aria-pressed={showRight} aria-label="오른쪽 패널" title="오른쪽 패널: 변경, 작업, 미리보기, 터미널 (Ctrl+B)" onClick={() => void toggleRight.current()}>
+            <button className={`icon-btn${showRight ? ' on' : ''}`} aria-pressed={showRight} aria-label="오른쪽 패널" title={`오른쪽 패널: 변경, 작업, 미리보기, 터미널, 파일 (Ctrl+B)${!showRight && unsavedHere ? `\n저장 안 한 파일 ${unsavedHere}개` : ''}`} onClick={() => toggleRight.current()}>
               <Icon name="panelRight" />
+              {!showRight && unsavedHere > 0 && <i className="dirty-dot" role="img" aria-label={`저장 안 한 파일 ${unsavedHere}개`} />}
             </button>
           )}
         </header>
@@ -878,7 +866,7 @@ function QuickOpen({ onClose }: { onClose: () => void }) {
   const pick = (rel: string | undefined) => {
     if (!rel) return;
     onClose();
-    void openFile(rel);
+    openFile(rel);
   };
   const back = useRef<HTMLDivElement>(null);
   useModalKeys(back, onClose);
@@ -930,6 +918,7 @@ const SHORTCUTS: [string, string][] = [
   ['Ctrl+P', '파일 빠르게 열기'],
   ['Ctrl+N', '새 세션'],
   ['Ctrl+M', '지도와 대화 오가기'],
+  ['Ctrl+Tab', '방금 보던 세션으로 가기'],
   ['Ctrl+L', '입력창으로 가기'],
   ['Ctrl+B', '오른쪽 패널 열고 닫기'],
   ['Ctrl+/', '이 단축키 목록'],

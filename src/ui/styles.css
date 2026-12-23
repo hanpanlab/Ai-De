@@ -174,7 +174,7 @@ select.role option { background: var(--panel-2); color: var(--text); }
 /* The name in a row of the side lists: a button for the keyboard, drawn as the row's text. */
 .row-main { align-self: stretch; padding: 0; background: none; border: 0; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .row-main:focus-visible { outline: none; }
-.tree-row:has(.row-main:focus-visible), .session:has(.row-main:focus-visible), .term-tab:has(.row-main:focus-visible) { outline: 2px solid var(--accent-2); outline-offset: -2px; }
+.tree-row:has(.row-main:focus-visible), .session:has(.row-main:focus-visible), .term-tab:has(.row-main:focus-visible), .file-tab:has(.row-main:focus-visible) { outline: 2px solid var(--accent-2); outline-offset: -2px; }
 .row-more { opacity: 0; height: 22px; min-width: 24px; }
 .tree-row:hover .row-more, .member:hover .row-more, .session:hover .row-more, .session.on .row-more, .row-more:focus-visible, .row-more.open { opacity: 1; }
 .row-more:hover { background: var(--line-2); }
@@ -305,6 +305,7 @@ img.lightbox { max-width: 92vw; max-height: 90vh; border-radius: 8px; box-shadow
 @container (max-width: 440px) { .composer-foot:has(.btn + .btn) { flex-wrap: wrap; } }
 @container (max-width: 400px) { .composer-foot { flex-wrap: wrap; } }
 .map-start .ctl { flex: 0 1 auto; }
+.map-start .composer-foot { justify-content: flex-start; }
 .mention-pop { position: absolute; bottom: calc(100% - 6px); left: 32px; background: var(--panel-2); border: 1px solid var(--line-2); border-radius: 8px; padding: 4px; min-width: 220px; box-shadow: 0 8px 24px #0008; z-index: 10; }
 .mention-pop > div { padding: 4px 8px; border-radius: 5px; display: flex; gap: 8px; align-items: center; cursor: pointer; }
 .mention-pop > div.on, .mention-pop > div:hover { background: #2a3550; }
@@ -453,8 +454,26 @@ img.lightbox { max-width: 92vw; max-height: 90vh; border-radius: 8px; box-shadow
 .card .c-title { font-weight: 600; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .card .c-sub { color: var(--text-3); font-size: 12px; margin-top: 3px; overflow-wrap: anywhere; }
 .card pre { font: 11.5px/1.45 var(--mono); color: var(--text-2); white-space: pre-wrap; margin: 6px 0 0; max-height: 140px; overflow: auto; }
-.file-editor { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+.file-pane { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+.file-pane > .side-section { flex: 0 0 auto; margin: -8px 0 4px; }
+.file-pane > .side-section .side-title { padding: 0; }
+/* The tree keeps to half of the panel, and the open files have the rest. */
+.file-pane > .side-section.files.open { flex: 0 1 auto; max-height: 45%; }
+.file-pane:not(:has(.file-tabs)) > .side-section.files.open { max-height: none; }
+.file-pane > .side-section .tree { padding: 0 0 10px; }
+/* One row, however many: the rest is a turn of the wheel away. */
+.file-tabs { display: flex; flex: none; gap: 2px; margin-bottom: 8px; overflow-x: auto; scrollbar-width: none; }
+.file-tab { display: flex; flex: none; align-items: center; gap: 4px; max-width: 220px; padding: 0 4px 0 9px; border-radius: 7px; color: var(--text-2); }
+.file-tab:hover { background: var(--panel-2); color: var(--text); }
+.file-tab.on { background: #22314d; color: var(--text); }
+.file-tab .row-main { flex: 0 1 auto; padding: 5px 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; }
+.file-tab .x { display: flex; flex: none; padding: 4px; border: 0; border-radius: 5px; background: none; color: var(--text-3); cursor: pointer; }
+.file-tab .x:hover { background: var(--line); color: var(--text); }
+.file-editor { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+:is(.file-pane, .file-editor)[hidden] { display: none; }
 .file-editor .file-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 60px; direction: rtl; text-align: left; }
+.icon-btn:has(> .dirty-dot) { position: relative; }
+.icon-btn > .dirty-dot { position: absolute; top: 3px; right: 3px; }
 .dirty-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--warn); }
 .cm-holder { flex: 1; min-height: 200px; border: 1px solid var(--line); border-radius: 7px; overflow: hidden; }
 .cm-holder .cm-editor { height: 100%; }

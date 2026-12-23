@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { call } from './api';
-import { editorGuard } from './FileEditor';
+import { editedFiles } from './openfiles';
 import { Mascot } from './Mascot';
-import { keptEdits, longDraft, unsavedForms } from './unsaved';
+import { longDraft, unsavedForms } from './unsaved';
 import { useApp, useModalKeys } from './util';
 
 export function UpdatePanel({ onClose }: { onClose: () => void }) {
@@ -29,7 +29,7 @@ export function UpdatePanel({ onClose }: { onClose: () => void }) {
 
   const apply = async () => {
     // The window itself may be closed for the new version's.
-    const lost = [...(editorGuard.dirty ? ['열어 둔 파일의 편집'] : []), ...keptEdits().map((e) => `${e.rel} 편집`), ...unsavedForms(), ...(longDraft() ? ['쓰고 있던 글'] : [])];
+    const lost = [...editedFiles().map((e) => `${e.rel} 편집`), ...unsavedForms(), ...(longDraft() ? ['쓰고 있던 글'] : [])];
     if (lost.length && !(await confirm({ title: '저장 안 한 내용', body: `저장하지 않은 것이 있어요: ${lost.join(', ')}\n업데이트하면 앱이 다시 시작되면서 사라질 수 있어요.`, ok: '그래도 업데이트', danger: true }))) return;
     setFailed(false);
     gone.current = undefined;

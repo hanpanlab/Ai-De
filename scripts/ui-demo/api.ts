@@ -589,6 +589,7 @@ const actions: Record<string, (b: any) => unknown> = {
     for (const f of Object.keys(FILES)) if (f.startsWith(at)) names.set(f.slice(at.length).split('/')[0], f.slice(at.length).includes('/'));
     return [...names].map(([name, dir]) => ({ name, dir, rel: at + name })).sort((x, y) => Number(y.dir) - Number(x.dir) || x.name.localeCompare(y.name));
   },
+  'fs.write': (b) => ((FILES[b.rel] = b.text), { mtimeMs: T0, size: b.text.length }),
   'fs.read': (b) => ({ rel: b.rel, text: FILES[b.rel] ?? '', mtimeMs: T0, eol: 'lf', bom: false, size: (FILES[b.rel] ?? '').length }),
   'pty.info': () => ({ available: false, reason: '예시 화면에는 터미널이 없어요', shells: [], terms: [] }),
   'setups.list': () => ({ list: [] }),

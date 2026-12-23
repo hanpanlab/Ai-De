@@ -22,7 +22,7 @@ export interface Ctx {
   act: <T = any>(action: string, body?: Record<string, unknown>) => Promise<T | undefined>;
   /** `text`: words, or an error as it was caught, which may have a part to fold (see shortError). */
   toast: (text: unknown, kind?: 'error' | 'info') => void;
-  openFile: (rel: string | null) => void;
+  openFile: (rel: string) => void;
   openAgent: (id: string | 'new') => void;
   /** The AI 연결 window. */
   openConnect: () => void;

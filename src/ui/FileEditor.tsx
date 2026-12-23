@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { MenuButton } from './Menu';
-import { call, page } from './api';
+import { call } from './api';
 import { createEditor, type EditorHandle } from './codemirror';
 import { EmptyState } from './Mascot';
-import { keepEdit, keptEdit, letEditGo } from './unsaved';
+import { Icon } from './icons';
+import { tabNames } from './filetabs';
+import { closeFiles, dropKept, hasEdits, keepEdits, keptEdits, renameFiles, setEdited, showFile, useOpenFiles } from './openfiles';
 import { bumpFs, useApp, useFsVersion } from './util';
 
 interface FileData {
@@ -18,12 +20,77 @@ interface FileData {
   bom: boolean;
 }
 
-/** Read by App before switching files, so unsaved edits aren't dropped silently. `letGo`: the user said to open another project without them. */
-export const editorGuard = { dirty: false, letGo: false };
+/** With the line ends of the editor, which knows one kind (`eol` is the file's): else an edit taken back would still count as one. */
+const readFile = async (rel: string): Promise<FileData> => {
+  const r = await call<FileData>('fs.read', { rel });
+  return { ...r, text: r.text.replace(/\r\n?/g, '\n') };
+};
 
-export function FileEditor({ rel }: { rel: string | null }) {
-  const { state, act, toast, confirm, promptText, openFile } = useApp();
-  const [data, setData] = useState<FileData | null>(null);
+/** The open files: a tab each, and the editor of the one that shows. The others stay behind it as they were left. */
+export function FilePane({ project }: { project: string }) {
+  const files = useOpenFiles(project)!;
+  const now = files.recent[0];
+  // An editor begins when its file is first looked at: files open since the last time cost nothing until then.
+  const begun = useRef(new Set<string>());
+  if (now) begun.current.add(now);
+  for (const x of begun.current) if (!files.list.includes(x)) begun.current.delete(x);
+  if (!now)
+    return (
+      <EmptyState pose="look" size={104}>
+        「파일」을 펼쳐서 고르거나 Ctrl+P로 찾아 주세요.
+        <br />
+        여기에서 바로 읽고 고칠 수 있어요.
+      </EmptyState>
+    );
+  return (
+    <>
+      <FileTabs project={project} list={files.list} now={now} />
+      {files.list.map((rel) => begun.current.has(rel) && <FileEditor key={rel} project={project} rel={rel} hidden={rel !== now} />)}
+    </>
+  );
+}
+
+function FileTabs({ project, list, now }: { project: string; list: string[]; now: string }) {
+  const { confirm } = useApp();
+  const row = useRef<HTMLDivElement>(null);
+  const names = tabNames(list);
+  useEffect(() => {
+    row.current?.querySelector('.on')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }, [now, list]);
+  const close = async (rel: string) => {
+    if (hasEdits(project, rel) && !(await confirm({ title: '저장 안 한 편집', body: `${rel}\n저장하지 않은 편집을 버리고 닫을까요?`, ok: '버리고 닫기', danger: true }))) return;
+    closeFiles(project, rel);
+  };
+  return (
+    <div ref={row} className="file-tabs" role="group" aria-label="열어 둔 파일" onWheel={(e) => !e.deltaX && row.current?.scrollBy({ left: e.deltaY })}>
+      {list.map((rel, i) => {
+        const unsaved = hasEdits(project, rel);
+        return (
+          <span
+            key={rel}
+            className={`file-tab${rel === now ? ' on' : ''}`}
+            title={rel}
+            // The middle button closes, as in a browser; pressed down it would begin to scroll.
+            onMouseDown={(e) => e.button === 1 && e.preventDefault()}
+            onAuxClick={(e) => e.button === 1 && void close(rel)}
+          >
+            <button type="button" className="row-main" aria-current={rel === now || undefined} onClick={() => showFile(project, rel)}>
+              {names[i]}
+            </button>
+            {unsaved && <i className="dirty-dot" role="img" aria-label="저장 안 됨" title="저장 안 됨" />}
+            <button type="button" className="x" title="닫기" aria-label={`${names[i]} 닫기`} onClick={() => void close(rel)}>
+              <Icon name="close" size={12} />
+            </button>
+          </span>
+        );
+      })}
+    </div>
+  );
+}
+
+function FileEditor({ project, rel, hidden }: { project: string; rel: string; hidden: boolean }) {
+  const { state, act, toast, confirm, promptText } = useApp();
+  const [data, setDataState] = useState<FileData | null>(null);
   const [loadErr, setLoadErr] = useState<string | null>(null);
   const [loadId, setLoadId] = useState(0);
   const [dirty, setDirtyState] = useState(false);
@@ -34,18 +101,20 @@ export function FileEditor({ rel }: { rel: string | null }) {
   const savedText = useRef('');
   /** What the editor begins with: the file, or the edits kept from before. */
   const startText = useRef('');
-  /** The project of the file: this editor is made anew for another one. */
-  const [project] = useState(state.room?.projectDir);
   const dataRef = useRef<FileData | null>(null);
-  dataRef.current = data;
-  // Counts up whenever what is being read is no longer wanted: another file, a newer read, a save. An answer that comes
-  // after that would put one file's text into another's editor, or old text over new.
+  const setData = (d: FileData) => {
+    dataRef.current = d;
+    setDataState(d);
+  };
+  // Counts up whenever what is being read is no longer wanted: the file closed, a newer read, a save. An answer that comes
+  // after that would put old text over new.
   const turn = useRef(0);
   const savingRef = useRef(false);
 
+  const dirtyRef = useRef(false);
   const setDirty = (v: boolean) => {
-    editorGuard.dirty = v;
-    if (v) editorGuard.letGo = false;
+    dirtyRef.current = v;
+    setEdited(project, rel, v);
     setDirtyState(v);
   };
 
@@ -54,19 +123,18 @@ export function FileEditor({ rel }: { rel: string | null }) {
   const load = async (path: string) => {
     const mine = ++turn.current;
     try {
-      const r = await call<FileData>('fs.read', { rel: path });
+      const r = await readFile(path);
       if (mine !== turn.current) return;
       turn.current++;
       savedText.current = r.text;
-      // Edits kept when another window went to another project: they are back in the editor.
-      const kept = project && !r.binary && !r.truncated && !r.legacy ? keptEdit(project) : undefined;
-      const back = kept?.rel === path ? kept : undefined;
-      if (back) letEditGo(project!);
+      // Edits kept since the panel was closed, or another project opened: they are back in the editor.
+      const back = !r.binary && !r.truncated && !r.legacy ? keptEdits(project, path) : undefined;
       const edited = !!back && back.text !== r.text;
       startText.current = edited ? back.text : r.text;
       setData(edited ? { ...r, mtimeMs: back.mtimeMs } : r);
       setLoadErr(null);
       setDirty(edited);
+      if (back) dropKept(project, path);
       setChangedOnDisk(edited && Math.abs(r.mtimeMs - back.mtimeMs) > 1);
       setLoadId((n) => n + 1);
     } catch (e: any) {
@@ -78,23 +146,13 @@ export function FileEditor({ rel }: { rel: string | null }) {
   };
 
   useEffect(() => {
-    setData(null);
-    dataRef.current = null;
-    setLoadErr(null);
-    setDirty(false);
-    setChangedOnDisk(false);
-    if (rel) void load(rel);
+    void load(rel);
     return () => {
       turn.current++;
-      // Another window went to another project, or the server started again and has none open yet, and nobody here was
-      // asked about the edits: kept for when it is back.
-      if (rel && project && editorGuard.dirty && !editorGuard.letGo && page.project !== project && ed.current && dataRef.current) {
-        keepEdit(project, { rel, text: ed.current.getText(), mtimeMs: dataRef.current.mtimeMs });
-        if (page.project) toast(`다른 창에서 프로젝트를 바꿨어요. ${rel}의 저장하지 않은 편집은 남겨 뒀어요. 이 프로젝트를 다시 열면 이어서 고칠 수 있어요.`);
-      }
-      editorGuard.dirty = editorGuard.letGo = false;
+      // The panel was closed or another project is open. (A file that is closed has let go of its edits before this.)
+      if (dirtyRef.current && dataRef.current) keepEdits(project, { rel, text: ed.current?.getText() ?? startText.current, mtimeMs: dataRef.current.mtimeMs });
     };
-  }, [rel]);
+  }, []);
 
   const save = async () => {
     // One at a time: two at once could reach the disk in the wrong order.
@@ -105,13 +163,14 @@ export function FileEditor({ rel }: { rel: string | null }) {
       for (let force = false; ; force = true) {
         const h = ed.current;
         const d = dataRef.current;
-        if (!rel || !d || !h) return;
+        if (!d || !h) return;
         const text = h.getText();
         const mine = ++turn.current;
         try {
           const r = await call<{ mtimeMs: number; size: number }>('fs.write', { rel, text, baseMtime: force ? undefined : d.mtimeMs, eol: d.eol, bom: d.bom });
           toast('저장했어요', 'info');
-          // Another file is open by now.
+          // Its editor is gone by now, and what it left behind is this text.
+          if (keptEdits(project, rel)?.text === text) dropKept(project, rel);
           if (mine !== turn.current || ed.current !== h) return;
           turn.current++;
           savedText.current = text;
@@ -144,7 +203,7 @@ export function FileEditor({ rel }: { rel: string | null }) {
 
   // (Re)create the editor for each load.
   useEffect(() => {
-    if (!editable || !holder.current || !rel) return;
+    if (!editable || !holder.current) return;
     const h = createEditor(holder.current, {
       text: startText.current,
       rel,
@@ -162,14 +221,14 @@ export function FileEditor({ rel }: { rel: string | null }) {
   const taskSig = state.room?.tasks.map((t) => t.status).join(',');
   const fsVersion = useFsVersion(); // files put back from a checkpoint, renamed, created
   useEffect(() => {
-    if (!rel || !dataRef.current) return;
+    if (!dataRef.current) return;
     const mine = turn.current;
     let live = true;
-    call<FileData>('fs.read', { rel })
+    readFile(rel)
       .then((r) => {
         const d = dataRef.current;
         if (!live || mine !== turn.current || !d || Math.abs(r.mtimeMs - d.mtimeMs) <= 1) return;
-        if (editorGuard.dirty) {
+        if (dirtyRef.current) {
           setChangedOnDisk(true);
           return;
         }
@@ -186,15 +245,6 @@ export function FileEditor({ rel }: { rel: string | null }) {
     };
   }, [state.room?.activeAgentId, taskSig, fsVersion]);
 
-  if (!rel)
-    return (
-      <EmptyState pose="look" size={104}>
-        「파일」을 펼쳐서 고르거나 Ctrl+P로 찾아 주세요.
-        <br />
-        여기에서 바로 읽고 고칠 수 있어요.
-      </EmptyState>
-    );
-
   const rename = async () => {
     if (dirty) {
       toast('먼저 저장하거나 되돌려 주세요');
@@ -204,8 +254,8 @@ export function FileEditor({ rel }: { rel: string | null }) {
     if (!to || to === rel) return;
     const r = await act<{ rel: string }>('fs.rename', { from: rel, to });
     if (r) {
+      renameFiles(project, rel, r.rel);
       bumpFs();
-      openFile(r.rel);
     }
   };
 
@@ -214,9 +264,8 @@ export function FileEditor({ rel }: { rel: string | null }) {
     if (!ok) return;
     const r = await act('fs.delete', { rel });
     if (r !== undefined) {
-      editorGuard.dirty = false;
+      closeFiles(project, rel);
       bumpFs();
-      openFile(null);
       toast('휴지통으로 옮겼어요', 'info');
     }
   };
@@ -227,7 +276,7 @@ export function FileEditor({ rel }: { rel: string | null }) {
   };
 
   return (
-    <div className="file-editor">
+    <div className="file-editor" hidden={hidden}>
       <div className="tab-tools">
         <b className="file-name" title={rel}>
           {rel}

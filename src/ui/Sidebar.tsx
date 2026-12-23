@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { editorGuard } from './FileEditor';
+import { closeFiles, editedIn, renameFiles } from './openfiles';
 import { Chevron, Icon } from './icons';
 import { MenuButton } from './Menu';
 import { nowIn, standing, useSessionActs, useSessionHits, type Hit } from './sessions';
@@ -83,7 +83,8 @@ interface Entry {
 }
 
 function TreeDir({ rel, depth, open: initialOpen, selected }: { rel: string; depth: number; open?: boolean; selected: string | null }) {
-  const { act, openFile, confirm, promptText, toast } = useApp();
+  const { state, act, openFile, confirm, promptText, toast } = useApp();
+  const project = state.room!.projectDir;
   const [entries, setEntries] = useState<Entry[] | null>(null);
   const [open, setOpen] = useState<Record<string, boolean>>({});
   const fsVersion = useFsVersion();
@@ -92,35 +93,31 @@ function TreeDir({ rel, depth, open: initialOpen, selected }: { rel: string; dep
     if (initialOpen) act<Entry[]>('fs.list', { rel }).then((r) => setEntries(r ?? []));
   }, [rel, fsVersion]);
 
-  /** The file open in the editor is this entry, or in this folder. */
-  const opened = (e: Entry) => !!selected && (selected === e.rel || (e.dir && selected.startsWith(e.rel + '/')));
   const rename = async (e: Entry) => {
     // The editor would go on under the old name, and its save would make the old file again.
-    if (opened(e) && editorGuard.dirty) return toast(`${selected}에 저장하지 않은 편집이 있어요. 저장하거나 되돌린 뒤에 이름을 바꿔 주세요.`);
+    const unsaved = editedIn(project, e.rel);
+    if (unsaved.length) return toast(`${unsaved[0]}에 저장하지 않은 편집이 있어요. 저장하거나 되돌린 뒤에 이름을 바꿔 주세요.`);
     const to = await promptText({ title: '이름 바꾸기 / 옮기기', body: '프로젝트 폴더 기준 경로예요.', value: e.rel, ok: '바꾸기' });
     if (!to || to === e.rel) return;
     const r = await act<{ rel: string }>('fs.rename', { from: e.rel, to });
     if (r) {
+      renameFiles(project, e.rel, r.rel);
       bumpFs();
-      if (opened(e)) openFile(r.rel + selected!.slice(e.rel.length));
     }
   };
   const remove = async (e: Entry) => {
+    const unsaved = editedIn(project, e.rel);
     const ok = await confirm({
       title: e.dir ? '폴더 삭제' : '파일 삭제',
-      body: `${e.rel}${e.dir ? ' 폴더와 안의 파일 전부를' : '을(를)'} 휴지통으로 옮길까요? 휴지통에서 되살릴 수 있어요.${opened(e) && editorGuard.dirty ? `\n\n${selected}의 저장하지 않은 편집은 사라져요.` : ''}`,
+      body: `${e.rel}${e.dir ? ' 폴더와 안의 파일 전부를' : '을(를)'} 휴지통으로 옮길까요? 휴지통에서 되살릴 수 있어요.${unsaved.length ? `\n\n${unsaved.join(', ')}의 저장하지 않은 편집은 사라져요.` : ''}`,
       ok: '휴지통으로',
       danger: true,
     });
     if (!ok) return;
     const r = await act('fs.delete', { rel: e.rel });
     if (r !== undefined) {
+      closeFiles(project, e.rel);
       bumpFs();
-      if (opened(e)) {
-        // Asked about above.
-        editorGuard.dirty = false;
-        openFile(null);
-      }
     }
   };
 

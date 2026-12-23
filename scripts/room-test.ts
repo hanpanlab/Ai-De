@@ -29,6 +29,7 @@ import { directives, emojiOf, QUICK_EMOJI, shownSoFar } from '../src/core/reacti
 import { Room } from '../src/core/room';
 import { asksWith, canRetry, isOld, nowOf, oldOf } from '../src/core/now';
 import { closeStep } from '../src/ui/closing';
+import { closed as closedFile, MOST, moved, NONE, opened as openedFile, restored, tabNames } from '../src/ui/filetabs';
 import { around, CORNERS, edge, inShape, joined, key, middle, next, type Place } from '../src/ui/hex';
 import { iconShapes } from '../src/ui/icons';
 import { PtyFeeds } from '../src/ui/ptyfeed';
@@ -2716,6 +2717,53 @@ if (mine()) {
   seen.length = 0;
   await t.room.oneOff('a', '요약해 줘');
   check(seen.join() === 'a starting,a answers,none', 'a question outside the conversation only starts and answers', seen.join());
+}
+
+// The files open in the right panel: which tabs there are, and where the edits of one go that is not in sight.
+if (mine()) {
+  const none = () => false;
+  const all = (names: string[], holds: (x: string) => boolean = none) => names.reduce((o, x) => openedFile(o, x, holds), NONE);
+  const abc = all(['a.ts', 'src/b.ts', 'src/c.ts']);
+  const back = openedFile(abc, 'SRC/B.ts', none);
+  check(back.list.join() === 'a.ts,src/b.ts,src/c.ts' && back.recent.join() === 'src/b.ts,src/c.ts,a.ts', 'a file that is open is shown in its own tab, however its name is written', JSON.stringify(back));
+  check(closedFile(back, 'src/b.ts').recent[0] === 'src/c.ts' && closedFile(abc, 'src').list.join() === 'a.ts' && closedFile(abc, 'sr').list.length === 3, 'closed, the one looked at before it shows; a folder closes what is in it');
+  const re = moved(back, 'src', 'lib');
+  check(re.list.join() === 'a.ts,lib/b.ts,lib/c.ts' && re.recent[0] === 'lib/b.ts', 'files go along with a renamed folder', JSON.stringify(re));
+  const many = Array.from({ length: MOST }, (_, i) => `${i}.ts`);
+  const full = openedFile(openedFile(all(many), '0.ts', none), 'new.ts', (x) => x === '1.ts');
+  check(full.list.length === MOST && full.list.includes('0.ts') && full.list.includes('1.ts') && !full.list.includes('2.ts') && full.recent[0] === 'new.ts', 'one too many closes the one longest unused, but none with edits', full.list.join());
+  check(openedFile(all(many, () => true), 'new.ts', () => true).list.length === MOST + 1, 'with edits in all of them there is one more');
+  check(tabNames(['a/x/index.ts', 'b/x/index.ts', 'x/index.ts', 'main.ts', 'index.ts']).join() === 'a/x/index.ts,b/x/index.ts,x/index.ts,main.ts,index.ts' && tabNames(['src/index.ts', 'test/index.ts', 'src/a.ts']).join() === 'src/index.ts,test/index.ts,a.ts', 'two of one name show the folder too', tabNames(['a/x/index.ts', 'b/x/index.ts', 'x/index.ts', 'main.ts', 'index.ts']).join());
+  const odd = restored({ list: ['a', 3, 'b', 'a', ''], recent: ['gone', 'b'] });
+  check(odd.list.join() === 'a,b' && odd.recent.join() === 'b,a' && [null, 5, 'x', { list: 'no' }].every((v) => !restored(v).list.length), 'whatever was kept gives tabs that can be shown', JSON.stringify(odd));
+
+  // The page's own places for it, for as long as this takes.
+  const g = globalThis as Record<string, unknown>;
+  const had = ['window', 'localStorage', 'sessionStorage'].map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)] as const);
+  const store = () => {
+    const m = new Map<string, string>();
+    return { getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => void m.set(k, v), removeItem: (k: string) => void m.delete(k) };
+  };
+  const set = (k: string, value: unknown) => Object.defineProperty(globalThis, k, { value, configurable: true, writable: true });
+  set('window', { addEventListener: () => undefined });
+  set('localStorage', store());
+  set('sessionStorage', store());
+  try {
+    const f = await import('../src/ui/openfiles');
+    f.showFile('P', 'a.ts');
+    f.showFile('P', 'src/b.ts');
+    f.setEdited('P', 'src/b.ts', true);
+    f.keepEdits('P', { rel: 'a.ts', text: 'nothing was changed', mtimeMs: 1 });
+    f.keepEdits('P', { rel: 'src/b.ts', text: 'new', mtimeMs: 1 });
+    check(f.editedIn('P').join() === 'src/b.ts' && f.editedIn('P', 'src').length === 1 && !f.editedIn('Q').length && f.keptEdits('P', 'src/b.ts')?.text === 'new' && !f.keptEdits('P', 'a.ts'), 'edits of an editor that goes are kept, and told of');
+    f.dropKept('P', 'src/b.ts');
+    f.setEdited('P', 'src/b.ts', true);
+    f.closeFiles('P', 'src/b.ts');
+    f.keepEdits('P', { rel: 'src/b.ts', text: 'new', mtimeMs: 1 });
+    check(!f.editedFiles().length && JSON.parse((g.localStorage as Storage).getItem('ai-de.tabs:P')!).list.join() === 'a.ts', 'those of a file that was closed are let go');
+  } finally {
+    for (const [k, d] of had) d ? Object.defineProperty(globalThis, k, d) : delete g[k];
+  }
 }
 
 // The session map: what a session shows of itself, and where a new one goes.
