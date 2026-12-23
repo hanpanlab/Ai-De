@@ -6,13 +6,6 @@ import type { MenuEntry } from './Menu';
 import type { SectorState, SessionMeta, UiState } from './store';
 import { ago, exportConversation, leaderOf, membersOf, sendUiCommand, useApp } from './util';
 
-/** An AI is at work in the open session. */
-export const isBusy = (state: UiState): boolean => !!state.room?.activeAgentId || (state.room?.queue.length ?? 0) > 0;
-
-/** Another session can be opened or begun now: always, once the server lets several work at the same time. */
-export const canLeave = (state: UiState): boolean => !!state.sessions?.parallel || !isBusy(state);
-
-
 /** What goes on in a session: the open one from what the window has of it, the others as the server tells it. */
 export function nowIn(state: UiState, x: SessionMeta): SessionNow | undefined {
   if (x.now) return x.now;
@@ -28,7 +21,7 @@ export function castIn(state: UiState, x: SessionMeta): AgentProfile[] {
 /** The folders with their sessions, the open one first. */
 export function sectorsOf(state: UiState): SectorState[] {
   const dir = state.room?.projectDir ?? '';
-  return [{ dir, list: state.sessions?.list ?? [] }, ...(state.sessions?.others ?? []).filter((o) => o.dir !== dir)];
+  return [{ dir, list: state.sessions?.list ?? [] }, ...(state.sessions?.others ?? [])];
 }
 
 /** Only what is current has a room on the map: the old sessions of a folder are counted on its sign. One is always there, and so is the open one. */
@@ -51,6 +44,9 @@ export interface Standing {
   text: string;
   tone: '' | 'on' | 'warn' | 'err';
 }
+/** An agent has to let another session of the folder change its files first. */
+export const WAITS_FILES = '파일 차례 대기 중';
+
 /** One line on how a session stands. */
 export function standing(state: UiState, x: SessionMeta, now: SessionNow | undefined): Standing {
   const nameOf = (id: string | undefined) => state.config?.profiles.find((p) => p.id === id)?.name ?? 'AI';
@@ -58,6 +54,7 @@ export function standing(state: UiState, x: SessionMeta, now: SessionNow | undef
   const at = Object.entries(now?.agents ?? {});
   const works = at.filter(([, a]) => a.doing === 'work');
   if (now?.job && works.length) return { text: now.job.step === 1 ? `작업 ${now.job.parts.length}개 중 ${now.job.done}개 끝남` : now.job.step === 2 ? '합쳐서 확인하는 중' : '계획을 짜는 중', tone: 'on' };
+  if (now?.after !== undefined && works.length === 1) return { text: WAITS_FILES, tone: 'on' };
   if (works.length) return { text: works.length > 1 ? `AI ${works.length}명이 일하는 중` : `${nameOf(works[0][0])} 일하는 중`, tone: 'on' };
   if (now?.job?.stopped) return { text: '하던 중에 멈췄어요', tone: '' };
   if (at.some(([, a]) => a.doing === 'error')) return { text: '오류로 멈췄어요', tone: 'err' };
@@ -114,7 +111,7 @@ export function useSessionActs() {
   };
   const menu = (x: SessionMeta): MenuEntry[] => [
     { label: '이름 바꾸기', icon: 'pencil', onClick: () => void rename(x) },
-    x.count > 0 && { label: '이어받아 새 세션', icon: 'redo', title: 'AI가 이 대화를 요약하고, 그 요약으로 새 세션을 시작해요', disabled: !canLeave(state), onClick: () => takeOver(x) },
+    x.count > 0 && { label: '이어받아 새 세션', icon: 'redo', title: 'AI가 이 대화를 요약하고, 그 요약으로 새 세션을 시작해요', onClick: () => takeOver(x) },
     { label: 'Markdown으로 내보내기', icon: 'download', onClick: () => void exportConversation(act, x.id) },
     { label: '삭제', icon: 'trash', danger: true, onClick: () => void remove(x) },
   ];

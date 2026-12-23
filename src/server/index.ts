@@ -517,7 +517,7 @@ const actions: Record<string, Handler> = {
   'update.check': () => updater.check(),
   'update.apply': (b) => applyUpdate(b.stopCommands === true),
   'project.open': async (b) => {
-    await app.openProject(String(b.dir ?? ''), b.trustGit === true);
+    await app.openProject(String(b.dir ?? ''), b.trustGit === true, typeof b.session === 'string' ? b.session : undefined);
     return app.projectDir;
   },
   'fs.folders': (b) => app.folders(typeof b.dir === 'string' ? b.dir : undefined),
@@ -599,18 +599,18 @@ const actions: Record<string, Handler> = {
   },
   'task.create': (b) =>
     app.requireRoom().createTasks(Array.isArray(b.agentIds) ? b.agentIds.map(String) : [String(b.agentId ?? '')], String(b.description ?? ''), 'user'),
-  'task.pick': (b) => app.requireRoom().pickTask(String(b.id), { skipCheck: b.skipCheck === true, dropUncommitted: b.dropUncommitted === true }),
+  'task.pick': (b) => app.taskRoom(String(b.id)).pickTask(String(b.id), { skipCheck: b.skipCheck === true, dropUncommitted: b.dropUncommitted === true }),
   'task.pr': (b) => app.taskPr(String(b.id), b.draft === true),
   'task.files': (b) => app.taskList(String(b.id), String(b.rel ?? '')),
   'task.read': (b) => app.taskRead(String(b.id), String(b.rel ?? '')),
   'task.reveal': (b) => app.taskReveal(String(b.id), String(b.rel ?? '')),
-  'task.cancel': (b) => app.requireRoom().cancelTask(String(b.id)),
-  'task.merge': (b) => app.requireRoom().mergeTask(String(b.id), { skipCheck: b.skipCheck === true, dropUncommitted: b.dropUncommitted === true }),
-  'task.check': (b) => app.requireRoom().checkTask(String(b.id)),
-  'task.discard': (b) => app.requireRoom().discardTask(String(b.id)),
+  'task.cancel': (b) => app.taskRoom(String(b.id)).cancelTask(String(b.id)),
+  'task.merge': (b) => app.taskRoom(String(b.id)).mergeTask(String(b.id), { skipCheck: b.skipCheck === true, dropUncommitted: b.dropUncommitted === true }),
+  'task.check': (b) => app.taskRoom(String(b.id)).checkTask(String(b.id)),
+  'task.discard': (b) => app.taskRoom(String(b.id)).discardTask(String(b.id)),
   'task.diff': async (b) => ({ diff: await app.requireRoom().taskDiff(String(b.id)) }),
-  'task.followup': (b) => app.requireRoom().followUpTask(String(b.id), String(b.text ?? ''), b.comments),
-  'task.sync': (b) => app.requireRoom().syncTask(String(b.id)),
+  'task.followup': (b) => app.taskRoom(String(b.id)).followUpTask(String(b.id), String(b.text ?? ''), b.comments),
+  'task.sync': (b) => app.taskRoom(String(b.id)).syncTask(String(b.id)),
   'schedule.run': async (b) => (await app.requireRoom().runScheduleNow(String(b.id ?? ''))).map((t) => t.id),
   // What the user decides on the card of a job the leader split; `at` is a part's place in it, or 'whole'.
   'job.start': (b) => app.requireRoom().jobs.start(String(b.id), b.parts, b.commit === true),
@@ -623,7 +623,7 @@ const actions: Record<string, Handler> = {
   'job.change': (b) => app.requireRoom().jobs.change(String(b.id), String(b.text ?? '')),
   'job.merge': async (b) => ({ merged: await app.requireRoom().jobs.merge(String(b.id), { dropUncommitted: b.dropUncommitted === true }) }),
   'job.drop': (b) => app.requireRoom().jobs.drop(String(b.id)),
-  'task.todo': (b) => app.requireRoom().todoTask(String(b.id), { add: b.add, toggle: b.toggle, remove: b.remove }),
+  'task.todo': (b) => app.taskRoom(String(b.id)).todoTask(String(b.id), { add: b.add, toggle: b.toggle, remove: b.remove }),
   'task.prStatus': (b) => app.taskPrStatus(String(b.id), b.force === true),
   'checkpoint.preview': (b) => app.requireRoom().checkpointPreview(String(b.id ?? '')),
   'checkpoint.restore': (b) => app.requireRoom().checkpointRestore(String(b.id ?? '')),
@@ -653,9 +653,9 @@ const actions: Record<string, Handler> = {
       eol: b.eol === 'crlf' ? 'crlf' : 'lf',
       bom: !!b.bom,
     }),
-  'fs.create': (b) => app.requireRoom().changeFiles(() => app.createEntry(String(b.rel ?? ''), !!b.dir)),
-  'fs.rename': (b) => app.requireRoom().changeFiles(() => app.renameEntry(String(b.from ?? ''), String(b.to ?? ''))),
-  'fs.delete': (b) => app.requireRoom().changeFiles(() => app.deleteEntry(String(b.rel ?? ''))),
+  'fs.create': (b) => app.changeFiles(() => app.createEntry(String(b.rel ?? ''), !!b.dir)),
+  'fs.rename': (b) => app.changeFiles(() => app.renameEntry(String(b.from ?? ''), String(b.to ?? ''))),
+  'fs.delete': (b) => app.changeFiles(() => app.deleteEntry(String(b.rel ?? ''))),
   'fs.openInCode': (b) => app.openInCode(String(b.rel ?? '')),
   'git.diff': () => app.gitDiff(),
   'git.status': () => app.gitStatus(),
@@ -767,7 +767,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
     const from = performance.now();
     try {
       const body = await readJson(req);
-      const text = await app.bridgeCall(tool, String(body.agent ?? ''), body.args ?? {}, abort.signal);
+      const text = await app.bridgeCall(tool, String(body.agent ?? ''), body.args ?? {}, abort.signal, String(body.session ?? ''));
       reply({ ok: true, text });
     } catch (e: any) {
       noteAction(`도구 ${tool.slice(0, 40)}`, performance.now() - from, e ?? '알 수 없는 오류');

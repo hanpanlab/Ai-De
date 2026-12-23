@@ -8,9 +8,11 @@ import { StringDecoder } from 'node:string_decoder';
 import { AcpDriver, type LoginMethod } from '../core/acp-driver';
 import { ApiDriver, listApiModels } from '../core/api-driver';
 import { Checkpoints } from '../core/checkpoints';
+import { ProjectFolder } from '../core/folder';
 import * as G from '../core/git';
 import { programsKey, repoPrograms } from '../core/gittrust';
 import { REDO_LIMITS } from '../core/jobs';
+import { leftOf, nowOf, type SessionNow } from '../core/now';
 import { decodeCp949 } from '../core/textfile';
 import { isGitName, leaves, realInside, within } from '../core/paths';
 import { PROFILE_UPGRADES, upgradeSavedProfiles } from '../core/presets';
@@ -89,6 +91,10 @@ export interface SessionMeta {
   titled?: boolean;
   /** Who takes part in it, and as what. Missing until it was open once: as in the conversation before it. */
   cast?: Partial<Cast>;
+  /** What goes on in it. Here, what was left open when it was closed; the windows get what is so now (see listOf). */
+  now?: SessionNow;
+  /** The session whose summary it began with. */
+  from?: string;
 }
 
 /** Per-project data: tasks and room settings (but for a session's cast) are shared by all sessions; each session keeps its own transcript. */
@@ -126,6 +132,14 @@ const PROJECT_INSTRUCTIONS_FILE = 'AI-DE.md';
 const READ_LIMIT = 200_000;
 const NEW_SESSION_TITLE = '새 대화';
 const TIDY_MS = 5 * 60 * 1000;
+/** How often the sessions nobody looks at are asked whether they are done. */
+const WATCH_MS = 2000;
+/**
+ * A session that is done stays open for a while, so that its agents still know the conversation when the user comes back
+ * to answer: this long, and no more than this many, since each keeps its agents' programs in memory.
+ */
+const KEEP_IDLE_MS = 10 * 60 * 1000;
+const KEEP_IDLE = 3;
 
 function isUtf8(bytes: Uint8Array): boolean {
   try {
@@ -136,6 +150,9 @@ function isUtf8(bytes: Uint8Array): boolean {
   }
 }
 
+/** The session used last first. */
+const sorted = (list: SessionMeta[]): SessionMeta[] => [...list].sort((a, b) => b.updatedAt - a.updatedAt);
+
 export type Broadcast = (ev: Record<string, unknown>) => void;
 
 const ID_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
@@ -145,18 +162,27 @@ interface OpenProject {
   hash: string;
   data: ProjectData;
   checkpoints: Checkpoints;
+  /** What its sessions share while they are open. */
+  folder: ProjectFolder;
+  /** The global plugins and its own. */
+  plugins: LoadedPlugin[];
+  /** Its open sessions by id: the one in the window, those where something still runs, and some that have just ended. */
+  rooms: Map<string, Room>;
 }
 
 export class App {
   readonly dataDir: string;
   private configFile: string;
   config: AppConfig;
+  /** The session in the window, and its project. Others may be open beside them (OpenProject.rooms). */
   room?: Room;
   private project?: OpenProject;
+  /** The projects with an open session, by hash. */
+  private projects = new Map<string, OpenProject>();
   /** Where agents' ask_agent calls go: set by the server once it listens. */
   bridge?: { url: string; token: string; script: string };
-  private projectInsCache?: { file: string; mtimeMs: number; text: string };
-  plugins: LoadedPlugin[] = [];
+  private projectInsCache = new Map<string, { mtimeMs: number; text: string }>();
+  private globalPlugins: LoadedPlugin[] = [];
   readonly pluginDir: string;
   readonly secrets: SecretStore;
   private terms = new Map<string, ChildProcess>();
@@ -259,9 +285,10 @@ export class App {
 
   async envGitInit(): Promise<{ initialized: boolean; committed: boolean; files: number; risky: string[] }> {
     const room = this.requireRoom();
-    if (room.isBusy()) throw new Error('에이전트가 응답 중이거나 작업이 돌고 있어요. 끝난 뒤에 해 주세요.');
+    const rooms = this.rooms(this.project);
+    if (rooms.some((r) => r.isBusy())) throw new Error('에이전트가 응답 중이거나 작업이 돌고 있어요. 끝난 뒤에 해 주세요.');
     const r = await initRepo(room.projectDir);
-    await room.recheckGit();
+    for (const x of rooms) await x.recheckGit();
     this.broadcast({ type: 'state', state: this.state() });
     return r;
   }
@@ -333,10 +360,64 @@ export class App {
     };
   }
 
+  /** The open sessions of a project, or of all. */
+  private rooms(of?: OpenProject): Room[] {
+    return (of ? [of] : [...this.projects.values()]).flatMap((p) => [...p.rooms.values()]);
+  }
+
+  /** A project's sessions with what goes on in each, the one used last first. The window knows its own one better. */
+  private listOf(p: OpenProject): SessionMeta[] {
+    return sorted(p.data.sessions).map((x) => {
+      const room = p.rooms.get(x.id);
+      return { ...x, now: room ? (room === this.room ? undefined : nowOf(room.snapshot())) : x.now };
+    });
+  }
+
+  /** The sessions of projects that aren't open, as they were last saved. Only this program writes them. */
+  private closedLists = new Map<string, SessionMeta[]>();
+
+  /**
+   * The other folders used lately, with their sessions. Only the app's own data is read: the folders may be on a disk that
+   * is slow, or gone.
+   */
+  private otherFolders(): { dir: string; list: SessionMeta[] }[] {
+    const seen = new Set([this.project?.hash]);
+    const out: { dir: string; list: SessionMeta[] }[] = [];
+    for (const dir of [...this.config.recentProjects, ...[...this.projects.values()].map((p) => p.dir)]) {
+      const h = this.hash(dir);
+      if (seen.has(h)) continue;
+      seen.add(h);
+      const open = this.projects.get(h);
+      let list = open ? this.listOf(open) : this.closedLists.get(h);
+      if (!list) {
+        try {
+          const saved = JSON.parse(readFileSync(path.join(this.projectDataDir(h), 'project.json'), 'utf8')).sessions;
+          list = Array.isArray(saved) ? sorted(saved) : [];
+        } catch {
+          list = [];
+        }
+        this.closedLists.set(h, list);
+      }
+      if (list.length) out.push({ dir, list });
+    }
+    return out;
+  }
+
   private sessionsState() {
     if (!this.project) return undefined;
-    const { data } = this.project;
-    return { activeId: data.activeSession, list: [...data.sessions].sort((a, b) => b.updatedAt - a.updatedAt) };
+    return { activeId: this.project.data.activeSession, list: this.listOf(this.project), others: this.otherFolders() };
+  }
+
+  private tellSessions(): void {
+    clearTimeout(this.telling);
+    this.telling = undefined;
+    this.broadcast({ type: 'sessions', sessions: this.sessionsState() });
+  }
+
+  private telling?: NodeJS.Timeout;
+  /** Something changed in a session that isn't in the window: the map and the lists show it, a few times a second at most. */
+  private tellSoon(): void {
+    this.telling ??= setTimeout(() => this.tellSessions(), 300);
   }
 
   // ---------------------------------------------------------------- project / room
@@ -349,9 +430,12 @@ export class App {
     return run;
   }
 
-  /** `trustGit`: the user was shown the programs the folder's git settings start, and opens it all the same. */
-  openProject(dir: string, trustGit = false): Promise<void> {
-    return this.inTurn(() => this.openProjectNow(dir, trustGit));
+  /**
+   * `trustGit`: the user was shown the programs the folder's git settings start, and opens it all the same. `session`:
+   * the one to open there, instead of the one open last.
+   */
+  openProject(dir: string, trustGit = false, session?: string): Promise<void> {
+    return this.inTurn(() => this.openProjectNow(dir, trustGit, session));
   }
 
   /** What the user was last asked about: folder (lower case) → the programs named there. */
@@ -387,34 +471,121 @@ export class App {
     this.saveConfig();
   }
 
-  private async openProjectNow(dir: string, trustGit: boolean): Promise<void> {
+  private async openProjectNow(dir: string, trustGit: boolean, session?: string): Promise<void> {
     const abs = path.resolve(dir);
     if (!existsSync(abs) || !statSync(abs).isDirectory()) throw new Error(`폴더가 없어요: ${abs}`);
     await this.checkGitPrograms(abs, trustGit);
-    // A turn still running would finish into the new project's conversation and files.
-    if (this.room?.isBusy()) throw new Error('에이전트가 응답 중이거나 병렬 작업이 돌고 있어요. 끝나거나 중단한 뒤에 프로젝트를 바꿀 수 있어요.');
-    if (this.room) {
-      await this.room.dispose();
-      this.room = undefined;
-    }
-    await this.project?.checkpoints.stopCleaning();
     const h = this.hash(abs);
-    this.project = { dir: abs, hash: h, data: this.loadProjectData(abs, h), checkpoints: new Checkpoints(abs, path.join(this.dataDir, 'checkpoints', `${h}.git`)) };
+    const was = this.project;
+    this.leave();
+    if (was) {
+      // What runs there goes on. The rest lets go of the folder: the user may want to move or delete it.
+      for (const [id, r] of [...was.rooms]) if (!r.isBusy()) await this.closeRoom(was, id);
+      if (!was.rooms.size) await this.closeProject(was);
+    }
+    const running = this.projects.get(h);
+    this.project = running ?? this.loadProject(abs, h);
+    this.projects.set(h, this.project);
     // Lets go of old checkpoints while nothing runs. Not right away: the user is about to begin.
     clearInterval(this.tidying);
     this.tidying = setInterval(() => {
       if (!this.busy()) void this.project?.checkpoints.clean().catch((e) => console.error('되돌리기 기록을 정리하지 못했어요:', e?.message ?? e));
     }, TIDY_MS).unref();
-    this.reloadPlugins();
     const data = this.project.data;
-    const sid = data.sessions.some((x) => x.id === data.activeSession) ? data.activeSession! : (data.sessions[0]?.id ?? this.addSession().id);
-    await this.startRoom(sid);
+    const sid = [session, data.activeSession].find((id) => data.sessions.some((x) => x.id === id)) ?? data.sessions[0]?.id ?? this.addSession(this.project).id;
+    await this.enter(sid);
     this.config.lastProject = abs;
     this.config.recentProjects = [abs, ...this.config.recentProjects.filter((p) => p.toLowerCase() !== abs.toLowerCase())].slice(0, 10);
     this.saveConfig();
     this.broadcast({ type: 'state', state: this.state() });
-    const auto = data.setups?.find((x) => x.id === data.autoSetup);
+    // One that was open all the while has begun already.
+    const auto = !running && data.setups?.find((x) => x.id === data.autoSetup);
     if (auto) await this.applySetup(auto.id).catch((e) => this.warn(`시작 구성 「${auto.name}」을 적용하지 못했어요: ${e?.message ?? e}`));
+  }
+
+  private loadProject(dir: string, hash: string): OpenProject {
+    const data = this.loadProjectData(dir, hash);
+    const folder = new ProjectFolder(data.tasks);
+    data.tasks = folder.tasks;
+    return { dir, hash, data, folder, checkpoints: new Checkpoints(dir, path.join(this.dataDir, 'checkpoints', `${hash}.git`)), plugins: this.pluginsFor({ dir, hash }), rooms: new Map() };
+  }
+
+  private async closeProject(p: OpenProject): Promise<void> {
+    await p.checkpoints.stopCleaning();
+    this.projects.delete(p.hash);
+    this.closedLists.set(p.hash, sorted(p.data.sessions));
+    // Its files are not written again.
+    for (const f of this.unsaved) if (within(this.projectDataDir(p.hash), f)) this.unsaved.delete(f);
+  }
+
+  /** The session in the window gives its place to another. It stays open: see closeIdle. */
+  private leave(): void {
+    const room = this.room;
+    this.room = undefined;
+    if (!room) return;
+    room.flush();
+    this.idleSince.set(room, Date.now());
+    this.watching ??= setInterval(() => this.lookIdle(), WATCH_MS).unref();
+  }
+
+  /** The session goes into the window, as it runs already or from its file. */
+  private async enter(sessionId: string): Promise<void> {
+    const proj = this.project!;
+    this.room = proj.rooms.get(sessionId) ?? (await this.startRoom(proj, sessionId));
+    proj.data.activeSession = sessionId;
+    this.saveProjectData();
+  }
+
+  private watching?: NodeJS.Timeout;
+  /** Since when a session that isn't in the window has had nothing to do. */
+  private idleSince = new WeakMap<Room, number>();
+  private looking = false;
+
+  private lookIdle(): void {
+    if (this.looking) return;
+    this.looking = true;
+    void this.inTurn(() => this.closeIdle())
+      .catch((e) => console.error('끝난 세션을 닫지 못했어요:', e?.message ?? e))
+      .finally(() => (this.looking = false));
+  }
+
+  /** Closes the sessions nobody looks at that have been done for a while, or are more than are kept. */
+  private async closeIdle(): Promise<void> {
+    const now = Date.now();
+    const idle: { p: OpenProject; id: string; since: number }[] = [];
+    let others = 0;
+    for (const p of this.projects.values())
+      for (const [id, room] of p.rooms) {
+        if (room === this.room) continue;
+        others++;
+        if (room.isBusy()) this.idleSince.delete(room);
+        else {
+          const since = this.idleSince.get(room) ?? now;
+          this.idleSince.set(room, since);
+          idle.push({ p, id, since });
+        }
+      }
+    idle.sort((a, b) => b.since - a.since);
+    const over = idle.filter((x, i) => i >= KEEP_IDLE || now - x.since > KEEP_IDLE_MS);
+    for (const { p, id } of over) {
+      await this.closeRoom(p, id);
+      if (p !== this.project && !p.rooms.size) await this.closeProject(p);
+    }
+    if (over.length) this.tellSessions();
+    if (others > over.length) return;
+    clearInterval(this.watching);
+    this.watching = undefined;
+  }
+
+  /** Ends a session's agents and saves it. What waits for the user is remembered with it. */
+  private async closeRoom(p: OpenProject, id: string): Promise<void> {
+    const room = p.rooms.get(id);
+    if (!room) return;
+    const meta = p.data.sessions.find((x) => x.id === id);
+    if (meta) meta.now = leftOf(nowOf(room.snapshot()));
+    p.rooms.delete(id);
+    await room.dispose();
+    this.unsaved.delete(this.sessionFile(id, p.hash));
   }
 
   // ---------------------------------------------------------------- start setups
@@ -596,7 +767,7 @@ export class App {
   removeAttachment(id: string): void {
     if (!this.project || !ATTACHMENT_RE.test(id)) return;
     // Only images no message holds: sent ones belong to the conversation.
-    if (this.room?.snapshot().messages.some((m) => m.attachments?.some((a) => a.id === id))) return;
+    if (this.rooms(this.project).some((r) => r.snapshot().messages.some((m) => m.attachments?.some((a) => a.id === id)))) return;
     try {
       unlinkSync(path.join(this.attachmentsDir(), id));
     } catch {
@@ -735,8 +906,8 @@ export class App {
     return out.sort((a, b) => a.updatedAt - b.updatedAt);
   }
 
-  private saveProjectData(): void {
-    if (this.project) this.saveRoomFile(path.join(this.projectDataDir(this.project.hash), 'project.json'), JSON.stringify(this.project.data, null, 2));
+  private saveProjectData(p = this.project): void {
+    if (p) this.saveRoomFile(path.join(this.projectDataDir(p.hash), 'project.json'), JSON.stringify(p.data, null, 2));
   }
 
   /**
@@ -763,37 +934,38 @@ export class App {
     return line.length > 40 ? line.slice(0, 40) + '…' : line || NEW_SESSION_TITLE;
   }
 
-  /** `first`: a note every agent reads, already in the new conversation. */
-  private addSession(first?: { title: string; note: string }): SessionMeta {
+  /** `first`: a note every agent reads, already in the new conversation, and the session it goes on from. */
+  private addSession(proj: OpenProject, first?: { title: string; note: string; from: string }): SessionMeta {
     const now = Date.now();
     const meta: SessionMeta = { id: randomUUID().slice(0, 8), title: NEW_SESSION_TITLE, createdAt: now, updatedAt: now, count: 0 };
     if (first) {
       const note: ChatMessage = { id: randomUUID(), author: 'system', kind: 'system', text: first.note, share: true, ts: now };
-      writeFileAtomic(this.sessionFile(meta.id), JSON.stringify({ messages: [note] }));
+      writeFileAtomic(this.sessionFile(meta.id, proj.hash), JSON.stringify({ messages: [note] }));
       // With who takes part in the one it goes on from.
-      const { sessions, activeSession } = this.project!.data;
-      Object.assign(meta, { title: first.title, titled: true, count: 1, cast: sessions.find((x) => x.id === activeSession)?.cast });
+      Object.assign(meta, { title: first.title, titled: true, count: 1, from: first.from, cast: proj.data.sessions.find((x) => x.id === first.from)?.cast });
     }
-    this.project!.data.sessions.push(meta);
-    this.saveProjectData();
+    proj.data.sessions.push(meta);
+    this.saveProjectData(proj);
     return meta;
   }
 
-  private async startRoom(sessionId: string): Promise<void> {
-    const proj = this.project!;
-    // Files of the room before this one are not written again.
-    this.unsaved.clear();
-    const file = this.sessionFile(sessionId);
+  /** Opens a session from its file. */
+  private async startRoom(proj: OpenProject, sessionId: string): Promise<Room> {
+    const file = this.sessionFile(sessionId, proj.hash);
     const r = readJsonFile<{ messages: ChatMessage[] }>(file, (d) => !!d && typeof d === 'object' && Array.isArray(d.messages));
     const messages = r.value?.messages ?? [];
     if (r.moved) this.warn(`대화 기록 파일을 읽지 못해서 ${path.basename(r.moved)}(으)로 옮겨 두고 빈 대화로 열었어요. 옛 파일은 ${path.dirname(r.moved)}에 있어요.`);
-    const cast = proj.data.sessions.find((x) => x.id === sessionId)?.cast;
-    const room = new Room({
+    const metaOf = () => proj.data.sessions.find((x) => x.id === sessionId);
+    const cast = metaOf()?.cast;
+    const room: Room = new Room({
       projectDir: proj.dir,
+      sessionId,
+      folder: proj.folder,
+      title: () => metaOf()?.title ?? NEW_SESSION_TITLE,
+      open: () => this.room === room,
       profiles: this.config.profiles,
       settings: cast ? { ...proj.data.settings, ...castOf(cast) } : proj.data.settings,
       messages,
-      tasks: proj.data.tasks,
       worktreeRoot: path.join(this.dataDir, 'worktrees', proj.hash),
       onDriverStarted: (id, driver) => {
         const models = driver.describe?.().models;
@@ -804,11 +976,11 @@ export class App {
           ? new ApiDriver(profile, cwd, (name) => this.secrets.get(name), log)
           : new AcpDriver(profile, cwd, log, (httpOk) => {
               // Each session starts the plugins' MCP servers from their folders as they are now.
-              this.recheckProjectPlugins();
+              this.recheckProjectPlugins(proj);
               return [
-                ...acpMcpServers(this.plugins, this.project?.dir, httpOk),
+                ...acpMcpServers(proj.plugins, proj.dir, httpOk),
                 // Parallel tasks run beside the room's turns, so only main-room sessions can ask other agents.
-                ...(ctx?.taskId ? [] : this.bridgeServers(profile)),
+                ...(ctx?.taskId ? [] : this.bridgeServers(profile, `${proj.hash}/${sessionId}`)),
               ];
             }),
       checkpoints: proj.checkpoints,
@@ -820,29 +992,39 @@ export class App {
           this.log?.agent(ev.agentId, ev.line);
           ev = { ...ev, line: ev.line.slice(0, 500) };
           this.pushLog(ev.agentId, ev.line);
+          return this.broadcast({ type: 'room', ev });
         }
-        this.broadcast({ type: 'room', ev });
+        if (this.room === room) return this.broadcast({ type: 'room', ev });
+        // Of the others the windows only know what goes on there; how an answer grows doesn't change that.
+        if (ev.type !== 'message-delta' && proj.rooms.has(sessionId)) this.tellSoon();
       },
       note: (kind, text) => this.log?.add(kind, text, 600),
       persist: (d) => this.persistSession(proj, sessionId, d),
       releaseFolder: (dir) => this.ptys.closeWithin(dir),
-      instructions: (profile) => this.instructionsFor(profile),
+      instructions: (profile) => this.instructionsFor(profile, proj),
       saveToolDetails: (msgId, details) => {
-        if (this.project !== proj) return;
+        if (this.projects.get(proj.hash) !== proj) return;
         appendFileSync(this.toolsFile(sessionId, proj.hash), JSON.stringify({ m: msgId, d: details }) + '\n');
       },
       loadToolDetail: (msgId, toolId) => this.readToolDetail(this.toolsFile(sessionId, proj.hash), msgId, toolId),
       attachmentPath: (id) => (ATTACHMENT_RE.test(id) ? path.join(this.attachmentsDir(proj.hash), id) : undefined),
       saveImage: (data) => this.saveToolImage(proj.hash, data),
     });
-    await room.init();
-    this.room = room;
-    proj.data.activeSession = sessionId;
-    this.saveProjectData();
+    const meta = metaOf();
+    if (meta) meta.now = undefined;
+    proj.rooms.set(sessionId, room);
+    try {
+      await room.init();
+    } catch (e) {
+      proj.rooms.delete(sessionId);
+      await room.dispose().catch(() => undefined);
+      throw e;
+    }
+    return room;
   }
 
   /** Ai-De's own MCP server for one agent's session (ask_agent, list_agents, plan_tasks). */
-  private bridgeServers(profile: AgentProfile): any[] {
+  private bridgeServers(profile: AgentProfile, session: string): any[] {
     const b = this.bridge;
     if (!b || !existsSync(b.script)) return [];
     const rt = nodeRuntime();
@@ -851,14 +1033,16 @@ export class App {
       { name: 'AI_DE_BRIDGE_URL', value: b.url },
       { name: 'AI_DE_BRIDGE_TOKEN', value: b.token },
       { name: 'AI_DE_AGENT', value: profile.id },
+      { name: 'AI_DE_SESSION', value: session },
     ];
     return [{ name: BRIDGE_SERVER, command: rt.file, args: [b.script], env }];
   }
 
-  /** A call from an agent's Ai-De MCP server. */
-  async bridgeCall(tool: string, agentId: string, args: any, signal: AbortSignal): Promise<string> {
-    const room = this.room;
-    if (!room) throw new Error('열린 대화방이 없어');
+  /** A call from an agent's Ai-De MCP server. `session`: the one the agent is in, which need not be in the window. */
+  async bridgeCall(tool: string, agentId: string, args: any, signal: AbortSignal, session = ''): Promise<string> {
+    const [hash, id] = session.split('/');
+    const room = this.projects.get(hash)?.rooms.get(id);
+    if (!room) throw new Error('이 대화방은 닫혀 있어');
     if (tool === 'list_agents') return room.listAgents(agentId);
     if (tool === 'plan_tasks') return room.planTasks(agentId, args);
     if (tool === 'ask_agent') return room.askAgent(agentId, String(args?.agent ?? ''), String(args?.question ?? ''), signal);
@@ -867,10 +1051,10 @@ export class App {
 
   /** Saves a room's state into the project it was opened for, never into whichever project is open now. */
   private persistSession(proj: OpenProject, sessionId: string, d: { settings: RoomSettings; messages: ChatMessage[]; tasks: TaskInfo[] }): void {
-    if (this.project !== proj) return;
+    if (this.projects.get(proj.hash) !== proj) return;
     this.saveRoomFile(this.sessionFile(sessionId, proj.hash), JSON.stringify({ messages: d.messages }));
-    proj.data.settings = d.settings;
-    proj.data.tasks = d.tasks;
+    // A new session begins with who takes part in the one the user is in, or was in last.
+    proj.data.settings = sessionId === proj.data.activeSession || !proj.data.settings ? d.settings : { ...d.settings, ...castOf(proj.data.settings) };
     const meta = proj.data.sessions.find((x) => x.id === sessionId);
     if (meta) {
       meta.cast = castOf(d.settings);
@@ -882,30 +1066,23 @@ export class App {
         if (first) meta.title = this.titleFrom(first.text);
       }
     }
-    this.saveProjectData();
-    this.broadcast({ type: 'sessions', sessions: this.sessionsState() });
+    this.saveProjectData(proj);
+    this.tellSessions();
   }
 
   // ---------------------------------------------------------------- sessions
 
-  private assertIdle(): void {
-    if (this.room?.isBusy()) throw new Error('에이전트가 응답 중이거나 병렬 작업이 돌고 있어요. 끝나거나 중단한 뒤에 대화를 바꿀 수 있어요.');
-  }
-
+  /** Another session of the open project goes into the window. What runs in the one before it goes on. */
   private async switchTo(sessionId: string): Promise<void> {
-    if (this.room) {
-      await this.room.dispose();
-      this.room = undefined;
-    }
-    await this.startRoom(sessionId);
+    this.leave();
+    await this.enter(sessionId);
     this.broadcast({ type: 'state', state: this.state() });
   }
 
   newSession(): Promise<void> {
     return this.inTurn(async () => {
       if (!this.project) throw new Error('먼저 프로젝트 폴더를 열어 주세요');
-      this.assertIdle();
-      await this.switchTo(this.addSession().id);
+      await this.switchTo(this.addSession(this.project).id);
     });
   }
 
@@ -914,9 +1091,9 @@ export class App {
     const proj = this.project;
     if (!proj) return [];
     const all =
-      id === proj.data.activeSession && this.room
-        ? this.room.snapshot().messages
-        : (readJsonFile<{ messages: ChatMessage[] }>(this.sessionFile(id), (d) => !!d && Array.isArray(d.messages)).value?.messages ?? []);
+      proj.rooms.get(id)?.snapshot().messages ??
+      readJsonFile<{ messages: ChatMessage[] }>(this.sessionFile(id), (d) => !!d && Array.isArray(d.messages)).value?.messages ??
+      [];
     return all.filter((m) => !m.side);
   }
 
@@ -960,13 +1137,11 @@ export class App {
   async summarizeToNew(agentId: string): Promise<void> {
     const room = this.requireRoom();
     const proj = this.project!;
-    if (this.summarizing) throw new Error('이미 요약하는 중이에요');
-    // Said before the agent is asked: a turn of its would be spent on a conversation that can't open.
-    this.assertIdle();
-    const oldTitle = proj.data.sessions.find((x) => x.id === proj.data.activeSession)?.title ?? '이전 대화';
+    if (this.summarizing.has(room)) throw new Error('이미 요약하는 중이에요');
+    const oldTitle = room.title() || '이전 대화';
     if (!room.transcript(1000).trim()) throw new Error('요약할 대화가 없어요');
-    // A message sent meanwhile would start a turn the moment the summary is in, and the new conversation could not open.
-    this.summarizing = true;
+    // A message sent meanwhile would not be in the summary.
+    this.summarizing.add(room);
     try {
       for (let most = 120_000; ; most /= 2) {
         try {
@@ -977,7 +1152,7 @@ export class App {
         }
       }
     } finally {
-      this.summarizing = false;
+      this.summarizing.delete(room);
     }
   }
 
@@ -990,16 +1165,18 @@ export class App {
         transcript,
     );
     if (!summary.trim()) throw new Error('요약이 비어 있어요');
-    if (this.project !== proj) throw new Error('요약하는 사이에 프로젝트가 바뀌어서 요약을 넣지 못했어요');
-    // Kept as a conversation first: a task may have begun meanwhile (a schedule, the 작업 tab), and then this one stays open.
-    const meta = this.addSession({
+    // Closed meanwhile, with the project's data written for the last time.
+    if (this.projects.get(proj.hash) !== proj) throw new Error('요약하는 사이에 프로젝트를 닫아서 요약을 넣지 못했어요');
+    const meta = this.addSession(proj, {
+      from: room.id,
       title: `${oldTitle.replace(/( \(이어서\))+$/, '')} (이어서)`.slice(0, 80),
       note: `[이전 대화 요약: ${oldTitle}]\n\n${summary.trim()}`,
     });
-    this.broadcast({ type: 'sessions', sessions: this.sessionsState() });
+    this.tellSessions();
     await this.inTurn(async () => {
-      if (this.room === room && !room.isBusy()) return this.switchTo(meta.id);
-      this.warn(`그사이에 다른 일이 시작돼서 지금 대화를 그대로 뒀어요. 요약은 대화 목록의 「${meta.title}」에 있어요.`);
+      if (this.room === room) return this.switchTo(meta.id);
+      // The user has gone to another session meanwhile, and stays there.
+      this.warn(`「${oldTitle}」을 이어받은 새 세션을 만들었어요: 「${meta.title}」`);
     });
   }
 
@@ -1032,8 +1209,7 @@ export class App {
       const proj = this.project;
       if (!proj) throw new Error('먼저 프로젝트 폴더를 열어 주세요');
       if (!proj.data.sessions.some((x) => x.id === id)) throw new Error('없는 대화예요');
-      if (proj.data.activeSession === id) return;
-      this.assertIdle();
+      if (proj.data.activeSession === id && this.room) return;
       await this.switchTo(id);
     });
   }
@@ -1046,7 +1222,7 @@ export class App {
     meta.title = t;
     meta.titled = true;
     this.saveProjectData();
-    this.broadcast({ type: 'sessions', sessions: this.sessionsState() });
+    this.tellSessions();
   }
 
   deleteSession(id: string): Promise<void> {
@@ -1059,17 +1235,18 @@ export class App {
     const idx = proj.data.sessions.findIndex((x) => x.id === id);
     if (idx < 0) throw new Error('없는 대화예요');
     const active = proj.data.activeSession === id;
-    if (active) this.assertIdle();
-    if (active && this.room) {
-      await this.room.jobs.leave();
-      await this.room.dispose();
-      this.room = undefined;
+    const room = proj.rooms.get(id);
+    if (room?.isBusy()) throw new Error('이 세션에서 에이전트가 응답 중이거나 작업이 돌고 있어요. 끝나거나 중단한 뒤에 지울 수 있어요.');
+    if (room) {
+      await room.jobs.leave();
+      if (active) this.room = undefined;
+      await this.closeRoom(proj, id);
     }
     proj.data.sessions.splice(idx, 1);
     const old = readJsonFile<{ messages: ChatMessage[] }>(this.sessionFile(id), (d) => !!d && Array.isArray(d.messages)).value?.messages ?? [];
     // Tasks are the project's: those of a job whose card goes now are decided about in the 작업 tab.
     const jobs = new Set(old.flatMap((m) => (m.job ? [m.job.id] : [])));
-    if (jobs.size) this.room?.jobs.free(jobs);
+    if (jobs.size) this.rooms(proj)[0]?.jobs.free(jobs);
     const atts: { id: string }[] = old.flatMap((m) => m.attachments ?? []);
     atts.push(...this.toolImages(this.toolsFile(id)));
     for (const a of atts) {
@@ -1089,48 +1266,49 @@ export class App {
     }
     this.saveProjectData();
     if (active) {
-      const next = [...proj.data.sessions].sort((a, b) => b.updatedAt - a.updatedAt)[0] ?? this.addSession();
-      await this.startRoom(next.id);
+      const next = [...proj.data.sessions].sort((a, b) => b.updatedAt - a.updatedAt)[0] ?? this.addSession(proj);
+      await this.enter(next.id);
     }
     this.broadcast({ type: 'state', state: this.state() });
   }
 
   // ---------------------------------------------------------------- instructions
 
-  private projectInstructionsFile(): string | undefined {
-    return this.project ? path.join(this.project.dir, PROJECT_INSTRUCTIONS_FILE) : undefined;
+  private projectInstructionsFile(p = this.project): string | undefined {
+    return p ? path.join(p.dir, PROJECT_INSTRUCTIONS_FILE) : undefined;
   }
 
-  private projectInstructions(): string {
-    const file = this.projectInstructionsFile();
+  private projectInstructions(p = this.project): string {
+    const file = this.projectInstructionsFile(p);
     if (!file) return '';
     try {
       const st = statSync(file);
-      if (this.projectInsCache?.file === file && this.projectInsCache.mtimeMs === st.mtimeMs) return this.projectInsCache.text;
-      const text = st.size > 100_000 ? readFileSync(file, 'utf8').slice(0, 100_000) : readFileSync(file, 'utf8');
-      this.projectInsCache = { file, mtimeMs: st.mtimeMs, text: text.replace(/^\uFEFF/, '') };
-      return this.projectInsCache.text;
+      const had = this.projectInsCache.get(file);
+      if (had?.mtimeMs === st.mtimeMs) return had.text;
+      const text = (st.size > 100_000 ? readFileSync(file, 'utf8').slice(0, 100_000) : readFileSync(file, 'utf8')).replace(/^\uFEFF/, '');
+      this.projectInsCache.set(file, { mtimeMs: st.mtimeMs, text });
+      return text;
     } catch {
       return '';
     }
   }
 
   /** Everything the user wants this agent to follow, as one block. Re-read each turn so edits reach running sessions. */
-  instructionsFor(profile: AgentProfile): string {
+  instructionsFor(profile: AgentProfile, project = this.project): string {
     const parts: string[] = [];
     const g = this.config.instructions?.trim();
     if (g) parts.push(`## 전체 지침\n${g}`);
-    const pj = this.projectInstructions().trim();
+    const pj = this.projectInstructions(project).trim();
     if (pj) parts.push(`## 프로젝트 지침 (${PROJECT_INSTRUCTIONS_FILE})\n${pj}`);
-    for (const extra of this.extraInstructions()) parts.push(extra);
+    for (const extra of this.extraInstructions(project)) parts.push(extra);
     const own = profile.instructions?.trim();
     if (own) parts.push(`## 너(@${profile.id})에게만 주는 지침\n${own}`);
     if (!parts.length) return '';
     return `[사용자 지침] 아래 규칙을 따라. 단 역할 제한(자문은 수정 금지 등)이 먼저야.\n${parts.join('\n\n')}\n[지침 끝]`;
   }
 
-  private extraInstructions(): string[] {
-    return this.plugins.filter((p) => p.enabled && p.instructions).map((p) => `## 플러그인 지침 (${p.manifest?.name || p.manifest?.id})\n${p.instructions}`);
+  private extraInstructions(project?: OpenProject): string[] {
+    return (project?.plugins ?? this.globalPlugins).filter((p) => p.enabled && p.instructions).map((p) => `## 플러그인 지침 (${p.manifest?.name || p.manifest?.id})\n${p.instructions}`);
   }
 
   getInstructions() {
@@ -1146,12 +1324,30 @@ export class App {
 
   // ---------------------------------------------------------------- plugins
 
-  reloadPlugins(): void {
+  /** Those of the open project, or the global ones. */
+  get plugins(): LoadedPlugin[] {
+    return this.project?.plugins ?? this.globalPlugins;
+  }
+
+  private pluginsFor(p?: { dir: string; hash: string }): LoadedPlugin[] {
     try {
-      this.plugins = loadPlugins({ globalDir: this.pluginDir, projectDir: this.project?.dir, projectHash: this.project?.hash, enabledMap: this.config.plugins ?? {}, approvals: this.config.pluginApprovals });
+      return loadPlugins({ globalDir: this.pluginDir, projectDir: p?.dir, projectHash: p?.hash, enabledMap: this.config.plugins ?? {}, approvals: this.config.pluginApprovals });
     } catch {
-      this.plugins = [];
+      return [];
     }
+  }
+
+  reloadPlugins(): void {
+    this.globalPlugins = this.pluginsFor();
+    for (const p of this.projects.values()) p.plugins = this.pluginsFor(p);
+  }
+
+  /** The agents of every open session start afresh, for tools that changed. False: some are at work, and go on with those they have. */
+  private async restartAgents(of?: OpenProject): Promise<boolean | null> {
+    const rooms = this.rooms(of);
+    if (!rooms.length) return null;
+    const done = await Promise.all(rooms.map((r) => r.restartAgents()));
+    return done.every(Boolean);
   }
 
   refreshPlugins(): void {
@@ -1163,9 +1359,9 @@ export class App {
    * A project plugin's files can change while the project is open (a pull, a branch switch): looked at again before an
    * agent session starts its MCP servers, so what runs is what the user turned on. A change turns the plugin off.
    */
-  recheckProjectPlugins(): void {
+  private recheckProjectPlugins(project: OpenProject): void {
     const approvals = this.config.pluginApprovals ?? {};
-    if (this.plugins.some((p) => p.scope === 'project' && p.enabled && pluginFingerprint(p.dir) !== approvals[p.key])) this.refreshPlugins();
+    if (project.plugins.some((p) => p.scope === 'project' && p.enabled && pluginFingerprint(p.dir) !== approvals[p.key])) this.refreshPlugins();
   }
 
   private findPlugin(key: string): LoadedPlugin {
@@ -1190,7 +1386,7 @@ export class App {
     this.saveConfig();
     this.reloadPlugins();
     let restarted: boolean | null = null;
-    if (p.manifest?.mcpServers?.length && this.room) restarted = await this.room.restartAgents();
+    if (p.manifest?.mcpServers?.length) restarted = await this.restartAgents(p.scope === 'project' ? this.project : undefined);
     this.broadcast({ type: 'state', state: this.state() });
     return { restarted };
   }
@@ -1231,7 +1427,7 @@ export class App {
     if (had) await fsp.rm(old, { recursive: true, force: true }).catch(() => undefined);
     this.reloadPlugins();
     // A new global plugin is on at once; give running agents its MCP servers.
-    if (this.plugins.find((x) => x.key === `global:${id}`)?.manifest?.mcpServers?.length) await this.room?.restartAgents();
+    if (this.plugins.find((x) => x.key === `global:${id}`)?.manifest?.mcpServers?.length) await this.restartAgents();
     this.broadcast({ type: 'state', state: this.state() });
     return { id };
   }
@@ -1244,7 +1440,7 @@ export class App {
     if (this.config.pluginApprovals) delete this.config.pluginApprovals[key];
     this.saveConfig();
     this.reloadPlugins();
-    if (p.enabled && p.manifest?.mcpServers?.length) await this.room?.restartAgents();
+    if (p.enabled && p.manifest?.mcpServers?.length) await this.restartAgents();
     this.broadcast({ type: 'state', state: this.state() });
   }
 
@@ -1256,7 +1452,7 @@ export class App {
     writeFileSync(path.join(dir, MANIFEST), JSON.stringify(BROWSER_MANIFEST, null, 2), 'utf8');
     this.reloadPlugins();
     // Agents get MCP servers when their session starts: idle ones start again now.
-    const restarted = this.room ? await this.room.restartAgents() : null;
+    const restarted = await this.restartAgents();
     this.broadcast({ type: 'state', state: this.state() });
     return { dir, restarted };
   }
@@ -1283,7 +1479,7 @@ export class App {
   /** Posts a user message, expanding a plugin command like "/review src" first. */
   post(text: string, ids: string[] = [], replyTo?: string): void {
     const room = this.requireRoom();
-    if (this.summarizing) throw new Error('대화를 요약하는 중이에요. 끝나거나 ■ 중단한 뒤에 보내 주세요.');
+    if (this.summarizing.has(room)) throw new Error('대화를 요약하는 중이에요. 끝나거나 ■ 중단한 뒤에 보내 주세요.');
     if (ids.length > MAX_ATTACHMENTS) throw new Error(`이미지는 한 번에 ${MAX_ATTACHMENTS}장까지 보낼 수 있어요. 몇 장을 빼고 다시 보내 주세요.`);
     const atts: Attachment[] = [];
     for (const raw of ids) {
@@ -1333,14 +1529,15 @@ export class App {
       ids.add(p.id);
       if (p.driver === 'acp' && !p.command?.trim()) throw new Error(`${p.name}: 실행 명령이 비어 있어요`);
     }
-    this.room?.checkProfiles(profiles);
+    const check = () => this.rooms().forEach((r) => r.checkProfiles(profiles));
+    check();
     const was = { profiles: this.config.profiles, key: key && this.secrets.saved(key.name) };
     if (key) {
       let refused: unknown;
       // Locking the key takes a moment, and a turn may start meanwhile: with the new key it would go to the old address.
       const ok = () => {
         try {
-          this.room?.checkProfiles(profiles);
+          check();
         } catch (e) {
           throw (refused = e);
         }
@@ -1350,7 +1547,7 @@ export class App {
       });
     }
     try {
-      this.room?.checkProfiles(profiles);
+      check();
       this.config.profiles = profiles;
       this.saveConfig();
     } catch (e) {
@@ -1358,7 +1555,7 @@ export class App {
       if (key) this.secrets.restore(key.name, was.key!);
       throw e;
     }
-    await this.room?.updateProfiles(profiles);
+    await Promise.all(this.rooms().map((r) => r.updateProfiles(profiles)));
     this.broadcast({ type: 'state', state: this.state() });
   }
 
@@ -1414,8 +1611,8 @@ export class App {
       this.trials.delete(driver);
     }
   }
-  /** A summary is being written for a new conversation (see summarizeToNew). */
-  private summarizing = false;
+  /** The sessions a summary is being written of, for a new one (see summarizeToNew). */
+  private summarizing = new Set<Room>();
 
   /** Looks again at which agent programs are on this PC: the user may have installed or updated one outside the app. */
   async lookTools(): Promise<void> {
@@ -1582,7 +1779,7 @@ export class App {
     const room = this.room?.snapshot();
     const tasks: Record<string, number> = {};
     for (const t of room?.tasks ?? []) tasks[t.status] = (tasks[t.status] ?? 0) + 1;
-    return { profiles: this.config.profiles, settings: room?.settings, tasks, projects: [...new Set([...(this.room ? [this.room.projectDir] : []), ...(this.config.recentProjects ?? [])])] };
+    return { profiles: this.config.profiles, settings: room?.settings, tasks, projects: [...new Set([...[...this.projects.values()].map((p) => p.dir), ...(this.config.recentProjects ?? [])])] };
   }
 
   private pushLog(agentId: string, line: string): void {
@@ -1597,6 +1794,14 @@ export class App {
   }
 
   // ---------------------------------------------------------------- files & git
+
+  /** Who does something with a task: the session it is at work for, or else the one in the window, where it is then told. */
+  taskRoom(id: string): Room {
+    const room = this.requireRoom();
+    const t = room.taskInfo(id);
+    const going = t.status === 'running' || t.status === 'queued' || !!t.stage;
+    return (going && t.session && this.project?.rooms.get(t.session)) || room;
+  }
 
   /** A task whose folder is there to look into. */
   private taskFolder(id: string): TaskInfo {
@@ -1744,7 +1949,12 @@ export class App {
     text: string,
     opts: { baseMtime?: number; eol?: 'crlf' | 'lf'; bom?: boolean },
   ): Promise<{ mtimeMs: number; size: number }> {
-    return this.requireRoom().changeFiles(() => this.writeFileNow(rel, text, opts));
+    return this.changeFiles(() => this.writeFileNow(rel, text, opts));
+  }
+
+  /** One at a time, and not while files are being put back. */
+  changeFiles<T>(fn: () => Promise<T>): Promise<T> {
+    return this.requireRoom().folder.changeFiles(fn);
   }
 
   private async writeFileNow(rel: string, text: string, opts: { baseMtime?: number; eol?: 'crlf' | 'lf'; bom?: boolean }): Promise<{ mtimeMs: number; size: number }> {
@@ -1869,7 +2079,9 @@ export class App {
   /** Git changes the files agents work on: not while a turn runs. */
   private gitIdle(): Room {
     const room = this.requireRoom();
-    if (room.snapshot().activeAgentId || room.snapshot().queue.length) throw new Error('에이전트가 답하는 중이에요. 끝나거나 ■ 중단한 뒤에 해 주세요.');
+    if (room.turnRunning()) throw new Error('에이전트가 답하는 중이에요. 끝나거나 ■ 중단한 뒤에 해 주세요.');
+    const other = room.folder.turning(room);
+    if (other) throw new Error(`「${other.title()}」 세션에서 에이전트가 답하는 중이에요. 끝나거나 중단한 뒤에 해 주세요.`);
     return room;
   }
 
@@ -1898,7 +2110,7 @@ export class App {
 
   /** Pushes a finished task's branch to origin and opens a pull request for it; the task and its folder stay. */
   async taskPr(id: string, draft = false): Promise<string> {
-    const room = this.requireRoom();
+    const room = this.taskRoom(id);
     const t = room.beginPr(id);
     let url: string | undefined;
     try {
@@ -1970,9 +2182,9 @@ export class App {
     if (c) void killTree(c.pid);
   }
 
-  /** A turn, a task, a task's command or a merge is under way. */
+  /** A turn, a task, a task's command or a merge is under way, in any session. */
   busy(): boolean {
-    return !!this.room?.isBusy();
+    return this.rooms().some((r) => r.isBusy());
   }
 
   /** The user's own commands a restart would end: in a terminal, or in the command tab. */
@@ -1993,7 +2205,13 @@ export class App {
     for (const [, c] of this.terms) await killTree(c.pid);
     this.terms.clear();
     clearInterval(this.tidying);
-    await this.project?.checkpoints.stopCleaning();
-    await this.room?.dispose();
+    clearInterval(this.watching);
+    this.watching = undefined;
+    for (const p of [...this.projects.values()]) {
+      await p.checkpoints.stopCleaning();
+      await Promise.all([...p.rooms.keys()].map((id) => this.closeRoom(p, id)));
+      this.projects.delete(p.hash);
+    }
+    clearTimeout(this.telling);
   }
 }

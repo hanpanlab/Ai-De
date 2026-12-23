@@ -14,7 +14,7 @@ import { Mascot, MascotFace } from './Mascot';
 import { PopButton } from './Menu';
 import { MembersControl } from './Members';
 import { ApprovalControl, ModeControl } from './RoomControls';
-import { summarizer } from './sessions';
+import { summarizer, WAITS_FILES } from './sessions';
 import { agentIcon, Avatar, clearWantedMessage, DiffView, exportConversation, leaderOf, membersOf, onFocusMessage, onUiCommand, profileOf, roleOf, sendUiCommand, subject, takeWantedMessage, timeText, usageText, useApp, useDraft, useModalKeys, useOneAtATime } from './util';
 
 const KIND_LABEL: Record<string, string> = { edit: '파일 수정', execute: '명령 실행', delete: '삭제', move: '이동', read: '읽기', search: '검색', fetch: '웹', switch_mode: '모드 전환' };
@@ -885,10 +885,10 @@ function BusyNote() {
   const room = state.room!;
   const step = useLastingStep(room.step);
   const nameOf = (id: string) => profileOf(state, id)?.name ?? id;
-  const answering = (id: string) => (step === 'saving' ? '파일 상태 저장 중' : `${nameOf(id)} ${step ? '켜는' : '응답'} 중`);
+  const answering = (id: string) => (step === 'files' ? WAITS_FILES : step === 'saving' ? '파일 상태 저장 중' : `${nameOf(id)} ${step ? '켜는' : '응답'} 중`);
   const text = room.asking ? `${nameOf(room.asking.from)} → ${nameOf(room.asking.to)}에게 묻는 중` : room.activeAgentId ? answering(room.activeAgentId) : '준비 중';
   return (
-    <span className="busy-note" role="status">
+    <span className="busy-note" role="status" title={step === 'files' ? `「${room.waitsFor ?? '다른'}」 세션이 파일을 다 고치면 이어서 해요` : undefined}>
       <MascotFace size={16} busy />
       <span className="busy-text">
         {text}

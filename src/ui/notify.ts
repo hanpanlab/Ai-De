@@ -1,6 +1,7 @@
 // Desktop notifications while the window is in the background: agents finished, an approval is waiting, a task ended.
 import { useEffect, useRef, useState } from 'react';
 import { stuckParts } from '../core/jobs';
+import { nowIn, sectorsOf, standing } from './sessions';
 import type { UiState } from './store';
 
 const PREF_KEY = 'ai-de.notify';
@@ -26,7 +27,9 @@ export function useNotifications(state: UiState) {
   const [pref, setPref] = useState<NotifyPref>(readPref);
   const [perm, setPerm] = useState(permission);
   const unseen = useRef(0);
-  const prev = useRef<{ busy: boolean; perms: Set<string>; tasks: Map<string, string>; job?: string; project?: string } | null>(null);
+  const prev = useRef<{ busy: boolean; perms: Set<string>; tasks: Map<string, string>; job?: string; session?: string } | null>(null);
+  /** The other sessions, as last seen: what each waits for, and whether an AI is at work in it. */
+  const elsewhere = useRef<Map<string, { wait?: string; work: boolean }> | null>(null);
 
   // Back in front: clear the count in the title.
   useEffect(() => {
@@ -58,6 +61,7 @@ export function useNotifications(state: UiState) {
   };
 
   const room = state.room;
+  const session = state.sessions?.activeId;
   // The latest job the leader split, and where it is: its card asks the user when a part is stuck and when all is ready.
   const job = room?.messages.findLast((m) => m.job)?.job;
   const jobAt = job && `${job.id}:${stuckParts(job).length ? 'stuck' : job.state}`;
@@ -70,9 +74,9 @@ export function useNotifications(state: UiState) {
     const perms = new Set(room.permissions.map((p) => p.id));
     const tasks = new Map(room.tasks.map((t) => [t.id, t.status]));
     const was = prev.current;
-    prev.current = { busy, perms, tasks, job: jobAt, project: room.projectDir };
-    // First look at a room (connect, project switch): what is already there is not news.
-    if (!was || was.project !== room.projectDir) return;
+    prev.current = { busy, perms, tasks, job: jobAt, session };
+    // First look at a room (connect, another session): what is already there is not news.
+    if (!was || was.session !== session) return;
     const name = (id: string) => state.config?.profiles.find((p) => p.id === id)?.name ?? id;
 
     for (const p of room.permissions) {
@@ -87,14 +91,37 @@ export function useNotifications(state: UiState) {
       if (t.job) continue;
       const before = was.tasks.get(t.id);
       if (before === t.status) continue;
-      if (t.status === 'done') show(`작업 #${t.id} 끝났어요 · ${name(t.agentId)}`, t.description, 'ai-de-task');
+      // One of another session is told of below, when that session is done.
+      if (t.status === 'done' && (!t.session || t.session === session)) show(`작업 #${t.id} 끝났어요 · ${name(t.agentId)}`, t.description, 'ai-de-task');
       if (t.status === 'failed') show(`작업 #${t.id} 실패했어요 · ${name(t.agentId)}`, t.error ?? t.description, 'ai-de-task');
     }
     if (was.busy && !busy) {
       const last = [...room.messages].reverse().find((m) => m.author !== 'user' && m.author !== 'system' && !m.side);
       show(last?.job?.state === 'plan' ? '계획이 나왔어요. 확인해 주세요' : last ? `${name(last.author)} 답이 끝났어요` : '에이전트 답이 끝났어요', (last?.text || last?.reacted?.join(' ') || '').replace(/\s+/g, ' ').trim(), 'ai-de-done');
     }
-  }, [room?.activeAgentId, room?.queue.length, room?.asking, room?.permissions, room?.tasks, room?.projectDir, jobAt]);
+  }, [room?.activeAgentId, room?.queue.length, room?.asking, room?.permissions, room?.tasks, session, jobAt]);
+
+  // The sessions that go on out of sight: one asks something, or is done.
+  useEffect(() => {
+    const was = elsewhere.current;
+    if (!state.sessions) {
+      elsewhere.current = null;
+      return;
+    }
+    const seen = new Map<string, { wait?: string; work: boolean }>();
+    for (const x of sectorsOf(state).flatMap((s) => s.list)) {
+      if (x.id === session) continue;
+      const now = nowIn(state, x);
+      const at = { wait: now?.wait && `${now.wait.kind}:${now.wait.text}`, work: Object.values(now?.agents ?? {}).some((a) => a.doing === 'work') };
+      seen.set(x.id, at);
+      const before = was?.get(x.id);
+      // One that was in the window until now is not news either.
+      if (!before) continue;
+      if (now?.wait && at.wait !== before.wait) show(`「${x.title}」 · ${standing(state, x, now).text}`, now.wait.text, `ai-de-${x.id}`);
+      else if (before.work && !at.work && !now?.wait) show(`「${x.title}」 ${Object.values(now?.agents ?? {}).some((a) => a.doing === 'error') ? '오류로 멈췄어요' : '하던 일이 끝났어요'}`, '', `ai-de-${x.id}`);
+    }
+    elsewhere.current = seen;
+  }, [state.sessions, session]);
 
   const click = async (): Promise<string | undefined> => {
     const p = permission();

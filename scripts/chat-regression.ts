@@ -102,18 +102,20 @@ function gate() {
 
 async function summaries() {
   const summary = gate();
-  const workers = [gate(), gate()];
-  let pauseSummary = false;
+  const worker = gate();
   let summaryCalls = 0;
   let workerCalls = 0;
   const server = http.createServer(async (req, res) => {
     let body = '';
     for await (const chunk of req) body += chunk;
     const { model } = JSON.parse(body);
-    if (model === 'b') await workers[workerCalls++].wait;
+    if (model === 'b') {
+      workerCalls++;
+      await worker.wait;
+    }
     else {
       summaryCalls++;
-      if (pauseSummary) await summary.wait;
+      await summary.wait;
     }
     const content = model === 'b' ? 'done' : 'saved continuation ' + summaryCalls;
     res.end(JSON.stringify({ choices: [{ finish_reason: 'stop', message: { role: 'assistant', content } }] }));
@@ -133,30 +135,25 @@ async function summaries() {
     room.postUser('/task @b Edit `src/a.ts`');
     await until(() => workerCalls === 1, 'first worker');
     assert.equal(room.snapshot().tasks[0].description, 'Edit `src/a.ts`');
-    await assert.rejects(app.summarizeToNew('a'), /병렬 작업/);
-    assert.equal(summaryCalls, 0);
-    console.log('PASS a task already running prevents a summary request from reaching the model');
-    workers[0].release();
-    await until(() => !app.busy(), 'first worker cleanup');
-
-    pauseSummary = true;
     const writing = app.summarizeToNew('a');
     await until(() => summaryCalls === 1, 'summary request');
-    await room.createTask('b', 'starting during summary', 'user');
-    await until(() => workerCalls === 2, 'second worker');
+    await app.newSession();
+    const elsewhere = app.state().sessions!.activeId;
     summary.release();
     await writing;
     const { sessions, warnings } = app.state();
-    assert.equal(sessions!.activeId, old);
-    const saved = sessions!.list.find((s) => s.id !== old)!;
+    assert.equal(sessions!.activeId, elsewhere);
+    const saved = sessions!.list.find((s) => s.from === old)!;
     assert.equal(saved.count, 1);
     assert.ok(warnings.some((w) => w.includes(saved.title)));
     assert.match(app.exportSession(saved.id).markdown, /saved continuation 1/);
-    workers[1].release();
-    await until(() => !app.busy(), 'second worker cleanup');
+    assert.equal(room.isBusy(), true);
+    worker.release();
+    await until(() => !app.busy(), 'worker cleanup');
+    assert.equal(room.snapshot().tasks[0].status, 'done');
     await app.switchSession(saved.id);
     assert.equal(app.requireRoom().snapshot().messages[0].share, true);
-    console.log('PASS a task that starts during summarization leaves a saved, selectable conversation');
+    console.log('PASS a summary is written while a task goes on, and is saved for a user who went to another session meanwhile');
 
     await app.summarizeToNew('a');
     const current = app.state().sessions!;
@@ -166,7 +163,7 @@ async function summaries() {
     console.log('PASS an idle room opens its continuation with a shared summary and one title suffix');
   } finally {
     summary.release();
-    workers.forEach((w) => w.release());
+    worker.release();
     await app.shutdown();
     server.closeAllConnections();
     server.close();

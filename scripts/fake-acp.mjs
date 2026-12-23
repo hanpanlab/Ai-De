@@ -2,6 +2,7 @@
 //   ok        answers each prompt after 300 ms, stops early on session/cancel
 //   slowstart like ok, but initialize takes 1.5 s (a cold start)
 //   slow      like ok, but takes 8 s to answer (to stop it mid-turn)
+//   waits     like ok, but answers only once the file FAKE_ACP_GATE is there
 //   hang      never answers a prompt and ignores session/cancel
 //   asks      asks to run a command, then says what it was told; refused, it ends its turn as cancelled, as Grok Build
 //             does (asks2 does so for its second prompt too, asksever for every one)
@@ -212,8 +213,18 @@ createInterface({ input: process.stdin }).on('line', (line) => {
         rawOutput: { content: [{ type: 'text', text: 'Took the screenshot' }, { type: 'image', mimeType: 'image/png', data: png }, { type: 'image', source: { type: 'base64', media_type: 'image/gif', data: gif } }] },
       });
     }
+    if (mode === 'waits') {
+      timer = setInterval(() => {
+        if (!existsSync(process.env.FAKE_ACP_GATE)) return;
+        clearInterval(timer);
+        update(' done');
+        send({ jsonrpc: '2.0', id: pending, result: { stopReason: 'end_turn' } });
+        pending = null;
+      }, 100);
+      return;
+    }
     timer = setTimeout(() => {
-      update(mode === 'slowmode' ? ` in ${current}` : ' done');
+      if (mode !== 'say') update(mode === 'slowmode' ? ` in ${current}` : ' done');
       send({ jsonrpc: '2.0', id: pending, result: { stopReason: 'end_turn' } });
       pending = null;
     }, mode === 'slow' || mode === 'dies' ? 8000 : mode === 'slowmode' ? 700 : 300);

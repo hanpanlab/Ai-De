@@ -200,23 +200,25 @@ async function switchWhileCreating() {
   await room.init();
   await app.openProject(room.projectDir);
   // Exercise the real project/session guards with the same fake worker as the queue tests.
+  const first = app.state().sessions!.activeId;
   await app.requireRoom().dispose();
   app.room = room;
+  (app as any).project.rooms.set(first, room);
   try {
     app.post('/task @b start');
     assert.equal(room.isBusy(), true);
-    await assert.rejects(app.newSession(), /병렬 작업/);
-    await assert.rejects(app.openProject(repo('other-project')), /병렬 작업/);
-    assert.equal(app.requireRoom(), room);
-    running.release();
-    await until(() => !room.isBusy(), 'task finished before switching');
-    assert.equal(room.snapshot().tasks[0].status, 'done');
     await app.newSession();
     assert.notEqual(app.requireRoom(), room);
-    console.log('PASS a pending task stays in its original session and project until it finishes');
+    await app.openProject(repo('other-project'));
+    assert.equal(room.isBusy(), true);
+    running.release();
+    await until(() => !room.isBusy(), 'task finished out of sight');
+    assert.equal(room.snapshot().tasks[0].status, 'done');
+    assert.equal(app.requireRoom().snapshot().tasks.length, 0);
+    console.log('PASS a pending task goes on in its original session and project while others are open');
   } finally {
     running.release();
-    await app.room?.dispose();
+    await app.shutdown();
   }
 }
 

@@ -7,6 +7,7 @@ import { createInterface } from 'node:readline';
 const URL_BASE = process.env.AI_DE_BRIDGE_URL ?? '';
 const TOKEN = process.env.AI_DE_BRIDGE_TOKEN ?? '';
 const AGENT = process.env.AI_DE_AGENT ?? '';
+const SESSION = process.env.AI_DE_SESSION ?? '';
 
 const TOOLS = [
   {
@@ -74,7 +75,7 @@ const cancelled = new Set<string>();
 
 function post(tool: string, args: unknown, id: unknown): Promise<{ ok: boolean; text?: string; error?: string }> {
   return new Promise((resolve) => {
-    const body = JSON.stringify({ agent: AGENT, args });
+    const body = JSON.stringify({ agent: AGENT, session: SESSION, args });
     const req = http.request(
       `${URL_BASE}/bridge/${tool}`,
       { method: 'POST', agent: false, headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body), 'x-ai-de-bridge': TOKEN } },

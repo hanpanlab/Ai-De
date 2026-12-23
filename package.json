@@ -15,6 +15,7 @@
     "test:mock-api": "tsx scripts/mock-api-test.ts",
     "test:room": "tsx scripts/room-test.ts",
     "test:job": "tsx scripts/job-test.ts",
+    "test:sessions": "tsx scripts/sessions-test.ts",
     "test:chat": "tsx scripts/chat-regression.ts",
     "test:tasks": "tsx scripts/task-regression.ts",
     "test:command": "tsx scripts/command-test.ts",

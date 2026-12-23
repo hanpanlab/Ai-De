@@ -364,6 +364,8 @@ export interface TaskInfo {
   clashed?: string[];
   /** Its setup (copied files, the command) has not finished: nothing can go on in its folder as if it had. */
   unready?: boolean;
+  /** The session it was last at work for: what it says goes there, and that one is kept open until it has ended. */
+  session?: string;
 }
 
 export interface TaskSpent {
@@ -517,13 +519,17 @@ export interface StartSetup {
 
 export interface RoomSnapshot {
   projectDir: string;
+  sessionId?: string;
   settings: RoomSettings;
   messages: ChatMessage[];
+  /** The project's, of all its sessions. */
   tasks: TaskInfo[];
   permissions: PermissionRequestInfo[];
   activeAgentId?: string;
   /** What the active agent's turn waits for, when that isn't the agent's answer. */
   step?: TurnStep;
+  /** The session whose turn changes the project's files, while this one's waits for that. */
+  waitsFor?: string;
   queue: string[];
   isGitRepo: boolean;
   /** An in-turn question in progress: the active agent asked another agent. */
@@ -532,8 +538,11 @@ export interface RoomSnapshot {
   checkpointsOff?: string;
 }
 
-/** saving: the state of the files is being kept, before the turn or after it. starting: the agent's program is. */
-export type TurnStep = 'saving' | 'starting';
+/**
+ * saving: the state of the files is being kept, before the turn or after it. starting: the agent's program is. files:
+ * another session is changing the project's files, and this turn wants to.
+ */
+export type TurnStep = 'saving' | 'starting' | 'files';
 
 export type RoomEvent =
   | { type: 'message'; message: ChatMessage }
@@ -545,7 +554,7 @@ export type RoomEvent =
   | { type: 'messages-reset'; messages: ChatMessage[] }
   | { type: 'tasks'; tasks: TaskInfo[] }
   | { type: 'permissions'; permissions: PermissionRequestInfo[] }
-  | { type: 'status'; activeAgentId?: string; step?: TurnStep; queue: string[]; asking?: { from: string; to: string } }
+  | { type: 'status'; activeAgentId?: string; step?: TurnStep; waitsFor?: string; queue: string[]; asking?: { from: string; to: string } }
   | { type: 'settings'; settings: RoomSettings }
   | { type: 'agent-log'; agentId: string; line: string };
 

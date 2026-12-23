@@ -51,7 +51,7 @@ const metaOf = (s: Session): SessionMeta => ({ ...s.meta, count: s.room.messages
 const listOf = (dir: string) => sessions.filter((s) => s.room.projectDir === dir).map(metaOf).sort((a, b) => b.updatedAt - a.updatedAt);
 const sessionsState = () => {
   const dir = active.room.projectDir;
-  return { activeId: active.meta.id, parallel: true, list: listOf(dir), others: DIRS.filter((d) => d !== dir).map((d) => ({ dir: d, list: listOf(d) })) };
+  return { activeId: active.meta.id, list: listOf(dir), others: DIRS.filter((d) => d !== dir).map((d) => ({ dir: d, list: listOf(d) })) };
 };
 let told: ReturnType<typeof setTimeout> | undefined;
 const tellSessions = () => {
@@ -443,7 +443,7 @@ const actions: Record<string, (b: any) => unknown> = {
   'project.open': (b) => {
     const list = listOf(b.dir);
     if (!list.length) throw new Error('예시 화면에서는 예시 폴더만 열 수 있어요');
-    active = found(list[0].id);
+    active = found(b.session ?? list[0].id);
     page.project = b.dir;
     tellAll();
     return b.dir;

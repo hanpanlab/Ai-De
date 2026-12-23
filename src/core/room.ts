@@ -7,12 +7,14 @@ import type { Checkpoints } from './checkpoints';
 import { onlyReads, readCommand, type CommandReading } from './command';
 import * as G from './git';
 import { cleanHooks, copyIntoTask, failText, runHook, type HookResult } from './hooks';
+import { ProjectFolder, type FolderSession } from './folder';
 import { againBrief, jobLive, Jobs, leaderRules, liveNote, partText, planFromLines, readPlan, REDO_LIMITS, wholeBrief, wholeText, workBrief, type JobHost, type Plan } from './jobs';
 import { newFolder, notMade, workBegins, workEnds } from './ignored';
 import { realInside, within } from './paths';
 import { directives, emojiOf, MAX_GIVEN, MAX_REACTIONS } from './reactions';
 import { MAX_INPUT } from './tooldetail';
 import {
+  castOf,
   DEFAULT_SETTINGS,
   listens,
   type AgentDriver,
@@ -101,6 +103,13 @@ export interface RoomOptions {
   settings?: Partial<RoomSettings>;
   messages?: ChatMessage[];
   tasks?: TaskInfo[];
+  /** What it shares with the other open sessions of the same project; alone in it, it makes its own from `tasks`. */
+  folder?: ProjectFolder;
+  /** Its session's id, on the tasks that are its to run, and the session's name. */
+  sessionId?: string;
+  title?(): string;
+  /** Whether it is the one the user has open: only that one follows the clock (schedules). Missing: yes. */
+  open?(): boolean;
   worktreeRoot: string;
   createDriver(profile: AgentProfile, cwd: string, log: (line: string) => void, ctx?: { taskId?: string }): AgentDriver;
   onEvent(ev: RoomEvent): void;
@@ -247,6 +256,12 @@ function keptNote(kept: KeptFile[]): string {
   );
 }
 
+/**
+ * Whether an agent asks the app before it changes files when it leads: one that calls an API can't do otherwise, and
+ * Claude Code and Antigravity do so in their default mode. Codex writes in the folder without a word.
+ */
+const asksFirst = (p: AgentProfile): boolean => p.driver === 'api' || p.modes?.leader === 'default';
+
 /** One main-room turn. stop() marks it and wakes whatever the turn is waiting on. */
 interface Turn {
   stopped: boolean;
@@ -256,6 +271,17 @@ interface Turn {
   alone?: boolean;
   /** What the leader handed in with plan_tasks; it counts once the turn has ended well. */
   plan?: Plan;
+  /** The checkpoint from before its changes, and how many turns had changed files when it was made (ProjectFolder.edits). */
+  before?: string | null;
+  edits: number;
+  /** The one from after them. */
+  after?: string | null;
+  /** The user's message that has the same checkpoint. */
+  round?: ChatMessage;
+  /** The project's files are asked for, for this turn to change; false when it was stopped first. */
+  files?: Promise<boolean>;
+  /** It changed files while another session had them, and the user was told. */
+  loose?: boolean;
   /** Resolves when the turn is stopped; race slow steps against it. */
   wake: Promise<void>;
   stop(): void;
@@ -269,6 +295,7 @@ function newTurn(): Turn {
   const wake = new Promise<void>((r) => (fire = r));
   const t: Turn = {
     stopped: false,
+    edits: 0,
     wake,
     stop: () => {
       t.stopped = true;
@@ -458,8 +485,9 @@ function stripCode(text: string): string {
   return text.replace(/\r\n/g, '\n').replace(FENCED, ' ').replace(/```[\s\S]*?```/g, ' ').replace(/`[^`\n]*`/g, ' ');
 }
 
-export class Room {
+export class Room implements FolderSession {
   readonly projectDir: string;
+  readonly folder: ProjectFolder;
   private profiles: AgentProfile[];
   private settings: RoomSettings;
   private messages: ChatMessage[];
@@ -467,34 +495,25 @@ export class Room {
   private lastN = 0;
   /** Reactions each agent hasn't heard of yet: the ones to its own messages, and the user's to anybody's. */
   private reactNews = new Map<string, { m: ChatMessage; by: string; emoji: string }[]>();
-  private tasks: TaskInfo[];
-  private drivers = new Map<string, AgentDriver>();
-  private taskDrivers = new Map<string, AgentDriver>();
-  /** A task's own command running now (setup, check, after-merge), to stop it. */
-  private taskHooks = new Map<string, { abort: AbortController; done: Promise<HookResult> }>();
-  /** Per task: files its setup made or copied, as setup left them; they stay out of the task's commit. */
-  private setupKeep = new Map<string, Map<string, string>>();
-  /** Each running task's run, so a discard can wait until its agent has let go of the folder. */
-  private taskRuns = new Map<string, Promise<void>>();
-  /** Tasks and follow-ups asked for that are not in the list yet (git is being asked, or an earlier run is still ending). */
+  // The project's, whichever of its sessions they came from (see ProjectFolder).
+  private readonly tasks: ProjectFolder['tasks'];
+  private readonly taskDrivers: ProjectFolder['taskDrivers'];
+  private readonly taskHooks: ProjectFolder['taskHooks'];
+  private readonly setupKeep: ProjectFolder['setupKeep'];
+  private readonly taskRuns: ProjectFolder['taskRuns'];
+  private readonly toldLost: ProjectFolder['toldLost'];
+  private readonly cameInCheck: ProjectFolder['cameInCheck'];
+  private readonly discarding: ProjectFolder['discarding'];
+  private readonly mergeWaits: ProjectFolder['mergeWaits'];
+  private readonly merging: ProjectFolder['merging'];
+  private readonly drivers = new Map<string, AgentDriver>();
+  /**
+   * What this session is at that shows on none of its tasks yet, or no more: one asked for that is not in the list (git
+   * is being asked, or an earlier run is still ending), a discard, a step in the order of merges.
+   */
   private accepting = 0;
-  /** The uncommitted changes of a task the user was last asked about before a merge; 'unread' when git couldn't list them. */
-  private toldLost = new Map<string, G.Uncommitted[] | 'unread'>();
-  /** New files that came up in a task's folder while the check ran there: made by it, or put there by the user meanwhile. */
-  private cameInCheck = new Map<string, Set<string>>();
   /** Schedules whose tasks are being made. */
   private schedulesStarting = new Map<string, Promise<TaskInfo[]>>();
-  /** Tasks being discarded: merge, PR and check refuse them meanwhile. */
-  private discarding = new Set<string>();
-  /** Merges (and the commands after them) one at a time: two `git merge` in one project would trip over each other. */
-  private mergeChain: Promise<unknown> = Promise.resolve();
-  /** Steps in the chain not finished yet, and what runs now (shown on a merge that waits). */
-  private mergeDepth = 0;
-  private mergeNow?: string;
-  /** Merges waiting their turn, each with how to take it out of the line (a cancel or a discard). */
-  private mergeWaits = new Map<string, () => void>();
-  /** Each task's merge under way, so a discard can wait until it has let go of the task. */
-  private merging = new Map<string, Promise<void>>();
   private cursor = new Map<string, number>();
   private introduced = new Set<string>();
   /** Instructions each agent's session last received, to re-send them after an edit. */
@@ -539,8 +558,6 @@ export class Room {
   private disposed = false;
   /** An agent took part at some time since this room opened. */
   private hadAgents: boolean;
-  /** Tasks whose follow-up was taking in the project's latest commit when the app stopped: init() takes that merge back. */
-  private unfinishedSyncs: string[] = [];
   private scheduleTimer?: NodeJS.Timeout;
   private schedulesRunning = false;
   /** The look at which files open tasks share: waiting to run, running, and whether to run again after it. */
@@ -562,18 +579,20 @@ export class Room {
     if (!opts.settings) this.settings.executorIds = this.members().slice(0, 1).map((p) => p.id);
     // Conversations from before messages had numbers get them here.
     this.messages = (opts.messages ?? []).map((m) => ({ ...m, streaming: false, n: (this.lastN = Math.max(this.lastN + 1, m.n ?? 0)) }));
-    this.tasks = (opts.tasks ?? []).map((t): TaskInfo => {
-      const x: TaskInfo = { ...t, stage: undefined, waiting: undefined, discarding: undefined, followUp: undefined };
-      if (t.status !== 'running' && t.status !== 'queued') return x;
-      // A follow-up on a done task leaves it as it was; one that was taking in the latest commit is taken back in init().
-      if (t.followUp?.from === 'done') {
-        if (t.followUp.sync) this.unfinishedSyncs.push(t.id);
-        return { ...x, status: 'done', note: '앱이 다시 시작돼서 후속 지시가 중단됐어요. 작업은 그 전 그대로예요.' };
-      }
-      return { ...x, status: 'cancelled', error: '앱이 다시 시작돼서 중단됐어요' };
-    });
-    // What changes from here on is news for the log; the finished ones aren't.
-    for (const t of opts.tasks ?? []) this.taskSeen.set(t.id, t.status);
+    this.folder = opts.folder ?? new ProjectFolder(opts.tasks);
+    this.folder.sessions.add(this);
+    ({
+      tasks: this.tasks,
+      taskDrivers: this.taskDrivers,
+      taskHooks: this.taskHooks,
+      setupKeep: this.setupKeep,
+      taskRuns: this.taskRuns,
+      toldLost: this.toldLost,
+      cameInCheck: this.cameInCheck,
+      discarding: this.discarding,
+      mergeWaits: this.mergeWaits,
+      merging: this.merging,
+    } = this.folder);
     this.jobs = new Jobs(this.jobHost());
     for (const m of this.messages) if (m.job) Jobs.wake(m.job, this.tasks);
     // Fresh agent sessions after a restart get the recent context once, marked as already answered.
@@ -589,13 +608,16 @@ export class Room {
       }, 30000);
       this.scheduleTimer.unref?.();
     }
-    for (const id of this.unfinishedSyncs.splice(0)) {
+    for (const id of this.folder.unfinishedSyncs.splice(0)) {
       const t = this.tasks.find((x) => x.id === id);
       const left = t && (await this.takeBackMerge(t));
       if (left) t.note = `앱이 다시 시작돼서 최신 반영이 중단됐어요.${left}`;
     }
     // The app ended in the middle of a check (see checkCommit). Not waited for: what a setup installed takes a while to go.
-    const checks = (await fsp.readdir(this.opts.worktreeRoot).catch(() => [] as string[])).filter((n) => n.startsWith(CHECK_DIR));
+    // Only at first: later on, a check of another session may be running in one.
+    const untidy = this.folder.untidy;
+    this.folder.untidy = false;
+    const checks = untidy ? (await fsp.readdir(this.opts.worktreeRoot).catch(() => [] as string[])).filter((n) => n.startsWith(CHECK_DIR)) : [];
     for (const n of checks) void G.removeWorktree(this.projectDir, path.join(this.opts.worktreeRoot, n)).catch(() => undefined);
     // Nor for this, for the same reason.
     void this.jobs.tidy().catch(() => undefined);
@@ -604,7 +626,7 @@ export class Room {
 
   /** Every 30 seconds while tasks are open: a new project commit (made outside the tasks) means overlaps change. */
   private async watchProjectHead(): Promise<void> {
-    if (!this.gitRepo || this.disposed || this.overlapTimer || this.overlapRun) return;
+    if (!this.gitRepo || this.disposed || this.overlapTimer || this.overlapRun || this.opts.open?.() === false) return;
     if (!this.tasks.some((t) => t.status === 'running' || t.status === 'done' || t.status === 'failed' || t.status === 'cancelled')) return;
     const head = await G.headCommit(this.projectDir);
     if (head && head !== this.overlapHead) this.scheduleOverlaps(0);
@@ -615,12 +637,14 @@ export class Room {
   snapshot(): RoomSnapshot {
     return {
       projectDir: this.projectDir,
+      sessionId: this.opts.sessionId,
       settings: this.settings,
       messages: this.messages,
       tasks: this.tasks,
       permissions: [...this.permissions.values()].map((p) => p.info),
       activeAgentId: this.active,
       step: this.step,
+      waitsFor: this.waitsFor,
       queue: this.queue.map((q) => q.agentId),
       isGitRepo: this.gitRepo,
       asking: this.asking,
@@ -691,26 +715,56 @@ export class Room {
     this.emitStatus();
   }
 
-  private emitStatus(): void {
-    this.emit({ type: 'status', activeAgentId: this.active, step: this.step, queue: this.queue.map((q) => q.agentId), asking: this.asking });
+  /** The session whose turn changes files, while a turn here waits for that. */
+  private get waitsFor(): string | undefined {
+    return this.step === 'files' ? this.folder.editing?.title() : undefined;
   }
 
-  /** Each task's state as last written to the log. */
-  private taskSeen = new Map<string, string>();
+  private emitStatus(): void {
+    this.emit({ type: 'status', activeAgentId: this.active, step: this.step, waitsFor: this.waitsFor, queue: this.queue.map((q) => q.agentId), asking: this.asking });
+  }
 
   private noteTasks(): void {
+    const seen = this.folder.taskSeen;
     for (const t of this.tasks) {
       const now = t.status + (t.stage ? `/${t.stage}` : '');
-      if (this.taskSeen.get(t.id) === now) continue;
-      this.opts.note?.('작업', `#${t.id} @${t.agentId} ${this.taskSeen.get(t.id) ?? '새 작업'} → ${now}${t.status === 'failed' && t.error ? `: ${logLine(t.error)}` : ''}`);
-      this.taskSeen.set(t.id, now);
+      if (seen.get(t.id) === now) continue;
+      this.opts.note?.('작업', `#${t.id} @${t.agentId} ${seen.get(t.id) ?? '새 작업'} → ${now}${t.status === 'failed' && t.error ? `: ${logLine(t.error)}` : ''}`);
+      seen.set(t.id, now);
     }
   }
 
   private emitTasks(): void {
     if (this.opts.note) this.noteTasks();
-    this.emit({ type: 'tasks', tasks: this.tasks.map((t) => ({ ...t })) });
+    for (const s of this.folder.sessions) s.tellTasks();
     this.schedulePersist();
+  }
+
+  tellTasks(): void {
+    this.emit({ type: 'tasks', tasks: this.tasks.map((t) => ({ ...t })) });
+  }
+
+  get id(): string {
+    return this.opts.sessionId ?? '';
+  }
+
+  title(): string {
+    return this.opts.title?.() ?? '';
+  }
+
+  hear(text: string): void {
+    this.system(text, true);
+  }
+
+  /** Its run, its command or its merge is this session's: another one of the same folder leaves it alone. */
+  private mine(t: TaskInfo): boolean {
+    return t.session === this.opts.sessionId;
+  }
+
+  /** Something is done with a task, from this session: nothing else is, meanwhile. */
+  private lock(t: TaskInfo, stage: TaskStage): void {
+    t.session = this.opts.sessionId;
+    t.stage = stage;
   }
 
   private emitPermissions(): void {
@@ -974,7 +1028,7 @@ export class Room {
     for (const id of changed) await this.dropDriver(id);
     for (const p of profiles) if (!this.cursor.has(p.id)) this.joins(p.id);
     // One connected just now joins the conversation that is open: that is where the user connected it.
-    const joined = came.filter((id) => !this.settings.memberIds.includes(id));
+    const joined = this.opts.open?.() === false ? [] : came.filter((id) => !this.settings.memberIds.includes(id));
     for (const id of joined) this.joins(id);
     if (joined.length) this.updateSettings(this.castWith([...this.settings.memberIds, ...joined]));
     // The first AI connected with the project already open edits, as the first one on does in a new project.
@@ -1005,7 +1059,14 @@ export class Room {
     }
     this.emit({ type: 'settings', settings: this.settings });
     this.schedulePersist();
+    for (const s of this.folder.sessions) if (s !== this) s.follow(this.settings);
     return this.settings;
+  }
+
+  /** The settings of the project are the same in all its sessions; who takes part in one, and as what, is its own. */
+  follow(settings: RoomSettings): void {
+    this.settings = { ...settings, ...castOf(this.settings) } as RoomSettings;
+    this.emit({ type: 'settings', settings: this.settings });
   }
 
   leaderId(): string | undefined {
@@ -1289,10 +1350,9 @@ export class Room {
     };
   }
 
-  /** True while a turn runs, turns are queued or a task is running. */
+  /** True while a turn runs, turns are queued or a task of this session is running. */
   isBusy(): boolean {
-    // mergeDepth: an after-merge command still waiting its turn has no stage on its (merged) task yet.
-    return this.turnRunning() || this.accepting > 0 || this.jobs.busy() || this.discarding.size > 0 || this.mergeDepth > 0 || this.tasks.some((t) => t.status === 'running' || t.status === 'queued' || !!t.stage);
+    return this.turnRunning() || this.accepting > 0 || this.jobs.busy() || this.tasks.some((t) => this.mine(t) && (t.status === 'running' || t.status === 'queued' || !!t.stage));
   }
 
   /** Counts as busy until it is done: with the project or the conversation closed meanwhile, what was asked for would be gone. */
@@ -1306,7 +1366,7 @@ export class Room {
   }
 
   /** A main-room turn runs or waits (parallel tasks work in their own folders and don't count). */
-  private turnRunning(): boolean {
+  turnRunning(): boolean {
     return !!this.active || this.queue.length > 0 || !!this.asking;
   }
 
@@ -1377,8 +1437,13 @@ export class Room {
         const from = Date.now();
         this.opts.note?.('차례', `@${item.agentId} 시작${item.review ? ' (자동 리뷰)' : ''}`);
         this.turnEnd = '';
-        await this.runTurn(item);
-        this.opts.note?.('차례', `@${item.agentId} 끝 ${((Date.now() - from) / 1000).toFixed(1)}초 ${this.turnEnd || (this.turn?.stopped ? '중단됨' : '')}`.trimEnd());
+        this.turn = undefined;
+        try {
+          await this.runTurn(item);
+        } finally {
+          this.letFilesGo();
+        }
+        this.opts.note?.('차례', `@${item.agentId} 끝 ${((Date.now() - from) / 1000).toFixed(1)}초 ${this.turnEnd || ((this.turn as Turn | undefined)?.stopped ? '중단됨' : '')}`.trimEnd());
       }
     } finally {
       this.pumping = false;
@@ -1606,9 +1671,12 @@ export class Room {
     this.emitStatus();
     // The message this turn is about: another one may be sent while the point is saved.
     const round = this.roundUser;
-    const before = await this.snap(`@${profile.id} 차례 전`);
-    if (before && round && !round.checkpoint) {
-      round.checkpoint = before;
+    if (role === 'leader' && !asksFirst(profile) && !(await this.takeFiles(turn))) return;
+    turn.edits = this.folder.edits;
+    turn.before = await this.snap(`@${profile.id} 차례 전`);
+    if (turn.before && round && !round.checkpoint) {
+      round.checkpoint = turn.before;
+      turn.round = round;
       this.emitMessage(round, true);
     }
     if (turn.stopped) return;
@@ -1662,6 +1730,7 @@ export class Room {
         onTool: (t, d) => {
           this.trackTool(msg, t, d);
           this.checkAdvisorTool(profile, roleNow(), t, d);
+          if (roleNow() === 'leader') this.sawTool(profile, turn, t, d);
           this.emitMessage(msg);
         },
         ...this.progressEvents(msg),
@@ -1703,9 +1772,12 @@ export class Room {
     this.dropPermissions((p) => p.agentId === profile.id && !p.taskId);
     this.endRunning(profile.id);
     await this.endAsk(profile.id);
-    // Record what the turn changed on disk, even when it failed or was stopped, so it can be undone.
+    // Record what the turn changed on disk, even when it failed or was stopped, so it can be undone. What another
+    // session changed meanwhile was not this turn.
+    const before = this.folder.tryHold(turn, this) && turn.edits === this.folder.edits ? turn.before : null;
     if (before) this.setStep('saving');
     const after = before ? await this.snap(`@${profile.id} 차례 뒤`) : null;
+    turn.after = after;
     if (before && after && before !== after) {
       try {
         const changes = await this.opts.checkpoints!.changes(before, after);
@@ -1723,6 +1795,62 @@ export class Room {
     const text = msg.text;
     if (turn.leads && roleNow() === 'leader' && this.settings.mode === 'parallel') await this.takePlan(msg, turn);
     this.route(profile, roleNow(), text, msg, item);
+  }
+
+  // ---------------------------------------------------------------- one session at a time changes the project's files
+
+  /** Before a turn changes files: waits while a turn of another session does. False when it was stopped first. */
+  private takeFiles(turn: Turn): Promise<boolean> {
+    return (turn.files ??= this.waitForFiles(turn));
+  }
+
+  private async waitForFiles(turn: Turn): Promise<boolean> {
+    if (!this.folder.tryHold(turn, this)) {
+      const was = this.step;
+      this.setStep('files');
+      const got = await this.folder.hold(turn, this, turn.wake);
+      if (this.turn === turn) this.setStep(was);
+      if (!got) return false;
+    }
+    // Others changed files since this turn's checkpoint was made: undoing this one must leave that be.
+    if (turn.before && turn.edits !== this.folder.edits) this.beginAt(turn, await this.snap('파일을 고치기 전'));
+    return !turn.stopped;
+  }
+
+  private beginAt(turn: Turn, checkpoint: string | null | undefined): void {
+    turn.edits = this.folder.edits;
+    if (!checkpoint) return;
+    if (turn.round && turn.round.checkpoint === turn.before) {
+      turn.round.checkpoint = checkpoint;
+      this.emitMessage(turn.round, true);
+    }
+    turn.before = checkpoint;
+  }
+
+  /**
+   * A change nobody was asked about first: the user may have given the agent itself leave for some commands. The files
+   * are the turn's from then on; while another session has them, the user is told that the two may have met.
+   */
+  private sawTool(profile: AgentProfile, turn: Turn, t: ToolEvent, d?: ToolDetail): void {
+    if (turn.files || turn.loose || !this.changed(t, this.projectDir, d)) return;
+    if (this.folder.tryHold(turn, this)) {
+      turn.files = Promise.resolve(true);
+      if (turn.edits !== this.folder.edits) this.beginAt(turn, this.folder.lastEdit);
+    } else if (t.status === 'completed') {
+      turn.loose = true;
+      this.system(`⚠ 「${this.folder.editing?.title() ?? ''}」 세션이 파일을 고치는 동안 ${profile.name}도 이 앱에 묻지 않고 ${t.kind === 'execute' ? '명령을 실행했어요' : '파일을 고쳤어요'}: ${t.title}. 서로 덮어쓴 곳이 없는지 「변경」 탭에서 확인해 주세요.`);
+    }
+  }
+
+  /** The turn is over: the next one that waits may change files. */
+  private letFilesGo(): void {
+    const turn = this.turn;
+    if (!turn || !this.folder.holds(turn)) return;
+    if (turn.files || (turn.after && turn.after !== turn.before)) {
+      this.folder.edits++;
+      this.folder.lastEdit = turn.after ?? undefined;
+    }
+    this.folder.release(turn);
   }
 
   // ---------------------------------------------------------------- checkpoints
@@ -1755,14 +1883,6 @@ export class Room {
     return r.id;
   }
 
-  private filesTurn: Promise<unknown> = Promise.resolve();
-  /** One at a time: a restore, and each change the user makes to the project's files in the app. */
-  changeFiles<T>(fn: () => Promise<T>): Promise<T> {
-    const run = this.filesTurn.then(fn, fn);
-    this.filesTurn = run.catch(() => undefined);
-    return run;
-  }
-
   private requireCheckpoints(): Checkpoints {
     const cp = this.opts.checkpoints;
     if (!cp) throw new Error('되돌리기 저장소가 없어요');
@@ -1782,21 +1902,25 @@ export class Room {
   /** Puts the project's files back to a checkpoint and tells the agents which files changed. */
   async checkpointRestore(id: string): Promise<{ total: number; failed: number }> {
     if (this.turnRunning()) throw new Error('에이전트가 답하는 중에는 되돌릴 수 없어요. 끝나거나 중단한 뒤에 해 주세요.');
-    if (this.mergeDepth > 0) throw new Error('병합이나 병합 후 명령이 도는 중에는 되돌릴 수 없어요. 끝난 뒤에 해 주세요.');
+    const other = this.folder.turning(this);
+    if (other) throw new Error(`「${other.title()}」 세션에서 에이전트가 답하는 중이에요. 끝나거나 중단한 뒤에 되돌려 주세요.`);
+    if (this.folder.mergeDepth > 0) throw new Error('병합이나 병합 후 명령이 도는 중에는 되돌릴 수 없어요. 끝난 뒤에 해 주세요.');
     const cp = this.requireCheckpoints();
     // Merges wait for it, and so do files saved in the app: a change made between the backup and the restore would be
     // overwritten without being in the backup.
-    const r = await this.inMergeOrder('파일 되돌리기 작업', () => this.changeFiles(() => cp.restore(id)));
+    const r = await this.inMergeOrder('파일 되돌리기 작업', () => this.folder.changeFiles(() => cp.restore(id)));
     const n = r.changes.length;
     const names = r.changes.slice(0, 8).map((c) => c.path).join(', ') + (n > 8 ? ` 외 ${n - 8}개` : '');
     const failed = r.failed ? `\n파일 ${r.failed}개는 되돌리지 못했어요. 파일을 쓰는 프로그램을 닫고 다시 해 주세요: ${r.errors.join('; ').slice(0, 600)}` : '';
     const left = keptNote(r.kept);
+    const told = `사용자가 프로젝트 파일 ${n}개를 이전 상태로 되돌렸어요: ${names}. 에이전트들은 이 파일들을 다시 읽고 작업하세요.`;
+    if (n) for (const s of this.folder.sessions) if (s !== this) s.hear(told);
     this.addMessage({
       author: 'system',
       kind: 'system',
       share: n > 0,
       text: n
-        ? `사용자가 프로젝트 파일 ${n}개를 이전 상태로 되돌렸어요: ${names}. 에이전트들은 이 파일들을 다시 읽고 작업하세요.${failed}${left}`
+        ? `${told}${failed}${left}`
         : `${r.failed ? '되돌린 파일이 없어요.' : '바꿀 파일이 없었어요. 이미 그 상태예요.'}${failed}${left}`,
       files: n ? { before: r.backup, after: id, changes: r.changes.slice(0, MAX_LISTED), total: n } : undefined,
       undo: n ? r.backup : undefined,
@@ -2051,14 +2175,18 @@ export class Room {
     return !command.endsWith('…') && command.length < MAX_INPUT && onlyReads(command, cwd);
   }
 
+  /** Whether a tool that ran did more than read. `cwd`: the folder its agent is in. */
+  private changed(t: ToolEvent, cwd: string, d?: ToolDetail): boolean {
+    if (t.mcpServer === BRIDGE_SERVER) return false; // asking another agent is not an edit
+    if (!t.kind || !['edit', 'delete', 'move', 'execute'].includes(t.kind)) return false;
+    if (t.status === 'failed' || t.status === 'pending') return false;
+    return !(t.kind === 'execute' && this.looks(t, cwd, d?.command));
+  }
+
   /** Tells the user of an advisor that did more than read. `cwd`: the folder it is in. */
   private checkAdvisorTool(profile: AgentProfile, role: Role, t: ToolEvent, d?: ToolDetail, cwd = this.projectDir): void {
-    const { kind, status, title } = t;
-    if (role !== 'advisor') return;
-    if (t.mcpServer === BRIDGE_SERVER) return; // asking another agent is not an edit
-    if (!kind || !['edit', 'delete', 'move', 'execute'].includes(kind)) return;
-    if (status === 'failed' || status === 'pending') return;
-    if (kind === 'execute' && this.looks(t, cwd, d?.command)) return;
+    const { kind, title } = t;
+    if (role !== 'advisor' || !this.changed(t, cwd, d)) return;
     const key = `${profile.id}:${t.id}`;
     if (this.warned.has(key)) return;
     this.warned.add(key);
@@ -2127,6 +2255,24 @@ export class Room {
   }
 
   private async decidePermission(profile: AgentProfile, role: Role, ask: PermissionAsk, taskId?: string): Promise<string | null> {
+    const turn = this.turn;
+    const choice = await this.permissionFor(profile, role, ask, taskId);
+    const yes = ask.options.find((o) => o.optionId === choice)?.kind.startsWith('allow');
+    // A task has a folder of its own.
+    if (!yes || taskId || !turn || !this.mayChange(ask) || (await this.takeFiles(turn))) return choice;
+    return null;
+  }
+
+  /** Whether what is asked for may change the project's files. A mode the agent goes on in may let it do so without asking. */
+  private mayChange(ask: PermissionAsk): boolean {
+    const kind = ask.kind ?? 'other';
+    if (['edit', 'delete', 'move'].includes(kind)) return true;
+    if (ask.mcpServer || ['read', 'search', 'fetch', 'think'].includes(kind)) return false;
+    const command = ask.command ?? (kind === 'execute' ? (ask.detail ?? ask.title) : undefined);
+    return command === undefined || !onlyReads(command, this.projectDir);
+  }
+
+  private async permissionFor(profile: AgentProfile, role: Role, ask: PermissionAsk, taskId?: string): Promise<string | null> {
     // Never the agent's own "always": how far that goes is the agent's to say, so only the user can choose it.
     const allow = ask.options.find((o) => o.kind === 'allow_once');
     const reject = ask.options.find((o) => o.kind === 'reject_once') ?? ask.options.find((o) => o.kind.startsWith('reject'));
@@ -2190,6 +2336,8 @@ export class Room {
       dirty: () => G.changedPaths(this.projectDir),
       uncommitted: () => G.changedInside(this.projectDir),
       commitProject: async () => {
+        const other = this.folder.editing;
+        if (other && other !== this) throw new Error(`「${other.title()}」 세션이 파일을 고치는 중이라 지금 커밋하면 고치다 만 것이 들어가요. 끝난 뒤에 시작해 주세요.`);
         const files = await G.changedInside(this.projectDir);
         const out = this.opts.leadsOut?.(files) ?? [];
         if (out.length) throw new Error(`다른 곳으로 이어지는 폴더가 있어서 커밋하지 않았어요: ${out.slice(0, 5).join(', ')}. .gitignore에 넣거나 「변경」 탭에서 골라 커밋해 주세요.`);
@@ -2246,7 +2394,7 @@ export class Room {
         if (!this.profile(t.agentId)?.enabled) throw new Error(`@${t.agentId} 연결이 끊겨 있어요. 다시 연결한 뒤에 합쳐 주세요.`);
         const state = this.jobs.of(t)?.job.state;
         await this.runEnded(t);
-        t.stage = 'sync';
+        this.lock(t, 'sync');
         this.emitTasks();
         let r: { head: string; conflicts?: string[] };
         try {
@@ -2442,7 +2590,7 @@ export class Room {
 
   /** Starts the schedules whose time has come today (checked every 30 s). A time missed by more than 10 minutes is skipped. */
   async runDueSchedules(): Promise<void> {
-    if (this.disposed || this.schedulesRunning) return;
+    if (this.disposed || this.schedulesRunning || this.opts.open?.() === false) return;
     this.schedulesRunning = true;
     try {
       const now = this.now();
@@ -2553,19 +2701,30 @@ export class Room {
       baseCommit,
       createdAt: Date.now(),
       createdBy,
+      session: this.opts.sessionId,
       ...more,
     };
     this.tasks.push(task);
     return task;
   }
 
+  /** The limit is the project's: a place that is free now may be for a task of another session. */
   private startQueuedTasks(): void {
+    for (const s of [...this.folder.sessions]) s.startOwnTasks();
+  }
+
+  taskSlots(): number {
+    return this.jobs.slots();
+  }
+
+  startOwnTasks(): void {
     if (this.disposed) return;
     // A review or a check of a job's part takes an agent or the machine as a task does.
-    const running = this.tasks.filter((t) => t.status === 'running').length + this.jobs.slots();
+    let running = this.tasks.filter((t) => t.status === 'running').length;
+    for (const s of this.folder.sessions) running += s.taskSlots();
     let slots = this.settings.maxConcurrentTasks - running;
     for (const t of this.tasks) {
-      if (t.status !== 'queued') continue;
+      if (t.status !== 'queued' || !this.mine(t)) continue;
       if (!this.profile(t.agentId)?.enabled) {
         void this.endWithoutAgent(t);
         continue;
@@ -2609,7 +2768,7 @@ export class Room {
       return '';
     }
     // A sync waiting for its agent left a merge with conflicts in the folder: take it back, the task locked till then.
-    t.stage = 'sync';
+    this.lock(t, 'sync');
     this.emitTasks();
     try {
       return await this.takeBackMerge(t);
@@ -2917,6 +3076,7 @@ export class Room {
 
   private queueFollowUp(t: TaskInfo, f: TaskFollowUp): void {
     t.followUp = f;
+    t.session = this.opts.sessionId;
     t.status = 'queued';
     this.emitTasks();
     this.startQueuedTasks();
@@ -2974,7 +3134,7 @@ export class Room {
   private async prepareTask(task: TaskInfo): Promise<boolean> {
     const h = this.settings.hooks;
     if (!h || (!h.copy.length && !h.setup)) return true;
-    task.stage = 'setup';
+    this.lock(task, 'setup');
     task.unready = true;
     this.emitTasks();
     try {
@@ -3015,7 +3175,7 @@ export class Room {
   private async runCheck(t: TaskInfo, command: string, commit?: () => Promise<string | undefined>): Promise<HookResult> {
     if (!existsSync(t.worktree)) throw new Error(`작업 폴더가 없어요: ${t.worktree}`);
     const prev = t.stage;
-    t.stage = 'check';
+    this.lock(t, 'check');
     this.emitTasks();
     try {
       // With the looks before and after as part of it: a stop in the first finds something to stop, and the folder is free after the last.
@@ -3086,7 +3246,7 @@ export class Room {
   }
 
   private async runPostMerge(t: TaskInfo, command: string): Promise<void> {
-    t.stage = 'postMerge';
+    this.lock(t, 'postMerge');
     this.emitTasks();
     try {
       const r = await this.runTaskHook(t, 'postMerge', command, this.projectDir);
@@ -3136,7 +3296,7 @@ export class Room {
         this.emitTasks();
       }
       if (this.disposed) throw new Error('프로젝트를 닫아서 하지 않았어요');
-      this.mergeNow = label;
+      this.folder.mergeNow = label;
       // Merges still waiting now wait for this one.
       for (const id of this.mergeWaits.keys()) {
         const w = this.tasks.find((x) => x.id === id);
@@ -3146,17 +3306,19 @@ export class Room {
       try {
         return await fn();
       } finally {
-        this.mergeNow = undefined;
+        this.folder.mergeNow = undefined;
       }
     };
-    const waits = this.mergeDepth > 0;
-    this.mergeDepth++;
-    const run = this.mergeChain.then(step, step).finally(() => this.mergeDepth--);
-    this.mergeChain = run.catch(() => undefined);
+    const waits = this.folder.mergeDepth > 0;
+    this.folder.mergeDepth++;
+    // An after-merge command still waiting its turn has no stage on its (merged) task yet.
+    this.accepting++;
+    const run = this.folder.mergeChain.then(step, step).finally(() => (this.folder.mergeDepth--, this.accepting--));
+    this.folder.mergeChain = run.catch(() => undefined);
     if (!t || !waits) return run;
     let cancel!: () => void;
     const cancelled = new Promise<never>((_, reject) => (cancel = () => reject(new Error('병합 대기를 취소했어요'))));
-    t.waiting = `${this.mergeNow ?? '앞의 병합'}이 끝나기를 기다려요`;
+    t.waiting = `${this.folder.mergeNow ?? '앞의 병합'}이 끝나기를 기다려요`;
     mine = () => {
       gaveUp = true;
       t.waiting = undefined;
@@ -3250,7 +3412,7 @@ export class Room {
       throw uncommittedError(uncommittedText(t, unasked, this.cameInCheck.get(t.id)));
     }
     // The stage is the lock: a second merge click or a discard waits for this one.
-    t.stage = 'merge';
+    this.lock(t, 'merge');
     this.emitTasks();
     const run = this.mergeNowOrLater(t, opts, left);
     this.merging.set(t.id, run);
@@ -3477,7 +3639,7 @@ export class Room {
       return this.syncTask(id);
     }
     const profile = this.profile(t.agentId);
-    t.stage = 'sync';
+    this.lock(t, 'sync');
     this.emitTasks();
     let conflict: { head: string; files: string[] } | undefined;
     try {
@@ -3633,7 +3795,7 @@ export class Room {
     this.notInJob(t);
     this.notDiscarding(t);
     if (t.stage) throw new Error(`작업 #${t.id}에서 ${STAGE_LABEL[t.stage]}이 진행 중이에요`);
-    t.stage = 'pr';
+    this.lock(t, 'pr');
     this.emitTasks();
     return t;
   }
@@ -3664,6 +3826,7 @@ export class Room {
     // From here a merge in its check gives up, and a new merge, PR or check is refused; windows show it.
     this.discarding.add(id);
     t.discarding = true;
+    this.accepting++;
     this.emitTasks();
     try {
       if (t.status === 'running' || t.status === 'queued') await this.cancelTask(id);
@@ -3682,6 +3845,7 @@ export class Room {
       this.scheduleOverlaps();
       this.noteLeftover(t, left);
     } finally {
+      this.accepting--;
       this.discarding.delete(id);
       if (t.discarding) {
         t.discarding = undefined;
@@ -3705,6 +3869,7 @@ export class Room {
     this.stop();
     this.flush();
     this.disposed = true;
+    this.folder.sessions.delete(this);
     clearInterval(this.scheduleTimer);
     this.scheduleTimer = undefined;
     clearTimeout(this.overlapTimer);
@@ -3712,12 +3877,14 @@ export class Room {
     await this.overlapRun;
     for (const t of this.emitTimers.values()) clearTimeout(t);
     this.emitTimers.clear();
-    const hooks = [...this.taskHooks.values()];
+    const own = this.tasks.filter((t) => this.mine(t)).map((t) => t.id);
+    const hooks = own.flatMap((id) => this.taskHooks.get(id) ?? []);
     for (const h of hooks) h.abort.abort();
     await Promise.all(hooks.map((h) => h.done.catch(() => undefined)));
-    const all = [...this.drivers.values(), ...this.taskDrivers.values()];
+    const all = [...this.drivers.values(), ...own.flatMap((id) => this.taskDrivers.get(id) ?? [])];
     this.drivers.clear();
-    this.taskDrivers.clear();
+    for (const id of own) this.taskDrivers.delete(id);
     await Promise.all(all.map((d) => d.dispose().catch(() => undefined)));
+    this.letFilesGo();
   }
 }

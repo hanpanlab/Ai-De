@@ -17,6 +17,8 @@ export interface SessionNow {
   wait?: { kind: WaitKind; agentId?: string; text: string; wants?: string };
   /** The goal the leader split, while it is under way: which step it is in (계획, 작업, 확인, 합치기) and where its parts are. */
   job?: { step: number; leaderId: string; done: number; parts: { agentId: string; title: string; at: number }[]; stopped?: boolean };
+  /** Its agent waits until another session, this one, has changed its files. */
+  after?: string;
   /** Agents that only listen. */
   quiet?: string[];
 }
@@ -31,8 +33,9 @@ export function nowOf(room: RoomSnapshot): SessionNow {
   const last = own.findLast((m) => m.kind !== 'system');
 
   if (last?.kind === 'error' && last.author !== 'system') agents[last.author] = { doing: 'error', note: '오류로 멈췄어요' };
-  for (const t of room.tasks) if (t.status === 'running') agents[t.agentId] = { doing: 'work', note: t.title };
-  if (room.activeAgentId) agents[room.activeAgentId] = { doing: 'work', note: '답하고 있어요' };
+  for (const t of room.tasks) if (t.status === 'running' && t.session === room.sessionId) agents[t.agentId] = { doing: 'work', note: t.title };
+  if (room.activeAgentId) agents[room.activeAgentId] = { doing: 'work', note: room.step === 'files' ? '다른 세션이 파일을 다 고치기를 기다려요' : '답하고 있어요' };
+  if (room.step === 'files') now.after = room.waitsFor ?? '';
   if (room.asking) {
     agents[room.asking.from] = { doing: 'work', note: '다른 AI에게 묻고 있어요', with: room.asking.to };
     agents[room.asking.to] = { doing: 'work', note: '다른 AI의 질문에 답하고 있어요' };
@@ -62,6 +65,16 @@ export function nowOf(room: RoomSnapshot): SessionNow {
   const quiet = room.settings.memberIds.filter((id) => listens(room.settings, id));
   if (quiet.length) now.quiet = quiet;
   return now;
+}
+
+/** What stays of it when nothing runs in the session any more: what the user was asked or told, for as long as it isn't opened again. */
+export function leftOf(now: SessionNow): SessionNow | undefined {
+  const wait = now.wait && now.wait.kind !== 'careful' && now.wait.kind !== 'command' ? now.wait : undefined;
+  const agents = Object.fromEntries(Object.entries(now.agents).filter(([id, a]) => a.doing === 'error' || (a.doing === 'wait' && id === wait?.agentId)));
+  // A job under way stops with the app, and says so when its session is opened.
+  const job = now.job && (wait?.kind === 'plan' || wait?.kind === 'ready' ? now.job : { ...now.job, stopped: true });
+  if (!wait && !job && !Object.keys(agents).length) return undefined;
+  return { agents, ...(wait && { wait }), ...(job && { job }) };
 }
 
 /** How long nobody has to have used a session for it to be an old one: a weekend is not long enough for that. */

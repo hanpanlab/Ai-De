@@ -5,7 +5,7 @@ import { WAITS, type SessionNow } from '../core/now';
 import type { AgentProfile } from '../core/types';
 import { Icon } from './icons';
 import { MenuButton, PopButton } from './Menu';
-import { canLeave, castIn, nowIn, type Standing } from './sessions';
+import { castIn, type Standing } from './sessions';
 import type { SectorState, SessionMeta, UiState } from './store';
 import { ago, agentIcon, Avatar, folderName, onUiCommand, subject, useApp, useDraft, useOneAtATime } from './util';
 
@@ -103,9 +103,6 @@ export function StartBox({ sectors, colors, first, onStart, onFolder, ref }: { s
   const usual = last ? castIn(state, last).map((p) => p.id) : [];
   const ids = picked ? profiles.filter((p) => picked.includes(p.id)).map((p) => p.id) : usual.length ? usual : profiles.slice(0, 1).map((p) => p.id);
   const members = profiles.filter((p) => ids.includes(p.id));
-  const can = canLeave(state);
-  const open = state.sessions?.list.find((x) => x.id === state.sessions?.activeId);
-  const waits = !!open && !!nowIn(state, open)?.wait;
 
   useEffect(() => onUiCommand((c) => c === 'focus-composer' && box.current?.focus()), []);
 
@@ -209,8 +206,7 @@ export function StartBox({ sectors, colors, first, onStart, onFolder, ref }: { s
           </button>
         )}
         <div className="spacer" />
-        {!can && <span className="hint">{waits ? '먼저 기다리는 일에 답해 주세요' : 'AI가 답하는 중이에요. 끝나면 시작할 수 있어요'}</span>}
-        <button type="submit" className="btn primary" disabled={!can || starting || !text.trim() || !ids.length} title="시작 (Enter) · 줄바꿈은 Shift+Enter">
+        <button type="submit" className="btn primary" disabled={starting || !text.trim() || !ids.length} title="시작 (Enter) · 줄바꿈은 Shift+Enter">
           {starting ? '여는 중' : '시작'}
         </button>
       </div>

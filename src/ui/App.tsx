@@ -23,7 +23,7 @@ import { Icon } from './icons';
 import { SessionBar } from './SessionBar';
 import { SessionFind } from './SessionFind';
 import { SessionMap } from './SessionMap';
-import { canLeave, summarizer, waitingIn } from './sessions';
+import { nowIn, sectorsOf, summarizer, waitingIn } from './sessions';
 import { Sidebar } from './Sidebar';
 import { useNotifications } from './notify';
 import { nowOf } from '../core/now';
@@ -296,7 +296,7 @@ export function App() {
   live.current = {
     state,
     busy: !!state.room?.activeAgentId || (state.room?.queue.length ?? 0) > 0,
-    working: !!state.room?.tasks.some((t) => t.status === 'running' || t.status === 'queued' || !!t.stage),
+    working: sectorsOf(state).some((s) => s.list.some((x) => Object.values(nowIn(state, x)?.agents ?? {}).some((a) => a.doing === 'work'))) || !!state.room?.tasks.some((t) => t.status === 'running' || t.status === 'queued' || !!t.stage),
   };
 
   // Window-wide keys. In the Edge fallback window the browser may keep some of them for itself.
@@ -330,7 +330,6 @@ export function App() {
         hit(() => {
           // On the map one begins with what is to be done.
           if (mapAlone.current) sendUiCommand('focus-composer');
-          else if (!canLeave(st)) toast('에이전트가 답하는 중에는 새 세션을 만들 수 없어요');
           else void newSession.current();
         });
       else if (!e.shiftKey && k === 'm' && st.room) hit(() => backToMap.current());
@@ -420,20 +419,17 @@ export function App() {
   const wantedAgent = useRef<{ session: string; agent: string } | null>(null);
   /** The folder that is being opened from the map: there it goes on in a session, not on the map. */
   const goingTo = useRef<string | null>(null);
-  const goTo = async (dir: string): Promise<boolean> => {
+  const goTo = async (dir: string, session?: string): Promise<boolean> => {
     if (dir === projectDir) return true;
     goingTo.current = dir;
-    if ((await act('project.open', { dir })) !== undefined) return true;
+    if ((await act('project.open', { dir, session })) !== undefined) return true;
     goingTo.current = null;
     return false;
   };
   const openSession = async (dir: string, id: string, agent?: string): Promise<boolean> => {
     wantedAgent.current = agent ? { session: id, agent } : null;
-    if (dir !== projectDir && canLeave(state) && !(await goTo(dir))) return false;
-    if (id !== activeId) {
-      if (!canLeave(state)) return toast('에이전트가 답하는 중에는 다른 세션을 열 수 없어요'), false;
-      if ((await act('session.switch', { id })) === undefined) return false;
-    }
+    if (!(await goTo(dir, id))) return false;
+    if (dir === projectDir && id !== activeId && (await act('session.switch', { id })) === undefined) return false;
     setInSession(true);
     if (id === activeId) findAgent.current();
     return true;
@@ -476,9 +472,8 @@ export function App() {
   };
   /** A new session from the map: with these AIs, and this as its first message. */
   const startSession = async (dir: string, text: string, ids: string[]): Promise<boolean> => {
-    if (!canLeave(state)) return toast('에이전트가 답하는 중에는 새 세션을 시작할 수 없어요'), false;
     // The open one was never used: it is the new one.
-    const blank = dir === projectDir && state.sessions?.list.some((x) => x.id === activeId && !x.count);
+    const blank = dir === projectDir && !room?.messages.length;
     if (!(await goTo(dir))) return false;
     if (!blank && (await act('session.new')) === undefined) return false;
     inChat.current('focus-composer');

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { editorGuard } from './FileEditor';
 import { Chevron, Icon } from './icons';
 import { MenuButton } from './Menu';
-import { canLeave, nowIn, standing, useSessionActs, useSessionHits, type Hit } from './sessions';
+import { nowIn, standing, useSessionActs, useSessionHits, type Hit } from './sessions';
 import { ago, bumpFs, focusMessage, timeText, useApp, useFsVersion } from './util';
 
 /** Whether the file tree is unfolded: folded the first time, then as the user left it. */
@@ -158,10 +158,9 @@ function TreeDir({ rel, depth, open: initialOpen, selected }: { rel: string; dep
 }
 
 function Sessions() {
-  const { state, act, toast } = useApp();
+  const { state, act } = useApp();
   const { menu } = useSessionActs();
   const sessions = state.sessions;
-  const stay = !canLeave(state);
   const [query, setQuery] = useState('');
   const [searching, setSearching] = useState(false);
   const searchRef = useRef<HTMLButtonElement>(null);
@@ -173,13 +172,7 @@ function Sessions() {
   if (!sessions) return null;
 
   const open = async (h: Hit) => {
-    if (h.sessionId !== sessions.activeId) {
-      if (stay) {
-        toast('에이전트가 답하는 중에는 다른 세션으로 옮길 수 없어요');
-        return;
-      }
-      if ((await act('session.switch', { id: h.sessionId })) === undefined) return;
-    }
+    if (h.sessionId !== sessions.activeId && (await act('session.switch', { id: h.sessionId })) === undefined) return;
     if (h.messageId) focusMessage(h.messageId);
   };
   const nameOf = (author: string) => (author === 'user' ? '나' : author === 'system' ? '알림' : (state.config?.profiles.find((p) => p.id === author)?.name ?? author));
@@ -192,7 +185,7 @@ function Sessions() {
           <button ref={searchRef} className={`icon-btn${searching ? ' on' : ''}`} title="모든 세션에서 찾기" aria-label="모든 세션에서 찾기" aria-expanded={searching} onClick={() => (searching ? endSearch() : setSearching(true))}>
             <Icon name="search" />
           </button>
-          <button className="icon-btn" title="새 세션 (Ctrl+N)" aria-label="새 세션" disabled={stay} onClick={() => act('session.new')}>
+          <button className="icon-btn" title="새 세션 (Ctrl+N)" aria-label="새 세션" onClick={() => act('session.new')}>
             <Icon name="plus" />
           </button>
         </span>

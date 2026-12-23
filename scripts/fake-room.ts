@@ -118,6 +118,10 @@ export interface RoomExtras {
   risky?: (files: string[]) => string[];
   /** Opens the same project again, as after a restart. */
   from?: { messages: ChatMessage[]; tasks: TaskInfo[] };
+  /** Its session's id and name, and another open session of the same project (the same `name`). */
+  session?: string;
+  beside?: Room;
+  open?: () => boolean;
 }
 
 export const git = (dir: string, ...args: string[]) => execFileSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'core.autocrlf=false', ...args], { encoding: 'utf8', stdio: 'pipe' });
@@ -125,7 +129,7 @@ export const git = (dir: string, ...args: string[]) => execFileSync('git', ['-C'
 export async function makeRoom(name: string, settings: Partial<RoomSettings>, scripts: Record<string, Script>, extras: RoomExtras = {}) {
   const dir = path.join(base, name, 'proj');
   mkdirSync(dir, { recursive: true });
-  if (!extras.from) writeFileSync(path.join(dir, 'main.ts'), 'export const x = 1;\r\n');
+  if (!extras.from && !extras.beside) writeFileSync(path.join(dir, 'main.ts'), 'export const x = 1;\r\n');
   if (extras.git && !extras.from) {
     git(dir, 'init', '-q', '-b', 'main');
     git(dir, 'add', '.');
@@ -141,9 +145,13 @@ export async function makeRoom(name: string, settings: Partial<RoomSettings>, sc
     profiles: extras.profiles ?? profiles,
     settings,
     ...extras.from,
+    sessionId: extras.session,
+    title: () => extras.session ?? '',
+    folder: extras.beside?.folder,
+    open: extras.open,
     risky: extras.risky,
     worktreeRoot: path.join(base, name, 'wt'),
-    checkpoints: new Checkpoints(dir, path.join(base, name, 'cp.git')),
+    checkpoints: extras.beside ? (extras.beside as any).opts.checkpoints : new Checkpoints(dir, path.join(base, name, 'cp.git')),
     canAsk: () => true,
     createDriver: (profile, cwd) => {
       const d = new FakeDriver(profile, cwd, scripts[profile.id] ?? (() => '(없음)'));

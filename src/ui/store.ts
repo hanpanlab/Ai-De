@@ -23,7 +23,7 @@ export interface SessionMeta {
   count: number;
   /** Who takes part, and as what. */
   cast?: Partial<Cast>;
-  /** What goes on in it now. Until the server tells it, only the open one is known, from its room. */
+  /** What goes on in it now, as the server tells it; not of the open one, which the window has the room of. */
   now?: SessionNow;
   /** The session whose summary it began with. */
   from?: string;
@@ -38,10 +38,8 @@ export interface SectorState {
 export interface SessionsState {
   activeId?: string;
   list: SessionMeta[];
-  /** The other folders, once the server keeps several open. Until then the map has one sector. */
-  others?: SectorState[];
-  /** Several sessions can work at the same time: another one can be opened while this one is at it. */
-  parallel?: boolean;
+  /** The other folders used lately. */
+  others: SectorState[];
 }
 
 export interface TermRun {
@@ -123,7 +121,7 @@ function roomEvent(room: RoomSnapshot, ev: any): RoomSnapshot {
     case 'permissions':
       return { ...room, permissions: ev.permissions as PermissionRequestInfo[] };
     case 'status':
-      return { ...room, activeAgentId: ev.activeAgentId, step: ev.step, queue: ev.queue, asking: ev.asking };
+      return { ...room, activeAgentId: ev.activeAgentId, step: ev.step, waitsFor: ev.waitsFor, queue: ev.queue, asking: ev.asking };
     case 'settings':
       return { ...room, settings: ev.settings as RoomSettings };
     default:
