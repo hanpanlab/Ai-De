@@ -245,8 +245,8 @@ static class Setup
                 {
                     string cur = Path.Combine(Dir, name);
                     string old = cur + ".old-" + stamp;
-                    if (Directory.Exists(cur)) { Directory.Move(cur, old); moved.Add(new string[] { cur, old }); }
-                    Directory.Move(Path.Combine(staging, name), cur);
+                    if (Directory.Exists(cur)) { MoveFolder(cur, old, 20000); moved.Add(new string[] { cur, old }); }
+                    MoveFolder(Path.Combine(staging, name), cur, 20000);
                 }
                 File.Copy(Path.Combine(staging, "Ai-De.exe"), Path.Combine(Dir, "Ai-De.exe"), true);
             }
@@ -260,9 +260,9 @@ static class Setup
                     catch
                     {
                         string aside = m[0] + ".failed-" + stamp;
-                        try { Directory.Move(m[0], aside); DeleteLater(aside); } catch { }
+                        try { MoveFolder(m[0], aside, 5000); DeleteLater(aside); } catch { }
                     }
-                    try { Directory.Move(m[1], m[0]); } catch { }
+                    try { MoveFolder(m[1], m[0], 5000); } catch { }
                 }
                 throw;
             }
@@ -360,6 +360,25 @@ static class Setup
             try { File.Delete(Path.Combine(OldDir, name)); } catch { }
         // Only when nothing else is in it.
         try { Directory.Delete(OldDir); } catch { }
+    }
+
+    /// <summary>
+    /// Moves a folder, trying again for a while: a folder can't be moved while any program has something in it open, and a
+    /// virus scanner or an indexer has it only for a moment. One such moment made a whole update fail (2026-12-23).
+    /// </summary>
+    static void MoveFolder(string from, string to, int forMs)
+    {
+        Stopwatch since = Stopwatch.StartNew();
+        while (true)
+        {
+            try { Directory.Move(from, to); return; }
+            catch (Exception e)
+            {
+                bool held = e is UnauthorizedAccessException || (e is IOException && !(e is DirectoryNotFoundException));
+                if (!held || since.ElapsedMilliseconds > forMs || Directory.Exists(to)) throw;
+                Thread.Sleep(300);
+            }
+        }
     }
 
     static void DeleteLater(string dir)
