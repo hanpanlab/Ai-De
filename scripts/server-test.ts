@@ -624,6 +624,37 @@ try {
     check(!dang.ok && !existsSync(path.join(base, 'nowhere')), 'a junction to a place that does not exist: refused, and nothing is made there', dang.error);
     const inside = await api('fs.read', { rel: 'inlink/in.txt' });
     check(inside.ok && inside.result.text === 'inside\n', 'a junction that stays in the project still opens', inside.error ?? '');
+
+    // 8b. Finding a text in the project's files.
+    const at = path.join(proj, 'findme');
+    mkdirSync(path.join(at, 'sub'), { recursive: true });
+    writeFileSync(path.join(at, 'a.ts'), 'one\r\n    const Needle = needle(1);\r\nthree\r\nNEEDLE\r\n');
+    writeFileSync(path.join(at, 'bom.txt'), '\ufeffneedle first\n');
+    writeFileSync(path.join(at, 'sub', 'old.txt'), Buffer.from([0x31, 0x0a, 0xc7, 0xd1, 0xb1, 0xdb, 0x20, 0x6e, 0x65, 0x65, 0x64, 0x6c, 0x65, 0x0a])); // CP949: 한글 needle
+    writeFileSync(path.join(at, 'data.bin'), Buffer.from('needle\0needle'));
+    writeFileSync(path.join(at, 'many.txt'), 'x needle\n'.repeat(120));
+    writeFileSync(path.join(at, 'big.txt'), 'needle\n' + 'y'.repeat(1_000_001));
+    writeFileSync(path.join(at, 'marks.txt'), `${'z'.repeat(300)} a.b*(c)[d]\\$ ${'w'.repeat(300)}\naxb*(c)\n`);
+    writeFileSync(path.join(proj, '.env'), 'needle=1\n');
+    writeFileSync(path.join(base, 'outside', 'secret.txt'), 'outside needle\n');
+    const find = (query: string, who = 't') => api('fs.search', { query, who });
+    const f1 = (await find('needle')).result;
+    const of = (r: any, rel: string) => r.files.find((x: any) => x.rel === rel);
+    const a = of(f1, 'findme/a.ts');
+    check(a?.lines.length === 2 && a.lines[0].line === 2 && a.lines[0].col === 10 && a.lines[0].before === 'const ' && a.lines[0].hit === 'Needle' && a.lines[0].after === ' = needle(1);' && a.lines[1].line === 4, 'a text is found whatever its capitals, a row for each line, with where it is', JSON.stringify(a));
+    check(of(f1, 'findme/bom.txt')?.lines[0].col === 0 && of(f1, 'findme/sub/old.txt')?.lines[0].before === '한글 ' && of(f1, 'findme/sub/old.txt').lines[0].line === 2, 'a mark at the start of a file counts for nothing, and CP949 is read too', JSON.stringify([of(f1, 'findme/bom.txt'), of(f1, 'findme/sub/old.txt')]));
+    check(of(f1, 'findme/many.txt')?.lines.length === 50 && of(f1, 'findme/many.txt').more === 70, 'of one file with many, the first are shown and the rest counted', JSON.stringify([of(f1, 'findme/many.txt')?.lines.length, of(f1, 'findme/many.txt')?.more]));
+    const names = f1.files.map((x: any) => x.rel);
+    check(!names.some((n: string) => /data\.bin|big\.txt|\.env|secret/.test(n)) && f1.big === 1 && names.join() === [...names].sort().join(), 'not in a binary, an ignored file or one outside; a big one is told of', names.join(', ') + ` big ${f1.big}`);
+    const f2 = (await find('.b*(c)[d]\\$')).result;
+    check(f2.count === 1 && f2.files[0].lines[0].col === 302 && f2.files[0].lines[0].before.startsWith('…') && f2.files[0].lines[0].before.length <= 25 && f2.files[0].lines[0].after.length <= 160, 'signs are found as they are, and a long line is cut around it', JSON.stringify(f2));
+    const f3 = (await find('한글')).result;
+    check(of(f3, 'findme/sub/old.txt')?.lines[0].col === 0, 'Korean is found in both encodings', JSON.stringify(f3.files.map((x: any) => x.rel)));
+    const none = [(await find('  ')).result, (await find('no such words anywhere')).result];
+    check(none.every((x) => x.count === 0 && !x.files.length), 'nothing typed, or nothing there: nothing found', JSON.stringify(none));
+    const both = await Promise.all([find('needle', 'same'), find('three', 'same'), find('needle', 'other')]);
+    check(both.every((x) => x.ok) && both[1].result.count === 1 && both[2].result.count === f1.count && (both[0].result === null || both[0].result.count === f1.count), "the next search of a box calls off its last one, not another box's", JSON.stringify(both.map((x) => x.result?.count ?? x.result)));
+    writeFileSync(secret, 'outside\n');
   }
 
   // 9. Project plugins: on for the files the user approved; changed files (a pull, a branch switch) turn it off again.

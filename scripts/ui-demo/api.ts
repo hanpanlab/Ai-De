@@ -583,6 +583,17 @@ const actions: Record<string, (b: any) => unknown> = {
   'git.status': () => ({ isRepo: true, branch: 'main', ahead: 0, behind: 0, files: GIT, hasRemote: false }),
   'git.diff': () => ({ diff: DIFF, status: GIT.map((f) => `${f.xy} ${f.path}`).join('\n'), isRepo: true }),
   'fs.files': () => ({ files: Object.keys(FILES), capped: false }),
+  'fs.search': (b) => {
+    const q = String(b.query).toLowerCase();
+    const files = Object.entries(FILES).flatMap(([rel, text]) => {
+      const lines = text.split('\n').flatMap((t, i) => {
+        const col = t.toLowerCase().indexOf(q);
+        return col < 0 ? [] : [{ line: i + 1, col, len: q.length, before: t.slice(0, col).trimStart(), hit: t.slice(col, col + q.length), after: t.slice(col + q.length) }];
+      });
+      return lines.length ? [{ rel, lines, more: 0 }] : [];
+    });
+    return { files, count: files.reduce((n, f) => n + f.lines.length, 0), big: 0 };
+  },
   'fs.list': (b) => {
     const at = b.rel ? `${b.rel}/` : '';
     const names = new Map<string, boolean>();

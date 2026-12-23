@@ -13,6 +13,7 @@ import * as G from '../core/git';
 import { programsKey, repoPrograms } from '../core/gittrust';
 import { REDO_LIMITS } from '../core/jobs';
 import { leftOf, nowOf, type SessionNow } from '../core/now';
+import { findText, type FoundText } from '../core/findtext';
 import { decodeCp949 } from '../core/textfile';
 import { isGitName, leaves, realInside, realOrSelf, within } from '../core/paths';
 import { PROFILE_UPGRADES, upgradeSavedProfiles } from '../core/presets';
@@ -1959,6 +1960,27 @@ export class App {
     };
     await walk(room.projectDir, '');
     return { files, capped: files.length >= LIMIT };
+  }
+
+  private finding = new Map<string, AbortController>();
+  /**
+   * Finds a text in the files quick open lists. `who` is the box it was typed in: its next search calls this one off,
+   * which then answers null.
+   */
+  async searchFiles(query: string, who: string): Promise<FoundText | null> {
+    const { projectDir } = this.requireRoom();
+    this.finding.get(who)?.abort();
+    if (!query.trim()) return { files: [], count: 0, big: 0 };
+    const mine = new AbortController();
+    this.finding.set(who, mine);
+    try {
+      const { files, capped } = await this.listFiles();
+      const r = await findText(projectDir, files.sort(), query.slice(0, 500), mine.signal);
+      if (!r) return null;
+      return capped && !r.cut ? { ...r, cut: 'files' } : r;
+    } finally {
+      if (this.finding.get(who) === mine) this.finding.delete(who);
+    }
   }
 
   async listDir(rel: string): Promise<{ name: string; rel: string; dir: boolean }[]> {

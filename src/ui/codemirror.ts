@@ -82,6 +82,8 @@ export interface EditorHandle {
   setText(text: string): void;
   getText(): string;
   setReadOnly(ro: boolean): void;
+  /** Goes to a line and marks a part of it (see Place); the last line when the text has become shorter. */
+  reveal(at: { line: number; col?: number; len?: number }): void;
   destroy(): void;
 }
 
@@ -126,6 +128,11 @@ export function createEditor(
     getText: () => view.state.doc.toString(),
     setReadOnly(v) {
       view.dispatch({ effects: ro.reconfigure(EditorState.readOnly.of(v)) });
+    },
+    reveal({ line, col = 0, len = 0 }) {
+      const l = view.state.doc.line(Math.max(1, Math.min(line, view.state.doc.lines)));
+      const anchor = Math.min(l.from + col, l.to);
+      view.dispatch({ selection: { anchor, head: Math.min(anchor + len, l.to) }, effects: EditorView.scrollIntoView(anchor, { y: 'center' }) });
     },
     destroy: () => view.destroy(),
   };

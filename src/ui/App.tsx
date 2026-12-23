@@ -13,6 +13,7 @@ import { Chat } from './Chat';
 import { closeStep } from './closing';
 import { FolderPicker } from './FolderPicker';
 import { Guide } from './Guide';
+import { askFindText } from './FindText';
 import { editedFiles, editedIn, showFile, useOpenFiles } from './openfiles';
 import { drafted, longDraft, unsavedForms } from './unsaved';
 import { RightPanel } from './RightPanel';
@@ -146,6 +147,7 @@ export function App() {
   const projectDir = state.room?.projectDir;
   const fileRel = useOpenFiles(projectDir)?.recent[0] ?? null;
   const unsavedHere = editedIn(projectDir).length;
+  const findText = useRef<(text?: string) => void>(() => undefined);
   const toggleRight = useRef<() => void>(() => undefined);
   toggleRight.current = () => {
     if (rightOpen && unsavedHere) toast('저장 안 한 편집은 남겨 뒀어요. 패널을 다시 열면 이어서 고칠 수 있어요', 'info');
@@ -333,6 +335,7 @@ export function App() {
         f();
       };
       if (!e.shiftKey && k === 'f' && st.room) hit(() => inChat.current('find'));
+      else if (e.shiftKey && k === 'f' && st.room) hit(() => findText.current());
       else if (!e.shiftKey && k === 'p' && st.room) hit(() => setQuickOpen(true));
       else if (!e.shiftKey && k === 'n' && st.room)
         hit(() => {
@@ -402,9 +405,9 @@ export function App() {
     dispatch,
     act,
     toast,
-    openFile: (rel) => {
+    openFile: (rel, at) => {
       if (!projectDir) return;
-      showFile(projectDir, rel);
+      showFile(projectDir, rel, at);
       setTab('file');
       setRightOpen(true);
     },
@@ -538,6 +541,12 @@ export function App() {
   };
   const onMap = !!room && layout === 'map';
   const showChat = !onMap || inSession;
+  findText.current = (text) => {
+    // The files are on the right beside the map; the list on the left has its own, but gives way in a small window.
+    if (onMap) ctx.showTab('file');
+    else if (!document.querySelector('.sidebar')?.getClientRects().length) setRightOpen(false);
+    askFindText(text);
+  };
   const mapAlone = useRef(false);
   mapAlone.current = onMap && !inSession;
   // After the conversation is there to hear it.
@@ -740,7 +749,7 @@ export function App() {
           {panel === 'setups' && room && <SetupsPanel onClose={() => setPanel(null)} />}
           {panel === 'env' && <EnvPanel onClose={() => setPanel(null)} />}
           {panel === 'report' && <ReportPanel onClose={() => setPanel(null)} />}
-          {quickOpen && room && <QuickOpen onClose={() => setQuickOpen(false)} />}
+          {quickOpen && room && <QuickOpen onClose={() => setQuickOpen(false)} onFindText={(t) => findText.current(t)} />}
           {keysHelp && <KeysHelp onClose={() => setKeysHelp(false)} />}
         </Boundary>
         {picker && (
@@ -838,7 +847,7 @@ function fuzzyScore(path: string, q: string): number {
 }
 
 /** Ctrl+P: open a project file by name. */
-function QuickOpen({ onClose }: { onClose: () => void }) {
+function QuickOpen({ onClose, onFindText }: { onClose: () => void; onFindText: (text: string) => void }) {
   const { act, openFile } = useApp();
   const [files, setFiles] = useState<string[] | null>(null);
   const [capped, setCapped] = useState(false);
@@ -865,8 +874,12 @@ function QuickOpen({ onClose }: { onClose: () => void }) {
   useEffect(() => {
     listRef.current?.querySelector('.on')?.scrollIntoView({ block: 'nearest' });
   }, [idx]);
+  const inFiles = () => {
+    onClose();
+    onFindText(q.trim());
+  };
   const pick = (rel: string | undefined) => {
-    if (!rel) return;
+    if (!rel) return files && q.trim() ? inFiles() : undefined;
     onClose();
     openFile(rel);
   };
@@ -898,6 +911,12 @@ function QuickOpen({ onClose }: { onClose: () => void }) {
         />
         <div className="quick-list" ref={listRef}>
           {files && !shown.length && <div className="hint">맞는 파일이 없어요</div>}
+          {files && !shown.length && q.trim() && (
+            <button className="quick-item on" onClick={inFiles}>
+              <Icon name="search" size={14} />
+              <span className="qn">파일 안에서 「{q.trim()}」 찾기</span>
+            </button>
+          )}
           {shown.map((f, i) => {
             const cut = f.lastIndexOf('/');
             return (
@@ -918,6 +937,7 @@ const SHORTCUTS: [string, string][] = [
   ['Esc', '답하는 중인 AI 멈추기 (대화 화면에서)'],
   ['Ctrl+F', '대화에서 찾기'],
   ['Ctrl+P', '파일 빠르게 열기'],
+  ['Ctrl+Shift+F', '파일 안에서 찾기'],
   ['Ctrl+N', '새 세션'],
   ['Ctrl+M', '지도와 대화 오가기'],
   ['Ctrl+Tab', '방금 보던 세션으로 가기'],

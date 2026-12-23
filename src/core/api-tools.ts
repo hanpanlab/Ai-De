@@ -7,7 +7,7 @@ import { Worker } from 'node:worker_threads';
 import { oneLine } from './command';
 import { isGitName, leaves } from './paths';
 import { killTree, onEnded, programPath } from './proc';
-import { cp949Codes, decodeText, encodeText } from './textfile';
+import { cp949Codes, DECODE_SRC, decodeText, encodeText } from './textfile';
 
 export interface ToolDef {
   name: string;
@@ -165,19 +165,8 @@ const SEARCH_SRC = `
 const { parentPort, workerData: w } = require('node:worker_threads');
 const fs = require('node:fs');
 const path = require('node:path');
-const { isUtf8 } = require('node:buffer');
+${DECODE_SRC}
 const re = new RegExp(w.pattern, 'i');
-// The same as textfile's decodeCp949, with its table.
-function cp949(b) {
-  let s = '';
-  for (let i = 0; i < b.length; i++) {
-    const c = b[i];
-    const code = c > 0x80 && c < 0xff && b[i + 1] >= 0x41 && b[i + 1] < 0xff ? w.cp949[(c - 0x81) * 190 + b[i + 1] - 0x41] : 0;
-    if (code) i++;
-    s += String.fromCharCode(c < 0x80 ? c : code || 0xfffd);
-  }
-  return s;
-}
 const skip = new Set(w.skip);
 const hits = [];
 function walk(dir) {
@@ -196,7 +185,7 @@ function walk(dir) {
       buf = fs.readFileSync(full);
     } catch { continue; }
     if (buf.subarray(0, 8000).includes(0)) continue;
-    const lines = (isUtf8(buf) ? buf.toString('utf8') : cp949(buf)).split(/\\r?\\n/);
+    const lines = textOf(buf).split(/\\r?\\n/);
     for (let i = 0; i < lines.length && hits.length < w.max; i++) {
       if (re.test(lines[i])) hits.push(path.relative(w.cwd, full).replace(/\\\\/g, '/') + ':' + (i + 1) + ': ' + lines[i].slice(0, 300));
     }

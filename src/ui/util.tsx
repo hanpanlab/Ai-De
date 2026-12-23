@@ -2,6 +2,7 @@ import { createContext, useContext, useEffect, useMemo, useRef, useState, useSyn
 import { providerOf } from '../core/providers';
 import { listens, type AgentProfile, type DiffComment, type Role, type RoomSettings, type UsageInfo } from '../core/types';
 import { Icon, type IconName } from './icons';
+import type { Place } from './openfiles';
 import type { Action, SessionMeta, UiState } from './store';
 import { drafts } from './unsaved';
 
@@ -22,7 +23,7 @@ export interface Ctx {
   act: <T = any>(action: string, body?: Record<string, unknown>) => Promise<T | undefined>;
   /** `text`: words, or an error as it was caught, which may have a part to fold (see shortError). */
   toast: (text: unknown, kind?: 'error' | 'info') => void;
-  openFile: (rel: string) => void;
+  openFile: (rel: string, at?: Place) => void;
   openAgent: (id: string | 'new') => void;
   /** The AI 연결 window. */
   openConnect: () => void;
@@ -416,7 +417,8 @@ export function onFocusMessage(l: (id: string | null) => void): () => void {
 
 // Commands the keyboard shortcuts send to parts of the window.
 /** focus-card: to the card that waits for the user's decision. */
-type UiCommand = 'find' | 'focus-composer' | 'focus-card' | 'quick-open' | 'to-map';
+/** find-text: to the search in the files, see askFindText. */
+type UiCommand = 'find' | 'find-text' | 'focus-composer' | 'focus-card' | 'quick-open' | 'to-map';
 const commandListeners = new Set<(c: UiCommand) => void>();
 export function sendUiCommand(c: UiCommand): void {
   for (const l of commandListeners) l(c);

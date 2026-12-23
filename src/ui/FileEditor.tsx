@@ -5,7 +5,7 @@ import { createEditor, type EditorHandle } from './codemirror';
 import { EmptyState } from './Mascot';
 import { Icon } from './icons';
 import { tabNames } from './filetabs';
-import { closeFiles, dropKept, hasEdits, keepEdits, keptEdits, renameFiles, setEdited, showFile, useOpenFiles } from './openfiles';
+import { closeFiles, dropKept, hasEdits, keepEdits, keptEdits, renameFiles, setEdited, showFile, takePlace, useOpenFiles, type Place } from './openfiles';
 import { bumpFs, useApp, useFsVersion } from './util';
 
 interface FileData {
@@ -37,7 +37,7 @@ export function FilePane({ project }: { project: string }) {
   if (!now)
     return (
       <EmptyState pose="look" size={104}>
-        「파일」을 펼쳐서 고르거나 Ctrl+P로 찾아 주세요.
+        「파일」을 펼쳐서 고르거나 Ctrl+P로 찾아 주세요. 파일 안의 글자는 Ctrl+Shift+F로 찾아요.
         <br />
         여기에서 바로 읽고 고칠 수 있어요.
       </EmptyState>
@@ -84,6 +84,33 @@ function FileTabs({ project, list, now }: { project: string; list: string[]; now
           </span>
         );
       })}
+    </div>
+  );
+}
+
+/** A file that is not edited here, with the place one came for marked. */
+function PlainText({ text, at }: { text: string; at?: Place }) {
+  const here = useRef<HTMLElement>(null);
+  useEffect(() => {
+    here.current?.scrollIntoView({ block: 'center' });
+  }, [at]);
+  let from = 0;
+  for (let i = 1; at && i < at.line && from >= 0; i++) from = text.indexOf('\n', from) + 1 || -1;
+  if (!at || from < 0)
+    return (
+      <>
+        {at && <div className="hint" style={{ marginBottom: 6 }}>찾은 {at.line}번째 줄은 여기에 안 보이는 뒷부분에 있어요.</div>}
+        <div className="file-view">{text}</div>
+      </>
+    );
+  const end = text.indexOf('\n', from);
+  const a = at.len ? from + (at.col ?? 0) : from;
+  const b = at.len ? a + at.len : end < 0 ? text.length : end;
+  return (
+    <div className="file-view">
+      {text.slice(0, a)}
+      <mark ref={here}>{text.slice(a, b)}</mark>
+      {text.slice(b)}
     </div>
   );
 }
@@ -217,6 +244,16 @@ function FileEditor({ project, rel, hidden }: { project: string; rel: string; hi
     };
   }, [loadId, editable]);
 
+  /** The same place for a file that is only shown. */
+  const [place, setPlace] = useState<Place>();
+  // Where a search or a link leads, once the text is there. The editor of this very draw is made by now, above.
+  useEffect(() => {
+    if (hidden || !data) return;
+    const at = takePlace(project, rel);
+    if (at && ed.current) ed.current.reveal(at);
+    else if (at) setPlace({ ...at });
+  });
+
   // Agents edit files too: when a turn or task ends, pick up changes on disk.
   const taskSig = state.room?.tasks.map((t) => t.status).join(',');
   const fsVersion = useFsVersion(); // files put back from a checkpoint, renamed, created
@@ -320,14 +357,14 @@ function FileEditor({ project, rel, hidden }: { project: string; rel: string; hi
       ) : data.truncated ? (
         <>
           <div className="hint" style={{ marginBottom: 6 }}>200KB가 넘는 파일이라 앞부분만 읽기 전용으로 보여 드려요. 편집은 VS Code로 해 주세요.</div>
-          <div className="file-view">{data.text}</div>
+          <PlainText text={data.text} at={place} />
         </>
       ) : data.legacy ? (
         <>
           <div className="hint" style={{ marginBottom: 6 }}>
             UTF-8이 아닌 파일이에요 (CP949 같은 옛 인코딩으로 보여 드려요). 앱에서 저장하면 글자가 깨져서 읽기 전용이에요. 편집은 VS Code로 해 주세요.
           </div>
-          <div className="file-view">{data.text}</div>
+          <PlainText text={data.text} at={place} />
         </>
       ) : (
         <>

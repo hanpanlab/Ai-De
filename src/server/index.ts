@@ -648,6 +648,7 @@ const actions: Record<string, Handler> = {
   'tool.detail': (b) => at(b).toolDetail(String(b.msgId ?? ''), String(b.toolId ?? '')),
   'fs.list': (b) => app.listDir(String(b.rel ?? '')),
   'fs.files': () => app.listFiles(),
+  'fs.search': (b) => app.searchFiles(String(b.query ?? ''), String(b.who ?? '')),
   'pty.info': () => app.terminalInfo(),
   'env.check': (b) => app.envCheck(b.inAppWindow === true),
   'env.gitIdentity': (b) => app.envGitIdentity(String(b.name ?? ''), String(b.email ?? '')),
@@ -701,7 +702,7 @@ async function report(inAppWindow: boolean, browser: string): Promise<{ text: st
 /** Asked all the time, at every key, or only to look: written down when they fail or take long. */
 const QUIET = new Set(
   (
-    'log.screen crash.seen pty.input pty.resize pty.info attach.add fs.folders fs.files fs.list fs.read git.status git.diff ' +
+    'log.screen crash.seen pty.input pty.resize pty.info attach.add fs.folders fs.files fs.search fs.list fs.read git.status git.diff ' +
     'task.diff task.files task.read task.prStatus tool.detail agents.logs agents.registry agents.loginInfo session.search setups.list ' +
     'instructions.get env.gitUser github.status local.find preview.probe tools.look checkpoint.preview checkpoint.diff app.closing app.stays answer'
   ).split(' '),

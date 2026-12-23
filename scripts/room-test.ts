@@ -12,7 +12,7 @@ import remarkGfm from 'remark-gfm';
 import { Checkpoints } from '../src/core/checkpoints';
 import * as G from '../src/core/git';
 import { mcpServerOf } from '../src/core/acp-driver';
-import { isFileLink, linkedFile } from '../src/core/links';
+import { isFileLink, linkedFile, linkedLine } from '../src/core/links';
 import { mdParts } from '../src/core/mdparts';
 import { runTool } from '../src/core/api-tools';
 import { leaves, within } from '../src/core/paths';
@@ -2672,6 +2672,8 @@ if (mine()) {
   ];
   const off = links.filter(([href, want]) => linkedFile(href, root) !== want).map(([href]) => `${href} -> ${linkedFile(href, root)}`);
   check(!off.length && isFileLink('a.ts:42') && isFileLink('C:/a.ts') && !isFileLink('javascript:alert(1)') && !isFileLink('https://a.b:80/'), "a link to a file of the project is told from a web address", off.join(' | '));
+  const lines = ['src/a.ts:42', 'a.ts:42:7', '/src/a.ts#L10', 'c:/work/a.ts:3', 'src/a.ts', 'C:/Work/a.ts', 'https://a.b:80/'].map((x) => linkedLine(x) ?? 0);
+  check(lines.join() === '42,42,10,3,0,0,0', 'and the line it names, when it does', lines.join());
   check(mdParts(tabbed).map(draw).join('\n') === draw(tabbed) && whole(`\ufeff\`\`\`\n${fill}`), 'tabs and hard spaces are not taken for spaces');
 }
 

@@ -30,3 +30,9 @@ export function linkedFile(href: string, projectDir: string): string | null | un
   p = p.replace(/^(\.?\/)+/, '');
   return p && !p.split('/').includes('..') ? p : null;
 }
+
+/** The line such a link names: src/a.ts:42, src/a.ts:42:7, or #L42 as on GitHub. */
+export function linkedLine(href: string): number | undefined {
+  const n = Number(/#L(\d+)/i.exec(href)?.[1] ?? /\.\w+:(\d+)(?::\d+)?(?:[?#].*)?$/.exec(href)?.[1]);
+  return n > 0 ? n : undefined;
+}

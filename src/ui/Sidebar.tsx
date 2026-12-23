@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import { closeFiles, editedIn, renameFiles } from './openfiles';
 import { Chevron, Icon } from './icons';
+import { FindText, takeAsked } from './FindText';
 import { MenuButton } from './Menu';
 import { nowIn, standing, useSessionActs, useSessionHits, type Hit } from './sessions';
-import { ago, bumpFs, focusMessage, timeText, useApp, useFsVersion } from './util';
+import { ago, bumpFs, focusMessage, onUiCommand, timeText, useApp, useDraft, useFsVersion } from './util';
 
 /** Whether the file tree is unfolded: folded the first time, then as the user left it. */
 const FILES_KEY = 'ai-de.files';
@@ -18,16 +19,44 @@ export function Sidebar({ selectedFile }: { selectedFile: string | null }) {
   );
 }
 
-/** The project's files, which fold away. */
+/** The project's files, which fold away: the tree, or what a search in them found. */
 export function Files({ selectedFile }: { selectedFile: string | null }) {
   const { state, act, openFile, promptText } = useApp();
   const room = state.room!;
   const [treeKey, setTreeKey] = useState(0);
   const [filesOpen, setFilesOpen] = useState(() => localStorage.getItem(FILES_KEY) === '1');
-  const toggleFiles = () => {
-    localStorage.setItem(FILES_KEY, filesOpen ? '0' : '1');
-    setFilesOpen(!filesOpen);
+  const fold = (open: boolean) => {
+    localStorage.setItem(FILES_KEY, open ? '1' : '0');
+    setFilesOpen(open);
   };
+  /** What is looked for in the files; null: the tree shows. Not a bare text: that would count as unsaved (see drafted). */
+  const [find, setFind] = useDraft<{ text: string } | null>('files.find', null);
+  const finding = filesOpen && find !== null;
+  const findBox = useRef<HTMLInputElement>(null);
+  const findButton = useRef<HTMLButtonElement>(null);
+  const [toBox, setToBox] = useState(0);
+  const startFind = (text?: string) => {
+    fold(true);
+    setFind((was) => (text === undefined ? (was ?? { text: '' }) : { text }));
+    setToBox((n) => n + 1);
+  };
+  const endFind = () => {
+    setFind(null);
+    findButton.current?.focus();
+  };
+  useEffect(() => {
+    const take = () => {
+      const a = takeAsked();
+      if (a) startFind(a.text);
+    };
+    take();
+    return onUiCommand((c) => c === 'find-text' && take());
+  }, [room.projectDir]);
+  useEffect(() => {
+    if (!toBox) return;
+    findBox.current?.focus();
+    findBox.current?.select();
+  }, [toBox]);
 
   const create = async (dir: boolean) => {
     const base = selectedFile?.includes('/') ? selectedFile.slice(0, selectedFile.lastIndexOf('/') + 1) : '';
@@ -49,26 +78,40 @@ export function Files({ selectedFile }: { selectedFile: string | null }) {
   return (
     <div className={`side-section files${filesOpen ? ' open' : ''}`}>
       <div className="side-title">
-        <button type="button" className="side-fold" aria-expanded={filesOpen} onClick={toggleFiles}>
+        <button type="button" className="side-fold" aria-expanded={filesOpen} onClick={() => fold(!filesOpen)}>
           <Chevron open={filesOpen} />
           파일
         </button>
-        {filesOpen && (
-          <span className="side-acts">
-            <button className="icon-btn" title="새 파일" aria-label="새 파일" onClick={() => create(false)}>
-              <Icon name="filePlus" />
-            </button>
-            <button className="icon-btn" title="새 폴더" aria-label="새 폴더" onClick={() => create(true)}>
-              <Icon name="folderPlus" />
-            </button>
-            <button className="icon-btn" title="새로고침" aria-label="새로고침" onClick={() => setTreeKey((k) => k + 1)}>
-              <Icon name="refresh" />
-            </button>
-          </span>
-        )}
+        <span className="side-acts">
+          <button
+            ref={findButton}
+            className={`icon-btn${finding ? ' on' : ''}`}
+            title="파일 안에서 찾기 (Ctrl+Shift+F)"
+            aria-label="파일 안에서 찾기"
+            aria-expanded={finding}
+            onClick={() => (finding ? endFind() : startFind())}
+          >
+            <Icon name="search" />
+          </button>
+          {filesOpen && (
+            <>
+              <button className="icon-btn" title="새 파일" aria-label="새 파일" onClick={() => create(false)}>
+                <Icon name="filePlus" />
+              </button>
+              <button className="icon-btn" title="새 폴더" aria-label="새 폴더" onClick={() => create(true)}>
+                <Icon name="folderPlus" />
+              </button>
+              <button className="icon-btn" title="새로고침" aria-label="새로고침" onClick={() => setTreeKey((k) => k + 1)}>
+                <Icon name="refresh" />
+              </button>
+            </>
+          )}
+        </span>
       </div>
+      {finding && <FindText key={room.projectDir} query={find.text} setQuery={(q) => setFind({ text: q })} box={findBox} onClose={endFind} />}
+      {/* It stays behind a search, with its folders as they were. */}
       {filesOpen && (
-        <div className="tree">
+        <div className="tree" hidden={finding}>
           <TreeDir key={`${room.projectDir}-${treeKey}`} rel="" depth={0} open selected={selectedFile} />
         </div>
       )}

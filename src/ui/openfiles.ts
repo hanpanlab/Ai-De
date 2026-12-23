@@ -60,11 +60,29 @@ export function useOpenFiles(project: string | undefined): OpenFiles | undefined
   return project ? filesOf(project) : undefined;
 }
 
-export const showFile = (project: string, rel: string): void => put(project, opened(filesOf(project), rel, (x) => hasEdits(project, x)));
+/** A place in a file: its line from 1, and there from 0 what is to be marked. */
+export interface Place {
+  line: number;
+  col?: number;
+  len?: number;
+}
+const places = new Map<string, Place>();
+/** Where the editor of a file is to go now. Told once: after that it is where the user left it. */
+export function takePlace(project: string, rel: string): Place | undefined {
+  const at = places.get(editKey(project, rel));
+  places.delete(editKey(project, rel));
+  return at;
+}
+
+export function showFile(project: string, rel: string, at?: Place): void {
+  if (at) places.set(editKey(project, rel), at);
+  put(project, opened(filesOf(project), rel, (x) => hasEdits(project, x)));
+}
 /** Closes a file, or all of a folder, and lets go of what was not saved: ask first. */
 export function closeFiles(project: string, entry: string): void {
   for (const [k, e] of edited) if (e.project === project && isUnder(e.rel, entry)) edited.delete(k);
   for (const [k, e] of kept(project)) if (isUnder(e.rel, entry)) drafts.delete(k);
+  places.delete(editKey(project, entry));
   put(project, closed(filesOf(project), entry));
 }
 export const renameFiles = (project: string, from: string, to: string): void => put(project, moved(filesOf(project), from, to));

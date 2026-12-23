@@ -462,6 +462,18 @@ img.lightbox { max-width: 92vw; max-height: 90vh; border-radius: 8px; box-shadow
 .file-pane > .side-section.files.open { flex: 0 1 auto; max-height: 45%; }
 .file-pane:not(:has(.file-tabs)) > .side-section.files.open { max-height: none; }
 .file-pane > .side-section .tree { padding: 0 0 10px; }
+.found .hint { padding: 0 8px 6px; }
+.found-file { display: flex; align-items: center; gap: 5px; min-height: 26px; padding: 0 6px; white-space: nowrap; font-size: 12.5px; }
+.found-file .ic { flex: none; color: var(--text-3); }
+.found-file b { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
+.found-file .dir { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--text-3); font-size: 11.5px; }
+.found-line { display: flex; gap: 8px; width: 100%; padding: 1px 8px 1px 4px; border: 0; border-radius: 5px; background: none; color: var(--text-2); text-align: left; font: 12px/1.7 var(--mono); }
+.found-line:hover { background: var(--panel-2); color: var(--text); }
+.found-line.on { background: #22314d; color: var(--text); }
+.found-line:focus-visible { outline: 2px solid var(--accent-2); outline-offset: -2px; }
+.found-line .n { flex: none; min-width: 30px; text-align: right; color: var(--text-3); }
+.found-line .t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: pre; }
+.found-line mark, .file-view mark { background: #5c4d16; color: inherit; border-radius: 2px; }
 /* One row, however many: the rest is a turn of the wheel away. */
 .file-tabs { display: flex; flex: none; gap: 2px; margin-bottom: 8px; overflow-x: auto; scrollbar-width: none; }
 .file-tab { display: flex; flex: none; align-items: center; gap: 4px; max-width: 220px; padding: 0 4px 0 9px; border-radius: 7px; color: var(--text-2); }

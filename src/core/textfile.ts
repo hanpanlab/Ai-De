@@ -70,6 +70,22 @@ export function decodeCp949(b: Uint8Array): string {
   return Buffer.from(out.buffer, 0, n * 2).toString('utf16le');
 }
 
+/** For a worker, which gets its code as text: `textOf(buf)` as the decoders above, with cp949Codes() in `w.cp949`. */
+export const DECODE_SRC = `
+const { isUtf8 } = require('node:buffer');
+function cp949(b) {
+  let s = '';
+  for (let i = 0; i < b.length; i++) {
+    const c = b[i];
+    const code = c > 0x80 && c < 0xff && b[i + 1] >= 0x41 && b[i + 1] < 0xff ? w.cp949[(c - 0x81) * 190 + b[i + 1] - 0x41] : 0;
+    if (code) i++;
+    s += String.fromCharCode(c < 0x80 ? c : code || 0xfffd);
+  }
+  return s;
+}
+const textOf = (buf) => (isUtf8(buf) ? buf.toString('utf8') : cp949(buf));
+`;
+
 function encodeCp949(text: string): Buffer | undefined {
   if (!byChar) {
     byChar = new Map();

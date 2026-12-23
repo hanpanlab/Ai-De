@@ -1,7 +1,7 @@
 import { memo, type MouseEvent, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
 import Markdown, { defaultUrlTransform, type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { isFileLink, linkedFile } from '../core/links';
+import { isFileLink, linkedFile, linkedLine } from '../core/links';
 import { mdParts } from '../core/mdparts';
 import { QUICK_EMOJI, shownSoFar } from '../core/reactions';
 import { canRetry } from '../core/now';
@@ -166,7 +166,8 @@ export function Chat() {
     const file = linkedFile(href, room.projectDir);
     if (file === undefined) return;
     e.preventDefault();
-    if (file) openFile(file);
+    const line = linkedLine(href);
+    if (file) openFile(file, line ? { line } : undefined);
     else toast(href ? '프로젝트 안의 파일이 아니라서 여기에서 열 수 없어요' : '주소가 없는 링크예요');
   };
 
