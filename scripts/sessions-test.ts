@@ -93,7 +93,7 @@ if (mine()) {
   check(said === null && s1.room.turnRunning(), 'stopped while it waits, it gets no leave, and the other one goes on', String(said));
   const again = s2.post('빌드해 줘');
   await until(() => s2.systemMsgs().some((m) => m.includes('묻지 않고')), 'the notice');
-  check(s2.room.snapshot().step === undefined && s2.systemMsgs().some((m) => m.includes('「첫째」 세션이 파일을 고치는 동안 A도 이 앱에 묻지 않고 명령을 실행했어요: npm run build')), 'a command that only looks waits for nobody, and one nobody was asked about is told of', s2.systemMsgs().join('|'));
+  check(s2.room.snapshot().step === undefined && s2.room.snapshot().messages.some((m) => m.text.includes('「첫째」 세션이 파일을 고치는 동안 A도 이 앱에 묻지 않고 명령을 실행했어요.') && m.detail === 'npm run build'), 'a command that only looks waits for nobody, and one nobody was asked about is told of', s2.systemMsgs().join('|'));
   const p3 = s3.post('만들어 줘');
   await until(() => s3.room.snapshot().step === 'files', 'the one that does not ask waits');
   check(!s3.drivers.a?.prompts.length && !existsSync(file('stop', 'three.txt')), 'an agent that writes without asking waits before it begins');

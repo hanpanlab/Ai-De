@@ -167,7 +167,7 @@ if (mine()) {
   const news = () => t.systemMsgs().filter((x) => !x.startsWith('⚠'));
   const warned = t.systemMsgs().filter((x) => x.startsWith('⚠'));
   check(!news().length && t.room.snapshot().messages.filter((x) => x.taskId).every((x) => x.side), 'the runs and reviews are not news in the conversation', news().join(' | '));
-  check(warned.length > 0 && warned.every((x) => x.includes("자문 역할인데 명령 실행 도구를 썼어요: sed -i 's/a/b/' due.ts")), 'but a review that may have changed a file is; one that only looks is not', warned.join(' | '));
+  check(warned.length > 0 && warned.every((x) => x.endsWith('은(는) 의견만 내는 역할인데 파일을 바꿨을 수도 있어요.')) && t.room.snapshot().messages.filter((m) => m.kind === 'system' && m.text.startsWith('⚠')).every((m) => /^(sed -i 's\/a\/b\/' due\.ts\n?)+$/.test(m.detail ?? '')), 'but a review that may have changed a file is; one that only looks is not', warned.join(' | '));
   const whole = t.room.snapshot().tasks.find((x) => x.job?.whole)!;
   check(JSON.parse(seen).whole.taskId === whole.id, 'while the leader puts it together, the card knows which task to follow', seen.slice(-200));
   check(t.room.snapshot().messages.some((x) => x.text === '먼저 볼게요.\n\n**마감일**을 고를 수 있어요.\n- due.ts'), 'what is said after a step is a paragraph of its own');

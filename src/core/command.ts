@@ -329,13 +329,29 @@ function summaryOf(command: string): string {
 }
 
 // Not less and bat: both start other programs and write files in more ways than are worth telling apart.
-const READERS =
-  /^(cat|type|head|tail|more|get-content|gc|ls|dir|tree|find|fd|get-childitem|gci|pwd|get-location|cd|chdir|sl|set-location|test-path|rg|grep|egrep|findstr|select-string|sls|select-object|select|where-object|measure-object|sort-object|format-table|out-string|wc|sort|uniq|cut|tr|nl|echo|printf|write-output|write-host|true|test|which|where|get-command)$/;
-const GIT_READS = /^(status|diff|log|show|blame|ls-files|rev-parse|describe|grep|cat-file|merge-base)$/;
+const READERS = new Set(
+  `cat type head tail more ls dir tree find fd pwd cd chdir sl rg grep egrep fgrep findstr wc sort uniq cut tr nl echo printf true false test which where
+  whereis stat du df basename dirname realpath readlink cygpath diff cmp comm paste join column tac rev seq fold strings od hexdump md5sum sha1sum
+  sha256sum cksum jq uname whoami sleep xargs awk gawk date hostname file
+  get-content gc get-childitem gci get-location set-location get-item gi get-itemproperty gp get-filehash get-member gm get-date get-unique get-command gcm
+  test-path resolve-path split-path join-path compare-object select-string sls select-object select where-object measure-object measure sort-object
+  group-object group foreach-object foreach convertfrom-json convertto-json convertfrom-csv convertto-csv import-csv format-table ft format-list fl
+  format-wide fw out-string out-host oh out-null write-output write-host start-sleep`.split(/\s+/),
+);
+const GIT_READS = /^(status|diff|log|show|blame|annotate|ls-files|ls-tree|rev-parse|rev-list|describe|grep|cat-file|merge-base|shortlog|name-rev|for-each-ref|show-ref|count-objects|check-ignore|check-attr|diff-tree|diff-index|diff-files|range-diff|cherry|whatchanged|version)$/;
 /** Settings for one command that only change how it prints; others may name a program. */
 const GIT_SETS = /^(core\.quotepath|color\.[\w.]+)=|^core\.pager=(cat)?$/i;
 /** Readers that some option, or a word too many, makes write a file or start a program. */
-const CHOOSY = /^(git|sed|sort|uniq|tree|find|fd|rg)$/;
+const CHOOSY = /^(git|sed|sort|uniq|tree|find|fd|rg|awk|gawk|date|hostname|file|foreach-object|foreach)$/;
+/** What a value is asked for in PowerShell and .NET without changing anything. Any other method (WriteAllText, MoveTo) may. */
+const ASKS = new Set(
+  `tostring split trim trimstart trimend substring startswith endswith contains containskey tolower toupper tolowerinvariant toupperinvariant indexof
+  lastindexof padleft padright replace match matches ismatch format join round floor ceiling max min equals gettype toarray tochararray escape unescape
+  readalltext readalllines readlines readallbytes exists getfiles getdirectories enumeratefiles enumeratedirectories getfilename
+  getfilenamewithoutextension getextension getdirectoryname getfullpath getrelativepath combine getstring getbytes isnullorempty isnullorwhitespace`.split(/\s+/),
+);
+/** `| % FullName` tells a property of each; `| % Delete` would call one. */
+const TELLS = /^(full)?name$|^(basename|extension|length|line|linenumber|path|filename|matches|value|count|directory|directoryname|lastwritetime|trim|tostring)$/i;
 const LONG = ['output', 'compress-program', 'hostname-bin', 'pager', 'ext-diff', 'textconv', 'open-files-in-pager', 'pre', 'exec', 'exec-batch'];
 
 /** Whether an option is one of LONG, or short for one: GNU's programs and git take `--outp` for `--output`. */
@@ -351,9 +367,45 @@ function sedPrints(script: string): boolean {
   return true;
 }
 
+/** Whether an awk script only prints what it picks: no file, no other program. What is not known is no. */
+function awkPrints(script: string): boolean {
+  const rest = script
+    .replace(/"(?:\\.|[^"\\])*"/g, '""')
+    .replace(/\/(?:\\.|[^/\\\n])+\//g, '//')
+    .replace(/&&|\|\||[<>!=]=|[<>](?=\s*[\d(])/g, ' ');
+  return !/[<>|@]|\b(system|getline|close|fflush)\b/.test(rest) || !/\S/.test(rest);
+}
+
+/** The commands of git that tell something or change it, by what comes after their name. */
+function gitTells(name: string, args: string[]): boolean {
+  const plain = args.filter((a) => !a.startsWith('-'));
+  const only = (known: RegExp) => args.every((a) => !a.startsWith('-') || known.test(a));
+  // A name alone makes a branch or a tag; with one of these it is what is looked for.
+  const picks = args.some((a) => /^--(list|contains|no-contains|merged|no-merged|points-at)\b/.test(a) || (name === 'tag' && /^-(l|n\d*)$/.test(a)));
+  switch (name) {
+    case 'branch':
+      return only(/^(-[arv]+|-vv|--(all|remotes|verbose|list|show-current|(no-)?contains|(no-)?merged|points-at|sort|format|no-color|column|ignore-case)(=.*)?)$/) && (picks || !plain.length);
+    case 'tag':
+      return only(/^(-l|-n\d*|--(list|(no-)?contains|(no-)?merged|points-at|sort|format|column|ignore-case)(=.*)?)$/) && (picks || !plain.length);
+    case 'remote':
+      return only(/^(-v|--verbose|--all|--push)$/) && (!plain.length || plain[0] === 'get-url');
+    case 'stash':
+      return /^(list|show)$/.test(args[0] ?? '');
+    case 'worktree':
+      return args[0] === 'list';
+    case 'reflog':
+      return !plain.length || args[0] === 'show';
+    case 'config':
+      return /^(--get|--get-all|--get-regexp|--list|-l|get|list)$/.test(args[0] ?? '') && !args.some((a) => /^(-e|--(edit|add|unset|unset-all|replace-all|rename-section|remove-section))$/.test(a));
+  }
+  return false;
+}
+
 /** Whether a reader does no more than read, going by its words. */
 function justReads(name: string, args: string[], command: string): boolean {
-  if (!CHOOSY.test(name)) return READERS.test(name);
+  if (args.length === 1 && (args[0] === '--version' || (/^-v$/i.test(args[0]) && /^(node|npm|pnpm|yarn|bun|tsc|python3?|ruby|cargo|rustc)$/.test(name)))) return true;
+  if (/^(npm|pnpm|yarn)$/.test(name)) return /^(ls|list)$/.test(args[0] ?? '');
+  if (!CHOOSY.test(name)) return READERS.has(name);
   // What a variable holds may be an option. In single quotes, and at the end of a pattern ("end$"), it is none.
   if (args.some((a) => /\$[^\s)|/]/.test(a) && command.replaceAll(`'${a}'`, '').includes(a))) return false;
   if (args.some(longAct)) return false;
@@ -369,6 +421,7 @@ function justReads(name: string, args: string[], command: string): boolean {
         } else if (!/^--(no-pager|no-optional-locks|literal-pathspecs|git-dir=.*|work-tree=.*)$/.test(args[i])) return false;
       }
       // `git grep -O` opens what it finds with a program.
+      if (gitTells(args[i] ?? '', args.slice(i + 1))) return true;
       return GIT_READS.test(args[i] ?? '') && !(args[i] === 'grep' && options.some((a) => /^-[^-]*O/.test(a)));
     }
     case 'sed': {
@@ -398,8 +451,33 @@ function justReads(name: string, args: string[], command: string): boolean {
       return !options.some((a) => /^-[^-]*x/i.test(a));
     case 'find':
       return !args.some((a) => /^-(exec|ok|delete|fprint|fls)/i.test(a));
+    case 'awk':
+    case 'gawk': {
+      let i = 0;
+      while (/^-[Fv]/.test(args[i] ?? '')) i += args[i].length > 2 ? 1 : 2;
+      return i < args.length && !args[i].startsWith('-') && awkPrints(args[i]);
+    }
+    case 'date':
+      // A date to set, or a way to print one.
+      return args.every((a, i) => /^\+|^-(u|R|I\w*)$|^--(utc|iso-8601(=\w+)?|rfc-\S+|date=.*)$/.test(a) || a === '-d' || args[i - 1] === '-d');
+    case 'hostname':
+      return !args.length;
+    case 'file':
+      return !options.some((a) => /^-[^-]*C|^--comp/.test(a));
+    case 'foreach-object':
+    case 'foreach':
+      return !args.some((a) => /^-(m|a)\w*$/i.test(a)) && (!/^[a-z]/i.test(args[0] ?? '') || TELLS.test(args[0]));
   }
   return true;
+}
+
+/** The methods a script calls, and whether it sets something of a value (`$_.IsReadOnly = $false`): by its words outside quotes. */
+function methodsIn(command: string): { names: string[]; sets: boolean } {
+  const text = command.replace(/"[^"$`]*"|'[^']*'/g, "''");
+  const names = [...text.matchAll(/(?:\.|::)\s*([A-Za-z_]\w*)\s*\(/g)].map((m) => m[1].toLowerCase());
+  // `% Name` calls it when it is a method.
+  for (const [, x] of text.matchAll(/\|\s*%\s+([A-Za-z]\w*)/g)) if (!TELLS.test(x)) names.push(`% ${x}`);
+  return { names, sets: /\$\w+(?:\.\w+)+\s*[-+*/]?=(?!=)/.test(text) || /\bfile\]?::replace\(/i.test(text) };
 }
 
 /** Whether all a command does is look: every program in it only reads, and nothing is written to a file. Not sure is no. */
@@ -409,8 +487,12 @@ export function onlyReads(whole: string, cwd: string, has?: (name: string) => bo
   const command = withoutShell(whole);
   if (careful.length || unknown.length || /-exec|-ok\b|-delete|-fprint|-fls|--output|--pre\b|\btee\b/i.test(command)) return false;
   if (/>/.test(command.replace(/\d?>\s*(&\d|\/dev\/null|\$null|nul\b)/gi, '').replace(/"[^"$`]*"|'[^']*'/g, ''))) return false;
+  const { names, sets } = methodsIn(command);
+  if (sets || !names.every((n) => ASKS.has(n))) return false;
   const { programs } = programsIn(oneLiner(command), cwd, has);
-  return !!programs.length && programs.every(({ name, args }) => justReads(name, args, command));
+  // The second file of uniq is one it writes, and xargs brings the files.
+  if (programs.some((p, i) => p.name === 'xargs' && programs[i + 1]?.name === 'uniq')) return false;
+  return !!(programs.length || names.length) && programs.every(({ name, args }) => justReads(name, args, command));
 }
 
 /** Longer than anyone reads, or this can in a moment. */

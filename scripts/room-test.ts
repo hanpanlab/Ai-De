@@ -498,10 +498,16 @@ if (mine()) {
   const t = await makeRoom('reader', { mode: 'chat', memberIds: ['a', 'b'], executorIds: ['a'], maxHops: 4 }, {
     a: async (p) => (p.includes('물어봐') ? `들은 답: ${await t.room.askAgent('a', 'b', '읽어 봐')}` : 'A'),
     b: async (_p, _r, n, { ev }) => {
+      if (n > 3) throw new Error(n === 4 ? '키가 틀렸어요\n설정에서 고쳐 주세요' : `API 요청이 실패했어요 (500)\n${'{"error": "x"} '.repeat(60)}`);
       tool(ev, `r${n}`, 'git log --oneline -5');
+      // What GPT ran when it was asked to read a project (2026-12-23).
+      tool(ev, `l${n}`, "rg -n '^(export |function )|FIXED' src/a.ts; rg -n '^#|확인' docs/deploy.md | Select-Object -Last 35; git ls-tree --name-only HEAD docs/");
       tool(ev, `s${n}`, 'rg walnut src');
       tool(ev, `m${n}`, 'ai-de: ask_agent', { mcpServer: 'ai-de' });
-      if (n === 3) tool(ev, 'w', 'git push');
+      if (n === 3) {
+        tool(ev, 'w', 'git push');
+        tool(ev, 'x', 'npm test');
+      }
       const options: any[] = [{ optionId: 'yes', name: 'Yes', kind: 'allow_once' }, { optionId: 'no', name: 'No', kind: 'reject_once' }];
       if (n === 3) asked.push(await ev.onPermission({ title: 'ai-de: ask_agent', kind: 'execute', mcpServer: 'ai-de', options }), await ev.onPermission({ title: 'npm test', kind: 'execute', command: 'npm test', options }));
       return 'B';
@@ -514,7 +520,13 @@ if (mine()) {
   check(t.drivers.b.prompts.length === 2 && !t.systemMsgs().some((m) => m.includes('⚠')), 'commands that only read are no news, in its turn or asked by another agent', t.systemMsgs().join(' | '));
   await t.post('@b 다시');
   check(asked.join() === 'yes,no', "the app's own tool is allowed an advisor, a command that is not is refused", asked.join());
-  check(t.systemMsgs().filter((m) => m.includes('⚠')).join() === '⚠ B은(는) 자문 역할인데 명령 실행 도구를 썼어요: git push', 'one that changes something is told', t.systemMsgs().join(' | '));
+  const notices = t.room.snapshot().messages.filter((m) => m.kind === 'system');
+  check(notices.filter((m) => m.text.includes('⚠')).map((m) => `${m.text} [${m.detail}]`).join() === '⚠ B은(는) 의견만 내는 역할인데 파일을 바꿨을 수도 있어요. [git push\nnpm test]', 'those that may change something are told of once, in a short line with the commands apart', JSON.stringify(notices));
+  await t.post('@b 또');
+  await t.post('@b 한 번 더');
+  const [short, long] = t.room.snapshot().messages.filter((m) => m.kind === 'error');
+  check(short?.text === '오류: 키가 틀렸어요\n설정에서 고쳐 주세요' && !short.detail && long?.text === '오류: API 요청이 실패했어요 (500)' && !!long.detail?.includes('{"error": "x"}'), 'a short error is told whole, a long one by its first line with the rest apart', JSON.stringify([short, long]).slice(0, 600));
+  check(notices.some((m) => m.text === 'B은(는) 의견만 내는 역할이라 요청 하나를 거절했어요.' && m.detail === 'npm test'), 'and so is a request that was refused', JSON.stringify(notices));
   await t.room.dispose();
 }
 

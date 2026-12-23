@@ -164,6 +164,8 @@ export interface ChatMessage {
   author: string;
   kind: MessageKind;
   text: string;
+  /** A notice's or an error's part that few need to read (a command, a program's output). The window keeps it folded. */
+  detail?: string;
   thought?: string;
   tools?: ToolEvent[];
   streaming?: boolean;

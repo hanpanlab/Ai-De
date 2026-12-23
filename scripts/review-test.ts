@@ -265,8 +265,8 @@ if (mine()) {
     },
   });
   await t.post('@b 봐 줘');
-  const warned = t.systemMsgs().filter((x) => x.startsWith('⚠')).map((x) => x.split(': ').at(-1)).join();
-  check(warned === 'long write,late write', "an advisor's long command is told of only when it does more than read", warned);
+  const warned = t.room.snapshot().messages.filter((m) => m.kind === 'system' && m.text.startsWith('⚠')).map((m) => m.detail).join();
+  check(warned === 'long write\nlate write', "an advisor's long command is told of only when it does more than read", warned);
 }
 
 // ---------------------------------------------------------------- tasks and git

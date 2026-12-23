@@ -1146,7 +1146,7 @@ export class App {
     const lines: string[] = [`# ${meta.title}`, '', `- 프로젝트: \`${proj.dir}\``, `- 내보낸 때: ${when(Date.now())}`, `- 메시지: ${messages.length}개`, ''];
     for (const m of messages) {
       if (m.kind === 'system') {
-        lines.push(`> **${who('system')}** · ${when(m.ts)}`, ...m.text.split('\n').map((l) => `> ${l}`), '');
+        lines.push(`> **${who('system')}** · ${when(m.ts)}`, ...`${m.text}${m.detail ? `\n${m.detail}` : ''}`.split('\n').map((l) => `> ${l}`), '');
         continue;
       }
       const tags = [m.taskId ? `작업 #${m.taskId}` : '', m.review ? `@${m.review.authorId}의 변경 리뷰` : '', m.askedBy ? `@${m.askedBy}의 질문에 답` : '', m.kind === 'error' ? '오류' : ''].filter(Boolean);
@@ -1155,6 +1155,7 @@ export class App {
       if (m.reply) lines.push(`> ${who(m.reply.author)}에게 답장: ${m.reply.text.replace(/\s+/g, ' ')}`, '');
       if (m.plan?.length) lines.push(...m.plan.map((e) => `- [${e.status === 'completed' ? 'x' : ' '}] ${e.content}`), '');
       lines.push(m.text || (m.reacted ? `${m.reacted.join(' ')} 로 반응했어요` : ''), '');
+      if (m.detail) lines.push(...m.detail.split('\n').map((l) => `> ${l}`), '');
       if (m.job) lines.push(`*나눠 맡긴 일: ${m.job.title}*`, '', ...m.job.parts.map((p) => `- ${p.title} (${who(p.agentId)})${p.result ? `: ${p.result}` : ''}`), '');
       if (m.reactions?.length) lines.push(m.reactions.map((r) => `${r.emoji} ${r.by.map((x) => (x === 'user' ? '나' : (names.get(x) ?? x))).join(', ')}`).join(' · '), '');
       if (m.attachments?.length) lines.push(...m.attachments.map((a) => `*(첨부 이미지: ${a.name})*`), '');

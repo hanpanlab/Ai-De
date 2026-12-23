@@ -487,6 +487,15 @@ function splitTaskLines(text: string): { lines: string[]; rest: string } {
   return { lines, rest: rest.join('\n') };
 }
 
+/** An error at the end of an answer. A long one (a program's whole output) is told by its beginning, the rest folded. */
+function sayError(msg: ChatMessage, e: any): void {
+  const all = String(e?.message ?? e).trim();
+  const first = all.split('\n', 1)[0].trim();
+  const long = all.length > 300 || all.split('\n').length > 4;
+  msg.text = (msg.text ? msg.text + '\n\n' : '') + `오류: ${!long ? all : first.length > 200 ? `${first.slice(0, 200)}…` : first}`;
+  if (long) msg.detail = all;
+}
+
 function stripCode(text: string): string {
   return text.replace(/\r\n/g, '\n').replace(FENCED, ' ').replace(/```[\s\S]*?```/g, ' ').replace(/`[^`\n]*`/g, ' ');
 }
@@ -875,8 +884,9 @@ export class Room implements FolderSession {
     return m;
   }
 
-  private system(text: string, share = false, taskId?: string): ChatMessage {
-    return this.addMessage({ author: 'system', kind: 'system', text, share, taskId });
+  /** `detail`: a command or a program's output, which the window shows only when it is asked for. */
+  private system(text: string, share = false, taskId?: string, detail?: string): ChatMessage {
+    return this.addMessage({ author: 'system', kind: 'system', text, share, taskId, detail: detail?.trim() || undefined });
   }
 
   // ---------------------------------------------------------------- reactions & replies
@@ -1507,7 +1517,7 @@ export class Room implements FolderSession {
     const to = m.reply ? ` [${this.quoted(m.reply, self)}에 답장]` : '';
     const emoji = m.reactions?.length ? `\n(리액션: ${m.reactions.map((r) => `${r.emoji} ${r.by.map((x) => '@' + x).join(', ')}`).join(' · ')})` : '';
     const files = (m.attachments ?? []).map((a) => `\n[첨부 이미지 ${a.name}: ${this.opts.attachmentPath?.(a.id) ?? a.id}]`).join('');
-    return `${who}${tag}${to}: ${m.text}${files}${emoji}\n\n`;
+    return `${who}${tag}${to}: ${m.text}${m.detail ? `\n${m.detail}` : ''}${files}${emoji}\n\n`;
   }
 
   /** A message named within another one: its number, whose it is and how it begins. */
@@ -1755,7 +1765,7 @@ export class Room implements FolderSession {
       // Refused before it went out (mode not set, busy): the agent still has to get these messages.
       if (e?.notSent) notSent = true;
       msg.kind = 'error';
-      msg.text = (msg.text ? msg.text + '\n\n' : '') + `오류: ${e?.message ?? e}`;
+      sayError(msg, e);
     } finally {
       msg.streaming = false;
       msg.doneTs = Date.now();
@@ -1854,7 +1864,7 @@ export class Room implements FolderSession {
       if (turn.edits !== this.folder.edits) this.beginAt(turn, this.folder.lastEdit);
     } else if (t.status === 'completed') {
       turn.loose = true;
-      this.system(`⚠ 「${this.folder.editing?.title() ?? ''}」 세션이 파일을 고치는 동안 ${profile.name}도 이 앱에 묻지 않고 ${t.kind === 'execute' ? '명령을 실행했어요' : '파일을 고쳤어요'}: ${t.title}. 서로 덮어쓴 곳이 없는지 「변경」 탭에서 확인해 주세요.`);
+      this.system(`⚠ 「${this.folder.editing?.title() ?? ''}」 세션이 파일을 고치는 동안 ${profile.name}도 이 앱에 묻지 않고 ${t.kind === 'execute' ? '명령을 실행했어요' : '파일을 고쳤어요'}. 서로 덮어쓴 곳이 없는지 「변경」 탭에서 확인해 주세요.`, false, undefined, t.title);
     }
   }
 
@@ -2101,7 +2111,7 @@ export class Room implements FolderSession {
       if (e?.notSent) notSent = true;
       error = String(e?.message ?? e);
       msg.kind = 'error';
-      msg.text = (msg.text ? msg.text + '\n\n' : '') + `오류: ${error}`;
+      sayError(msg, e);
     } finally {
       if (notSent && intro) {
         if (!intro.was) this.introduced.delete(target.id);
@@ -2222,12 +2232,16 @@ export class Room implements FolderSession {
 
   /** Tells the user of an advisor that did more than read. `cwd`: the folder it is in. */
   private checkAdvisorTool(profile: AgentProfile, role: Role, t: ToolEvent, d?: ToolDetail, cwd = this.projectDir): void {
-    const { kind, title } = t;
     if (role !== 'advisor' || !this.changed(t, cwd, d)) return;
     const key = `${profile.id}:${t.id}`;
     if (this.warned.has(key)) return;
     this.warned.add(key);
-    this.system(`⚠ ${profile.name}은(는) 자문 역할인데 ${kind === 'execute' ? '명령 실행' : '파일 수정'} 도구를 썼어요: ${title}`);
+    const text = `⚠ ${profile.name}은(는) 의견만 내는 역할인데 파일을 ${t.kind === 'execute' ? '바꿨을 수도 있어요' : '고쳤어요'}.`;
+    // Once for an answer, however many tools it was.
+    const last = this.messages.at(-1);
+    if (last?.kind !== 'system' || last.text !== text) return void this.system(text, false, undefined, t.title);
+    last.detail = `${last.detail ?? ''}\n${t.title}`.trim().slice(0, 4000);
+    this.emitMessage(last);
   }
 
   /**
@@ -2317,7 +2331,7 @@ export class Room implements FolderSession {
     if (ask.mcpServer === BRIDGE_SERVER && allow) return allow.optionId;
     if (role === 'advisor') {
       // Not for a job's reviews, which go on out of sight.
-      if (!taskId) this.system(`${profile.name}의 요청을 자동 거부했어요(자문 역할): ${ask.title}`);
+      if (!taskId) this.system(`${profile.name}은(는) 의견만 내는 역할이라 요청 하나를 거절했어요.`, false, undefined, ask.title);
       return reject?.optionId ?? null;
     }
     const kind = ask.kind ?? 'other';
@@ -2509,7 +2523,7 @@ export class Room implements FolderSession {
       return r!.words;
     } catch (e: any) {
       msg.kind = 'error';
-      msg.text = (msg.text ? msg.text + '\n\n' : '') + `오류: ${e?.message ?? e}`;
+      sayError(msg, e);
       throw e;
     } finally {
       msg.streaming = false;
@@ -3278,7 +3292,8 @@ export class Room implements FolderSession {
     if (t.status !== 'done' && t.status !== 'failed' && t.status !== 'cancelled') throw new Error('끝난 작업에서만 확인을 돌릴 수 있어요');
     const r = await this.runCheck(t, cmd);
     if (r.stopped) return undefined;
-    this.system(r.ok ? `작업 #${t.id} 확인 통과 (${secs(r.ms)})` : `작업 #${t.id} 확인 실패 (${failText(r)})\n${r.output.slice(-1500)}`, true, t.id);
+    if (r.ok) this.system(`작업 #${t.id} 확인 통과 (${secs(r.ms)})`, true, t.id);
+    else this.system(`작업 #${t.id} 확인 실패 (${failText(r)})`, true, t.id, r.output.slice(-1500));
     return t.check;
   }
 
@@ -3288,7 +3303,7 @@ export class Room implements FolderSession {
     try {
       const r = await this.runTaskHook(t, 'postMerge', command, this.projectDir);
       if (r.ok) this.system(`작업 #${t.id} 병합 후 명령을 마쳤어요 (${secs(r.ms)})`, true, t.id);
-      else this.system(`작업 #${t.id} 병합 후 명령이 실패했어요 (${failText(r)}). 병합은 그대로예요.\n${r.output.slice(-1500)}`, true, t.id);
+      else this.system(`작업 #${t.id} 병합 후 명령이 실패했어요 (${failText(r)}). 병합은 그대로예요.`, true, t.id, r.output.slice(-1500));
     } catch (e: any) {
       this.system(`작업 #${t.id} 병합 후 명령을 실행하지 못했어요: ${e?.message ?? e}`, true, t.id);
     } finally {
@@ -3536,9 +3551,10 @@ export class Room implements FolderSession {
           if (c.stopped || (t.status as string) !== 'done' || this.discarding.has(t.id)) throw new Error('병합 전 확인을 멈춰서 병합하지 않았어요');
           if (!c.ok) {
             this.system(
-              `작업 #${t.id} 병합 전 확인이 실패해서 병합하지 않았어요 (${failText(c)}). 작업 탭에서 결과를 본 뒤, 「에이전트에게 고치게 하기」나 「확인 없이 병합」을 눌러 주세요.\n${c.output.slice(-1500)}`,
+              `작업 #${t.id} 병합 전 확인이 실패해서 병합하지 않았어요 (${failText(c)}). 작업 탭에서 결과를 본 뒤, 「에이전트에게 고치게 하기」나 「확인 없이 병합」을 눌러 주세요.`,
               true,
               t.id,
+              c.output.slice(-1500),
             );
             throw new Error(`병합 전 확인 실패 (${failText(c)})`);
           }
@@ -3577,11 +3593,11 @@ export class Room implements FolderSession {
             const what = r.aborted
               ? '충돌이 나서 병합을 취소했고, 프로젝트는 병합 전 그대로예요. 작업 탭의 「최신 반영」을 누르면 에이전트가 충돌을 풀어요.'
               : r.stuck
-                ? `⚠ 충돌이 나서 병합을 취소하려 했는데 취소하지 못했어요. 프로젝트가 병합 도중인 채로 남아 있어요. 프로젝트의 파일을 쓰는 프로그램을 닫고, 터미널에서 git merge --abort 를 실행해 주세요. 작업은 그대로 있어요.\n${r.stuck}`
+                ? `⚠ 충돌이 나서 병합을 취소하려 했는데 취소하지 못했어요. 프로젝트가 병합 도중인 채로 남아 있어요. 프로젝트의 파일을 쓰는 프로그램을 닫고, 터미널에서 git merge --abort 를 실행해 주세요. 작업은 그대로 있어요.`
                 : r.half
                   ? '⚠ 시간 안에 끝나지 않아서 git을 멈췄어요. 프로젝트의 파일 일부가 이미 바뀌었을 수 있으니, 다시 병합하기 전에 변경 내용을 확인해 주세요.'
                   : '프로젝트는 건드리지 않았어요.';
-            this.system(`작업 #${t.id} 병합 실패. ${what}\n${r.output.slice(0, 1500)}`, false, t.id);
+            this.system(`작업 #${t.id} 병합 실패. ${what}`, false, t.id, [r.stuck, r.output.slice(0, 1500)].filter(Boolean).join('\n'));
             throw new Error('병합 실패: ' + r.output.slice(0, 300));
           }
           // A program in a terminal there may save once more as it is closed.

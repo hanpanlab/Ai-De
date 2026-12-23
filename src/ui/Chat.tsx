@@ -483,11 +483,23 @@ const MdPart = memo(function MdPart({ id, text, next }: { id: string; text: stri
   );
 });
 
+/** What few need to read of a notice or an error: a command, a program's output. */
+function Detail({ text }: { text?: string }) {
+  if (!text) return null;
+  return (
+    <details className="more-of">
+      <summary>자세히</summary>
+      <pre>{text}</pre>
+    </details>
+  );
+}
+
 const Message = memo(function Message({ m, profile, acts }: { m: ChatMessage; profile?: AgentProfile; acts: MessageActs }) {
   if (m.kind === 'system') {
     return (
       <div className={`sys ${m.share ? 'share' : ''}`} data-mid={m.id}>
         <span>{m.text}</span>
+        <Detail text={m.detail} />
         {m.files && <FilesChip m={m} />}
       </div>
     );
@@ -550,6 +562,7 @@ const Message = memo(function Message({ m, profile, acts }: { m: ChatMessage; pr
           ))}
           {m.streaming && <span className="cursor" />}
         </div>
+        <Detail text={m.detail} />
         {m.files && <FilesChip m={m} />}
         {m.job && <JobCard j={m.job} />}
         <Reactions m={m} acts={acts} />
