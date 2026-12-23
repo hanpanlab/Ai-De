@@ -21,8 +21,13 @@
 </p>
 
 <p align="center">
-  <img src="docs/images/screen-main.png" alt="Claude가 고친 코드를 Gemini가 살펴보고, 그 의견대로 Claude가 다시 고치는 대화. 오른쪽에는 바뀐 코드가 보여요." width="900"><br>
-  <sub>예시 대화 화면이에요.</sub>
+  <img src="docs/images/screen-map.jpg" alt="세션 지도: 폴더 셋이 색이 다른 바닥으로 나뉘어 있고, 육각형 방마다 로봇들이 책상에서 일해요. 왼쪽에는 나를 기다리는 일 2개, 아래에는 새 세션 입력창이 있어요." width="900"><br>
+  <sub>육각형 하나가 세션 하나, 로봇은 참가하는 AI예요. 누가 일하고 무엇이 나를 기다리는지 한눈에 보여요. (예시 화면)</sub>
+</p>
+
+<p align="center">
+  <img src="docs/images/screen-main.png" alt="대화 화면: 왼쪽에 작은 지도와 기다리는 일, 가운데에 파일을 지워도 되는지 묻는 승인 카드가 뜬 대화, 오른쪽에 바뀐 코드가 보여요." width="900"><br>
+  <sub>세션을 누르면 대화가 열려요. (예시 화면)</sub>
 </p>
 
 ## 핵심 기능
@@ -37,7 +42,7 @@
     <td align="center" valign="top" width="50%">
       <img src="docs/images/feature-parallel.png" height="130" alt=""><br>
       <b>나눠서 동시에 일해요</b><br><br>
-      AI마다 다른 일을 맡기거나, 같은 일을 여럿에게 맡긴 뒤 결과를 비교해서 하나를 골라요.
+      여러 세션과 폴더에서 한꺼번에 일해요. 같은 일을 여럿에게 맡긴 뒤 결과를 비교해서 하나를 고를 수도 있어요.
     </td>
   </tr>
   <tr>
@@ -72,7 +77,7 @@
 
 1. [최신 릴리스](https://github.com/hanpanlab/Ai-De/releases/latest)에서 `Ai-De-Setup-<버전>.exe`를 받아 실행하세요.
 2. 처음 뜨는 안내를 따라 폴더를 열고 AI를 하나 이상 연결하세요. git, GitHub CLI, Node.js는 앱에 들어 있어요.
-3. 대화창에 하고 싶은 일을 적으세요.
+3. 아래 입력창에 하고 싶은 일을 적으세요. 새 세션이 열려요.
 
 > [!NOTE]
 > 서명하지 않은 설치 파일이라 "Windows의 PC 보호" 창이 뜰 수 있어요. `추가 정보` → `실행`을 누르세요.
