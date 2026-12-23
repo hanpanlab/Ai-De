@@ -40,7 +40,7 @@ export function PluginsPanel({ onClose }: { onClose: () => void }) {
           const r = await act<{ id: string }>('plugins.install', { dir, overwrite: true });
           if (r) toast(`${r.id} 플러그인을 바꿨어요`, 'info');
         }
-      } else toast(e?.message ?? String(e));
+      } else toast(e);
     }
   };
 

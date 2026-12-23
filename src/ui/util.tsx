@@ -5,11 +5,23 @@ import { Icon, type IconName } from './icons';
 import type { Action, SessionMeta, UiState } from './store';
 import { drafts } from './unsaved';
 
+/** What few need to read of a notice or an error: a command, a program's output. */
+export function Detail({ text, onOpen }: { text?: string; onOpen?: () => void }) {
+  if (!text) return null;
+  return (
+    <details className="more-of" onToggle={(e) => e.currentTarget.open && onOpen?.()}>
+      <summary>자세히</summary>
+      <pre>{text}</pre>
+    </details>
+  );
+}
+
 export interface Ctx {
   state: UiState;
   dispatch: (a: Action) => void;
   act: <T = any>(action: string, body?: Record<string, unknown>) => Promise<T | undefined>;
-  toast: (text: string, kind?: 'error' | 'info') => void;
+  /** `text`: words, or an error as it was caught, which may have a part to fold (see shortError). */
+  toast: (text: unknown, kind?: 'error' | 'info') => void;
   openFile: (rel: string | null) => void;
   openAgent: (id: string | 'new') => void;
   /** The AI 연결 window. */

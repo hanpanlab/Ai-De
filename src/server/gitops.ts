@@ -7,7 +7,7 @@ import path from 'node:path';
 import { git, operationInProgress, orStagedAsBefore, ownDiff, prefixOf, specOf, under } from '../core/git';
 import { endAt, isBundled, programPath, which } from '../core/proc';
 import { summarizePr } from '../core/prstatus';
-import type { PrStatus } from '../core/types';
+import { shortError, type PrStatus } from '../core/types';
 
 export interface GitFile {
   path: string;
@@ -136,7 +136,7 @@ async function commitChosen(dir: string, msg: string, st: GitStatus, chosen: str
     if (r.code !== 0) {
       const out = (r.stderr || r.stdout).trim();
       if (/Please tell me who you are|user\.email/i.test(out)) throw new Error('git 사용자 이름과 이메일이 설정돼 있지 않아요. 터미널에서 git config user.name / user.email 을 먼저 설정해 주세요.');
-      throw new Error(`커밋하지 못했어요:\n${out}`);
+      throw shortError('커밋하지 못했어요.', out);
     }
     const head = await git(dir, ['rev-parse', '--short', 'HEAD']);
     return { commit: head.stdout.trim(), output: r.stdout.trim() };
@@ -186,7 +186,7 @@ export async function push(dir: string, shown?: string): Promise<string> {
   if (!st.hasRemote) throw new Error('원격 저장소(remote)가 없어요. 먼저 git remote add origin <주소> 로 연결해 주세요.');
   const args = st.upstream ? ['push', '--no-follow-tags', ...(await pushTarget(dir, st.branch, st.upstream))] : ['push', '--no-follow-tags', '-u', 'origin', 'HEAD'];
   const r = await exec('git', [...(await ghCredential(dir)), ...args], dir, 180000);
-  if (r.code !== 0) throw new Error(`올리지 못했어요 (git ${args.join(' ')}):\n${r.out.slice(-1500)}`);
+  if (r.code !== 0) throw shortError('올리지 못했어요.', `git ${args.join(' ')}\n${r.out.slice(-1500)}`);
   return r.out;
 }
 
@@ -263,7 +263,7 @@ async function ghRun(dir: string, args: string[]): Promise<string> {
     if (/ENOENT|not recognized/i.test(r.out)) throw new Error('GitHub CLI(gh)가 없어요. 터미널에서 winget install --id GitHub.cli로 설치한 뒤 앱을 다시 열어 주세요.');
     const existing = /https:\/\/\S+\/pull\/\d+/.exec(r.out);
     if (existing && /already exists/i.test(r.out)) return existing[0];
-    throw new Error(`PR을 만들지 못했어요 (gh ${args.slice(0, 2).join(' ')}):\n${r.out.slice(-1500)}`);
+    throw shortError('PR을 만들지 못했어요.', `gh ${args.slice(0, 2).join(' ')}\n${r.out.slice(-1500)}`);
   }
   const url = /https:\/\/\S+\/pull\/\d+/.exec(r.out);
   return url ? url[0] : r.out.trim().split('\n').pop()!;
@@ -275,14 +275,14 @@ export async function prStatus(dir: string, url: string): Promise<PrStatus> {
   const r = await exec('gh', ['pr', 'view', url, '--json', 'state,reviewDecision,statusCheckRollup'], dir, 60000);
   if (r.code !== 0) {
     if (/ENOENT|not recognized/i.test(r.out)) throw new Error('GitHub CLI(gh)가 없어요. 터미널에서 winget install --id GitHub.cli로 설치한 뒤 앱을 다시 열어 주세요.');
-    throw new Error(`PR 상태를 읽지 못했어요:\n${r.out.slice(-800)}`);
+    throw shortError('PR 상태를 읽지 못했어요.', r.out.slice(-800));
   }
   const a = r.out.indexOf('{');
   const b = r.out.lastIndexOf('}');
   try {
     return summarizePr(JSON.parse(r.out.slice(a, b + 1)));
   } catch {
-    throw new Error(`gh가 알 수 없는 답을 했어요:\n${r.out.slice(0, 500)}`);
+    throw shortError('gh가 알 수 없는 답을 했어요.', r.out.slice(0, 500));
   }
 }
 
@@ -300,7 +300,7 @@ export async function prForBranch(dir: string, opts: { branch: string; base?: st
     if (n.code === 0 && Number(n.stdout.trim()) === 0) throw new Error(`브랜치 ${opts.branch}에 새 커밋이 없어서 PR을 만들지 않았어요`);
   }
   const p = await exec('git', ['push', '--no-follow-tags', '-u', 'origin', `${ref}:${ref}`], dir, 180000);
-  if (p.code !== 0) throw new Error(`브랜치를 올리지 못했어요 (git push origin ${opts.branch}):\n${p.out.slice(-1500)}`);
+  if (p.code !== 0) throw shortError('브랜치를 올리지 못했어요.', `git push origin ${opts.branch}\n${p.out.slice(-1500)}`);
   const args = ['pr', 'create', '--head', opts.branch, '--title', opts.title];
   if (opts.base && (await exec('git', ['ls-remote', '--exit-code', 'origin', `refs/heads/${opts.base}`], dir, 60000)).code === 0) args.push('--base', opts.base);
   if (opts.draft) args.push('--draft');

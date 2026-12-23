@@ -57,7 +57,7 @@ export function FolderPicker({ o, done }: { o: FolderPickOpts; done: (dir: strin
       const made = await call<string>('fs.makeFolder', { parent: list.dir, name });
       await go(made);
     } catch (e: any) {
-      toast(e?.message ?? String(e));
+      toast(e);
     }
     // Back to the picker, so Esc and Enter work on it again.
     input.current?.focus();

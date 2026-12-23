@@ -147,6 +147,10 @@ async function summaries() {
     assert.equal(saved.count, 1);
     assert.ok(warnings.some((w) => w.includes(saved.title)));
     assert.match(app.exportSession(saved.id).markdown, /saved continuation 1/);
+    // What a notice keeps folded is found, and exported as it was written.
+    (room as any).system('확인 실패', false, undefined, 'walnut 1\n```\n  # not a title\n```');
+    assert.deepEqual(app.searchSessions('walnut').map((h) => [h.sessionId, h.snippet.startsWith('확인 실패 walnut')]), [[old, true]]);
+    assert.ok(app.exportSession(old!).markdown.includes('> ````\n> walnut 1\n> ```\n>   # not a title\n> ```\n> ````'));
     assert.equal(room.isBusy(), true);
     worker.release();
     await until(() => !app.busy(), 'worker cleanup');

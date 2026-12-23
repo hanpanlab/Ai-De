@@ -9,7 +9,7 @@ import { EmptyState } from './Mascot';
 import { MenuButton, type MenuEntry } from './Menu';
 import { TaskFiles } from './TaskFiles';
 import { nowIn } from './sessions';
-import { DiffView, focusMessage, money, NoRepo, timeText, tokens, useApp, useDraft, useOneAtATime } from './util';
+import { Detail, DiffView, focusMessage, money, NoRepo, timeText, tokens, useApp, useDraft, useOneAtATime } from './util';
 
 const ST_LABEL: Record<string, string> = { queued: '대기', running: '진행 중', done: '완료', failed: '실패', cancelled: '중단', merged: '병합됨', discarded: '폐기됨' };
 const STAGE_LABEL: Record<TaskStage, string> = { setup: '작업 준비 중', check: '확인 중', merge: '병합 중', postMerge: '병합 후 명령 중', pr: 'PR 만드는 중', sync: '최신 반영 중' };
@@ -427,7 +427,7 @@ function TaskCard({ t, diff, onDiff }: { t: TaskInfo; diff: string | null; onDif
       } catch (e: any) {
         // Changes in the task folder that no commit has: merging removes the folder with them. Asked again when more of
         // them turn up while this question is open.
-        if (e?.code !== 'UNCOMMITTED') return toast(e?.message ?? String(e));
+        if (e?.code !== 'UNCOMMITTED') return toast(e);
         if (!(await confirm({ title: '커밋 안 된 것', body: e.message, ok: '버리고 병합', danger: true }))) return;
       }
     }
@@ -529,6 +529,7 @@ function TaskCard({ t, diff, onDiff }: { t: TaskInfo; diff: string | null; onDif
         </div>
       )}
       {t.error && <pre className="t-err">{t.error}</pre>}
+      <Detail text={t.error && t.errorDetail} />
       {t.note && (
         <div className="hint" style={{ color: 'var(--warn)' }}>
           {t.note}

@@ -20,7 +20,7 @@ import { killTree, nodeRuntime, onEnded, programPath, resolveCommand, run, runti
 import { TOOL_COMMANDS, TOOLS, type ToolId } from '../core/providers';
 import { BRIDGE_SERVER, Room, taskDir } from '../core/room';
 import { envCheck, gitIdentity, initRepo, leadsOut, risky, setGitIdentity, type EnvItem, type WindowInfo } from './envcheck';
-import { castOf, MAX_ATTACHMENTS, type AgentProfile, type Attachment, type Cast, type ChatMessage, type PrStatus, type RoomEvent, type RoomSettings, type StartSetup, type TaskInfo, type ToolDetail } from '../core/types';
+import { castOf, MAX_ATTACHMENTS, shortError, toldError, type AgentProfile, type Attachment, type Cast, type ChatMessage, type PrStatus, type RoomEvent, type RoomSettings, type StartSetup, type TaskInfo, type ToolDetail } from '../core/types';
 import { acpMcpServers, BROWSER_MANIFEST, EXAMPLE_MANIFEST, expandCommand, loadPlugins, MANIFEST, pluginFingerprint, pluginInfo, type LoadedPlugin } from './plugins';
 import { readJsonFile, writeFileAtomic } from './files';
 import { listFolders, warmFolders, type FolderListing } from './folders';
@@ -37,6 +37,15 @@ import { findLocalServers, Tools } from './tools';
 const CHECK_LIMIT_MS = 90_000;
 
 /** The promise, or an error when it takes longer than ms. */
+/** All that a message says, the folded part too. */
+const wordsOf = (m: ChatMessage): string => (m.detail ? `${m.text}\n${m.detail}` : m.text);
+
+/** Text as it is, in Markdown: the fence is longer than any in it. */
+function fenced(text: string): string[] {
+  const fence = '`'.repeat(Math.max(3, ...(text.match(/`+/g) ?? []).map((x) => x.length + 1)));
+  return [fence, ...text.split('\n'), fence];
+}
+
 function withTimeout<T>(p: Promise<T>, ms: number, msg: string): Promise<T> {
   let timer: NodeJS.Timeout | undefined;
   const limit = new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new Error(msg)), ms)));
@@ -1146,7 +1155,7 @@ export class App {
     const lines: string[] = [`# ${meta.title}`, '', `- 프로젝트: \`${proj.dir}\``, `- 내보낸 때: ${when(Date.now())}`, `- 메시지: ${messages.length}개`, ''];
     for (const m of messages) {
       if (m.kind === 'system') {
-        lines.push(`> **${who('system')}** · ${when(m.ts)}`, ...`${m.text}${m.detail ? `\n${m.detail}` : ''}`.split('\n').map((l) => `> ${l}`), '');
+        lines.push(`> **${who('system')}** · ${when(m.ts)}`, ...[...m.text.split('\n'), ...(m.detail ? fenced(m.detail) : [])].map((l) => `> ${l}`), '');
         continue;
       }
       const tags = [m.taskId ? `작업 #${m.taskId}` : '', m.review ? `@${m.review.authorId}의 변경 리뷰` : '', m.askedBy ? `@${m.askedBy}의 질문에 답` : '', m.kind === 'error' ? '오류' : ''].filter(Boolean);
@@ -1155,7 +1164,7 @@ export class App {
       if (m.reply) lines.push(`> ${who(m.reply.author)}에게 답장: ${m.reply.text.replace(/\s+/g, ' ')}`, '');
       if (m.plan?.length) lines.push(...m.plan.map((e) => `- [${e.status === 'completed' ? 'x' : ' '}] ${e.content}`), '');
       lines.push(m.text || (m.reacted ? `${m.reacted.join(' ')} 로 반응했어요` : ''), '');
-      if (m.detail) lines.push(...m.detail.split('\n').map((l) => `> ${l}`), '');
+      if (m.detail) lines.push(...fenced(m.detail), '');
       if (m.job) lines.push(`*나눠 맡긴 일: ${m.job.title}*`, '', ...m.job.parts.map((p) => `- ${p.title} (${who(p.agentId)})${p.result ? `: ${p.result}` : ''}`), '');
       if (m.reactions?.length) lines.push(m.reactions.map((r) => `${r.emoji} ${r.by.map((x) => (x === 'user' ? '나' : (names.get(x) ?? x))).join(', ')}`).join(' · '), '');
       if (m.attachments?.length) lines.push(...m.attachments.map((a) => `*(첨부 이미지: ${a.name})*`), '');
@@ -1228,14 +1237,15 @@ export class App {
     const sessions = [...proj.data.sessions].sort((a, b) => b.updatedAt - a.updatedAt);
     for (const meta of sessions) {
       const messages = this.sessionMessages(meta.id);
-      if (meta.title.toLowerCase().includes(q) && !messages.some((m) => m.text.toLowerCase().includes(q))) {
+      if (meta.title.toLowerCase().includes(q) && !messages.some((m) => wordsOf(m).toLowerCase().includes(q))) {
         out.push({ sessionId: meta.id, title: meta.title, messageId: '', author: '', ts: meta.updatedAt, snippet: '' });
       }
       for (const m of messages) {
-        const at = m.text.toLowerCase().indexOf(q);
+        const words = wordsOf(m);
+        const at = words.toLowerCase().indexOf(q);
         if (at < 0) continue;
         const from = Math.max(0, at - 40);
-        const snippet = (from > 0 ? '…' : '') + m.text.slice(from, at + q.length + 80).replace(/\s+/g, ' ') + (at + q.length + 80 < m.text.length ? '…' : '');
+        const snippet = (from > 0 ? '…' : '') + words.slice(from, at + q.length + 80).replace(/\s+/g, ' ') + (at + q.length + 80 < words.length ? '…' : '');
         out.push({ sessionId: meta.id, title: meta.title, messageId: m.id, author: m.author, ts: m.ts, snippet });
         if (out.length >= 80) return out;
       }
@@ -1775,7 +1785,8 @@ export class App {
       };
       return await this.trial(profile, look, (l) => lines.push(l.slice(0, 500))).catch((e: any) => {
         const tail = lines.filter((l) => !/^연결됨/.test(l)).slice(-6);
-        throw new Error(String(e?.message ?? e) + (tail.length ? `\n\n최근 로그:\n${tail.join('\n')}` : ''));
+        const told = toldError(e);
+        throw shortError(told.text, [told.detail, tail.length ? `최근 로그:\n${tail.join('\n')}` : ''].filter(Boolean).join('\n\n'));
       });
     } finally {
       clearTimeout(limit);

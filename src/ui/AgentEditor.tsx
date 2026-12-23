@@ -6,7 +6,7 @@ import { Chevron } from './icons';
 import { call } from './api';
 import { InstallLink, LoginChoices } from './login';
 import { useUnsaved } from './unsaved';
-import { useApp, useModalKeys } from './util';
+import { Detail, useApp, useModalKeys } from './util';
 
 const BLANK_ACP: AgentProfile = { id: '', name: '', color: '#c792ea', enabled: true, driver: 'acp', command: '', args: [], modes: {}, model: '' };
 const BLANK_API: AgentProfile = { id: '', name: '', color: '#82aaff', enabled: true, driver: 'api', apiFormat: 'openai', baseUrl: '', model: '', apiKeyRef: '' };
@@ -35,7 +35,7 @@ export function AgentEditor({ id, onClose }: { id: string; onClose: () => void }
   const keyRef = p.driver === 'api' ? p.apiKeyRef?.trim() : undefined;
   const keyName = keyRef && !keyRef.startsWith('env:') ? keyRef : undefined;
   type Check = { agent: string; models: { id: string; name: string }[]; currentModel?: string; modes: string[]; images: boolean; modelFound?: boolean; ms: number };
-  const [check, setCheck] = useState<{ id: string; result?: Check; error?: string } | null>(null);
+  const [check, setCheck] = useState<{ id: string; result?: Check; error?: string; detail?: string } | null>(null);
   const checking = !!check && !check.result && !check.error;
   const [saving, setSaving] = useState(false);
   const asIs = JSON.stringify([p, argsText, envText, apiKey]);
@@ -163,7 +163,7 @@ export function AgentEditor({ id, onClose }: { id: string; onClose: () => void }
       const result = await call<Check>('agents.check', { profile: next, apiKey: keyName ? apiKey : undefined, checkId });
       setCheck((c) => (c?.id === checkId ? { id: checkId, result } : c));
     } catch (e: any) {
-      setCheck((c) => (c?.id === checkId ? { id: checkId, error: String(e?.message ?? e) } : c));
+      setCheck((c) => (c?.id === checkId ? { id: checkId, error: String(e?.message ?? e), detail: e?.detail } : c));
       setAdvanced(true);
     }
   };
@@ -323,7 +323,8 @@ export function AgentEditor({ id, onClose }: { id: string; onClose: () => void }
               <>
                 <b>연결하지 못했어요</b>
                 <pre>{check.error}</pre>
-                <InstallLink text={check.error} />
+                <Detail text={check.detail} />
+                <InstallLink text={`${check.error} ${check.detail ?? ''}`} />
               </>
             )}
             {check.result && (

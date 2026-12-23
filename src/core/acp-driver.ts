@@ -6,7 +6,7 @@ import { commandIn, oneLine } from './command';
 import { JsonRpcPeer } from './jsonrpc';
 import { killTree, missingProgram, resolveCommand, spawnResolved, tooOld } from './proc';
 import { acpToolUpdate, formatRawInput, IN_TERMINAL, imagesOf } from './tooldetail';
-import { NotSentError, type AgentDriver, type AgentProfile, type DriverEvents, type PermissionAsk, type PlanEntry, type PromptExtra, type PromptResult, type Role, type ToolDetail, type ToolEvent } from './types';
+import { inShort, NotSentError, type AgentDriver, type AgentProfile, type DriverEvents, type PermissionAsk, type PlanEntry, type PromptExtra, type PromptResult, type Role, type ToolDetail, type ToolEvent } from './types';
 
 export { formatRawInput };
 
@@ -46,7 +46,9 @@ function saysAuth(e: any): boolean {
 
 /** Not sent: the agent did nothing with the prompt, so the room keeps its messages for the next turn. */
 function loginNeeded(name: string, e: any): Error {
-  const err: NotSentError & { code?: string } = new NotSentError(`${name}: 로그인이 필요해요. 입력창 아래의 참가자 목록에서 이 AI의 설정을 열고, 「로그인」에서 로그인한 뒤 다시 보내 주세요. (${String(e?.message ?? e)})`);
+  const brief = `${name}: 로그인이 필요해요. 입력창 아래의 참가자 목록에서 이 AI의 설정을 열고, 「로그인」에서 로그인한 뒤 다시 보내 주세요.`;
+  const why = String(e?.message ?? e);
+  const err: NotSentError & { code?: string } = inShort(new NotSentError(`${brief} (${why})`), brief, why);
   err.code = 'auth_required';
   return err;
 }
@@ -543,16 +545,14 @@ export class AcpDriver implements AgentDriver {
    * An advisor must not run in the leader's mode: in modes like acceptEdits or auto the agent edits files without asking,
    * so the room's automatic rejection never sees the edit. When the advisor mode can't be set, the turn doesn't run.
    */
-  private modeProblem(): string | undefined {
+  private modeProblem(): NotSentError | undefined {
     if (this.role !== 'advisor') return undefined;
     const want = this.modeFor('advisor');
     if (!want || this.appliedMode === want) return undefined;
     const ids = ((this.session?.modes?.availableModes ?? []) as any[]).map((m) => m?.id).filter(Boolean);
-    return (
-      `${this.profile.name}을(를) 자문용 모드 "${want}"로 바꾸지 못해서 이번 자문 차례는 보내지 않았어요. 다른 모드로는 파일을 고칠 수 있어서예요. ` +
-      (ids.length ? `이 에이전트가 지원하는 모드: ${ids.join(', ')}. ` : '') +
-      '에이전트 설정에서 자문 모드를 고쳐 주세요.'
-    );
+    const brief = `${this.profile.name}을(를) 자문용 모드 "${want}"로 바꾸지 못해서 이번 자문 차례는 보내지 않았어요. 다른 모드로는 파일을 고칠 수 있어서예요. 에이전트 설정에서 자문 모드를 고쳐 주세요.`;
+    const modes = ids.length ? `이 에이전트가 지원하는 모드: ${ids.join(', ')}` : '';
+    return inShort(new NotSentError(`${brief} ${modes}`.trim()), brief, modes);
   }
 
   async prompt(text: string, ev: DriverEvents, extra?: PromptExtra): Promise<PromptResult> {
@@ -568,12 +568,12 @@ export class AcpDriver implements AgentDriver {
         if (!this.cancelled) await this.applyMode();
       } catch (e: any) {
         if (this.cancelled) return { stopReason: 'cancelled', notSent: true };
-        throw new NotSentError(String(e?.message ?? e));
+        throw Object.assign(new NotSentError(String(e?.message ?? e)), { brief: e?.brief, detail: e?.detail });
       }
       // Stopped while the agent was starting: the prompt never goes out.
       if (this.cancelled) return { stopReason: 'cancelled', notSent: true };
       const bad = this.modeProblem();
-      if (bad) throw new NotSentError(bad);
+      if (bad) throw bad;
       if (!this.rpc || !this.sessionId) throw new NotSentError('세션이 없어요');
       // The role changed while the mode was being set: the prompt was written for the one before.
       if (this.role === 'advisor' && role !== 'advisor') text += `\n\n${NOW_ADVISOR}`;

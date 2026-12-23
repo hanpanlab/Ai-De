@@ -821,7 +821,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
         return JSON.stringify({ ok: true, result: result ?? null });
       } catch (e: any) {
         noteAction(name, performance.now() - from, e ?? '알 수 없는 오류');
-        return JSON.stringify({ ok: false, error: String(e?.message ?? e), code: typeof e?.code === 'string' ? e.code : undefined });
+        return JSON.stringify({ ok: false, error: String(e?.brief ?? e?.message ?? e), detail: typeof e?.brief === 'string' ? e.detail : undefined, code: typeof e?.code === 'string' ? e.code : undefined });
       }
     };
     const answer = work();

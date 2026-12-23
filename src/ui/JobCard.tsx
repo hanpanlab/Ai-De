@@ -457,7 +457,7 @@ function ReadyCard({ j }: { j: Job }) {
           toast(r.merged ? '프로젝트에 합쳤어요' : '먼저 고칠 것이 있어서 아직 합치지 않았어요. 카드를 봐 주세요.', 'info');
           return;
         } catch (e: any) {
-          if (e?.code !== 'UNCOMMITTED') return toast(e?.message ?? String(e));
+          if (e?.code !== 'UNCOMMITTED') return toast(e);
           if (!(await confirm({ title: '커밋 안 된 것', body: e.message, ok: '버리고 합치기', danger: true }))) return;
         }
       }

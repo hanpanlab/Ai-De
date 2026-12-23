@@ -42,7 +42,7 @@ export function ReportPanel({ onClose }: { onClose: () => void }) {
       const r = await call<{ text: string }>('report.agents');
       if (alive.current) setFound((t) => `${(t ?? '').trimEnd()}\n\n${r.text}`);
     } catch (e: any) {
-      toast(e?.message ?? String(e));
+      toast(e);
       if (alive.current) setWithAgents(false);
     }
   };

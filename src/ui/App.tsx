@@ -29,7 +29,7 @@ import { useNotifications } from './notify';
 import { nowOf } from '../core/now';
 import { initialState, reducer, type SessionMeta } from './store';
 import type { GitStatus } from '../server/gitops';
-import { AppCtx, focusMessage, folderName, membersOf, offerDraft, onUiCommand, sendUiCommand, subject, useApp, useGitVersion, useModalKeys, type Ctx, type DialogOpts, type FolderPickOpts, type Panel, type RightTab } from './util';
+import { AppCtx, Detail, focusMessage, folderName, membersOf, offerDraft, onUiCommand, sendUiCommand, subject, useApp, useGitVersion, useModalKeys, type Ctx, type DialogOpts, type FolderPickOpts, type Panel, type RightTab } from './util';
 
 interface DialogState extends DialogOpts {
   input?: { value: string; placeholder?: string };
@@ -76,7 +76,7 @@ function setupEvent(ev: any): boolean {
 
 export function App() {
   const [state, dispatch] = useReducer(reducer, initialState);
-  const [toastMsg, setToastMsg] = useState<{ text: string; kind: 'error' | 'info' } | null>(null);
+  const [toastMsg, setToastMsg] = useState<{ text: string; detail?: string; kind: 'error' | 'info'; at: number } | null>(null);
   const toastTimer = useRef<number | undefined>(undefined);
   const [editing, setEditing] = useState<string | 'new' | null>(null);
   const [tab, setTab] = useState<RightTab>('diff');
@@ -341,10 +341,11 @@ export function App() {
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
-  const toast = useCallback((text: string, kind: 'error' | 'info' = 'error') => {
-    setToastMsg({ text, kind });
+  const toast = useCallback((what: any, kind: 'error' | 'info' = 'error') => {
+    const detail: string | undefined = what?.detail;
+    setToastMsg({ text: String(what?.message ?? what), detail, kind, at: performance.now() });
     window.clearTimeout(toastTimer.current);
-    toastTimer.current = window.setTimeout(() => setToastMsg(null), kind === 'error' ? 6000 : 2500);
+    toastTimer.current = window.setTimeout(() => setToastMsg(null), detail ? 10_000 : kind === 'error' ? 6000 : 2500);
   }, []);
 
   const [opening, setOpening] = useState(0);
@@ -374,7 +375,7 @@ export function App() {
             continue;
           }
           if (action === 'project.open') editorGuard.letGo = false;
-          toast(e?.message ?? String(e));
+          toast(e);
           return undefined;
         }
       }
@@ -775,7 +776,20 @@ export function App() {
             </button>
           </div>
         )}
-        {toastMsg && <div className={`toast ${toastMsg.kind === 'info' ? 'info' : ''}`}>{toastMsg.text}</div>}
+        {toastMsg && (
+          <div key={toastMsg.at} className={`toast ${toastMsg.kind === 'info' ? 'info' : ''}`}>
+            <span>{toastMsg.text}</span>
+            {toastMsg.detail && (
+              <>
+                {/* Being read: it stays until it is closed. */}
+                <Detail text={toastMsg.detail} onOpen={() => window.clearTimeout(toastTimer.current)} />
+                <button className="x" title="닫기" aria-label="닫기" onClick={() => setToastMsg(null)}>
+                  <Icon name="close" size={12} />
+                </button>
+              </>
+            )}
+          </div>
+        )}
       </div>
     </AppCtx.Provider>
   );

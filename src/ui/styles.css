@@ -407,6 +407,11 @@ img.lightbox { max-width: 92vw; max-height: 90vh; border-radius: 8px; box-shadow
 .toast { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); background: #3a1719; border: 1px solid #6b2c30; color: #f8d0d2; padding: 8px 14px; border-radius: 8px; z-index: 60; max-width: 70vw; white-space: pre-wrap; }
 .warn-banner { position: fixed; top: 54px; left: 50%; transform: translateX(-50%); display: flex; gap: 12px; align-items: flex-start; background: #2e2614; border: 1px solid #6b5a2c; color: #f3e2bb; padding: 9px 12px; border-radius: 8px; z-index: 59; max-width: min(760px, 86vw); box-shadow: 0 6px 24px rgba(0,0,0,.35); }
 .warn-banner .warn-text { display: flex; flex-direction: column; gap: 4px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12.5px; }
+.toast:has(.more-of) { padding-right: 34px; }
+.toast .more-of, .toast .more-of summary:hover { color: inherit; }
+.toast .more-of:not([open]) { display: inline-block; margin-left: 4px; }
+.toast .more-of summary { padding: 2px 0; text-decoration: underline; text-underline-offset: 3px; }
+.toast .x { position: absolute; top: 7px; right: 8px; padding: 3px; border: 0; background: none; color: inherit; cursor: pointer; }
 .toast.info { background: #12301f; border-color: #2c5a44; color: #c8f0d8; }
 
 /* ---------- dialogs, sessions, panels */

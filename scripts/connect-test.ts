@@ -405,7 +405,8 @@ if (process.platform === 'win32') {
   writeFileSync(
     src,
     `using System; using System.IO; using System.Diagnostics; using System.Text; class P { static int Main(string[] a) {
-  File.AppendAllText(@"${path.join(base, 'git-calls.txt')}", string.Join(" ", a) + "\\n");
+  // Some run at the same time.
+  for (int i = 0; ; i++) try { File.AppendAllText(@"${path.join(base, 'git-calls.txt')}", string.Join(" ", a) + "\\n"); break; } catch (IOException) { if (i > 200) throw; System.Threading.Thread.Sleep(10); }
   var sb = new StringBuilder(); foreach (string x in a) sb.Append(" \\"" + x.Replace("\\"", "\\\\\\"") + "\\"");
   var p = Process.Start(new ProcessStartInfo(@"${real}", sb.ToString()) { UseShellExecute = false }); p.WaitForExit(); return p.ExitCode; } }`,
   );

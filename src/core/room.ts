@@ -47,6 +47,8 @@ import {
   type ToolDetail,
   type ToolEvent,
   type TurnStep,
+  shortError,
+  toldError,
 } from './types';
 
 /** Name of Ai-De's own MCP server (ask_agent, list_agents, plan_tasks) given to ACP agents. */
@@ -487,14 +489,15 @@ function splitTaskLines(text: string): { lines: string[]; rest: string } {
   return { lines, rest: rest.join('\n') };
 }
 
-/** An error at the end of an answer. A long one (a program's whole output) is told by its beginning, the rest folded. */
+/** An error at the end of an answer. */
 function sayError(msg: ChatMessage, e: any): void {
-  const all = String(e?.message ?? e).trim();
-  const first = all.split('\n', 1)[0].trim();
-  const long = all.length > 300 || all.split('\n').length > 4;
-  msg.text = (msg.text ? msg.text + '\n\n' : '') + `오류: ${!long ? all : first.length > 200 ? `${first.slice(0, 200)}…` : first}`;
-  if (long) msg.detail = all;
+  const told = toldError(e);
+  msg.text = (msg.text ? msg.text + '\n\n' : '') + `오류: ${told.text}`;
+  msg.detail = told.detail;
 }
+
+/** What a notice keeps folded, at most: it is saved with the conversation. */
+const clip = (s: string): string => (s.length > 4000 ? `${s.slice(0, 4000)}…` : s);
 
 function stripCode(text: string): string {
   return text.replace(/\r\n/g, '\n').replace(FENCED, ' ').replace(/```[\s\S]*?```/g, ' ').replace(/`[^`\n]*`/g, ' ');
@@ -554,7 +557,9 @@ export class Room implements FolderSession {
   private sent = new Map<string, { text: number; thought: number; tools: string }>();
   private persistTimer?: NodeJS.Timeout;
   private gitRepo = false;
-  private warned = new Set<string>();
+  /** Of an advisor's answer: the tools that did more than read, and the notice, one for all of them. */
+  private warned = new WeakMap<ChatMessage, { tools: Set<string>; notice?: ChatMessage }>();
+  private refused?: { notice: ChatMessage; by: string; times: number };
   /** What the user allowed for the rest of the conversation, task or answer (standing). */
   private allowed = new Set<string>();
   /** The user message that started the current round; gets the checkpoint taken before the first turn. */
@@ -744,7 +749,7 @@ export class Room implements FolderSession {
     for (const t of this.tasks) {
       const now = t.status + (t.stage ? `/${t.stage}` : '');
       if (seen.get(t.id) === now) continue;
-      this.opts.note?.('작업', `#${t.id} @${t.agentId} ${seen.get(t.id) ?? '새 작업'} → ${now}${t.status === 'failed' && t.error ? `: ${logLine(t.error)}` : ''}`);
+      this.opts.note?.('작업', `#${t.id} @${t.agentId} ${seen.get(t.id) ?? '새 작업'} → ${now}${t.status === 'failed' && t.error ? `: ${logLine([t.error, t.errorDetail].filter(Boolean).join(' '))}` : ''}`);
       seen.set(t.id, now);
     }
   }
@@ -920,7 +925,7 @@ export class Room implements FolderSession {
   }
 
   private replyTo(m: ChatMessage): ReplyTo {
-    return { id: m.id, n: m.n, author: m.author, text: m.text.length > MAX_QUOTE ? m.text.slice(0, MAX_QUOTE) + '…' : m.text };
+    return { id: m.id, n: m.n, author: m.author, text: m.text.length > MAX_QUOTE ? m.text.slice(0, MAX_QUOTE) + '…' : m.text, ...(m.detail ? { detail: m.detail.slice(0, 1500) } : {}) };
   }
 
   /**
@@ -1517,7 +1522,7 @@ export class Room implements FolderSession {
     const to = m.reply ? ` [${this.quoted(m.reply, self)}에 답장]` : '';
     const emoji = m.reactions?.length ? `\n(리액션: ${m.reactions.map((r) => `${r.emoji} ${r.by.map((x) => '@' + x).join(', ')}`).join(' · ')})` : '';
     const files = (m.attachments ?? []).map((a) => `\n[첨부 이미지 ${a.name}: ${this.opts.attachmentPath?.(a.id) ?? a.id}]`).join('');
-    return `${who}${tag}${to}: ${m.text}${m.detail ? `\n${m.detail}` : ''}${files}${emoji}\n\n`;
+    return `${who}${tag}${to}: ${m.text}${m.detail ? `\n${m.detail}` : ''}${m.reply?.detail ? `\n(답장한 메시지의 자세한 내용: ${m.reply.detail})` : ''}${files}${emoji}\n\n`;
   }
 
   /** A message named within another one: its number, whose it is and how it begins. */
@@ -1750,7 +1755,7 @@ export class Room implements FolderSession {
         },
         onTool: (t, d) => {
           this.trackTool(msg, t, d);
-          this.checkAdvisorTool(profile, roleNow(), t, d);
+          this.checkAdvisorTool(profile, roleNow(), msg, t, d);
           if (roleNow() === 'leader') this.sawTool(profile, turn, t, d);
           this.emitMessage(msg);
         },
@@ -1916,7 +1921,7 @@ export class Room implements FolderSession {
     if (!r.id) {
       // Once per run of failures, so a broken store doesn't flood the room.
       if (!this.snapFailed) this.opts.note?.('주의', `되돌리기 지점을 만들지 못했어요: ${r.error ?? '알 수 없는 오류'}`);
-      if (!this.snapFailed) this.system(`되돌리기 지점을 만들지 못해서 이번 차례는 되돌릴 수 없어요: ${r.error ?? '알 수 없는 오류'}`);
+      if (!this.snapFailed) this.system('되돌리기 지점을 만들지 못해서 이번 차례는 되돌릴 수 없어요.', false, undefined, r.error);
       this.snapFailed = true;
       return null;
     }
@@ -1958,7 +1963,7 @@ export class Room implements FolderSession {
     const r = await this.inMergeOrder('파일 되돌리기 작업', () => this.folder.changeFiles(() => cp.restore(id)));
     const n = r.changes.length;
     const names = r.changes.slice(0, 8).map((c) => c.path).join(', ') + (n > 8 ? ` 외 ${n - 8}개` : '');
-    const failed = r.failed ? `\n파일 ${r.failed}개는 되돌리지 못했어요. 파일을 쓰는 프로그램을 닫고 다시 해 주세요: ${r.errors.join('; ').slice(0, 600)}` : '';
+    const failed = r.failed ? `\n파일 ${r.failed}개는 되돌리지 못했어요. 파일을 쓰는 프로그램을 닫고 다시 해 주세요.` : '';
     const left = keptNote(r.kept);
     const told = `사용자가 프로젝트 파일 ${n}개를 이전 상태로 되돌렸어요: ${names}. 에이전트들은 이 파일들을 다시 읽고 작업하세요.`;
     if (n) for (const s of this.folder.sessions) if (s !== this) s.hear(told);
@@ -1969,6 +1974,7 @@ export class Room implements FolderSession {
       text: n
         ? `${told}${failed}${left}`
         : `${r.failed ? '되돌린 파일이 없어요.' : '바꿀 파일이 없었어요. 이미 그 상태예요.'}${failed}${left}`,
+      detail: r.failed ? r.errors.join('\n').slice(0, 1500) || undefined : undefined,
       files: n ? { before: r.backup, after: id, changes: r.changes.slice(0, MAX_LISTED), total: n } : undefined,
       undo: n ? r.backup : undefined,
     });
@@ -2098,7 +2104,7 @@ export class Room implements FolderSession {
           },
           onTool: (t, d) => {
             this.trackTool(msg, t, d);
-            this.checkAdvisorTool(target, 'advisor', t, d);
+            this.checkAdvisorTool(target, 'advisor', msg, t, d);
             this.emitMessage(msg);
           },
           ...this.progressEvents(msg),
@@ -2230,18 +2236,38 @@ export class Room implements FolderSession {
     return !(t.kind === 'execute' && this.looks(t, cwd, d?.command));
   }
 
-  /** Tells the user of an advisor that did more than read. `cwd`: the folder it is in. */
-  private checkAdvisorTool(profile: AgentProfile, role: Role, t: ToolEvent, d?: ToolDetail, cwd = this.projectDir): void {
+  /** Tells the user of an advisor that did more than read, once for an answer (`msg`). `cwd`: the folder it is in. */
+  private checkAdvisorTool(profile: AgentProfile, role: Role, msg: ChatMessage, t: ToolEvent, d?: ToolDetail, cwd = this.projectDir): void {
     if (role !== 'advisor' || !this.changed(t, cwd, d)) return;
-    const key = `${profile.id}:${t.id}`;
-    if (this.warned.has(key)) return;
-    this.warned.add(key);
-    const text = `⚠ ${profile.name}은(는) 의견만 내는 역할인데 파일을 ${t.kind === 'execute' ? '바꿨을 수도 있어요' : '고쳤어요'}.`;
-    // Once for an answer, however many tools it was.
-    const last = this.messages.at(-1);
-    if (last?.kind !== 'system' || last.text !== text) return void this.system(text, false, undefined, t.title);
-    last.detail = `${last.detail ?? ''}\n${t.title}`.trim().slice(0, 4000);
-    this.emitMessage(last);
+    const seen = this.warned.get(msg) ?? { tools: new Set<string>() };
+    this.warned.set(msg, seen);
+    if (seen.tools.has(t.id)) return;
+    seen.tools.add(t.id);
+    const edited = t.kind !== 'execute';
+    // The title may be no more than the tool's name.
+    const what = (!edited && d?.command?.trim()) || t.title;
+    const text = `⚠ ${profile.name}은(는) 의견만 내는 역할인데 파일을 ${edited ? '고쳤어요' : '바꿨을 수도 있어요'}.`;
+    const said = seen.notice;
+    if (!said || !this.messages.includes(said)) {
+      seen.notice = this.system(text, false, undefined, clip(what));
+      return;
+    }
+    if (edited) said.text = text;
+    if (!said.detail?.endsWith('…')) said.detail = clip(`${said.detail ?? ''}\n${what}`.trim());
+    this.emitMessage(said);
+  }
+
+  /** Tells the user of a request an advisor was refused; those in a row are one notice. */
+  private sayRefused(profile: AgentProfile, ask: PermissionAsk): void {
+    const what = ask.command?.trim() || ask.title;
+    const r = this.refused;
+    if (!r || r.by !== profile.id || this.messages.at(-1) !== r.notice) {
+      this.refused = { by: profile.id, times: 1, notice: this.system(`${profile.name}은(는) 의견만 내는 역할이라 요청 하나를 거절했어요.`, false, undefined, clip(what)) };
+      return;
+    }
+    r.notice.text = `${profile.name}은(는) 의견만 내는 역할이라 요청 ${++r.times}개를 거절했어요.`;
+    if (!r.notice.detail?.endsWith('…')) r.notice.detail = clip(`${r.notice.detail ?? ''}\n${what}`.trim());
+    this.emitMessage(r.notice);
   }
 
   /**
@@ -2331,7 +2357,7 @@ export class Room implements FolderSession {
     if (ask.mcpServer === BRIDGE_SERVER && allow) return allow.optionId;
     if (role === 'advisor') {
       // Not for a job's reviews, which go on out of sight.
-      if (!taskId) this.system(`${profile.name}은(는) 의견만 내는 역할이라 요청 하나를 거절했어요.`, false, undefined, ask.title);
+      if (!taskId) this.sayRefused(profile, ask);
       return reject?.optionId ?? null;
     }
     const kind = ask.kind ?? 'other';
@@ -2552,7 +2578,7 @@ export class Room implements FolderSession {
         if (!msg.tools?.some((x) => x.id === t.id)) said = msg.text.length;
         this.trackTool(msg, t, d);
         // A review reads with commands too, and goes on out of sight: one that only looks is not worth a word in the conversation.
-        this.checkAdvisorTool(profile, role, t, d, taskDir(task));
+        this.checkAdvisorTool(profile, role, msg, t, d, taskDir(task));
         this.emitMessage(msg);
         // An edit may make this task share a file with another one.
         if (t.status === 'completed' && (t.kind === 'edit' || t.kind === 'delete' || t.kind === 'move')) this.scheduleOverlaps(3000);
@@ -2580,7 +2606,7 @@ export class Room implements FolderSession {
       if (taskEnded(t)) return;
       const r = await G.mergeInto(t.worktree, x.branch, `Ai-De: ${x.title} (@${x.agentId})`, profile.name);
       if (r.ok) continue;
-      if (!r.conflicts.length) throw new Error(`「${x.title}」 결과를 합치지 못했어요: ${r.output.slice(0, 800)}`);
+      if (!r.conflicts.length) throw shortError(`「${x.title}」 결과를 합치지 못했어요.`, r.output.slice(0, 1500));
       const s = await this.taskSession(
         profile,
         t,
@@ -2603,8 +2629,8 @@ export class Room implements FolderSession {
   }
 
   /** News of a task in the conversation. A job's parts have none: its card shows how they go. */
-  private say(t: TaskInfo, text: string, share = false): void {
-    if (!t.job) this.system(text, share, t.id);
+  private say(t: TaskInfo, text: string, share = false, detail?: string): void {
+    if (!t.job) this.system(text, share, t.id, detail);
   }
 
   /** The card decides about a job's tasks. */
@@ -2805,6 +2831,7 @@ export class Room implements FolderSession {
     }
     t.status = 'failed';
     t.error = why;
+    t.errorDetail = undefined;
     this.emitTasks();
     this.say(t, `작업 #${t.id} 실패: ${why}`, true);
     this.jobs.ended(t, { error: why });
@@ -2859,7 +2886,7 @@ export class Room implements FolderSession {
     this.emitTasks();
     const at = this.jobs.of(task);
     const msg = this.addMessage({ author: profile.id, kind: 'text', text: '', streaming: true, taskId: task.id, ...(at ? { side: true } : {}) });
-    let failure: string | undefined;
+    let failure: { text: string; detail?: string } | undefined;
     let was: string | undefined;
     try {
       if (!f) {
@@ -2933,7 +2960,7 @@ export class Room implements FolderSession {
       const committed = !!task.diffStat;
       task.summary = summary;
       task.status = 'done';
-      task.error = undefined;
+      task.error = task.errorDetail = undefined;
       task.note = undefined;
       // The check ran on the commit before this one.
       if (f) task.check = undefined;
@@ -2949,12 +2976,13 @@ export class Room implements FolderSession {
       if (committed && this.settings.autoReview && !task.group && !task.job) this.reviewTask(task);
     } catch (e: any) {
       if (!taskEnded(task) && !this.discarding.has(task.id)) {
-        const why = String(e?.message ?? e);
+        const why = toldError(e);
         if (f?.from === 'done') failure = why;
         else {
           task.status = 'failed';
-          task.error = why;
-          this.say(task, `작업 #${task.id} 실패: ${task.error}`, true);
+          task.error = why.text;
+          task.errorDetail = why.detail;
+          this.say(task, `작업 #${task.id} 실패: ${why.text}`, true, why.detail);
         }
       }
     } finally {
@@ -2975,7 +3003,7 @@ export class Room implements FolderSession {
       if (task.followUp === f) task.followUp = undefined;
       this.emitTasks();
       // Before others start: its review comes next, and takes its place.
-      this.jobs.ended(task, { stopped, error: failure ?? (task.status === 'failed' ? task.error : undefined), usage: msg.usage });
+      this.jobs.ended(task, { stopped, error: failure?.text ?? (task.status === 'failed' ? task.error : undefined), usage: msg.usage });
       this.startQueuedTasks();
       this.scheduleOverlaps();
     }
@@ -2990,7 +3018,7 @@ export class Room implements FolderSession {
         (f.from === 'done' ? ' (커밋돼 있어).' : '. 이전 실행이 끝까지 가지 못해서 커밋되지 않은 채로 남아 있어.') +
         (t.summary ? `\n이전 요약: ${t.summary}` : '') +
         (t.diffStat ? `\n지금까지 바뀐 파일:\n${t.diffStat}` : '') +
-        (t.error ? `\n이전 실행의 오류: ${t.error.slice(0, 1500)}` : ''),
+        (t.error ? `\n이전 실행의 오류: ${[t.error, t.errorDetail].filter(Boolean).join('\n').slice(0, 1500)}` : ''),
     ];
     if (t.check && !t.check.ok) parts.push(`[마지막 병합 전 확인 실패] 명령: ${t.check.command}\n${t.check.output.slice(-3000)}`);
     if (f.sync)
@@ -3032,10 +3060,10 @@ export class Room implements FolderSession {
   }
 
   /** A follow-up on a done task that failed or was stopped: the task is done again, its branch as before. */
-  private async backToDone(t: TaskInfo, f: TaskFollowUp, was?: string, failure?: string): Promise<void> {
+  private async backToDone(t: TaskInfo, f: TaskFollowUp, was?: string, failure?: { text: string; detail?: string }): Promise<void> {
     // A merge stopped halfway is taken back, so the folder is the branch's last commit again and a new sync can start.
     const left = f.sync ? await this.takeBackMerge(t) : '';
-    const why = failure ? `${f.sync ? '최신 반영이' : '후속 지시가'} 실패${f.sync ? '해서 취소' : ''}했어요: ${failure}` : `${f.sync ? '최신 반영을' : '후속 지시를'} 중단했어요.`;
+    const why = failure ? `${f.sync ? '최신 반영이' : '후속 지시가'} 실패${f.sync ? '해서 취소' : ''}했어요: ${failure.text}` : `${f.sync ? '최신 반영을' : '후속 지시를'} 중단했어요.`;
     // Stopped too late, or the agent committed by itself: what is there now has not been checked.
     const tip = was && (await G.branchTip(this.projectDir, t.branch).catch(() => undefined));
     const committed = !!tip && tip !== was;
@@ -3050,7 +3078,7 @@ export class Room implements FolderSession {
       : f.sync
         ? `${why} 작업은 그 전 그대로예요.${left}`
         : `${why} 마지막 커밋은 그대로이고, 이번에 바꾸다 만 내용은 작업 폴더에만 남아 있어요.`;
-    this.say(t, `작업 #${t.id}: ${t.note}`, true);
+    this.say(t, `작업 #${t.id}: ${t.note}`, true, failure?.detail);
   }
 
   /**
@@ -3203,7 +3231,7 @@ export class Room implements FolderSession {
       // Written down however it ended: a follow-up in this folder must not commit what was copied.
       const changed = await this.keepSetupFiles(task);
       if (taskEnded(task)) return false;
-      if (r && !r.ok) throw new Error(`작업 준비 명령이 실패했어요 (${failText(r)}). 작업 폴더는 남겨 뒀어요: ${task.worktree}\n${r.output.slice(-1500)}`);
+      if (r && !r.ok) throw shortError(`작업 준비 명령이 실패했어요 (${failText(r)}). 작업 폴더는 남겨 뒀어요.`, `${task.worktree}\n${r.output.slice(-1500)}`);
       if (r) notes.push(`준비 명령 완료 (${secs(r.ms)})`);
       task.unready = undefined;
       if (changed) notes.push(`준비로 생긴 파일 ${changed}개는 작업 커밋에 넣지 않아요`);
@@ -3597,8 +3625,9 @@ export class Room implements FolderSession {
                 : r.half
                   ? '⚠ 시간 안에 끝나지 않아서 git을 멈췄어요. 프로젝트의 파일 일부가 이미 바뀌었을 수 있으니, 다시 병합하기 전에 변경 내용을 확인해 주세요.'
                   : '프로젝트는 건드리지 않았어요.';
-            this.system(`작업 #${t.id} 병합 실패. ${what}`, false, t.id, [r.stuck, r.output.slice(0, 1500)].filter(Boolean).join('\n'));
-            throw new Error('병합 실패: ' + r.output.slice(0, 300));
+            const said = [r.stuck, r.output.slice(0, 1500)].filter(Boolean).join('\n');
+            this.system(`작업 #${t.id} 병합 실패. ${what}`, false, t.id, said);
+            throw shortError(`병합 실패. ${what}`, said);
           }
           // A program in a terminal there may save once more as it is closed.
           await this.opts.releaseFolder?.(t.worktree).catch(() => undefined);
@@ -3678,7 +3707,7 @@ export class Room implements FolderSession {
       return { head };
     }
     if (r.conflicts.length) return { head, conflicts: r.conflicts };
-    throw new Error(`프로젝트의 최신 커밋을 합치지 못했어요: ${r.output.slice(0, 800)}`);
+    throw shortError('프로젝트의 최신 커밋을 합치지 못했어요.', r.output.slice(0, 1500));
   }
 
   /** 「최신 반영」: the project's latest commit into a done task's branch; the task's agent resolves conflicts. */

@@ -280,7 +280,7 @@ function reaches(text: string, cwd: string, temp: string[], programs: Program[])
 
 /** The shell around a command (`powershell.exe -Command "…"`, `bash -lc '…'`), which says nothing about what it does. */
 export function withoutShell(command: string): string {
-  const m = /^\s*(?:"[^"]*[\\/])?\S*?(?:powershell|pwsh|bash|sh|zsh|cmd)(?:\.exe)?"?\s+(?:-(?:NoProfile|NonInteractive|NoLogo|l|i)\s+)*(?:-Command|-c|-lc|\/d\s+\/s\s+\/c|\/c)\s+([\s\S]+)$/i.exec(command);
+  const m = /^\s*(?:"(?:[^"]*[\\/])?|(?:[^\s"]*[\\/])?)(?:powershell|pwsh|bash|sh|zsh|cmd)(?:\.exe)?"?\s+(?:-(?:NoProfile|NonInteractive|NoLogo|l|i)\s+)*(?:-Command|-c|-lc|\/d\s+\/s\s+\/c|\/c)\s+([\s\S]+)$/i.exec(command);
   if (!m) return command.trim();
   const inner = m[1].trim();
   const q = inner[0];
@@ -348,7 +348,8 @@ const ASKS = new Set(
   `tostring split trim trimstart trimend substring startswith endswith contains containskey tolower toupper tolowerinvariant toupperinvariant indexof
   lastindexof padleft padright replace match matches ismatch format join round floor ceiling max min equals gettype toarray tochararray escape unescape
   readalltext readalllines readlines readallbytes exists getfiles getdirectories enumeratefiles enumeratedirectories getfilename
-  getfilenamewithoutextension getextension getdirectoryname getfullpath getrelativepath combine getstring getbytes isnullorempty isnullorwhitespace`.split(/\s+/),
+  getfilenamewithoutextension getextension getdirectoryname getfullpath getrelativepath combine getstring getbytes isnullorempty isnullorwhitespace
+  touniversaltime tolocaltime toshortdatestring adddays addhours addminutes getenumerator getvalue where`.split(/\s+/),
 );
 /** `| % FullName` tells a property of each; `| % Delete` would call one. */
 const TELLS = /^(full)?name$|^(basename|extension|length|line|linenumber|path|filename|matches|value|count|directory|directoryname|lastwritetime|trim|tostring)$/i;
@@ -369,45 +370,58 @@ function sedPrints(script: string): boolean {
 
 /** Whether an awk script only prints what it picks: no file, no other program. What is not known is no. */
 function awkPrints(script: string): boolean {
-  const rest = script
-    .replace(/"(?:\\.|[^"\\])*"/g, '""')
-    .replace(/\/(?:\\.|[^/\\\n])+\//g, '//')
-    .replace(/&&|\|\||[<>!=]=|[<>](?=\s*[\d(])/g, ' ');
-  return !/[<>|@]|\b(system|getline|close|fflush)\b/.test(rest) || !/\S/.test(rest);
+  // A slash behind a value divides.
+  const rest = script.replace(/"(?:\\.|[^"\\])*"|(?<![\w)\]"]\s{0,3})\/(?:\\.|[^/\\\n])+\//g, '""').replace(/\|\|/g, ' ');
+  if (/[|@]|\b(system|getline|close|fflush)\b/.test(rest)) return false;
+  // Behind `print` a ">" names a file, elsewhere it compares.
+  return rest.split(/[;}\n]/).every((x) => {
+    const at = x.search(/\bprintf?\b/);
+    return at < 0 || !x.includes('>', at);
+  });
 }
 
 /** The commands of git that tell something or change it, by what comes after their name. */
 function gitTells(name: string, args: string[]): boolean {
+  // The word behind one of these is its value, whatever it looks like.
+  if (name === 'branch' || name === 'tag') args = args.filter((a, i) => !/^--(sort|format)$/.test(a) && !/^--(sort|format)$/.test(args[i - 1] ?? ''));
   const plain = args.filter((a) => !a.startsWith('-'));
   const only = (known: RegExp) => args.every((a) => !a.startsWith('-') || known.test(a));
   // A name alone makes a branch or a tag; with one of these it is what is looked for.
-  const picks = args.some((a) => /^--(list|contains|no-contains|merged|no-merged|points-at)\b/.test(a) || (name === 'tag' && /^-(l|n\d*)$/.test(a)));
+  const picks = args.some((a) => /^--(list|contains|no-contains|merged|no-merged|points-at)\b/.test(a) || a === '-l' || (name === 'tag' && /^-n\d*$/.test(a)));
   switch (name) {
     case 'branch':
-      return only(/^(-[arv]+|-vv|--(all|remotes|verbose|list|show-current|(no-)?contains|(no-)?merged|points-at|sort|format|no-color|column|ignore-case)(=.*)?)$/) && (picks || !plain.length);
+      return only(/^(-[arvl]+|--(all|remotes|verbose|list|show-current|(no-)?contains|(no-)?merged|points-at|sort|format|no-color|column|ignore-case)(=.*)?)$/) && (picks || !plain.length);
     case 'tag':
       return only(/^(-l|-n\d*|--(list|(no-)?contains|(no-)?merged|points-at|sort|format|column|ignore-case)(=.*)?)$/) && (picks || !plain.length);
     case 'remote':
-      return only(/^(-v|--verbose|--all|--push)$/) && (!plain.length || plain[0] === 'get-url');
+      return only(/^(-v|-n|--verbose|--all|--push)$/) && (!plain.length || /^(get-url|show)$/.test(plain[0]));
     case 'stash':
       return /^(list|show)$/.test(args[0] ?? '');
     case 'worktree':
       return args[0] === 'list';
     case 'reflog':
-      return !plain.length || args[0] === 'show';
-    case 'config':
-      return /^(--get|--get-all|--get-regexp|--list|-l|get|list)$/.test(args[0] ?? '') && !args.some((a) => /^(-e|--(edit|add|unset|unset-all|replace-all|rename-section|remove-section))$/.test(a));
+      return !/^(expire|delete|drop|write)$/.test(plain[0] ?? '');
+    case 'symbolic-ref':
+      return only(/^(-q|--quiet|--short|--no-recurse)$/) && plain.length === 1;
+    case 'config': {
+      const set = args.filter((a, i) => !/^(--(local|global|system|worktree|show-origin|show-scope|null|name-only|includes|file|type)(=.*)?|-[zf])$/.test(a) && !/^(-f|--file|--type)$/.test(args[i - 1] ?? ''));
+      // `git config user.name` tells it, one word more sets it.
+      if (set.length === 1 && /^[\w-]+\..+/.test(set[0])) return true;
+      return /^(--get|--get-all|--get-regexp|--list|-l|get|list)$/.test(set[0] ?? '') && !args.some((a) => /^(-e|--(edit|add|unset|unset-all|replace-all|rename-section|remove-section))$/.test(a));
+    }
   }
   return false;
 }
 
-/** Whether a reader does no more than read, going by its words. */
-function justReads(name: string, args: string[], command: string): boolean {
+/** Whether a reader does no more than read, going by its words. `fed`: words it isn't told here are put behind them (xargs, find). */
+function justReads({ name, args, own }: Program, command: string, fed: boolean): boolean {
+  if (own || (fed && /^(uniq|date|hostname|find|xargs|foreach|foreach-object)$/.test(name))) return false;
   if (args.length === 1 && (args[0] === '--version' || (/^-v$/i.test(args[0]) && /^(node|npm|pnpm|yarn|bun|tsc|python3?|ruby|cargo|rustc)$/.test(name)))) return true;
-  if (/^(npm|pnpm|yarn)$/.test(name)) return /^(ls|list)$/.test(args[0] ?? '');
+  if (/^(npm|pnpm|yarn)$/.test(name)) return /^((ls|list|view|info|outdated|root|prefix|why|explain)( |$)|(pkg|config) (get|list)\b)/.test(args.join(' '));
   if (!CHOOSY.test(name)) return READERS.has(name);
   // What a variable holds may be an option. In single quotes, and at the end of a pattern ("end$"), it is none.
-  if (args.some((a) => /\$[^\s)|/]/.test(a) && command.replaceAll(`'${a}'`, '').includes(a))) return false;
+  const held = args.filter((a) => /\$[^\s)|/]/.test(a));
+  if (held.length > 40 || held.some((a) => command.replaceAll(`'${a}'`, '').includes(a))) return false;
   if (args.some(longAct)) return false;
   const end = args.indexOf('--');
   const options = args.slice(0, end < 0 ? undefined : end).filter((a) => /^-./.test(a));
@@ -421,24 +435,22 @@ function justReads(name: string, args: string[], command: string): boolean {
         } else if (!/^--(no-pager|no-optional-locks|literal-pathspecs|git-dir=.*|work-tree=.*)$/.test(args[i])) return false;
       }
       // `git grep -O` opens what it finds with a program.
-      if (gitTells(args[i] ?? '', args.slice(i + 1))) return true;
+      if (!fed && gitTells(args[i] ?? '', args.slice(i + 1))) return true;
       return GIT_READS.test(args[i] ?? '') && !(args[i] === 'grep' && options.some((a) => /^-[^-]*O/.test(a)));
     }
     case 'sed': {
       const scripts: string[] = [];
-      let quiet = false;
       let given = false;
       for (let i = 0; i < args.length; i++) {
         const a = args[i];
         if (/^-[nErsuz]*e?$/.test(a) && a !== '-') {
-          quiet ||= a.includes('n');
           if (a.endsWith('e')) scripts.push(args[++i] ?? 'e');
-        } else if (/^--(quiet|silent|regexp-extended)$/.test(a)) quiet ||= a !== '--regexp-extended';
+        } else if (/^--(quiet|silent|regexp-extended)$/.test(a)) continue;
         else if (a.startsWith('-') && a !== '-') return false;
         else if (!scripts.length && !given) scripts.push(a);
         else given = true;
       }
-      return quiet && scripts.every(sedPrints);
+      return scripts.length > 0 && scripts.every(sedPrints);
     }
     case 'sort':
       return !options.some((a) => /^-[^-]*o/.test(a)) && !args.some((a) => /^\/o/i.test(a));
@@ -450,7 +462,7 @@ function justReads(name: string, args: string[], command: string): boolean {
     case 'fd':
       return !options.some((a) => /^-[^-]*x/i.test(a));
     case 'find':
-      return !args.some((a) => /^-(exec|ok|delete|fprint|fls)/i.test(a));
+      return !args.some((a) => /^-(ok|delete|fprint|fls)/i.test(a)) && args.filter((a) => /^-exec/i.test(a)).length < 2;
     case 'awk':
     case 'gawk': {
       let i = 0;
@@ -459,40 +471,82 @@ function justReads(name: string, args: string[], command: string): boolean {
     }
     case 'date':
       // A date to set, or a way to print one.
-      return args.every((a, i) => /^\+|^-(u|R|I\w*)$|^--(utc|iso-8601(=\w+)?|rfc-\S+|date=.*)$/.test(a) || a === '-d' || args[i - 1] === '-d');
+      return args.every((a, i) => /^\+|^-(u|R|I\w*)$|^--(utc|iso-8601(=\w+)?|rfc-\S+|date=.*)$/.test(a) || /^(-d|-r|--date|\/t)$/i.test(a) || /^(-d|-r|--date)$/.test(args[i - 1] ?? ''));
     case 'hostname':
       return !args.length;
     case 'file':
       return !options.some((a) => /^-[^-]*C|^--comp/.test(a));
     case 'foreach-object':
     case 'foreach':
-      return !args.some((a) => /^-(m|a)\w*$/i.test(a)) && (!/^[a-z]/i.test(args[0] ?? '') || TELLS.test(args[0]));
+      return !args.some((a, i) => /^-a/i.test(a) || (/^-m/i.test(a) && !TELLS.test(args[i + 1] ?? ''))) && (!/^[a-z]/i.test(args[0] ?? '') || TELLS.test(args[0]));
   }
   return true;
 }
 
 /** The methods a script calls, and whether it sets something of a value (`$_.IsReadOnly = $false`): by its words outside quotes. */
 function methodsIn(command: string): { names: string[]; sets: boolean } {
-  const text = command.replace(/"[^"$`]*"|'[^']*'/g, "''");
+  const text = command.replace(QUOTED, "''");
   const names = [...text.matchAll(/(?:\.|::)\s*([A-Za-z_]\w*)\s*\(/g)].map((m) => m[1].toLowerCase());
   // `% Name` calls it when it is a method.
-  for (const [, x] of text.matchAll(/\|\s*%\s+([A-Za-z]\w*)/g)) if (!TELLS.test(x)) names.push(`% ${x}`);
-  return { names, sets: /\$\w+(?:\.\w+)+\s*[-+*/]?=(?!=)/.test(text) || /\bfile\]?::replace\(/i.test(text) };
+  for (const [, said] of text.matchAll(/\|\s*(?:%|foreach(?:-object)?)\s+([^|;{}\n]*)/gi)) {
+    const w = said.trim().split(/\s+/);
+    let i = 0;
+    while (/^-[a-z]/i.test(w[i] ?? '')) i += /^-(ea|errora\w*)$/i.test(w[i]) ? 2 : 1;
+    if (w[i] && /^[a-z']/i.test(w[i]) && !TELLS.test(w[i])) names.push(`% ${w[i]}`);
+  }
+  // The text's own Replace gives a new text; a file's (a class's, not the one of [regex]) puts one in the other's place.
+  return { names, sets: /(?:\$\w+(?:\.\w+)*|[)\]])\.\w+\s*[-+*/]?=(?!=)/.test(text) || /(?<!\bregex\])::\s*replace\s*\(/i.test(text) };
+}
+
+/** A text in quotes that a shell takes as it stands. */
+const QUOTED = /"(?:[^"$`]|\$(?![\w({]))*"|'[^']*'/g;
+const SEARCHES = /(?:^|[\\/])(?:rg|e?grep|fgrep|findstr|select-string|sls)(?:\.exe)?$/i;
+
+/**
+ * The command without what a search looks for (`rg 'rm -rf|git push' src`): those words do nothing. One whose quotes are
+ * not plain to read stays as it is.
+ */
+function withoutPatterns(command: string): string {
+  if (/[`\\]["']|<<|@["']/.test(command)) return command;
+  let out = '';
+  let program: string | undefined;
+  let search = false;
+  for (const [t] of command.matchAll(/"[^"]*"|'[^']*'|[\n;|&(){}]|[^\S\n]+|[^\s"';|&(){}]+|["']/g)) {
+    if (/^[\n;|&(){}]$/.test(t)) (program = undefined), (search = false);
+    else if (/\S/.test(t)) {
+      if (search && t.length > 1 && t.replace(QUOTED, '') === '') {
+        out += "''";
+        continue;
+      }
+      if (program === undefined) search = SEARCHES.test((program = t));
+      else if (program === 'git' && t === 'grep') search = true;
+    }
+    out += t;
+  }
+  return out;
 }
 
 /** Whether all a command does is look: every program in it only reads, and nothing is written to a file. Not sure is no. */
 export function onlyReads(whole: string, cwd: string, has?: (name: string) => boolean): boolean {
-  const { careful, unknown } = readCommand(whole, cwd, [], '', has);
+  if (whole.length > MAX_READ) return false;
   // A shell further in is not a reader: what it is told to do is in quotes, which are left out below.
   const command = withoutShell(whole);
-  if (careful.length || unknown.length || /-exec|-ok\b|-delete|-fprint|-fls|--output|--pre\b|\btee\b/i.test(command)) return false;
-  if (/>/.test(command.replace(/\d?>\s*(&\d|\/dev\/null|\$null|nul\b)/gi, '').replace(/"[^"$`]*"|'[^']*'/g, ''))) return false;
+  // cmd reads quotes, "#" and "$null" its own way.
+  const cmd = /\bcmd(\.exe)?"?\s+\//i.test(whole);
+  if (cmd && /#|\$null/i.test(command)) return false;
+  const text = cmd ? whole : withoutPatterns(command);
+  const { careful, unknown } = readCommand(text, cwd, [], '', has);
+  if (careful.length || unknown.length || /-ok\b|-delete|-fprint|-fls|--output|--pre\b|\btee\b/i.test(text)) return false;
+  if (/>/.test(command.replace(/\d?>\s*(&\d|\/dev\/null|\$null|nul\b)/gi, '').replace(QUOTED, ''))) return false;
   const { names, sets } = methodsIn(command);
   if (sets || !names.every((n) => ASKS.has(n))) return false;
   const { programs } = programsIn(oneLiner(command), cwd, has);
-  // The second file of uniq is one it writes, and xargs brings the files.
-  if (programs.some((p, i) => p.name === 'xargs' && programs[i + 1]?.name === 'uniq')) return false;
-  return !!(programs.length || names.length) && programs.every(({ name, args }) => justReads(name, args, command));
+  // Programs that are given more words by another one. That one has to be known, so that its words can be read.
+  const feeds = programs.map(({ name, args }) => name === 'xargs' || (name === 'find' && args.some((a) => /^-exec/i.test(a))));
+  if (feeds.some((f, i) => f && !programs[i].args.some((a) => a.toLowerCase() === programs[i + 1]?.name) && !/^-?$/.test(programs[i].args.join('')))) return false;
+  // A value alone: `$PSVersionTable.PSVersion`.
+  if (!programs.length && !names.length) return /^\$[\w:]+(\.\w+)*$/.test(command);
+  return programs.every((p, i) => justReads(p, command, !!feeds[i - 1]));
 }
 
 /** Longer than anyone reads, or this can in a moment. */

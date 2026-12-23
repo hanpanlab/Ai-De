@@ -508,8 +508,11 @@ if (mine()) {
         tool(ev, 'w', 'git push');
         tool(ev, 'x', 'npm test');
       }
+      const refuse = () => ev.onPermission({ title: 'Bash', kind: 'execute', command: 'npm test', options });
       const options: any[] = [{ optionId: 'yes', name: 'Yes', kind: 'allow_once' }, { optionId: 'no', name: 'No', kind: 'reject_once' }];
-      if (n === 3) asked.push(await ev.onPermission({ title: 'ai-de: ask_agent', kind: 'execute', mcpServer: 'ai-de', options }), await ev.onPermission({ title: 'npm test', kind: 'execute', command: 'npm test', options }));
+      if (n === 3) asked.push(await ev.onPermission({ title: 'ai-de: ask_agent', kind: 'execute', mcpServer: 'ai-de', options }), await refuse());
+      // A tool in between, one the agent only names, and another refusal.
+      if (n === 3) (await refuse(), ev.onTool({ id: 'y', title: 'Bash', kind: 'execute', status: 'completed', brief: 'rm a' }, { input: '', output: '', command: 'rm a' }), ev.onTool({ id: 'z', title: 'src/a.ts', kind: 'edit', status: 'completed' }));
       return 'B';
     },
   });
@@ -521,12 +524,16 @@ if (mine()) {
   await t.post('@b 다시');
   check(asked.join() === 'yes,no', "the app's own tool is allowed an advisor, a command that is not is refused", asked.join());
   const notices = t.room.snapshot().messages.filter((m) => m.kind === 'system');
-  check(notices.filter((m) => m.text.includes('⚠')).map((m) => `${m.text} [${m.detail}]`).join() === '⚠ B은(는) 의견만 내는 역할인데 파일을 바꿨을 수도 있어요. [git push\nnpm test]', 'those that may change something are told of once, in a short line with the commands apart', JSON.stringify(notices));
+  check(notices.filter((m) => m.text.includes('⚠')).map((m) => `${m.text} [${m.detail}]`).join() === '⚠ B은(는) 의견만 내는 역할인데 파일을 고쳤어요. [git push\nnpm test\nrm a\nsrc/a.ts]', 'those that may change something are told of once, in a short line with the commands apart', JSON.stringify(notices));
   await t.post('@b 또');
   await t.post('@b 한 번 더');
   const [short, long] = t.room.snapshot().messages.filter((m) => m.kind === 'error');
   check(short?.text === '오류: 키가 틀렸어요\n설정에서 고쳐 주세요' && !short.detail && long?.text === '오류: API 요청이 실패했어요 (500)' && !!long.detail?.includes('{"error": "x"}'), 'a short error is told whole, a long one by its first line with the rest apart', JSON.stringify([short, long]).slice(0, 600));
-  check(notices.some((m) => m.text === 'B은(는) 의견만 내는 역할이라 요청 하나를 거절했어요.' && m.detail === 'npm test'), 'and so is a request that was refused', JSON.stringify(notices));
+  check(notices.filter((m) => m.text.includes('거절')).map((m) => `${m.text} [${m.detail}]`).join() === 'B은(는) 의견만 내는 역할이라 요청 2개를 거절했어요. [npm test\nnpm test]', 'and so are requests that were refused', JSON.stringify(notices));
+  t.room.postUser('@a 이 오류 고쳐 줘', undefined, long.id);
+  await t.settled();
+  const last = t.drivers.a.prompts.at(-1)!;
+  check(last.includes('API 요청이 실패했어요 (500)') && last.includes('(답장한 메시지의 자세한 내용:') && last.includes('{"error": "x"}'), 'an agent asked about an error gets the folded part too', last.slice(-900));
   await t.room.dispose();
 }
 

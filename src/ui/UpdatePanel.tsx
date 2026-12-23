@@ -39,7 +39,7 @@ export function UpdatePanel({ onClose }: { onClose: () => void }) {
         const r = await call<{ restarting: boolean }>('update.apply', { stopCommands });
         return void (r?.restarting && setRestarting(true));
       } catch (e: any) {
-        if (e?.code !== 'COMMANDS') return toast(e?.message ?? String(e));
+        if (e?.code !== 'COMMANDS') return toast(e);
         if (!(await confirm({ title: '돌고 있는 명령', body: e.message, ok: '멈추고 업데이트', danger: true }))) return;
       }
     }

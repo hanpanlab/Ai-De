@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { createReadStream, existsSync, promises as fsp, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { run } from './proc';
+import { shortError } from './types';
 
 /**
  * Every git command the app runs in a project. core.fsmonitor stays off: it names a program that git starts whenever it
@@ -111,7 +112,7 @@ async function gitLong(dir: string, args: string[], what: string): Promise<void>
   const r = await git(dir, args, LONG_MS);
   if (r.code === 0) return;
   if (r.killed) await dropLeftLock(dir);
-  throw new Error(`${what}: ${gitError(r, LONG_MS)}`);
+  throw shortError(`${what}.`, gitError(r, LONG_MS));
 }
 
 /**
@@ -141,7 +142,7 @@ export async function commitAll(wt: string, message: string, agentName: string, 
       // Committing now would take in the files setup made (a copied .env): stop instead.
       if (r.code !== 0) {
         if (r.killed) await dropLeftLock(wt);
-        throw new Error(`준비로 생긴 파일을 커밋에서 빼지 못해서 커밋하지 않았어요: ${gitError(r, LONG_MS).slice(0, 500)}`);
+        throw shortError('준비로 생긴 파일을 커밋에서 빼지 못해서 커밋하지 않았어요.', gitError(r, LONG_MS).slice(0, 1500));
       }
     }
   } else await gitLong(wt, ['add', '-A'], '커밋 실패 (git add)');

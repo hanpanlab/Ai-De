@@ -72,7 +72,7 @@ export function FileEditor({ rel }: { rel: string | null }) {
     } catch (e: any) {
       if (mine !== turn.current) return;
       // Reading it again failed: what is in the editor stays.
-      if (dataRef.current) return toast(e?.message ?? String(e));
+      if (dataRef.current) return toast(e);
       setLoadErr(e?.message ?? String(e));
     }
   };
@@ -122,7 +122,7 @@ export function FileEditor({ rel }: { rel: string | null }) {
           return;
         } catch (e: any) {
           if (e?.code !== 'CONFLICT') {
-            toast(e?.message ?? String(e));
+            toast(e);
             return;
           }
           const ow = await confirm({

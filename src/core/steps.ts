@@ -8,6 +8,8 @@ export interface Program {
   /** Its name alone, lower case: no folder, no .exe. */
   name: string;
   args: string[];
+  /** Started by a path from here (`./x`): the project's own, whatever its name. */
+  own?: boolean;
 }
 
 /** Something a command runs that the app can't place: a program, a script of package.json, a package npx would fetch. */
@@ -75,13 +77,15 @@ const PS_WORDS = /^([-+*/%]?=|[-+*/%,]|\+\+|--|in|-(not|and|or|xor|is|isnot|as|i
 const RUNS: Record<string, number> = { xargs: 0, env: 0, nice: 0, stdbuf: 0, setsid: 0, sudo: 0, doas: 0, 'cross-env': 0, winpty: 0, timeout: 1, watch: 0 };
 const WITH_RUN = words('uv poetry pipenv pdm rye hatch');
 const SHELLS = words('bash sh zsh dash powershell pwsh cmd');
-const VALUED = /^(-n|-I|-P|-L|-s|-d|-k|-u|-w|-C|-F|--workspace|--prefix|--filter|--cwd|--registry|--dir|--project|--python|--directory|-p|--package|-o|-e)$/;
+const VALUED = /^(-n|-I|-P|-L|-s|-d|-k|-u|-w|-C|-F|--workspace|--prefix|--filter|--cwd|--registry|--dir|--project|--python|--directory|-p|--package|-o|-e|--max-(args|procs|lines|chars)|--delimiter|--arg-file)$/;
 
 /** A file of the project's own, run by its language. */
 const SOURCE = /\.([cm]?[jt]sx?|py|rb|pl|lua|php)$/i;
 
 const MAX_DEPTH = 4;
 const MAX_STEPS = 400;
+/** Programs that start another (xargs, env), in all of a command. */
+const MAX_SHIFTS = 200;
 
 const fresh = (dead = false): Step => ({ words: [], called: false, dead });
 
@@ -261,6 +265,7 @@ export function programsIn(command: string, cwd: string, has = (name: string) =>
   const vars = new Map<string, string>();
   const own = new Set<string>();
   let whole = true;
+  let shifts = 0;
   const ask = (kind: Unknown['kind'], name: string) => void unknown.set(`${kind} ${name}`, { kind, name });
 
   const read = (text: string, depth: number) => {
@@ -320,6 +325,8 @@ export function programsIn(command: string, cwd: string, has = (name: string) =>
     // Text in quotes is a value unless it is a program's path, called, or given something.
     const told = rest.length > 0 && !/,$/.test(first.text) && !PS_WORDS.test(rest[0].text) && !/^[-+*/%,.=]/.test(rest[0].text.replace(/^--?[a-z]/i, ''));
     if (first.quoted && !called && (given || (!told && !/[\\/]|\.(exe|cmd|bat)$/i.test(first.text)))) return;
+    // In quotes it is more often a list of files: 'a.ts','b.ts' | % { … }
+    if (SOURCE.test(first.text) && (called || !first.quoted)) programs.push({ name: first.text.toLowerCase(), args: rest.map((w) => w.text) });
     start(first.text, rest, depth);
   };
 
@@ -330,8 +337,8 @@ export function programsIn(command: string, cwd: string, has = (name: string) =>
     if (/[\\/]\$\w+$/.test(said)) return ask('program', said);
     if (!/^[\p{L}_][\p{L}\p{N}_.+-]*$/u.test(name) && !/\.(exe|cmd|bat|ps1|sh)$/i.test(file) && !(args.length && /^\d+[a-z]+(\d+[a-z]*)?$/.test(name))) return;
     if (SOURCE.test(name)) return;
-    programs.push({ name, args });
-    const shift = (n: number) => step(rest.slice(n), true, depth);
+    programs.push({ name, args, ...(/^\.{1,2}\//.test(file) ? { own: true } : {}) });
+    const shift = (n: number) => (++shifts > MAX_SHIFTS ? void (whole = false) : step(rest.slice(n), true, depth));
 
     if (SHELLS.has(name)) {
       const at = args.findIndex((a) => /^(-[a-z]*c|-command|\/c|\/k)$/i.test(a));

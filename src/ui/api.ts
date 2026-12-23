@@ -113,9 +113,7 @@ export async function call<T = any>(action: string, body: Record<string, unknown
   let j = await send(action, { inProject: page.project, inSession: page.session, ...body });
   if (j.later) j = await answerOf(j.later);
   if (!j.ok) {
-    const err: Error & { code?: string } = new Error(j.error ?? '알 수 없는 오류');
-    err.code = j.code;
-    throw err;
+    throw Object.assign(new Error(j.error ?? '알 수 없는 오류'), { code: j.code as string | undefined, detail: j.detail as string | undefined });
   }
   if (action === 'project.open' && typeof j.result === 'string' && j.result !== page.project) {
     page.project = j.result;

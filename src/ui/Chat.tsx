@@ -15,7 +15,7 @@ import { PopButton } from './Menu';
 import { MembersControl } from './Members';
 import { ApprovalControl, ModeControl } from './RoomControls';
 import { summarizer, WAITS_FILES } from './sessions';
-import { agentIcon, Avatar, clearWantedMessage, DiffView, exportConversation, leaderOf, membersOf, onFocusMessage, onUiCommand, profileOf, roleOf, sendUiCommand, subject, takeWantedMessage, timeText, usageText, useApp, useDraft, useModalKeys, useOneAtATime } from './util';
+import { agentIcon, Avatar, clearWantedMessage, Detail, DiffView, exportConversation, leaderOf, membersOf, onFocusMessage, onUiCommand, profileOf, roleOf, sendUiCommand, subject, takeWantedMessage, timeText, usageText, useApp, useDraft, useModalKeys, useOneAtATime } from './util';
 
 const KIND_LABEL: Record<string, string> = { edit: '파일 수정', execute: '명령 실행', delete: '삭제', move: '이동', read: '읽기', search: '검색', fetch: '웹', switch_mode: '모드 전환' };
 
@@ -305,6 +305,8 @@ function FindBar({ listRef, onClose }: { listRef: React.RefObject<HTMLDivElement
       return;
     }
     if (hl && Highlight) hl.set('find-current', new Highlight(r));
+    // What is folded has no place to scroll to.
+    r.startContainer.parentElement?.closest('details:not([open])')?.setAttribute('open', '');
     (r.startContainer.parentElement as HTMLElement | null)?.scrollIntoView({ block: 'center' });
   }, [idx, count]);
   const step = (d: number) => count && setIdx((i) => (i + d + count) % count);
@@ -483,17 +485,6 @@ const MdPart = memo(function MdPart({ id, text, next }: { id: string; text: stri
   );
 });
 
-/** What few need to read of a notice or an error: a command, a program's output. */
-function Detail({ text }: { text?: string }) {
-  if (!text) return null;
-  return (
-    <details className="more-of">
-      <summary>자세히</summary>
-      <pre>{text}</pre>
-    </details>
-  );
-}
-
 const Message = memo(function Message({ m, profile, acts }: { m: ChatMessage; profile?: AgentProfile; acts: MessageActs }) {
   if (m.kind === 'system') {
     return (
@@ -592,6 +583,7 @@ export function SideMessage({ m }: { m: ChatMessage }) {
         ))}
         {m.streaming && <span className="cursor" />}
       </div>
+      <Detail text={m.detail} />
     </div>
   );
 }
@@ -948,7 +940,7 @@ function Composer({ profiles }: { profiles: AgentProfile[] }) {
         setAtts((a) => (saved ? a.map((x) => (x.id === tmp ? saved : x)) : a.filter((x) => x.id !== tmp)));
       } catch (e: any) {
         setAtts((a) => a.filter((x) => x.id !== tmp));
-        toast(e?.message ?? String(e));
+        toast(e);
       }
     }
   };

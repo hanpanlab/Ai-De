@@ -8,7 +8,7 @@ import path from 'node:path';
 import { ApiDriver } from '../src/core/api-driver';
 import { runTool } from '../src/core/api-tools';
 import { decodeCp949, encodeText } from '../src/core/textfile';
-import type { AgentProfile, DriverEvents } from '../src/core/types';
+import { toldError, type AgentProfile, type DriverEvents } from '../src/core/types';
 
 const dir = path.join(os.tmpdir(), 'ai-de-mock-api');
 mkdirSync(dir, { recursive: true });
@@ -262,6 +262,23 @@ const noop = () => undefined;
   answer = () => ({ status: 400, json: { type: 'error', error: { type: 'invalid_request_error', message: `bad request with key ${echo}` } } });
   const told = [await say(await agent('openai'), '키가 나와?'), await say(await agent('anthropic'), '키가 나와?')];
   check('오류에 API 키가 그대로 나오지 않음', !!echo && told.every((x) => x.includes('bad request with key (API 키)')), told.join(' | '));
+
+  // The window tells in a line what a refusal means; what the API said is folded behind it.
+  const why = async (format: 'openai' | 'anthropic', status: number, message: string) => {
+    answer = () => ({ status, json: { type: 'error', error: { type: 'x', message } } });
+    return (await agent(format)).prompt('?', events([])).then(() => ({ text: '', detail: '' }), toldError);
+  };
+  const lines = [await why('openai', 404, 'no such model'), await why('openai', 402, 'pay'), await why('anthropic', 404, 'no such model'), await why('openai', 400, 'prompt is too long')];
+  check(
+    '오류는 한 줄로 말하고 API가 한 말은 따로 둠',
+    lines[0].text === 'API에 이런 모델이나 주소가 없대요. 에이전트 설정을 확인해 주세요 (404)' && !!lines[0].detail?.includes('no such model') && lines[1].text === 'API에 남은 금액이 없어요 (402)' && lines[2].text.endsWith('확인해 주세요 (404)') && lines[3].text === '이 모델이 받기에는 글이 너무 길어요 (400)' && lines.every((x) => !/[{}]/.test(x.text)),
+    JSON.stringify(lines),
+  );
+
+  const broke = [await why('openai', 429, 'insufficient_quota'), await why('anthropic', 400, 'Your credit balance is too low')];
+  const gone = await (await agent('openai', { baseUrl: 'http://127.0.0.1:9/v1' })).prompt('?', events([])).then(() => ({ text: '' }), toldError);
+  const gone2 = await (await agent('anthropic', { baseUrl: 'http://127.0.0.1:9' })).prompt('?', events([])).then(() => ({ text: '' }), toldError);
+  check('남은 금액이 없거나 연결이 안 되면 그렇게 말함', broke.every((x) => x.text.includes('API에 남은 금액이 없어요')) && [gone, gone2].every((x) => /연결하지 못했어요/.test(x.text)), JSON.stringify([broke, gone, gone2]));
 
   answer = () => ({ json: { choices: [{ finish_reason: 'length', message: { role: 'assistant', content: '여기까지' } }] } });
   let log: string[] = [];

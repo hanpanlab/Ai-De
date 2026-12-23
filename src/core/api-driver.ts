@@ -4,7 +4,7 @@ import Anthropic from '@anthropic-ai/sdk';
 import { describeCall, runTool, TOOL_DEFS, type ToolCtx } from './api-tools';
 import { postJson } from './longpost';
 import { cap, formatRawInput, MAX_INPUT, MAX_OUTPUT } from './tooldetail';
-import { NotSentError, TooLongError, type AgentDriver, type AgentProfile, type DriverEvents, type PromptExtra, type PromptImage, type PromptResult, type Role } from './types';
+import { inShort, NotSentError, shortError, TooLongError, type AgentDriver, type AgentProfile, type DriverEvents, type PromptExtra, type PromptImage, type PromptResult, type Role } from './types';
 
 const MAX_STEPS = 30;
 
@@ -24,6 +24,19 @@ function apiError(message: string, status?: number): Error {
 const tooLong = (status: unknown, text: string): boolean =>
   (status === 400 || status === 413 || status === 422) &&
   /context[ _-]?(length|window|size|limit)|prompt is too long|(input|request|prompt|messages?)[^.]{0,40}too (long|large)|too many (input )?tokens|(exceeds?|over|maximum)[^.]{0,60}(tokens?\b|context)|request_too_large|reduce the length/i.test(text);
+
+/** What an API's refusal means for the user. Its own words, often JSON, are kept apart. */
+function refusal(status: unknown, text: string): string {
+  if (!status) return 'API에 연결하지 못했어요. 인터넷과 API 주소를 확인해 주세요';
+  if (tooLong(status, text)) return `이 모델이 받기에는 글이 너무 길어요 (${status})`;
+  if (status === 401 || (status === 400 && /api[ _-]?key/i.test(text))) return `API 키가 없거나 틀렸어요 (${status})`;
+  if (status === 402 || /credit balance|insufficient[ _](quota|balance|funds|credits?)/i.test(text)) return `API에 남은 금액이 없어요 (${status})`;
+  if (status === 403) return `이 API 키로는 할 수 없대요. 키의 권한을 확인해 주세요 (${status})`;
+  if (status === 404) return `API에 이런 모델이나 주소가 없대요. 에이전트 설정을 확인해 주세요 (${status})`;
+  if (status === 429) return `API 요청 한도에 걸렸어요. 잠시 뒤 다시 해 주세요 (${status})`;
+  if (Number(status) >= 500) return `API 서버에 문제가 있어요. 잠시 뒤 다시 해 주세요 (${status})`;
+  return `API가 요청을 거절했어요 (${status})`;
+}
 
 /** An API's own words without the key it was sent: some repeat it in their errors, which the conversation keeps. */
 function hideKey(text: string, key: string | undefined): string {
@@ -232,14 +245,15 @@ export class ApiDriver implements AgentDriver {
       if (refuses(res.status) && dropPictures(this.openaiHistory, this.turnAt)) res = await postJson(`${base}/chat/completions`, headers, body(), signal);
       while (tooLong(res.status, res.text) && this.shorten(ev)) res = await postJson(`${base}/chat/completions`, headers, body(), signal);
       if (res.status < 200 || res.status > 299) {
-        const said = `API 오류 ${res.status}: ${hideKey(res.text, key).slice(0, 500)}`;
-        throw tooLong(res.status, res.text) ? Object.assign(new TooLongError(said), { status: res.status }) : apiError(said, res.status);
+        const words = hideKey(res.text, key).slice(0, 1500);
+        const said = `API 오류 ${res.status}: ${words.slice(0, 500)}`;
+        throw inShort(tooLong(res.status, res.text) ? Object.assign(new TooLongError(said), { status: res.status }) : apiError(said, res.status), refusal(res.status, res.text), words);
       }
       let data: any;
       try {
         data = JSON.parse(res.text);
       } catch {
-        throw new Error(`API가 알 수 없는 답을 보냈어요: ${hideKey(res.text, key).trim().slice(0, 300) || '(빈 답)'}`);
+        throw shortError('API가 알 수 없는 답을 보냈어요.', hideKey(res.text, key).trim().slice(0, 1500) || '(빈 답)');
       }
       if (data?.usage) {
         turnIn += Number(data.usage.prompt_tokens ?? 0);
@@ -343,10 +357,11 @@ export class ApiDriver implements AgentDriver {
           step--;
           continue;
         }
-        if (long) throw Object.assign(new TooLongError(`${this.profile.name}: API 오류 ${e.status} ${hideKey(e.message, key)}`), { status: e.status });
+        const inWords = <E extends Error>(err: E, x: { status?: unknown; message: string }) => inShort(err, `${this.profile.name}: ${refusal(x.status, x.message)}`, hideKey(x.message, key));
+        if (long) throw inWords(Object.assign(new TooLongError(`${this.profile.name}: API 오류 ${e.status} ${hideKey(e.message, key)}`), { status: e.status }), e);
         if (e instanceof Anthropic.AuthenticationError) throw apiError(`${this.profile.name}: API 키가 없거나 틀렸어요`, e.status);
         if (e instanceof Anthropic.RateLimitError) throw apiError(`${this.profile.name}: 요청 한도에 걸렸어요. 잠시 뒤 다시 해 주세요.`, e.status);
-        if (e instanceof Anthropic.APIError) throw apiError(`${this.profile.name}: API 오류 ${e.status ?? ''} ${hideKey(e.message, key)}`, e.status);
+        if (e instanceof Anthropic.APIError) throw inWords(apiError(`${this.profile.name}: API 오류 ${e.status ?? ''} ${hideKey(e.message, key)}`, e.status), e);
         throw e;
       }
       if (resp.usage) {
@@ -461,7 +476,7 @@ export async function listApiModels(profile: AgentProfile, key: string | undefin
       }
     } catch (e) {
       if (e instanceof Anthropic.AuthenticationError) throw new Error('API 키가 없거나 틀렸어요');
-      if (e instanceof Anthropic.APIError) throw new Error(`API 오류 ${e.status ?? ''} ${hideKey(e.message, key)}`);
+      if (e instanceof Anthropic.APIError) throw shortError(refusal(e.status, e.message), hideKey(e.message, key));
       throw e;
     }
     return out;
@@ -479,10 +494,10 @@ export async function listApiModels(profile: AgentProfile, key: string | undefin
   if (/^https:\/\/openrouter\.ai\//i.test(base) && (await get(`${base}/key`)).status === 401) throw new Error('API 키가 없거나 틀렸어요 (401)');
   const res = await get(`${base}/models`);
   if (!res.ok) {
-    const text = hideKey(await res.text(), key).slice(0, 300);
+    const text = hideKey(await res.text(), key).slice(0, 1500);
     // Gemini and Grok answer a wrong key with 400.
     if (res.status === 401 || res.status === 403 || (res.status === 400 && /api[ _-]?key/i.test(text))) throw new Error(`API 키가 없거나 틀렸어요 (${res.status})`);
-    throw new Error(`API 오류 ${res.status}: ${text}`);
+    throw shortError(refusal(res.status, text), text);
   }
   const data: any = await res.json();
   const list: any[] = Array.isArray(data?.data) ? data.data : Array.isArray(data?.models) ? data.models : [];

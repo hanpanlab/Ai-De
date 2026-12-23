@@ -153,6 +153,8 @@ export interface ReplyTo {
   n?: number;
   author: string;
   text: string;
+  /** The folded part of what is answered (a notice, an error), for the agents: "고쳐 줘" may be about just that. */
+  detail?: string;
 }
 
 export interface ChatMessage {
@@ -324,6 +326,8 @@ export interface TaskInfo {
   description: string;
   summary?: string;
   error?: string;
+  /** What the error's program said. */
+  errorDetail?: string;
   diffStat?: string;
   /** A command of the task's own running now (its folder's setup, the check before a merge, the merge itself). */
   stage?: TaskStage;
@@ -621,6 +625,25 @@ export class NotSentError extends Error {
 /** A message that is by itself longer than the model can take: a shorter one may go through. */
 export class TooLongError extends Error {
   readonly tooLong = true;
+}
+
+/**
+ * An error told in a line (`brief`), with what few need to read (a command, a program's output) apart: the window keeps
+ * that folded. Its message stays whole, for the log and for agents.
+ */
+export function inShort<E extends Error>(e: E, brief: string, detail?: string): E & { brief: string; detail?: string } {
+  return Object.assign(e, { brief, detail: detail?.trim() || undefined });
+}
+
+export const shortError = (brief: string, detail = '') => inShort(new Error(`${brief}\n${detail}`.trim()), brief, detail);
+
+/** How an error is shown. One nobody cut in two, a program's whole output maybe, is told by its beginning when it is long. */
+export function toldError(e: any): { text: string; detail?: string } {
+  if (typeof e?.brief === 'string') return { text: e.brief, detail: e.detail };
+  const all = String(e?.message ?? e).trim();
+  if (all.length <= 300 && all.split('\n').length <= 4) return { text: all };
+  const first = all.split('\n', 1)[0].trim();
+  return { text: first.length > 200 ? `${first.slice(0, 200)}…` : first, detail: all };
 }
 
 export interface PromptResult {
