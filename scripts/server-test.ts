@@ -629,6 +629,8 @@ try {
     const at = path.join(proj, 'findme');
     mkdirSync(path.join(at, 'sub'), { recursive: true });
     writeFileSync(path.join(at, 'a.ts'), 'one\r\n    const Needle = needle(1);\r\nthree\r\nNEEDLE\r\n');
+    writeFileSync(path.join(at, 'a.png'), 'needle\n');
+    writeFileSync(path.join(at, 'a.ts.meta'), 'needle\n');
     writeFileSync(path.join(at, 'cr.txt'), 'one\rtwo oldmac\rlast');
     writeFileSync(path.join(at, 'bom.txt'), '\ufeffneedle first\n');
     writeFileSync(path.join(at, 'sub', 'old.txt'), Buffer.from([0x31, 0x0a, 0xc7, 0xd1, 0xb1, 0xdb, 0x20, 0x6e, 0x65, 0x65, 0x64, 0x6c, 0x65, 0x0a])); // CP949: 한글 needle
@@ -646,13 +648,23 @@ try {
     check(of(f1, 'findme/bom.txt')?.lines[0].col === 0 && of(f1, 'findme/sub/old.txt')?.lines[0].before === '한글 ' && of(f1, 'findme/sub/old.txt').lines[0].line === 2, 'a mark at the start of a file counts for nothing, and CP949 is read too', JSON.stringify([of(f1, 'findme/bom.txt'), of(f1, 'findme/sub/old.txt')]));
     check(of(f1, 'findme/many.txt')?.lines.length === 50 && of(f1, 'findme/many.txt').more === 70, 'of one file with many, the first are shown and the rest counted', JSON.stringify([of(f1, 'findme/many.txt')?.lines.length, of(f1, 'findme/many.txt')?.more]));
     const names = f1.files.map((x: any) => x.rel);
-    check(!names.some((n: string) => /data\.bin|big\.txt|\.env|secret/.test(n)) && f1.big === 1 && names.join() === [...names].sort().join(), 'not in a binary, an ignored file or one outside; a big one is told of', names.join(', ') + ` big ${f1.big}`);
+    check(!names.some((n: string) => /data\.bin|big\.txt|\.env|secret|png/.test(n)) && f1.big === 1 && names.at(-1) === 'findme/a.ts.meta' && names.slice(0, -1).join() === names.slice(0, -1).sort().join(), 'not in a binary, an ignored file or one outside; a big one is told of', names.join(', ') + ` big ${f1.big}`);
     const f2 = (await find('.b*(c)[d]\\$')).result;
     check(f2.count === 1 && f2.files[0].lines[0].col === 302 && f2.files[0].lines[0].before.startsWith('…') && f2.files[0].lines[0].before.length <= 25 && f2.files[0].lines[0].after.length <= 160, 'signs are found as they are, and a long line is cut around it', JSON.stringify(f2));
     const f3 = (await find('한글')).result;
     check(of(f3, 'findme/sub/old.txt')?.lines[0].col === 0, 'Korean is found in both encodings', JSON.stringify(f3.files.map((x: any) => x.rel)));
     const none = [(await find('  ')).result, (await find('no such words anywhere')).result];
     check(none.every((x) => x.count === 0 && !x.files.length), 'nothing typed, or nothing there: nothing found', JSON.stringify(none));
+    // A long CP949 file is cut in the middle of a letter, or not: decoded all the same.
+    const hangul = Buffer.from([0xc7, 0xd1, 0xb1, 0xdb]);
+    const longOnes = [];
+    for (const [name, head] of [['even.csv', ''], ['odd.csv', 'x']]) {
+      writeFileSync(path.join(at, name), Buffer.concat([Buffer.from(head), ...Array(60_000).fill(hangul)]));
+      longOnes.push((await api('fs.read', { rel: `findme/${name}` })).result);
+    }
+    writeFileSync(path.join(at, 'utf8.csv'), 'x' + '한글'.repeat(50_000));
+    const longUtf8 = (await api('fs.read', { rel: 'findme/utf8.csv' })).result;
+    check(longOnes.every((x) => x.truncated && x.legacy && /^x?한글한글/.test(x.text)) && longUtf8.truncated && !longUtf8.legacy && longUtf8.text.startsWith('x한글'), 'a long CP949 file shows its letters, and a long UTF-8 one is not taken for one', JSON.stringify([...longOnes, longUtf8].map((x) => [x.truncated, x.legacy, x.text.slice(0, 5)])));
     const cr = (await find('oldmac')).result.files[0].lines[0];
     check(cr.line === 2 && cr.col === 4 && cr.before === 'two ' && cr.after === '', 'lines that end in CR alone count as in the editor', JSON.stringify(cr));
     // Sent at once the two may come in either order, and a search may be done by then: a moment apart, and a few times.

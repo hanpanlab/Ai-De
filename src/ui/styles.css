@@ -265,18 +265,17 @@ details.thought div { white-space: pre-wrap; border-left: 2px solid var(--line-2
 .perm:focus, .orc:focus, .msg:focus { outline: none; }
 .perm:focus-visible, .orc:focus-visible { outline: 2px solid var(--accent-2); }
 .msg .again { display: inline-flex; align-items: center; gap: 5px; margin-top: 6px; }
-/* In a low window the command gets what the stack has left, so that the buttons are seen without scrolling. */
-.perm pre { max-height: clamp(40px, calc(45vh - 185px), 160px); overflow: auto; background: #0b0d12; border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; font: 12px/1.45 var(--mono); margin: 6px 0; white-space: pre-wrap; }
+/* A card alone keeps to the stack: its words give way first, by scrolling, then the command, and the buttons never. */
+.perm:only-child { flex: 0 1 auto; min-height: 0; display: flex; flex-direction: column; }
+.perm:only-child > .perm-words { flex: 0 1000 auto; min-height: 42px; overflow-y: auto; }
+.perm:only-child > pre { flex: 0 1 auto; min-height: 0; margin-top: 0; }
+.perm:only-child > :is(.more, .opts) { flex: none; }
+.perm pre { max-height: 160px; overflow: auto; background: #0b0d12; border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; font: 12px/1.45 var(--mono); margin: 6px 0; white-space: pre-wrap; }
 .perm .opts { display: flex; gap: 6px; flex-wrap: wrap; }
-/* Too high for the window all the same: the rest scrolls behind them. Not with several cards, where they would cover another one's words. */
-.perm:only-child .opts { position: sticky; bottom: 0; margin: 0 -11px -9px; padding: 6px 11px 9px; border-radius: 0 0 11px 11px; background: var(--panel); }
-/* The lowest windows: the words around a command give way, not the command. One to be careful with is never folded there. */
 @media (max-height: 520px) {
   .perm-stack { max-height: min(240px, calc(100vh - 205px)); }
   .perm .about { font-size: 13px; margin: 1px 0 5px; }
   .perm .facts { margin-bottom: 5px; }
-  .perm.careful .more { display: none; }
-  .perm pre { max-height: clamp(40px, calc(100vh - 355px), 90px); }
 }
 
 .composer { padding: 8px 24px 16px; position: relative; }
@@ -479,6 +478,8 @@ img.lightbox { max-width: 92vw; max-height: 90vh; border-radius: 8px; box-shadow
 .found-file .dir { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--text-3); font-size: 11.5px; }
 .found-line { display: flex; gap: 8px; width: 100%; padding: 1px 8px 1px 4px; border: 0; border-radius: 5px; background: none; color: var(--text-2); text-align: left; font: 12px/1.7 var(--mono); }
 .found-line:hover { background: var(--panel-2); color: var(--text); }
+/* Of the text before, while the next is looked for: not at every key, only when it takes a while. */
+.found-line:disabled { opacity: 0.55; transition: opacity 0s 0.5s; cursor: default; }
 .found-line.on { background: #22314d; color: var(--text); }
 .found-line:focus-visible { outline: 2px solid var(--accent-2); outline-offset: -2px; }
 .found-line .n { flex: none; min-width: 30px; text-align: right; color: var(--text-3); }
@@ -498,7 +499,7 @@ img.lightbox { max-width: 92vw; max-height: 90vh; border-radius: 8px; box-shadow
 .icon-btn:has(> .dirty-dot) { position: relative; }
 .icon-btn > .dirty-dot { position: absolute; top: 3px; right: 3px; }
 .dirty-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--warn); }
-.cm-holder { flex: 1; min-height: 200px; border: 1px solid var(--line); border-radius: 7px; overflow: hidden; }
+.cm-holder { flex: 1; min-height: min(200px, 18vh); border: 1px solid var(--line); border-radius: 7px; overflow: hidden; }
 .cm-holder .cm-editor { height: 100%; }
 .cm-holder .cm-editor.cm-focused { outline: none; }
 .editor-foot { margin-top: 4px; }

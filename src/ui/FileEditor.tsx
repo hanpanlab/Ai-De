@@ -90,17 +90,23 @@ function FileTabs({ project, list, now }: { project: string; list: string[]; now
   );
 }
 
+/** Where one comes for something, and the file on the disk then: what was found was found in that. */
+interface Went {
+  at: Place;
+  disk?: string;
+}
+
 /** A file that is not edited here, with the place one came for marked. `cut`: only its first part. */
-function PlainText({ text, at, cut }: { text: string; at?: Place; cut?: boolean }) {
+function PlainText({ text, went, cut }: { text: string; went?: Went; cut?: boolean }) {
   const here = useRef<HTMLElement>(null);
   useEffect(() => {
     here.current?.scrollIntoView({ block: 'center' });
-  }, [at]);
-  const p = at && placeIn(text, at, !cut);
-  if (!p)
+  }, [went]);
+  const p = went && placeIn(text, went.at);
+  if (!p || p.gone)
     return (
       <>
-        {at && (
+        {went && (
           <div className="hint" style={{ marginBottom: 6 }}>
             {cut ? '찾은 곳은 여기에 안 보이는 뒷부분에 있어요.' : '찾은 곳이 지금은 이 파일에 없어요.'}
           </div>
@@ -247,39 +253,53 @@ function FileEditor({ project, rel, hidden }: { project: string; rel: string; hi
     };
   }, [loadId, editable]);
 
-  /** The same place for a file that is only shown. */
-  const [place, setPlace] = useState<Place>();
-  // Where a search or a link leads, once the text is there. The editor of this very draw is made by now, above.
+  /** Reads the file again, and shows it when it has changed and holds no edits. Tells what the disk has. */
+  const pickUp = async (live = () => true): Promise<FileData | undefined> => {
+    const mine = turn.current;
+    const r = await readFile(rel);
+    const d = dataRef.current;
+    if (!live() || mine !== turn.current || !d) return;
+    if (Math.abs(r.mtimeMs - d.mtimeMs) <= 1) return r;
+    if (dirtyRef.current) {
+      setChangedOnDisk(true);
+      return r;
+    }
+    savedText.current = startText.current = r.text;
+    setData(r);
+    const canEdit = (f: FileData) => !f.binary && !f.truncated && !f.legacy;
+    if (ed.current && canEdit(r) && canEdit(d)) ed.current.setText(r.text);
+    else setLoadId((n) => n + 1);
+    setDirty(false);
+    return r;
+  };
+
+  const [went, setWent] = useState<Went>();
+  const going = useRef(0);
+  // Where a search or a link leads, once the text is there: the one on the disk, which another program may have saved.
   useEffect(() => {
     if (hidden || !data) return;
     const at = takePlace(project, rel);
-    if (at && ed.current) ed.current.reveal(at);
-    else if (at) setPlace({ ...at });
+    if (!at) return;
+    const mine = ++going.current;
+    const go = (disk?: string) => mine === going.current && setWent({ at, disk });
+    pickUp().then(
+      (r) => go(r?.text),
+      () => go(),
+    );
   });
+  // The editor of this very draw is made by now, above.
+  useEffect(() => {
+    if (!went || !ed.current) return;
+    if (!ed.current.reveal(went.at, went.disk ?? savedText.current) && went.at.hit) toast('찾은 글자가 지금 고치고 있는 글에는 없어요', 'info');
+  }, [went]);
 
   // Agents edit files too: when a turn or task ends, pick up changes on disk.
   const taskSig = state.room?.tasks.map((t) => t.status).join(',');
   const fsVersion = useFsVersion(); // files put back from a checkpoint, renamed, created
   useEffect(() => {
     if (!dataRef.current) return;
-    const mine = turn.current;
     let live = true;
-    readFile(rel)
-      .then((r) => {
-        const d = dataRef.current;
-        if (!live || mine !== turn.current || !d || Math.abs(r.mtimeMs - d.mtimeMs) <= 1) return;
-        if (dirtyRef.current) {
-          setChangedOnDisk(true);
-          return;
-        }
-        savedText.current = startText.current = r.text;
-        setData(r);
-        const canEdit = (f: FileData) => !f.binary && !f.truncated && !f.legacy;
-        if (ed.current && canEdit(r) && canEdit(d)) ed.current.setText(r.text);
-        else setLoadId((n) => n + 1);
-        setDirty(false);
-      })
-      .catch(() => undefined);
+    pickUp(() => live).catch(() => undefined);
     return () => {
       live = false;
     };
@@ -360,14 +380,14 @@ function FileEditor({ project, rel, hidden }: { project: string; rel: string; hi
       ) : data.truncated ? (
         <>
           <div className="hint" style={{ marginBottom: 6 }}>200KB가 넘는 파일이라 앞부분만 읽기 전용으로 보여 드려요. 편집은 VS Code로 해 주세요.</div>
-          <PlainText text={data.text} at={place} cut />
+          <PlainText text={data.text} went={went} cut />
         </>
       ) : data.legacy ? (
         <>
           <div className="hint" style={{ marginBottom: 6 }}>
             UTF-8이 아닌 파일이에요 (CP949 같은 옛 인코딩으로 보여 드려요). 앱에서 저장하면 글자가 깨져서 읽기 전용이에요. 편집은 VS Code로 해 주세요.
           </div>
-          <PlainText text={data.text} at={place} />
+          <PlainText text={data.text} went={went} />
         </>
       ) : (
         <>

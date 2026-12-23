@@ -1,49 +1,47 @@
 // Where in a file a search or a link leads.
 
-/** A line from 1, and what was found in it, from `col` on, with the line around it (see FoundLine). */
+/** A line from 1, and what was found in it, from `col` on. */
 export interface Place {
   line: number;
   col?: number;
   hit?: string;
-  before?: string;
-  after?: string;
+  /** The keyboard goes there too. */
+  focus?: boolean;
 }
 
-/** Whether the line around the letters at `i` is the one that was found. */
-function sameLine(text: string, i: number, at: Place): boolean {
-  const start = text.lastIndexOf('\n', i - 1) + 1;
-  const to = i + at.hit!.length;
-  const end = text.indexOf('\n', to);
-  const after = at.after ?? '';
-  return (
-    (i ? text.slice(start, i) : '').trimStart().endsWith((at.before ?? '').replace(/^…/, '')) &&
-    text.slice(to, end < 0 ? undefined : end).trimEnd().startsWith(after) &&
-    (after !== '' || !text.slice(to, end < 0 ? undefined : end).trim())
-  );
+/** The number, from 0, that a line has after edits. A line that is edited itself is where it would be. */
+export function lineAfter(was: string[], now: string[], n: number): number {
+  const both = Math.min(was.length, now.length);
+  let top = 0;
+  while (top < both && was[top] === now[top]) top++;
+  if (n < top) return n;
+  let end = 0;
+  while (end < both - top && was[was.length - 1 - end] === now[now.length - 1 - end]) end++;
+  if (n >= was.length - end) return n + now.length - was.length;
+  // Between the first edit and the last one: of the lines like it, the one that is as many down.
+  let nth = 0;
+  for (let i = top; i < n; i++) if (was[i] === was[n]) nth++;
+  let found = -1;
+  for (let i = top; i < now.length - end && nth >= 0; i++)
+    if (now[i] === was[n]) {
+      found = i;
+      nth--;
+    }
+  return found >= 0 ? found : Math.max(0, Math.min(n, now.length - end - 1));
 }
 
 /**
- * Where it is in this text, or null. With `moved` the text may have been edited since: then it is the one on the same
- * line as it was then, else any other, and of several the nearest.
+ * Where a place is in a text; `was`: the text it was found in, when this one may have been edited since. `gone`: its line
+ * does not have what was found. Null when the text ends before it.
  */
-export function placeIn(text: string, at: Place, moved: boolean): { from: number; to: number } | null {
+export function placeIn(text: string, at: Place, was = text): { from: number; to: number; gone?: boolean } | null {
+  const lines = text.split('\n');
+  const n = was === text ? at.line - 1 : lineAfter(was.split('\n'), lines, at.line - 1);
+  if (n < 0 || n >= lines.length) return null;
   let from = 0;
-  for (let i = 1; i < at.line && from >= 0; i++) from = text.indexOf('\n', from) + 1 || -1;
-  const { hit, col = 0 } = at;
-  if (!hit) {
-    const end = text.indexOf('\n', from);
-    return from < 0 ? null : { from, to: end < 0 ? text.length : end };
-  }
-  if (!moved) return from >= 0 && text.startsWith(hit, from + col) ? { from: from + col, to: from + col + hit.length } : null;
-  const was = from < 0 ? text.length : from + col;
-  let best = -1;
-  let same = false;
-  for (let i = text.indexOf(hit); i >= 0; i = text.indexOf(hit, i + hit.length)) {
-    const s = sameLine(text, i, at);
-    if (best < 0 || (s && !same) || (s === same && Math.abs(i - was) < Math.abs(best - was))) {
-      best = i;
-      same = s;
-    }
-  }
-  return best < 0 ? null : { from: best, to: best + hit.length };
+  for (let i = 0; i < n; i++) from += lines[i].length + 1;
+  const line = lines[n];
+  if (!at.hit) return { from, to: from + line.length };
+  const col = line.startsWith(at.hit, at.col) ? (at.col ?? 0) : line.indexOf(at.hit);
+  return col < 0 ? { from, to: from, gone: true } : { from: from + col, to: from + col + at.hit.length };
 }

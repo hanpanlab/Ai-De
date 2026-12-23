@@ -556,9 +556,9 @@ export function App() {
 
   // Before a project is open there is nothing to show there but the agents' logs.
   const showRight = rightOpen && (!!room || tab === 'logs');
-  /** The files are on the right: beside the map, and in a small window, where the list gives way to the panel. */
+  /** The files are on the right: beside the map, and in a small window, where the list on the left gives way to the panel. */
   const small = useSmall();
-  const filesRight = onMap || (small && showRight);
+  const filesRight = onMap || small;
   const running = room?.tasks.filter((t) => t.status === 'running' || t.status === 'queued').length ?? 0;
   const bell = useNotifications(state);
   const keeps = state.config?.keepRunning !== false;

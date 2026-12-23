@@ -32,6 +32,9 @@ export const FIND_LIMITS = {
   ms: 15_000,
 };
 
+/** Files that hold no text by their name: not even opened, which is what takes the time. */
+const NO_TEXT = /\.(?:png|jpe?g|gif|webp|avif|ico|bmp|tga|tiff?|psd|exr|hdr|mp3|wav|ogg|flac|aiff?|mp4|mov|avi|webm|mkv|zip|7z|rar|gz|xz|jar|exe|dll|pdb|lib|so|dylib|class|wasm|node|ttf|otf|woff2?|pdf|docx?|xlsx?|pptx?|fbx|blend|glb|unitypackage)$/i;
+
 const SRC = `
 const { parentPort, workerData: w } = require('node:worker_threads');
 const fs = require('node:fs');
@@ -123,7 +126,7 @@ export function findText(root: string, files: string[], query: string, signal?: 
   if (signal?.aborted) return Promise.resolve(undefined);
   const lim = { ...FIND_LIMITS, ...limits };
   return new Promise((resolve, reject) => {
-    const worker = new Worker(SRC, { eval: true, workerData: { root, files, query: wanted, cp949: cp949Codes(), ...lim } });
+    const worker = new Worker(SRC, { eval: true, workerData: { root, files: files.filter((f) => !NO_TEXT.test(f)), query: wanted, cp949: cp949Codes(), ...lim } });
     const finish = (settle: () => void) => {
       clearTimeout(timer);
       signal?.removeEventListener('abort', off);

@@ -1937,10 +1937,9 @@ export class App {
    * The project's files for quick open: git's list (tracked and untracked, ignored ones left out) in a repository,
    * otherwise a walk that skips the usual build and package folders.
    */
-  async listFiles(signal?: AbortSignal): Promise<{ files: string[]; capped: boolean }> {
+  async listFiles(LIMIT = 20_000, signal?: AbortSignal): Promise<{ files: string[]; capped: boolean }> {
     const room = this.requireRoom();
-    const LIMIT = 20000;
-    const r = await G.git(room.projectDir, ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], 30000);
+    const r = await G.git(room.projectDir, ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], 30000, undefined, signal);
     if (r.code === 0) {
       const files = [...new Set(r.stdout.split('\0').filter(Boolean))];
       return { files: files.slice(0, LIMIT), capped: files.length > LIMIT };
@@ -1964,7 +1963,7 @@ export class App {
 
   private finding = new Map<string, AbortController>();
   /**
-   * Finds a text in the files quick open lists. `who` is the box it was typed in: its next search calls this one off,
+   * Finds a text in the files quick open lists, and in more of them: there the first few are enough to pick from. `who` is the box it was typed in: its next search calls this one off,
    * which then answers null. An empty one only does that, when the box is emptied or closed.
    */
   async searchFiles(query: string, who: string): Promise<FoundText | null> {
@@ -1974,8 +1973,11 @@ export class App {
     const mine = new AbortController();
     this.finding.set(who, mine);
     try {
-      const { files, capped } = await this.listFiles(mine.signal);
-      const r = await findText(projectDir, files.sort(), query.slice(0, MAX_FIND), mine.signal);
+      const { files, capped } = await this.listFiles(200_000, mine.signal);
+      // Unity has a .meta for every file: last, so that they don't take the time from the rest.
+      const last = (f: string) => Number(f.endsWith('.meta'));
+      files.sort((a, b) => last(a) - last(b) || (a < b ? -1 : 1));
+      const r = await findText(projectDir, files, query.slice(0, MAX_FIND), mine.signal);
       if (!r) return null;
       return capped && !r.cut ? { ...r, cut: 'files' } : r;
     } finally {
@@ -2018,8 +2020,8 @@ export class App {
       const binary = buf.subarray(0, 8000).includes(0);
       const bom = len >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf;
       const body = buf.subarray(bom ? 3 : 0);
-      // A cut file may end inside a character, so only a whole file is checked (cut files are read-only anyway).
-      const legacy = !binary && !truncated && !isUtf8(body);
+      // A cut file may end inside a character, of at most four bytes.
+      const legacy = !binary && ![0, 1, 2, 3].slice(0, truncated ? 4 : 1).some((n) => isUtf8(body.subarray(0, body.length - n)));
       const text = binary ? '' : legacy ? decodeCp949(body) : body.toString('utf8');
       // Editors work in LF; remember the file's line ending so saving doesn't rewrite every line.
       const crlf = (text.match(/\r\n/g) ?? []).length;

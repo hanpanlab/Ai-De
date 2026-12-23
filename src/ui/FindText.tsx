@@ -29,17 +29,13 @@ interface Found {
   of: string;
   result: FoundText;
 }
-/** The last of it and the row that was opened. In a small window the list moves to the other side with the first file it opens. */
-let kept: { project: string; found: Found; last: string } | undefined;
-/** Where the keyboard was in it when it opened a file: there it is to be again if the list moved. */
-let from: 'box' | 'row' | undefined;
 
 let boxes = 0;
 
-/** What the files have of it, looked up a moment after the last key and again when files may have changed. */
-function useFound(project: string, query: string): { found: Found | null; error?: string } {
+/** What the files have of it, looked up a moment after the last key and again when files may have changed. Not while it is not `shown`. */
+function useFound(query: string, shown: boolean): { found: Found | null; error?: string } {
   const { state } = useApp();
-  const [r, setR] = useState<{ found: Found | null; error?: string }>(() => ({ found: kept?.project === project && kept.found.of === query ? kept.found : null }));
+  const [r, setR] = useState<{ found: Found | null; error?: string }>({ found: null });
   const [who] = useState(() => `${performance.timeOrigin}-${++boxes}`);
   const [nth, setNth] = useState(0);
   useEffect(() => {
@@ -48,9 +44,14 @@ function useFound(project: string, query: string): { found: Found | null; error?
     return () => void searches.delete(again);
   }, []);
   const fsVersion = useFsVersion();
-  const tasks = state.room?.tasks.map((t) => t.status).join();
+  // An AI may have changed files once its turn or task is over, not when it begins.
+  const turn = state.room?.activeAgentId;
+  const turns = useRef({ last: turn, over: 0 });
+  if (turns.current.last !== turn) turns.current = { last: turn, over: turns.current.over + (turns.current.last ? 1 : 0) };
+  const tasksOver = state.room?.tasks.filter((t) => t.status !== 'running' && t.status !== 'queued').length;
   useEffect(() => {
     if (!query.trim()) return setR({ found: null });
+    if (!shown) return;
     let going = false;
     let gone = false;
     setR((was) => ({ found: was.found }));
@@ -69,7 +70,7 @@ function useFound(project: string, query: string): { found: Found | null; error?
       // Nobody waits for it: the server need not look on.
       if (going) void call('fs.search', { query: '', who }).catch(() => undefined);
     };
-  }, [query, nth, fsVersion, tasks, state.room?.activeAgentId]);
+  }, [query, shown, nth, fsVersion, turns.current.over, tasksOver]);
   return r;
 }
 
@@ -79,35 +80,38 @@ const CUT: Record<NonNullable<FoundText['cut']>, string> = {
   files: ' 파일이 많아서 일부만 찾았어요.',
 };
 
-export function FindText({ query, setQuery, box, onClose }: { query: string; setQuery: (q: string) => void; box: RefObject<HTMLInputElement | null>; onClose: () => void }) {
-  const { state, openFile } = useApp();
-  const project = state.room!.projectDir;
-  const { found: now, error } = useFound(project, query);
+interface Props {
+  query: string;
+  setQuery: (q: string) => void;
+  /** Not while another tab of the panel is before it. */
+  shown: boolean;
+  box: RefObject<HTMLInputElement | null>;
+  onClose: () => void;
+}
+
+export function FindText({ query, setQuery, shown, box, onClose }: Props) {
+  const { openFile } = useApp();
+  const { found: now, error } = useFound(query, shown);
   const found = now?.result;
-  const [last, setLast] = useState(() => (kept?.project === project && kept.found === now ? kept!.last : ''));
+  /** What shows is of the text before. */
+  const old = !!now && now.of !== query;
+  const [last, setLast] = useState('');
   /** Enter was pressed for this text, whose lines are not there yet. */
   const [go, setGo] = useState<string>();
   const list = useRef<HTMLDivElement>(null);
-  const open = (rel: string, l: FoundLine) => {
-    const key = `${rel}:${l.line}`;
-    setLast(key);
-    kept = { project, found: now!, last: key };
-    from = document.activeElement === box.current ? 'box' : 'row';
-    window.setTimeout(() => (from = undefined), 1000);
-    openFile(rel, l);
+  const open = (rel: string, l: FoundLine, focus = false) => {
+    setLast(`${rel}:${l.line}`);
+    openFile(rel, { ...l, focus });
   };
   useEffect(() => {
-    if (from === 'box') box.current?.focus();
-    else if (from) list.current?.querySelector<HTMLElement>('.on')?.focus();
-    from = undefined;
-  }, []);
-  useEffect(() => {
-    if (go === undefined) return;
-    const first = now?.of === query ? now.result.files[0] : undefined;
-    if (go === query && !error && now?.of !== query) return;
+    if (go === undefined || (go === query && !error && now?.of !== query)) return;
     setGo(undefined);
-    if (go === query && first) open(first.rel, first.lines[0]);
+    const first = go === query && now?.of === query ? now.result.files[0] : undefined;
+    if (first) open(first.rel, first.lines[0]);
   }, [go, query, now, error]);
+  /** The one row that Tab stops at: hundreds would lie between the box and the editor. The arrows go to the others. */
+  const rows = found?.files.flatMap((f) => f.lines.map((l) => `${f.rel}:${l.line}`)) ?? [];
+  const stop = rows.includes(last) ? last : rows[0];
   const esc = (e: { key: string; preventDefault: () => void }) => {
     if (e.key !== 'Escape') return;
     e.preventDefault();
@@ -115,7 +119,7 @@ export function FindText({ query, setQuery, box, onClose }: { query: string; set
   };
   const says = error
     ? error
-    : !found
+    : !found || old
       ? query.trim() && '찾는 중…'
       : !found.count
         ? `찾은 게 없어요.${found.cut ? CUT[found.cut] : ''}`
@@ -131,6 +135,8 @@ export function FindText({ query, setQuery, box, onClose }: { query: string; set
           maxLength={MAX_FIND}
           value={query}
           onChange={(e) => setQuery(e.target.value)}
+          // One who went on to something else wants no file opened over it.
+          onBlur={() => setGo(undefined)}
           onKeyDown={(e) => {
             // The Enter that ends a Korean letter opens nothing.
             if (e.nativeEvent.isComposing) return;
@@ -150,7 +156,7 @@ export function FindText({ query, setQuery, box, onClose }: { query: string; set
       >
         <div className="hint" role="status">
           {says}
-          {!!found?.big && ` 1MB가 넘는 파일 ${found.big}개는 뺐어요.`}
+          {!old && !!found?.big && ` 1MB가 넘는 파일 ${found.big}개는 뺐어요.`}
         </div>
         {found?.files.map((f) => {
           const cut = f.rel.lastIndexOf('/');
@@ -162,16 +168,28 @@ export function FindText({ query, setQuery, box, onClose }: { query: string; set
                 <span className="dir">{cut > 0 && f.rel.slice(0, cut)}</span>
                 <span className="count">{f.lines.length + f.more}</span>
               </div>
-              {f.lines.map((l) => (
-                <button key={l.line} type="button" className={`found-line${last === `${f.rel}:${l.line}` ? ' on' : ''}`} onClick={() => open(f.rel, l)}>
-                  <span className="n">{l.line}</span>
-                  <span className="t">
-                    {l.before}
-                    <mark>{l.hit}</mark>
-                    {l.after}
-                  </span>
-                </button>
-              ))}
+              {f.lines.map((l) => {
+                const key = `${f.rel}:${l.line}`;
+                return (
+                  <button
+                    key={l.line}
+                    type="button"
+                    className={`found-line${last === key ? ' on' : ''}`}
+                    aria-current={last === key || undefined}
+                    tabIndex={stop === key ? 0 : -1}
+                    disabled={old}
+                    // Enter on the open one goes on to the editor, as a double click does. (0: not from a mouse.)
+                    onClick={(e) => open(f.rel, l, e.detail > 1 || (e.detail === 0 && last === key))}
+                  >
+                    <span className="n">{l.line}</span>
+                    <span className="t">
+                      {l.before}
+                      <mark>{l.hit}</mark>
+                      {l.after}
+                    </span>
+                  </button>
+                );
+              })}
               {f.more > 0 && <div className="hint">이 파일에 {f.more}줄이 더 있어요.</div>}
             </div>
           );

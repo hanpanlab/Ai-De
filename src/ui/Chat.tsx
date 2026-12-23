@@ -856,23 +856,25 @@ function Permission({ p, profile }: { p: PermissionRequestInfo; profile?: AgentP
   const label = (o: PermissionRequestInfo['options'][number]) => (o.kind === 'allow_once' && only(o.kind) ? '이번만 허용' : o.kind === 'reject_once' && only(o.kind) ? '거절' : o.name);
   return (
     <div className={`perm${p.careful ? ' careful' : ''}`} role="group" aria-label={`${subject(profile?.name ?? p.agentId)} ${p.wants}`} tabIndex={-1}>
-      <div className="title">
-        <Icon name={p.careful ? 'alert' : 'lock'} /> {subject(profile?.name ?? p.agentId)} {p.wants}
-        {p.sub !== undefined && <span className="hint">하위 에이전트{p.sub && `: ${p.sub}`}</span>}
-        {p.taskId && <span className="hint">작업 #{p.taskId}</span>}
-      </div>
-      <div className="about" title={p.said ? `AI가 적은 설명이에요. 실제 명령은 ${open ? '아래에 있어요' : '「명령 보기」에서 볼 수 있어요'}.` : undefined}>
-        {p.about ?? p.title}
-      </div>
-      {!!p.facts?.length && (
-        <div className="facts">
-          {p.facts.map((f) => (
-            <span key={f.text} className={f.level}>
-              {f.text}
-            </span>
-          ))}
+      <div className="perm-words">
+        <div className="title">
+          <Icon name={p.careful ? 'alert' : 'lock'} /> {subject(profile?.name ?? p.agentId)} {p.wants}
+          {p.sub !== undefined && <span className="hint">하위 에이전트{p.sub && `: ${p.sub}`}</span>}
+          {p.taskId && <span className="hint">작업 #{p.taskId}</span>}
         </div>
-      )}
+        <div className="about" title={p.said ? `AI가 적은 설명이에요. 실제 명령은 ${open ? '아래에 있어요' : '「명령 보기」에서 볼 수 있어요'}.` : undefined}>
+          {p.about ?? p.title}
+        </div>
+        {!!p.facts?.length && (
+          <div className="facts">
+            {p.facts.map((f) => (
+              <span key={f.text} className={f.level}>
+                {f.text}
+              </span>
+            ))}
+          </div>
+        )}
+      </div>
       {code !== undefined && !(short && !p.detail) && (
         <button type="button" className="more" aria-expanded={open} onClick={() => setOpen(!open)}>
           <Chevron open={open} /> {open ? '명령' : '명령 보기'}{lines > 1 ? ` (${lines}줄)` : ''}

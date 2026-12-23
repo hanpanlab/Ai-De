@@ -2673,29 +2673,33 @@ if (mine()) {
   ];
   const off = links.filter(([href, want]) => linkedFile(href, root) !== want).map(([href]) => `${href} -> ${linkedFile(href, root)}`);
   check(!off.length && isFileLink('a.ts:42') && isFileLink('C:/a.ts') && !isFileLink('javascript:alert(1)') && !isFileLink('https://a.b:80/'), "a link to a file of the project is told from a web address", off.join(' | '));
-  const lines = ['src/a.ts:42', 'a.ts:42:7', '/src/a.ts#L10', 'c:/work/a.ts:3', 'src/a.ts', 'C:/Work/a.ts', 'https://a.b:80/'].map((x) => linkedLine(x) ?? 0);
+  const lines = ['src/a.ts:42', 'a.ts:42:7', '/src/a.ts#L10', 'c:/work/a.ts:3', 'src/a.ts', 'C:/Work/a.ts', 'https://a.b:80/', './Dockerfile:12'].map((x) => linkedLine(x) ?? 0);
   // Where a line that was found is, in a text that may have been edited since.
-  const code = ['let a = 1;', '  let b = a;', 'let c = a;', '', '  let b = a;', 'a'].join('\n');
-  const spot = (t: string, at: FilePlace, moved = true) => {
-    const p = placeIn(t, at, moved);
-    return p ? `${t.slice(0, p.from).split('\n').length}:${p.from - (t.lastIndexOf('\n', p.from - 1) + 1)}:${t.slice(p.from, p.to)}` : 'none';
+  const code = ['function A() {', '  return (', '    <div>', '      <p>x</p>', '    </div>', '  );', '}', '', 'function B() {', '  return (', '    <b>x</b>', '  );', '}'].join('\n');
+  const spot = (t: string, at: FilePlace, was?: string) => {
+    const p = placeIn(t, at, was);
+    return !p ? 'none' : `${t.slice(0, p.from).split('\n').length}:${p.gone ? 'gone' : t.slice(p.from, p.to)}`;
   };
-  const b2: FilePlace = { line: 5, col: 6, hit: 'b', before: 'let ', after: ' = a;' };
+  const last: FilePlace = { line: 12, col: 2, hit: ')' };
   const spots = [
-    spot(code, b2), // as it was
-    spot(`x\nx\n${code}`, b2), // two lines more above
-    spot(code.replace('  let b = a;\n', ''), b2), // the other one is gone
-    spot(code.replaceAll(' b ', ' d '), b2), // both are
-    spot(`let c = b;\n${code}`, { line: 3, col: 8, hit: 'a', before: 'let c = ', after: ';' }), // the same words, not another line's at that place
-    spot(code, { line: 6, col: 0, hit: 'a', before: '', after: '' }),
-    spot(code, b2, false),
-    spot(code.slice(0, 20), b2, false), // cut off before it
-    spot('long line', { line: 1, col: 20, hit: 'x' }, false), // cut off within its line
-    spot(code, { line: 2 }, false),
-    spot(code, { line: 9 }, false),
+    spot(code, last),
+    spot(`x\n${code}`, last, code), // a line more above
+    spot(`x\n${code}\nx`, last, code), // and one below: it is between the edits
+    spot(`x\n${code}\nx`, { line: 6, col: 2, hit: ')' }, code), // the first of two alike
+    spot(`x\n${code.replace('  );\n}\n\n', '')}\nx`, last, code), // of two alike the first is gone
+    spot(code.replace('<b>x</b>', '<b>xyz</b>'), { line: 11, col: 7, hit: 'x' }, code), // edited, but still there
+    spot(code.replace('<b>x</b>', '<b></b>'), { line: 11, col: 7, hit: 'x' }, code), // no more, though another line has it
+    spot('one line', { line: 1, col: 20, hit: 'x' }), // cut off within its line
+    spot(code, { line: 3 }),
+    spot(code, { line: 99 }),
+    spot('', last, code),
   ];
-  check(spots.join() === '5:6:b,7:6:b,4:6:b,none,4:8:a,6:0:a,5:6:b,none,none,2:0:  let b = a;,none', 'a line that was found is found again after an edit, and told missing when it is', spots.join());
-  check(lines.join() === '42,42,10,3,0,0,0', 'and the line it names, when it does', lines.join());
+  check(spots.join() === '12:),13:),13:),7:),10:),11:x,11:gone,1:gone,3:    <div>,none,1:gone', 'a line that was found is found again after edits, and told missing when it is', spots.join());
+  const oneLine = 'function e(t){return n(t)}'.repeat(8000);
+  const began = Date.now();
+  for (let i = 0; i < 20; i++) placeIn(`x\n${oneLine}`, { line: 1, col: 9, hit: 'e' }, oneLine);
+  check(Date.now() - began < 500, 'a very long line takes no time', `${Date.now() - began} ms for 20`);
+  check(lines.join() === '42,42,10,3,0,0,0,12', 'and the line it names, when it does', lines.join());
   check(mdParts(tabbed).map(draw).join('\n') === draw(tabbed) && whole(`\ufeff\`\`\`\n${fill}`), 'tabs and hard spaces are not taken for spaces');
 }
 

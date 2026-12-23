@@ -10,8 +10,8 @@ import { shortError } from './types';
  * looks at the files, and a folder from someone else brings its own settings along (see gittrust). core.quotepath off:
  * git writes a Korean file name as "\355\225\234" otherwise, which nobody can read and the diff view can't open.
  */
-export async function git(cwd: string, args: string[], timeoutMs = 60000, input?: string) {
-  return run('git', ['-c', 'core.fsmonitor=false', '-c', 'core.quotepath=false', ...args], cwd, timeoutMs, input);
+export async function git(cwd: string, args: string[], timeoutMs = 60000, input?: string, signal?: AbortSignal) {
+  return run('git', ['-c', 'core.fsmonitor=false', '-c', 'core.quotepath=false', ...args], cwd, timeoutMs, input, signal);
 }
 
 /** Where a folder lies in its repository, with a slash at the end ("packages/app/"); '' at the top, or outside one. */

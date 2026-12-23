@@ -49,7 +49,7 @@ export function RightPanel({ tab, setTab, fileRel, tree }: { tab: RightTab; setT
         {/* The editor stays behind other tabs too, so a look at the diff or the terminal keeps unsaved edits. */}
         {state.room && (
           <div className="file-pane" hidden={tab !== 'file'}>
-            {tree && <Files selectedFile={fileRel} />}
+            {tree && <Files selectedFile={fileRel} shown={tab === 'file'} />}
             <FilePane key={state.room.projectDir} project={state.room.projectDir} />
           </div>
         )}

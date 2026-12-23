@@ -83,8 +83,8 @@ export interface EditorHandle {
   setText(text: string): void;
   getText(): string;
   setReadOnly(ro: boolean): void;
-  /** Goes to a place and marks what was found there; to its line when that is gone, or the last one. */
-  reveal(at: Place): void;
+  /** Goes to a place and marks what was found there, in the text `was` (see placeIn). False when it is gone: then to its line. */
+  reveal(at: Place, was: string): boolean;
   destroy(): void;
 }
 
@@ -130,11 +130,12 @@ export function createEditor(
     setReadOnly(v) {
       view.dispatch({ effects: ro.reconfigure(EditorState.readOnly.of(v)) });
     },
-    reveal(at) {
-      const { doc } = view.state;
-      const start = doc.line(Math.max(1, Math.min(at.line, doc.lines))).from;
-      const { from, to } = (at.hit && placeIn(doc.toString(), at, true)) || { from: start, to: start };
-      view.dispatch({ selection: { anchor: from, head: to }, effects: EditorView.scrollIntoView(from, { y: 'center' }) });
+    reveal(at, was) {
+      const p = placeIn(view.state.doc.toString(), at, was);
+      const from = p?.from ?? view.state.doc.length;
+      view.dispatch({ selection: { anchor: from, head: at.hit && p ? p.to : from }, effects: EditorView.scrollIntoView(from, { y: 'center' }) });
+      if (at.focus) view.focus();
+      return !!p && !p.gone;
     },
     destroy: () => view.destroy(),
   };

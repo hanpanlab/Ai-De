@@ -15,13 +15,13 @@ export function Sidebar({ selectedFile, files }: { selectedFile: string | null; 
   return (
     <aside className="sidebar">
       <Sessions />
-      {files && state.room && <Files selectedFile={selectedFile} />}
+      {files && state.room && <Files selectedFile={selectedFile} shown />}
     </aside>
   );
 }
 
 /** The project's files, which fold away: the tree, or what a search in them found. */
-export function Files({ selectedFile }: { selectedFile: string | null }) {
+export function Files({ selectedFile, shown }: { selectedFile: string | null; shown: boolean }) {
   const { state, act, openFile, promptText } = useApp();
   const room = state.room!;
   const [treeKey, setTreeKey] = useState(0);
@@ -109,7 +109,7 @@ export function Files({ selectedFile }: { selectedFile: string | null }) {
           )}
         </span>
       </div>
-      {finding && <FindText key={room.projectDir} query={find.text} setQuery={(q) => setFind({ text: q })} box={findBox} onClose={endFind} />}
+      {finding && <FindText key={room.projectDir} shown={shown} query={find.text} setQuery={(q) => setFind({ text: q })} box={findBox} onClose={endFind} />}
       {/* It stays behind a search, with its folders as they were. */}
       {filesOpen && (
         <div className="tree" hidden={finding}>

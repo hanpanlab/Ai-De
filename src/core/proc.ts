@@ -457,12 +457,13 @@ export function onEnded(child: ChildProcess, done: (code: number | null, left: b
   });
 }
 
-/** `killed`: stopped at the time limit (its exit code then says nothing). */
-export function run(file: string, args: string[], cwd: string, timeoutMs = 60000, input?: string): Promise<{ code: number; stdout: string; stderr: string; killed?: boolean; cut?: boolean }> {
+/** `killed`: stopped at the time limit or by `signal` (its exit code then says nothing). */
+export function run(file: string, args: string[], cwd: string, timeoutMs = 60000, input?: string, signal?: AbortSignal): Promise<{ code: number; stdout: string; stderr: string; killed?: boolean; cut?: boolean }> {
   return new Promise((resolve) => {
     let late = false;
     const child = execFile(programPath(file), args, { cwd, windowsHide: true, maxBuffer: 32 * 1024 * 1024, encoding: 'utf8' }, (err: any, stdout, stderr) => {
       clearTimeout(limit);
+      signal?.removeEventListener('abort', off);
       resolve({
         code: err ? (typeof err.code === 'number' ? err.code : 1) : 0,
         stdout: String(stdout ?? ''),
@@ -472,6 +473,8 @@ export function run(file: string, args: string[], cwd: string, timeoutMs = 60000
       });
     });
     const limit = endAt(child, timeoutMs, () => (late = true));
+    const off = () => void endAt(child, 0, () => (late = true));
+    signal?.addEventListener('abort', off, { once: true });
     if (input === undefined) return;
     // A program that ends before it read all of this: its exit code says so.
     child.stdin?.on('error', () => undefined);
