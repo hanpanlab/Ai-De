@@ -104,6 +104,9 @@ export interface SessionMeta {
   now?: SessionNow;
   /** The session whose summary it began with. */
   from?: string;
+  /** When an AI last ended an answer in it, and when the user last had it before their eyes: later than that, the answer is new to them. */
+  answered?: number;
+  seen?: number;
 }
 
 /** Per-project data: tasks and room settings (but for a session's cast) are shared by all sessions; each session keeps its own transcript. */
@@ -1034,6 +1037,11 @@ export class App {
           this.pushLog(ev.agentId, ev.line);
           return this.broadcast({ type: 'room', ev });
         }
+        // An answer that has ended; the message comes again when somebody reacts to it, and is no newer then.
+        if (ev.type === 'message' && ev.message.doneTs && !ev.message.side && !ev.message.reacted) {
+          const meta = metaOf();
+          if (meta && ev.message.doneTs > (meta.answered ?? 0)) meta.answered = ev.message.doneTs;
+        }
         if (this.room === room) return this.broadcast({ type: 'room', ev });
         // Of the others the windows only know what goes on there; how an answer grows doesn't change that.
         if (ev.type !== 'message-delta' && proj.rooms.has(sessionId)) this.tellSoon();
@@ -1121,6 +1129,15 @@ export class App {
       throw e;
     }
     this.broadcast({ type: 'state', state: this.state() });
+  }
+
+  /** The user has the conversation before their eyes: what was answered in it is no news any more. */
+  sawSession(id: string): void {
+    const meta = this.project?.data.sessions.find((x) => x.id === id);
+    if (!meta || (meta.answered ?? 0) <= (meta.seen ?? 0)) return;
+    meta.seen = Date.now();
+    this.saveProjectData();
+    this.tellSessions();
   }
 
   newSession(): Promise<string> {
@@ -1526,6 +1543,11 @@ export class App {
   }
 
   /** Posts a user message, expanding a plugin command like "/review src" first. */
+  retry(id: string, room = this.requireRoom()): void {
+    if (this.summarizing.has(room)) throw new Error('대화를 요약하는 중이에요. 끝나거나 ■ 중단한 뒤에 다시 시도해 주세요.');
+    room.retry(id);
+  }
+
   post(text: string, ids: string[] = [], replyTo?: string, room = this.requireRoom()): void {
     if (this.summarizing.has(room)) throw new Error('대화를 요약하는 중이에요. 끝나거나 ■ 중단한 뒤에 보내 주세요.');
     if (ids.length > MAX_ATTACHMENTS) throw new Error(`이미지는 한 번에 ${MAX_ATTACHMENTS}장까지 보낼 수 있어요. 몇 장을 빼고 다시 보내 주세요.`);

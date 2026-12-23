@@ -2,7 +2,7 @@
 // the check command, a review by another agent, sending a part back, putting the parts together, and asking the user where
 // that ends. The leader only decides; the order of things and its limits are kept here. The room does the work itself
 // (task folders, agents, git) through JobHost. No Node here: the window uses the helpers too.
-import type { AgentProfile, ChatMessage, Job, JobPart, RoomSettings, TaskInfo } from './types';
+import type { AgentProfile, ChatMessage, Job, JobPart, RoomSettings, RoomSnapshot, TaskInfo } from './types';
 
 export const MAX_PARTS = 6;
 /** What the user may choose for "다시 시키기". */
@@ -20,6 +20,28 @@ export const jobParts = (j: Job): JobPart[] => (j.whole ? [...j.parts, j.whole] 
 export const partGoing = (p: JobPart): boolean => p.state !== 'passed' && p.state !== 'stuck' && p.state !== 'dropped';
 /** Parts that wait for the user to say what to do. */
 export const stuckParts = (j: Job): JobPart[] => (j.state === 'work' ? jobParts(j).filter((p) => p.state === 'stuck') : []);
+
+/** ok: over and well. on: under way. warn: needs a look, or is done over. */
+export interface PartSays {
+  text: string;
+  tone: 'ok' | 'on' | 'warn' | '';
+  /** It was sent back and is done over. */
+  over?: boolean;
+}
+/** How a part stands, in a word or two: the same on the job's card and in the 작업 tab. */
+export function partSays(room: Pick<RoomSnapshot, 'tasks' | 'permissions'>, j: Job, p: JobPart, limit: number): PartSays {
+  // After the last decision only what came of it counts.
+  if (j.state === 'ready' || j.state === 'merged') return { text: p.reviewer ? '리뷰 통과' : '끝남', tone: 'ok' };
+  if (p.state === 'passed') return { text: '끝남', tone: 'ok' };
+  if (p.state === 'stuck') return { text: p.tries ? `${p.tries}번 다시 했어요` : '막힘', tone: 'warn' };
+  if (j.state === 'stopped') return { text: '멈춤', tone: '' };
+  if (p.taskId && room.permissions.some((x) => x.taskId === p.taskId)) return { text: '허락 필요', tone: 'warn' };
+  if (p.state === 'check') return { text: '확인 중', tone: 'on' };
+  if (p.state === 'review' || p.state === 'judge') return { text: '리뷰 중', tone: 'on' };
+  if (p.state === 'todo' || room.tasks.find((x) => x.id === p.taskId)?.status === 'queued') return { text: '대기', tone: '' };
+  if (p.by && p.say && (p === j.whole || p.by !== 'user')) return { text: `다시 하는 중${p.by !== 'user' && p.tries <= limit ? ` ${p.tries}/${limit}` : ''}`, tone: 'warn', over: true };
+  return { text: p.by ? '다시 하는 중' : '하는 중', tone: 'on' };
+}
 
 /** A text's first line that says something, without Markdown's signs. */
 export function lineOf(text: string, max = 160): string {

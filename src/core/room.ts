@@ -9,6 +9,7 @@ import * as G from './git';
 import { cleanHooks, copyIntoTask, failText, runHook, type HookResult } from './hooks';
 import { ProjectFolder, type FolderSession } from './folder';
 import { againBrief, jobLive, Jobs, leaderRules, liveNote, partText, planFromLines, readPlan, REDO_LIMITS, wholeBrief, wholeText, workBrief, type JobHost, type Plan } from './jobs';
+import { canRetry } from './now';
 import { newFolder, notMade, workBegins, workEnds } from './ignored';
 import { realInside, within } from './paths';
 import { directives, emojiOf, MAX_GIVEN, MAX_REACTIONS } from './reactions';
@@ -1205,6 +1206,26 @@ export class Room implements FolderSession {
     }
     this.hopsLeft = this.settings.maxHops;
     for (const id of recipients) this.enqueue({ agentId: id, askedBy: 'user', about: this.roundUser, ...(open ? { open } : {}) });
+    void this.pump();
+  }
+
+  /** An answer that ended in an error is asked for again. */
+  retry(id: string): void {
+    const at = this.messages.findIndex((m) => m.id === id);
+    const m = this.messages[at];
+    if (!m || !canRetry(this.messages, m)) throw new Error('이 답은 다시 시도할 수 없어요. 할 일을 다시 적어 보내 주세요.');
+    if (!this.isMember(m.author)) throw new Error(`이 대화에 참가하지 않는 AI예요: @${m.author}. 입력창 아래의 참가자 목록에서 참가시킨 뒤에 다시 시도해 주세요.`);
+    // Asked for already: a second press changes nothing.
+    if (this.active === m.author || this.queued(m.author)) return;
+    // It may have got the message before it failed, or lost it with its session: it gets it once more, and what came after.
+    const asked = this.messages.findLastIndex((x, i) => i < at && x.author === 'user');
+    if (asked >= 0) {
+      this.cursor.set(m.author, Math.min(this.cursor.get(m.author) ?? 0, asked));
+      this.historyEnd.set(m.author, Math.min(this.historyEnd.get(m.author) ?? 0, asked));
+    }
+    this.reviewsLeft = MAX_REVIEWS;
+    this.hopsLeft = this.settings.maxHops;
+    this.enqueue({ agentId: m.author, askedBy: 'user', about: this.messages[asked] });
     void this.pump();
   }
 

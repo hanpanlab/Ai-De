@@ -10,6 +10,9 @@ import { ago, folderName, useApp } from './util';
 const MOST = 8;
 const LINES = 20;
 
+/** Until the answer to the present words is there, the lines found for the last ones stay, as far as these are in them too. */
+const has = (line: string, q: string) => line.toLowerCase().includes(q.replace(/\s+/g, ' '));
+
 export function SessionFind({ onOpen }: { onOpen: (dir: string, id: string, messageId?: string) => void }) {
   const { state } = useApp();
   const [query, setQuery] = useState('');
@@ -25,8 +28,11 @@ export function SessionFind({ onOpen }: { onOpen: (dir: string, id: string, mess
     .filter(({ x }) => (q ? x.title.toLowerCase().includes(q) : x.count > 0))
     .sort((a, b) => b.x.updatedAt - a.x.updatedAt)
     .slice(0, MOST);
-  const said = q ? (hits ?? []).filter((h) => h.messageId).slice(0, LINES) : [];
+  const said = q ? (hits ?? []).filter((h) => h.messageId && has(h.snippet, q)).slice(0, LINES) : [];
   const nameOf = (author: string) => (author === 'user' ? '나' : author === 'system' ? '알림' : (state.config?.profiles.find((p) => p.id === author)?.name ?? author));
+
+  /** What was said is looked for in the open folder only. */
+  const elsewhere = sectors.length > 1 ? ` · ${folderName(here)}에서만` : '';
 
   const end = () => {
     setOn(false);
@@ -82,7 +88,7 @@ export function SessionFind({ onOpen }: { onOpen: (dir: string, id: string, mess
               </span>
             </button>
           ))}
-          {said.length > 0 && <div className="pop-title">대화 내용</div>}
+          {said.length > 0 && <div className="pop-title">대화 내용{elsewhere}</div>}
           {said.map((h: Hit, i) => (
             <button key={`${h.messageId}:${i}`} type="button" title={h.title} onClick={() => go(here, h.sessionId, h.messageId)}>
               <span>
@@ -92,7 +98,7 @@ export function SessionFind({ onOpen }: { onOpen: (dir: string, id: string, mess
               <em>{h.snippet}</em>
             </button>
           ))}
-          {!named.length && !said.length && <div className="hint">{!q ? '아직 세션이 없어요' : hits ? '찾은 게 없어요' : '찾는 중이에요'}</div>}
+          {!named.length && !said.length && <div className="hint">{!q ? '아직 세션이 없어요' : hits ? `찾은 게 없어요${elsewhere && `. 대화 내용은 ${folderName(here)}에서만 찾았어요`}` : '찾는 중이에요'}</div>}
         </div>
       )}
     </div>

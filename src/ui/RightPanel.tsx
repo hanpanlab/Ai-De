@@ -7,7 +7,9 @@ import { Preview } from './Preview';
 import { TasksPanel } from './Tasks';
 import { TerminalPanel } from './Terminal';
 import { Files } from './Sidebar';
-import type { GitStatus } from '../server/gitops';
+import { toldError } from '../core/types';
+import type { GitFile, GitStatus } from '../server/gitops';
+import { call } from './api';
 import { answering } from './sessions';
 import { bumpGit, DiffView, LoadFailed, membersOf, NoRepo, useApp, useDraft, useGitVersion, type RightTab } from './util';
 
@@ -70,7 +72,7 @@ const XY_LABEL = (xy: string) => (xy === '??' ? '새 파일' : xy.includes('D') 
 const NONE: string[] = [];
 
 /** Commit the chosen files, make a branch, push, open a pull request. */
-function GitFlow({ onReady, onDone, onReload }: { onReady: () => void; onDone: () => void; onReload: () => void }) {
+function GitFlow({ viewed, onView, onFiles, onReady, onDone, onReload }: { viewed?: GitFile; onView: (f: GitFile | undefined) => void; onFiles: (l: GitFile[]) => void; onReady: () => void; onDone: () => void; onReload: () => void }) {
   const { state, act, toast, promptText, confirm } = useApp();
   const room = state.room!;
   const members = membersOf(state.config?.profiles ?? [], room.settings);
@@ -87,6 +89,7 @@ function GitFlow({ onReady, onDone, onReload }: { onReady: () => void; onDone: (
       onReady();
       if (!r) return;
       setSt(r);
+      onFiles(r.files);
       setOff((old) => (old.length ? old.filter((p) => r.files.some((f) => f.path === p)) : old));
     });
     return () => {
@@ -181,15 +184,19 @@ function GitFlow({ onReady, onDone, onReload }: { onReady: () => void; onDone: (
         <>
           <div className="git-files">
             {st.files.map((f) => (
-              <label key={f.path} className="check gf" title={f.from ? `${f.from} → ${f.path}` : f.path}>
+              <div key={f.path} className={`gf${viewed?.path === f.path ? ' on' : ''}`}>
                 <input
                   type="checkbox"
+                  title="커밋에 넣기"
+                  aria-label={`${f.path} 커밋에 넣기`}
                   checked={picked.has(f.path)}
                   onChange={() => setOff((o) => (o.includes(f.path) ? o.filter((p) => p !== f.path) : [...o, f.path]))}
                 />
-                <span className="p">{f.path}</span>
-                {XY_LABEL(f.xy) !== '수정' && <span className={`xy ${f.xy === '??' ? 'new' : ''}`}>{XY_LABEL(f.xy)}</span>}
-              </label>
+                <button type="button" title={`${f.from ? `${f.from} → ${f.path}` : f.path}\n누르면 이 파일의 변경만 보여요`} aria-pressed={viewed?.path === f.path} onClick={() => onView(viewed?.path === f.path ? undefined : f)}>
+                  <span className="p">{f.path}</span>
+                  {XY_LABEL(f.xy) !== '수정' && <span className={`xy ${f.xy === '??' ? 'new' : ''}`}>{XY_LABEL(f.xy)}</span>}
+                </button>
+              </div>
             ))}
           </div>
           <textarea className="inp commit-msg" placeholder="커밋 메시지" value={msg} onChange={(e) => setMsg(e.target.value)} rows={2} />
@@ -218,8 +225,58 @@ function GitFlow({ onReady, onDone, onReload }: { onReady: () => void; onDone: (
   );
 }
 
+/** What a diff says of one file. */
+function partOf(diff: string, path: string): string {
+  const parts = diff.split(/^(?=diff --git )/m);
+  return parts.find((p) => p.slice(0, p.indexOf('\n')).endsWith(` b/${path}`)) ?? '';
+}
+
+/** One changed file. A new one has nothing to be compared with, so git's diff leaves it out: all of it is shown as added. */
+function OneFile({ f, diff, again, onAll }: { f: GitFile; diff: string; again: unknown; onAll: () => void }) {
+  const { openFile } = useApp();
+  const [read, setRead] = useState<{ path: string; text?: string; say?: string } | null>(null);
+  const box = useRef<HTMLDivElement>(null);
+  const fresh = f.xy === '??';
+  useEffect(() => box.current?.scrollIntoView({ block: 'nearest' }), [f.path]);
+  useEffect(() => {
+    if (!fresh) return;
+    let live = true;
+    call<{ text: string; binary: boolean; truncated: boolean }>('fs.read', { rel: f.path })
+      .then((r) => {
+        if (!live) return;
+        const lines = r.text.replace(/\r?\n$/, '').split(/\r?\n/);
+        if (r.binary) setRead({ path: f.path, say: '글로 된 파일이 아니라서 내용을 보여 줄 수 없어요.' });
+        else if (!r.text) setRead({ path: f.path, say: '빈 파일이에요.' });
+        else setRead({ path: f.path, text: [`diff --git a/${f.path} b/${f.path}`, 'new file', '--- /dev/null', `+++ b/${f.path}`, `@@ -0,0 +1,${lines.length} @@`, ...lines.map((l) => `+${l}`)].join('\n'), say: r.truncated ? '파일이 커서 앞부분만 보여요.' : undefined });
+      })
+      .catch((e) => live && setRead({ path: f.path, say: toldError(e).text }));
+    return () => {
+      live = false;
+    };
+  }, [f.path, fresh, again]);
+  const now = fresh ? (read?.path === f.path ? read : null) : { text: partOf(diff, f.path), say: undefined };
+  return (
+    <div className="one-file" ref={box}>
+      <div className="row">
+        <button type="button" className="btn small" onClick={onAll}>
+          전체 변경 보기
+        </button>
+        <div className="spacer" />
+        {!f.xy.includes('D') && (
+          <button type="button" className="btn small ghost" onClick={() => openFile(f.path)}>
+            파일 열기
+          </button>
+        )}
+      </div>
+      {!now ? <div className="hint">불러오는 중…</div> : now.text ? <DiffView key={f.path} diff={now.text} /> : !now.say && <div className="hint">이 파일의 변경은 여기에 보여 줄 수 없어요.</div>}
+      {now?.say && <div className="hint">{now.say}</div>}
+    </div>
+  );
+}
+
 function WorkingDiff() {
   const { state, act } = useApp();
+  const [viewed, setViewed] = useState<GitFile>();
   const [data, setData] = useState<{ diff: string; status: string; isRepo: boolean } | null>(null);
   // A commit may be made while the first is still being read: only the latest counts.
   const asked = useRef(0);
@@ -250,6 +307,10 @@ function WorkingDiff() {
   return (
     <>
       <GitFlow
+        viewed={viewed}
+        onView={setViewed}
+        // Committed or put back meanwhile, or no longer a new file.
+        onFiles={(l) => setViewed((v) => v && l.find((f) => f.path === v.path))}
         onReady={() => setReady(true)}
         onDone={load}
         onReload={() => {
@@ -261,11 +322,13 @@ function WorkingDiff() {
         <LoadFailed again={() => void load()} />
       ) : !ready || !data ? (
         <div className="hint">불러오는 중…</div>
+      ) : viewed ? (
+        <OneFile f={viewed} diff={data.diff} again={data} onAll={() => setViewed(undefined)} />
       ) : data.diff.trim() ? (
         <DiffView diff={data.diff} />
       ) : data.status.trim() ? (
         // Only new files: git diff HEAD leaves them out, but they are listed above.
-        <div className="hint">새로 만든 파일이라 비교할 이전 내용이 없어요. 위 목록에서 확인하고 커밋할 수 있어요.</div>
+        <div className="hint">새로 만든 파일이에요. 위에서 이름을 누르면 내용을 볼 수 있어요.</div>
       ) : (
         <EmptyState pose="clean" size={104}>
           커밋하지 않은 변경이 없어요.

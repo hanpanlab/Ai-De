@@ -75,9 +75,12 @@ function setupEvent(ev: any): boolean {
 }
 
 export function App() {
-  const [state, dispatch] = useReducer(reducer, initialState);
+  const [told, dispatch] = useReducer(reducer, initialState);
   const [toastMsg, setToastMsg] = useState<{ text: string; detail?: string; kind: 'error' | 'info'; at: number } | null>(null);
   const toastTimer = useRef<number | undefined>(undefined);
+  const toastAt = useRef(0);
+  /** What the notice says could not be done: it goes when that works after all. */
+  const undone = useRef<string | null>(null);
   const [editing, setEditing] = useState<string | 'new' | null>(null);
   const [tab, setTab] = useState<RightTab>('diff');
   const [fileRel, setFileRel] = useState<string | null>(null);
@@ -90,6 +93,24 @@ export function App() {
   const [layout, setLayoutState] = useState<'map' | 'list'>(() => (localStorage.getItem(LAYOUT_KEY) === 'list' ? 'list' : 'map'));
   /** On the map: the open session's conversation is beside it. The app starts with the map alone. */
   const [inSession, setInSession] = useState(false);
+  const inView = told.room && (layout === 'list' || inSession) ? told.sessions?.activeId : undefined;
+  const state = useMemo(() => ({ ...told, looking: inView }), [told, inView]);
+  // What was answered in the open conversation is no news any more, once its window is in front.
+  const shown = inView ? told.sessions?.list.find((x) => x.id === inView) : undefined;
+  const news = !!shown && (shown.answered ?? 0) > (shown.seen ?? 0) && shown.answered;
+  useEffect(() => {
+    if (!news) return;
+    const saw = () => {
+      if (document.visibilityState === 'visible' && document.hasFocus()) void call('session.seen', { id: inView }).catch(() => undefined);
+    };
+    saw();
+    window.addEventListener('focus', saw);
+    document.addEventListener('visibilitychange', saw);
+    return () => {
+      window.removeEventListener('focus', saw);
+      document.removeEventListener('visibilitychange', saw);
+    };
+  }, [inView, news]);
   const setLayout = (l: 'map' | 'list') => {
     localStorage.setItem(LAYOUT_KEY, l);
     setLayoutState(l);
@@ -343,9 +364,19 @@ export function App() {
 
   const toast = useCallback((what: any, kind: 'error' | 'info' = 'error') => {
     const detail: string | undefined = what?.detail;
-    setToastMsg({ text: String(what?.message ?? what), detail, kind, at: performance.now() });
-    window.clearTimeout(toastTimer.current);
-    toastTimer.current = window.setTimeout(() => setToastMsg(null), detail ? 10_000 : kind === 'error' ? 6000 : 2500);
+    const at = performance.now();
+    setToastMsg({ text: String(what?.message ?? what), detail, kind, at });
+    const end = (ms: number) => {
+      window.clearTimeout(toastTimer.current);
+      toastTimer.current = window.setTimeout(() => {
+        // Nobody saw it yet: it waits for the window to come to the front.
+        if (kind === 'error' && !document.hasFocus()) return window.addEventListener('focus', () => toastAt.current === at && end(8000), { once: true });
+        setToastMsg(null);
+      }, ms);
+    };
+    toastAt.current = at;
+    undone.current = null;
+    end(kind === 'error' ? 20_000 : 2500);
   }, []);
 
   const [opening, setOpening] = useState(0);
@@ -360,7 +391,10 @@ export function App() {
       for (;;) {
         if (OPENING.has(action)) setOpening((n) => n + 1);
         try {
-          return await call<T>(action, body).finally(() => OPENING.has(action) && setOpening((n) => n - 1));
+          const r = await call<T>(action, body).finally(() => OPENING.has(action) && setOpening((n) => n - 1));
+          if (undone.current === action) setToastMsg((was) => (was?.kind === 'error' ? null : was));
+          if (undone.current === action) undone.current = null;
+          return r;
         } catch (e: any) {
           // A folder whose own git settings start programs: opened only when the user says so (asked again if they changed).
           if (e?.code === 'GIT_PROGRAMS') {
@@ -376,6 +410,7 @@ export function App() {
           }
           if (action === 'project.open') editorGuard.letGo = false;
           toast(e);
+          undone.current = action;
           return undefined;
         }
       }
@@ -417,8 +452,8 @@ export function App() {
 
   // ---------------------------------------------------------------- the map
   const activeId = state.sessions?.activeId;
-  /** An AI whose desk was clicked: its last words are looked for once its session is here. */
-  const wantedAgent = useRef<{ session: string; agent: string } | null>(null);
+  /** The session that is being opened, by the desk of this AI: once it is here, the keyboard goes to where the user answers. */
+  const wanted = useRef<{ session: string; agent?: string } | null>(null);
   /** The folder that is being opened from the map: there it goes on in a session, not on the map. */
   const goingTo = useRef<string | null>(null);
   const goTo = async (dir: string, session?: string): Promise<boolean> => {
@@ -429,28 +464,29 @@ export function App() {
     return false;
   };
   const openSession = async (dir: string, id: string, agent?: string): Promise<boolean> => {
-    wantedAgent.current = agent ? { session: id, agent } : null;
+    wanted.current = { session: id, agent };
     if (!(await goTo(dir, id))) return false;
     if (dir === projectDir && id !== activeId && (await act('session.switch', { id })) === undefined) return false;
     setInSession(true);
-    if (id === activeId) findAgent.current();
+    if (id === activeId) arrive.current();
     return true;
   };
-  const findAgent = useRef<() => void>(() => undefined);
-  findAgent.current = () => {
-    const w = wantedAgent.current;
+  const arrive = useRef<() => void>(() => undefined);
+  arrive.current = () => {
+    const w = wanted.current;
     if (!w || !room || w.session !== activeId) return;
-    wantedAgent.current = null;
+    wanted.current = null;
     const wait = nowOf(room).wait;
-    // It holds up a card, which is over the message box: there is nothing to write.
-    if (wait && wait.agentId === w.agent && wait.kind !== 'question') return;
+    // A card waits, over the message box: there is nothing to write.
+    if (wait && wait.kind !== 'question' && (!w.agent || wait.agentId === w.agent)) return inChat.current('focus-card');
+    if (!w.agent) return inChat.current('focus-composer');
     if (membersOf(state.config?.profiles ?? [], room.settings).length > 1) offerDraft(room.projectDir, `chat:${w.session}:text`, `@${w.agent} `);
     const own = room.messages.filter((m) => !m.side);
     const last = own.findLast((m) => m.author === w.agent);
     if (last && last !== own.at(-1)) focusMessage(last.id);
     inChat.current('focus-composer');
   };
-  useEffect(() => findAgent.current(), [activeId, room]);
+  useEffect(() => arrive.current(), [activeId, room]);
   const newSession = useRef<(from?: SessionMeta) => Promise<void>>(async () => undefined);
   newSession.current = async (from) => {
     if (from) {
@@ -487,8 +523,8 @@ export function App() {
     return (await act('room.post', { text, inSession })) !== undefined;
   };
   /** For the conversation: opened first when only the map is there. */
-  const inChat = useRef<(c: 'find' | 'focus-composer') => void>(() => undefined);
-  const wantedInChat = useRef<'find' | 'focus-composer' | null>(null);
+  const inChat = useRef<(c: 'find' | 'focus-composer' | 'focus-card') => void>(() => undefined);
+  const wantedInChat = useRef<'find' | 'focus-composer' | 'focus-card' | null>(null);
   inChat.current = (c) => {
     if (showChat) return sendUiCommand(c);
     wantedInChat.current = c;
@@ -777,16 +813,14 @@ export function App() {
           </div>
         )}
         {toastMsg && (
-          <div key={toastMsg.at} className={`toast ${toastMsg.kind === 'info' ? 'info' : ''}`}>
+          <div key={toastMsg.at} className={`toast ${toastMsg.kind === 'info' ? 'info' : ''}`} role={toastMsg.kind === 'info' ? 'status' : 'alert'}>
             <span>{toastMsg.text}</span>
-            {toastMsg.detail && (
-              <>
-                {/* Being read: it stays until it is closed. */}
-                <Detail text={toastMsg.detail} onOpen={() => window.clearTimeout(toastTimer.current)} />
-                <button className="x" title="닫기" aria-label="닫기" onClick={() => setToastMsg(null)}>
-                  <Icon name="close" size={12} />
-                </button>
-              </>
+            {/* Being read: it stays until it is closed. */}
+            {toastMsg.detail && <Detail text={toastMsg.detail} onOpen={() => window.clearTimeout(toastTimer.current)} />}
+            {toastMsg.kind === 'error' && (
+              <button className="x" title="닫기" aria-label="닫기" onClick={() => setToastMsg(null)}>
+                <Icon name="close" size={12} />
+              </button>
             )}
           </div>
         )}

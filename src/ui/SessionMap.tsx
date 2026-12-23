@@ -14,7 +14,7 @@ import { MINI, SEAT_BOX, type RoomLook } from './roomart';
 import { DESKS, planAt, planFor } from './roomplans';
 import { AROUND, COLORS, hueOf } from './sectorart';
 import { meets, settle, type Lot, type XY } from './sectors';
-import { castIn, foldOld, nowIn, sectorsOf, standing, useSessionActs } from './sessions';
+import { castIn, foldOld, nowIn, sectorsOf, standing, urgency, useSessionActs } from './sessions';
 import type { SectorState } from './store';
 import { agentIcon, folderName, useApp } from './util';
 
@@ -378,6 +378,9 @@ export function SessionMap({ open, onOpen, onStart, onFolder }: MapProps) {
 
   return (
     <div className={`map-side${open ? ' open' : first ? '' : ' listed'}`}>
+      {/* First what the user came for: the keyboard and a screen reader go in this order. */}
+      {!first && <SessionLists ref={lists} rows={rooms} open={open} onOpen={onOpen} />}
+      {!open && <StartBox ref={starts} sectors={list} colors={Object.fromEntries(sectors.map((s) => [s.dir, hueOf(s.lot.hue).edge]))} first={first} onStart={onStart} onFolder={onFolder} />}
       <section
         ref={box}
         className="map"
@@ -418,7 +421,8 @@ export function SessionMap({ open, onOpen, onStart, onFolder }: MapProps) {
               const top = Math.min(...cells.map((c) => c[1]));
               const left = Math.min(...cells.filter((c) => c[1] === top).map((c) => c[0]));
               const mine = rooms.filter((r) => r.dir === s.dir);
-              const [works, waits] = [mine.filter((r) => r.look.seats.some((x) => x.doing === 'work')).length, mine.filter((r) => r.now?.wait).length];
+              const [works, waits] = [mine.filter((r) => r.look.seats.some((x) => x.doing === 'work')).length, mine.filter((r) => urgency(state, r.x, r.now) !== undefined).length];
+              const fresh = mine.filter((r) => r.says.tone === 'new').length;
               const past = list.find((o) => o.dir === s.dir)!.past;
               return (
                 <div key={s.dir} className="map-sector" style={{ ...spot([left - 14, top - R * DEEP * 0.78 - 34]), '--edge': hueOf(s.lot.hue).edge, '--floor': hueOf(s.lot.hue).floor } as CSSProperties}>
@@ -427,7 +431,7 @@ export function SessionMap({ open, onOpen, onStart, onFolder }: MapProps) {
                       <Icon name="folder" size={15} />
                       {folderName(s.dir)}
                     </b>
-                    <span>{[works && `일하는 중 ${works}`, waits && `기다림 ${waits}`].filter(Boolean).join(' · ') || `세션 ${mine.length}`}</span>
+                    <span>{[works && `일하는 중 ${works}`, waits && `기다림 ${waits}`, fresh && `새 답 ${fresh}`].filter(Boolean).join(' · ') || `세션 ${mine.length}`}</span>
                   </button>
                   {past.length > 0 && <PastSessions list={past} onOpen={(id) => onOpen(s.dir, id)} />}
                 </div>
@@ -440,6 +444,8 @@ export function SessionMap({ open, onOpen, onStart, onFolder }: MapProps) {
                 key={`${x.id} ${s.id}`}
                 type="button"
                 className="map-seat"
+                // Beside a conversation only its own room is in sight; on the whole map the keyboard goes by the names of the sessions.
+                tabIndex={l.open ? 0 : -1}
                 style={{ ...spot([at[0] + desks[n].x, at[1] + desks[n].y + SEAT_BOX.top * MINI]), '--w': `${(SEAT_BOX.right - SEAT_BOX.left) * MINI}px`, '--h': `${(SEAT_BOX.bottom - SEAT_BOX.top) * MINI}px` } as CSSProperties}
                 aria-label={`${x.title}: ${s.name}${s.note ? `, ${s.note}` : ''}`}
                 onFocus={(e) => e.currentTarget.matches(':focus-visible') && setTip({ room: x.id, agent: s.id })}
@@ -451,7 +457,7 @@ export function SessionMap({ open, onOpen, onStart, onFolder }: MapProps) {
           {!first &&
             rooms.map(({ x, dir, at, look: l, says, now }) => (
               <div key={x.id} className={`map-sign ${says.tone}${l.open ? ' open' : ''}${l.asleep ? ' asleep' : ''}`} style={spot([at[0], at[1] + SIGN])}>
-                <button type="button" className="map-name" onClick={() => onOpen(dir, x.id)} title={`${x.title}\n${now?.wait?.text ?? says.text}`} aria-current={l.open || undefined}>
+                <button type="button" className="map-name" aria-label={[x.title, says.text, l.seats.map((s) => s.name).join(', ')].filter(Boolean).join(', ')} onClick={() => onOpen(dir, x.id)} title={`${x.title}\n${now?.wait?.text ?? says.text}`} aria-current={l.open || undefined}>
                   {says.tone && <i className="dot small" />}
                   <b>{x.title}</b>
                   {now?.job && says.tone === 'on' ? (
@@ -493,8 +499,6 @@ export function SessionMap({ open, onOpen, onStart, onFolder }: MapProps) {
           </button>
         </div>
       </section>
-      {!first && <SessionLists ref={lists} rows={rooms} open={open} onOpen={onOpen} />}
-      {!open && <StartBox ref={starts} sectors={list} colors={Object.fromEntries(sectors.map((s) => [s.dir, hueOf(s.lot.hue).edge]))} first={first} onStart={onStart} onFolder={onFolder} />}
     </div>
   );
 }

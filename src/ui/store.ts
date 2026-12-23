@@ -31,6 +31,9 @@ export interface SessionMeta {
   summarizing?: boolean;
   /** The session whose summary it began with. */
   from?: string;
+  /** When an AI last ended an answer in it, and when the user last had it before their eyes. */
+  answered?: number;
+  seen?: number;
 }
 
 /** A folder with its sessions: a sector of the map. */
@@ -56,6 +59,8 @@ export interface TermRun {
 
 export interface UiState {
   connected: boolean;
+  /** The session whose conversation is in the window: App adds it. */
+  looking?: string;
   config?: AppConfig;
   secretNames: string[];
   room?: RoomSnapshot;

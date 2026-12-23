@@ -122,7 +122,7 @@ async function answer(s: Session, agentId: string, steps: ToolEvent[], text: str
     await sleep(70);
   }
   m.streaming = false;
-  m.doneTs = Date.now();
+  s.meta.answered = m.doneTs = Date.now();
   if (!on()) m.text ||= '(중단했어요)';
   touch(s);
   put(s, m);
@@ -358,7 +358,7 @@ void answer(theme, 'gemini', [read('theme.css'), edit('theme.css', 64, 40), read
 add('글 목록 정리', 40 * MIN, { memberIds: ['claude', 'gemini', 'gpt'], executorIds: ['claude'] }, TALK('claude', '글 목록을 날짜순으로 정리해 줘.', 40 * MIN), {}, BLOG);
 add('사진 줄이기', 5 * DAY, { memberIds: ['claude', 'gpt'], executorIds: ['claude'] }, TALK('gpt', '사진 용량을 줄여 줘.', 5 * DAY), {}, BLOG);
 
-add('상품 문서 쓰기', 25 * MIN, { memberIds: ['claude', 'gemini', 'gpt', 'grok'], executorIds: ['claude'] }, TALK('gemini', '상품 API 문서를 써 줘.', 25 * MIN), {}, SHOP);
+add('상품 문서 쓰기', 25 * MIN, { memberIds: ['claude', 'gemini', 'gpt', 'grok'], executorIds: ['claude'] }, TALK('gemini', '상품 API 문서를 써 줘.', 25 * MIN), { answered: Date.now() - 25 * MIN }, SHOP);
 const order = add('주문 조회 빠르게', 1000, { memberIds: ['claude', 'grok', 'gemini'], executorIds: ['claude'] }, [say('user', '주문 조회가 느려. 빠르게 해 줘.', { ts: T0 - 4 * MIN })], {}, SHOP);
 void answer(order, 'claude', [read('orders.sql'), run('npm run bench'), edit('orders.sql', 9, 4), edit('src/orders.ts', 31, 22), run('npm run bench')], '조회가 1.8초에서 0.2초로 줄었어요.', { pace: 30_000 });
 void (async () => {
@@ -432,7 +432,7 @@ const FILES: Record<string, string> = {
   'src/pay.ts': "export async function pay(order: Order, key = order.id) {\n  if (sent.has(key)) return sent.get(key);\n  const done = request('/pay', { order, key });\n  sent.set(key, done);\n  return done;\n}\n",
   'src/store.ts': "export interface Todo {\n  id: string;\n  title: string;\n  done: boolean;\n}\n",
 };
-const DIFF = "diff --git a/src/pay.ts b/src/pay.ts\n--- a/src/pay.ts\n+++ b/src/pay.ts\n@@ -1,4 +1,6 @@\n-export async function pay(order: Order) {\n-  return request('/pay', { order });\n+export async function pay(order: Order, key = order.id) {\n+  if (sent.has(key)) return sent.get(key);\n+  const done = request('/pay', { order, key });\n+  sent.set(key, done);\n+  return done;\n }\n";
+const DIFF = "diff --git a/README.md b/README.md\n--- a/README.md\n+++ b/README.md\n@@ -1,3 +1,3 @@\n # 할 일 앱\n \n-할 일 관리 프로그램\n+할 일을 적고, 끝내면 지우는 작은 앱이에요.\ndiff --git a/src/pay.ts b/src/pay.ts\n--- a/src/pay.ts\n+++ b/src/pay.ts\n@@ -1,4 +1,6 @@\n-export async function pay(order: Order) {\n-  return request('/pay', { order });\n+export async function pay(order: Order, key = order.id) {\n+  if (sent.has(key)) return sent.get(key);\n+  const done = request('/pay', { order, key });\n+  sent.set(key, done);\n+  return done;\n }\n";
 const GIT = [
   { path: 'README.md', xy: ' M' },
   { path: 'src/Login.tsx', xy: '??' },
@@ -470,6 +470,11 @@ const actions: Record<string, (b: any) => unknown> = {
     tellAll();
     return true;
   },
+  'session.seen': (b) => {
+    found(b.id).meta.seen = Date.now();
+    tellSessions();
+    return true;
+  },
   'session.rename': (b) => {
     found(b.id).meta.title = String(b.title);
     tellSessions();
@@ -494,6 +499,11 @@ const actions: Record<string, (b: any) => unknown> = {
       return hits.length ? hits.map(of) : s.meta.title.includes(b.query) ? [of()] : [];
     }),
   'room.post': (b) => void post(active, String(b.text), b.replyTo),
+  'room.retry': (b) => {
+    const m = active.room.messages.find((x) => x.id === b.id);
+    if (m) void answer(active, m.author, [read('src/App.tsx')], HONEST);
+    return true;
+  },
   'room.stop': () => {
     const s = active;
     s.run++;

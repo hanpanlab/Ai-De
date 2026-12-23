@@ -27,7 +27,7 @@ import { Terminals } from '../src/server/terminals';
 import { copyIntoTask } from '../src/core/hooks';
 import { directives, emojiOf, QUICK_EMOJI, shownSoFar } from '../src/core/reactions';
 import { Room } from '../src/core/room';
-import { isOld, nowOf, oldOf } from '../src/core/now';
+import { asksWith, canRetry, isOld, nowOf, oldOf } from '../src/core/now';
 import { closeStep } from '../src/ui/closing';
 import { around, CORNERS, edge, inShape, joined, key, middle, next, type Place } from '../src/ui/hex';
 import { iconShapes } from '../src/ui/icons';
@@ -649,6 +649,50 @@ if (mine()) {
   const p = t.drivers.a.prompts[0] ?? '';
   check(p.includes('[Ai-De 안내]') && p.includes('놓치면 안 되는 질문') && p.includes('다음 질문'), 'the next prompt carries the introduction and the message the refused turn never delivered');
   await t.room.dispose();
+}
+
+// An answer that ended in an error is asked for again: with the message it failed at, whether the agent had got it or not.
+if (mine()) {
+  const t = await makeRoom('retry', { mode: 'chat', memberIds: ['a', 'b'], executorIds: ['a'] }, {
+    a: (_p, _r, n) => {
+      if (n === 1) throw new Error('연결이 끊겼어요');
+      return `답 ${n}`;
+    },
+    b: () => '의견',
+  });
+  await t.post('첫 부탁');
+  const ms = () => t.room.snapshot().messages;
+  const bad = t.agentMsgs()[0];
+  check(bad.kind === 'error' && canRetry(ms(), bad) && !canRetry(ms(), t.agentMsgs()[1]), 'an answer that failed can be asked for again, one that did not cannot');
+  t.room.retry(bad.id);
+  t.room.retry(bad.id);
+  await t.settled();
+  check(t.agentMsgs().at(-1)?.text === '답 2' && t.drivers.a.prompts[1]?.includes('첫 부탁') && t.drivers.b.prompts.length === 1 && t.drivers.a.prompts.length === 2, 'its agent gets the message once more, however often it is pressed, and the other one is not asked again', fmt(t.agentMsgs()));
+  check(ms().filter((m) => m.author === 'user').length === 1, 'the user has not written twice');
+  const refused = (id: string) => {
+    try {
+      t.room.retry(id);
+      return '';
+    } catch (e: any) {
+      return String(e.message);
+    }
+  };
+  check(!canRetry(ms(), bad) && /다시 시도할 수 없어요/.test(refused(bad.id)) && /다시 시도할 수 없어요/.test(refused('없는 것')), 'answered since, it is not asked for a third time');
+  await t.post('@a 다음 부탁');
+  check(!t.drivers.a.prompts[2].includes('첫 부탁') && t.drivers.a.prompts[2].includes('다음 부탁'), 'what comes after it goes on from there');
+  await t.room.dispose();
+
+  const u = await makeRoom('retry2', { mode: 'lead', leaderId: 'a' }, { a: (_p, _r, n) => `답 ${n}` }, {
+    onDriver: (d) => {
+      if (d.profile.id === 'a') d.refuseNext = '자문용 모드로 바꾸지 못했어';
+    },
+  });
+  await u.post('보내지 못한 부탁');
+  u.room.retry(u.agentMsgs()[0].id);
+  await u.settled();
+  const p = u.drivers.a.prompts[0] ?? '';
+  check(p.includes('[Ai-De 안내]') && p.split('보내지 못한 부탁').length === 2 && u.agentMsgs().at(-1)?.text === '답 1', 'one that never went out goes out whole, and once', fmt(u.agentMsgs()));
+  await u.room.dispose();
 }
 
 // 18. Lead mode, the user calls leader and advisor together: when the leader then asks the advisor, the answer comes back.
@@ -2683,6 +2727,9 @@ if (mine()) {
   check(!idle.wait && !Object.keys(idle.agents).length && idle.quiet?.join() === 'b', 'a session at rest waits for nothing', JSON.stringify(idle));
   const asks = [m('user', '해 줘'), m('a', '둘 중에 골라 주세요.\n\n**어느 쪽으로 할까요?**')];
   check(room(asks).wait?.kind === 'question' && room(asks).agents.a?.doing === 'wait', 'an answer that ends in a question waits for the user');
+  const asks2 = ['어느 쪽으로 할까요?', '정해 주세요.\n\n어느 쪽으로 할까요?\n\n- 이메일\n- 링크', '이메일과 링크 중 하나를 골라 주세요.', '둘 다 돼요. 어느 쪽이 좋아요? (1 또는 2)', '어느 쪽일까요？'];
+  const telling = ['다 했어요.', '문제가 있으면 알려 주세요.', '### 왜 이렇게 했나요?\n- 더 빨라서요\n- 더 짧아서요', '**무엇이 바뀌었나요?**\n1. 버튼', '왜 그럴까요? 캐시 때문이에요.', '- 하나\n- 둘', ''];
+  check(asks2.every(asksWith) && !telling.some(asksWith), 'a question is one with its choices after it too, and 「골라 주세요」; a heading that asks is none', JSON.stringify([asks2.filter((x) => !asksWith(x)), telling.filter(asksWith)]));
   check(!room([...asks, m('user', '첫째')]).wait && !room(asks, { activeAgentId: 'a' }).wait, 'answered, or at work again, it does not');
   const p = (careful: boolean) => ({ id: `${careful}`, agentId: 'a', title: 'rm x', about: '지워요', careful, wants: '', options: [] });
   const two = room(asks, { permissions: [p(false), p(true)], activeAgentId: 'a' });

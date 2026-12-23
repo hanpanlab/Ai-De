@@ -14,6 +14,9 @@ export const MODES: { id: RoomMode; label: string; icon: IconName; text: string 
 
 const HOPS = [2, 4, 8, 12, 20];
 
+/** Both are the folder's: a session shows them as if they were its own. */
+const Everywhere = () => <div className="hint everywhere">이 폴더의 모든 세션에 똑같이 적용돼요</div>;
+
 export function ModeControl({ profiles }: { profiles: AgentProfile[] }) {
   const { state, act } = useApp();
   const s = state.room!.settings;
@@ -113,6 +116,7 @@ export function ModeControl({ profiles }: { profiles: AgentProfile[] }) {
               </label>
             </>
           )}
+          <Everywhere />
         </>
       )}
     </PopButton>
@@ -149,27 +153,31 @@ export function ApprovalControl() {
       }
     >
       {(close) => (
-        <div className="choices" role="radiogroup" onKeyDown={(e) => arrowKeys(e, e.currentTarget)} aria-label="승인">
-          {list.map((a) => (
-            <button
-              key={a.label}
-              type="button"
-              role="radio"
-              aria-checked={is(a)}
-              className={`choice ${is(a) ? 'on' : ''}${a.commands ? ' caution' : ''}`}
-              onClick={() => {
-                close();
-                if (!is(a)) void act('room.settings', { patch: { autoApproveEdits: a.edits, autoApproveCommands: a.commands } });
-              }}
-            >
-              <Icon name={a.commands ? 'shieldAlert' : 'shield'} />
-              <span>
-                <b>{a.label}</b>
-                <small>{a.text}</small>
-              </span>
-            </button>
-          ))}
-        </div>
+        <>
+          <div className="choices" role="radiogroup" onKeyDown={(e) => arrowKeys(e, e.currentTarget)} aria-label="승인">
+            {list.map((a) => (
+              <button
+                key={a.label}
+                type="button"
+                role="radio"
+                aria-checked={is(a)}
+                className={`choice ${is(a) ? 'on' : ''}${a.commands ? ' caution' : ''}`}
+                onClick={() => {
+                  close();
+                  if (!is(a)) void act('room.settings', { patch: { autoApproveEdits: a.edits, autoApproveCommands: a.commands } });
+                }}
+              >
+                <Icon name={a.commands ? 'shieldAlert' : 'shield'} />
+                <span>
+                  <b>{a.label}</b>
+                  <small>{a.text}</small>
+                </span>
+              </button>
+            ))}
+          </div>
+          <hr />
+          <Everywhere />
+        </>
       )}
     </PopButton>
   );

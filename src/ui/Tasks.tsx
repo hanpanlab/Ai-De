@@ -1,7 +1,7 @@
 // The tasks tab: parallel tasks in their own git worktrees, and the per-project commands that prepare, check and follow them.
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { jobLive } from '../core/jobs';
-import type { DiffComment, TaskHooks, TaskInfo, TaskSchedule, TaskSpent, TaskStage } from '../core/types';
+import { jobLive, jobParts, partSays, type PartSays } from '../core/jobs';
+import type { DiffComment, RoomSnapshot, TaskHooks, TaskInfo, TaskSchedule, TaskSpent, TaskStage } from '../core/types';
 import { durationText, SideMessage } from './Chat';
 import { call } from './api';
 import { Chevron, Icon } from './icons';
@@ -10,6 +10,16 @@ import { MenuButton, type MenuEntry } from './Menu';
 import { TaskFiles } from './TaskFiles';
 import { nowIn } from './sessions';
 import { Detail, DiffView, focusMessage, money, NoRepo, timeText, tokens, useApp, useDraft, useOneAtATime } from './util';
+
+/** A part of a job stands as its card says: its run may be over while the leader still has it reviewed. */
+function saysOnCard(room: RoomSnapshot, t: TaskInfo): PartSays | undefined {
+  if (!t.job || t.status === 'merged' || t.status === 'discarded') return undefined;
+  const j = room.messages.find((m) => m.job?.id === t.job!.id)?.job;
+  const p = j && jobLive(j) ? jobParts(j).find((x) => x.taskId === t.id) : undefined;
+  return p && partSays(room, j!, p, room.settings.redoLimit ?? 2);
+}
+/** The colours of the 작업 tab for it. */
+const SAYS_AS: Record<PartSays['tone'], string> = { ok: 'done', on: 'running', warn: 'running', '': 'discarded' };
 
 const ST_LABEL: Record<string, string> = { queued: '대기', running: '진행 중', done: '완료', failed: '실패', cancelled: '중단', merged: '병합됨', discarded: '폐기됨' };
 const STAGE_LABEL: Record<TaskStage, string> = { setup: '작업 준비 중', check: '확인 중', merge: '병합 중', postMerge: '병합 후 명령 중', pr: 'PR 만드는 중', sync: '최신 반영 중' };
@@ -451,6 +461,7 @@ function TaskCard({ t, diff, onDiff }: { t: TaskInfo; diff: string | null; onDif
   const hasFolder = t.status === 'running' || finished;
   // A part of a job the leader split: its card in the conversation decides about it.
   const locked = !!t.job;
+  const part = saysOnCard(state.room!, t);
   const canFollow = finished && !t.prUrl && !busy && !locked;
   const openTodos = (t.todos ?? []).filter((x) => !x.done).length;
   const sendFollow = () =>
@@ -502,7 +513,7 @@ function TaskCard({ t, diff, onDiff }: { t: TaskInfo; diff: string | null; onDif
   return (
     <div className="task">
       <div className="t-head">
-        <span className={`st ${t.status}`}>{ST_LABEL[t.status]}</span>
+        <span className={`st ${part ? SAYS_AS[part.tone] : t.status}`}>{part?.text ?? ST_LABEL[t.status]}</span>
         <span className="t-title" title={t.description}>
           {t.title}
         </span>

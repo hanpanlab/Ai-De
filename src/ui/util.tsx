@@ -414,7 +414,8 @@ export function onFocusMessage(l: (id: string | null) => void): () => void {
 }
 
 // Commands the keyboard shortcuts send to parts of the window.
-type UiCommand = 'find' | 'focus-composer' | 'quick-open' | 'to-map';
+/** focus-card: to the card that waits for the user's decision. */
+type UiCommand = 'find' | 'focus-composer' | 'focus-card' | 'quick-open' | 'to-map';
 const commandListeners = new Set<(c: UiCommand) => void>();
 export function sendUiCommand(c: UiCommand): void {
   for (const l of commandListeners) l(c);

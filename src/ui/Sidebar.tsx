@@ -240,7 +240,7 @@ function Sessions() {
                 {x.title}
               </button>
               {says.tone && (
-                <span className={`says ${says.tone}`}>
+                <span className={`says ${says.tone}`} role="img" aria-label={says.text}>
                   <i className="dot" />
                 </span>
               )}

@@ -1,7 +1,7 @@
 // The card of a goal the leader split (「리더에게 맡기기」): the plan to say yes to, how the parts go, what to do about one that
 // is stuck, and the last decision. One card, which changes in place; see src/core/jobs.ts for what happens behind it.
 import { useEffect, useState, type ReactNode } from 'react';
-import { jobParts, partGoing, plain, stuckParts, testsPassed } from '../core/jobs';
+import { jobParts, partGoing, partSays, plain, stuckParts, testsPassed } from '../core/jobs';
 import type { ChatMessage, Job, JobPart, TaskInfo } from '../core/types';
 import { call } from './api';
 import { Icon } from './icons';
@@ -98,7 +98,7 @@ function PlanCard({ j }: { j: Job }) {
   const leader = leaderOf(profiles, state.room!.settings) ?? j.leaderId;
   const ready = items.length > 0 && items.every((x) => x.title.trim() && x.work.trim() && members.some((p) => p.id === x.agentId));
   return (
-    <div className="orc">
+    <div className="orc" tabIndex={-1}>
       <div className="top">
         계획 · 작업 {items.length}개<span className="r">작업을 누르면 고칠 수 있어요</span>
       </div>
@@ -246,50 +246,47 @@ function PartRow({ j, p, limit }: { j: Job; p: JobPart; limit: number }) {
   const t = room.tasks.find((x) => x.id === p.taskId);
   const whole = p === j.whole;
   const asks = !!t && room.permissions.some((x) => x.taskId === t.id);
+  const says = partSays(room, j, p, limit);
+  const right =
+    says.tone === 'ok' ? (
+      <Ok>{says.text}</Ok>
+    ) : says.tone === 'on' ? (
+      <Going>{says.text}</Going>
+    ) : (
+      <span className={`st ${says.tone}`}>
+        {says.over && <Icon name="refresh" size={14} />}
+        {says.text}
+      </span>
+    );
   const from = p.by === 'user' ? '나' : p.by === 'check' ? '확인 명령' : p.by === j.leaderId ? '리더' : name(p.by);
   // After the last decision only what came of it counts.
   if (j.state === 'ready' || j.state === 'merged') {
     const more = [p.tries > 0 && !whole && `${p.tries === 1 ? '한 번' : p.tries === 2 ? '두 번' : `${p.tries}번`} 다시 고쳤어요`, !p.reviewer && p.say].filter(Boolean).join('. ');
     return (
-      <Row agentId={p.agentId} title={p.title} right={p.reviewer ? <Ok>리뷰 통과</Ok> : <Ok>끝남</Ok>}>
+      <Row agentId={p.agentId} title={p.title} right={right}>
         <div className="d">{[p.result?.replace(/\.$/, ''), more].filter(Boolean).join('. ')}</div>
       </Row>
     );
   }
   let line = '';
-  let right: ReactNode;
   if (p.state === 'passed') {
     line = p.say ?? (p.reviewer ? `${name(p.reviewer)} 리뷰에서 문제가 없었어요` : '끝났어요');
-    right = <Ok>끝남</Ok>;
   } else if (p.state === 'stuck') {
     line = p.say ?? '';
-    right = <span className="st warn">{p.tries ? `${p.tries}번 다시 했어요` : '막힘'}</span>;
   } else if (j.state === 'stopped') {
     line = p.state === 'todo' ? '아직 시작하지 않았어요' : '하던 중에 멈췄어요';
-    right = <span className="st">멈춤</span>;
   } else if (asks) {
     line = '아래 카드에서 허락을 기다리고 있어요';
-    right = <span className="st warn">허락 필요</span>;
   } else if (p.state === 'check') {
     line = '확인 명령을 실행하고 있어요';
-    right = <Going>확인 중</Going>;
   } else if (p.state === 'review' || p.state === 'judge') {
     line = p.state === 'review' ? `${name(p.reviewer)} 리뷰를 기다리고 있어요` : '리더가 리뷰를 보고 있어요';
-    right = <Going>리뷰 중</Going>;
   } else if (t?.status === 'queued' || p.state === 'todo') {
     line = p.say && p.by ? `${from}: ${p.say}` : '차례를 기다리고 있어요';
-    right = <span className="st">대기</span>;
   } else if (p.by && p.say && (whole || p.by !== 'user')) {
     line = `${from}: ${p.say}`;
-    right = (
-      <span className="st warn">
-        <Icon name="refresh" size={14} />
-        다시 하는 중{p.by !== 'user' && p.tries <= limit ? ` ${p.tries}/${limit}` : ''}
-      </span>
-    );
   } else {
     line = (!p.by && p.say) || (t?.stage === 'setup' ? '작업 폴더를 준비하고 있어요' : doing(room.messages, t));
-    right = <Going>{p.by ? '다시 하는 중' : '하는 중'}</Going>;
   }
   return (
     <Row agentId={p.agentId} title={p.title} right={right}>
@@ -304,7 +301,7 @@ function RunCard({ j }: { j: Job }) {
   const [busy, once] = useOneAtATime();
   const stopped = j.state === 'stopped';
   return (
-    <div className="orc">
+    <div className="orc" tabIndex={-1}>
       <div className="top">
         {j.title}
         <Spent j={j} />
@@ -469,7 +466,7 @@ function ReadyCard({ j }: { j: Job }) {
       setAsking(false);
     });
   return (
-    <div className="orc">
+    <div className="orc" tabIndex={-1}>
       <div className="top">
         {j.title}
         <Spent j={j} />

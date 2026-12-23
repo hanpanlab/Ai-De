@@ -1,7 +1,7 @@
 // What goes on in a conversation right now, in few words: what the session map shows of it. Made from the room alone, so the
 // window can tell it of the open session, and the server of the others.
 import { plain, stuckParts } from './jobs';
-import { listens, type Job, type JobPart, type RoomSnapshot } from './types';
+import { listens, type ChatMessage, type Job, type JobPart, type RoomSnapshot } from './types';
 
 /** work: a turn or a task of its own runs. wait: it asked the user something. error: its last turn failed. rest: none of these. */
 export type Doing = 'work' | 'wait' | 'error' | 'rest';
@@ -21,6 +21,31 @@ export interface SessionNow {
   after?: string;
   /** Agents that only listen. */
   quiet?: string[];
+}
+
+/** A list item: the choices a question offers come after it. */
+const ITEM = /^(?:[-*•]|\d{1,2}[.)])\s/;
+/** A heading may ask too ("왜 그랬나요?"), and the list under it is the answer. */
+const HEADING = /^(?:#|\*\*.*\*\*:?$)/;
+const QUESTION = /[?？][)\]"'”’」』\s]*(?:\([^()]*\))?$/;
+/** Not "알려 주세요": that ends many an answer that asks nothing ("문제가 있으면 알려 주세요"). */
+const CHOOSE = /(?:골라|선택해|정해|답해)\s?(?:줘|주세요|주십시오|주시겠어요)[.!]*$/;
+
+/** The line an answer asks the user something with, when it ends so: with a question, the choices it lists, or 「골라 주세요」. */
+export function asksWith(text: string): string | undefined {
+  const lines = text.trim().split('\n').map((l) => l.trim()).filter(Boolean);
+  let i = lines.length - 1;
+  while (i > 0 && ITEM.test(lines[i])) i--;
+  // Nothing but a list, or an answer in points under its heading.
+  if (i < 0 || (i < lines.length - 1 && HEADING.test(lines[i]))) i = lines.length - 1;
+  const line = plain(lines[i] ?? '').trim();
+  return QUESTION.test(line) || CHOOSE.test(line) ? line : undefined;
+}
+
+/** Whether an answer that ended in an error can be asked for again: nothing was said to its agent, or by it, since. */
+export function canRetry(messages: readonly ChatMessage[], m: ChatMessage): boolean {
+  if (m.kind !== 'error' || m.streaming || m.author === 'user' || m.author === 'system' || m.side || m.taskId || m.review || m.askedBy) return false;
+  return !messages.slice(messages.indexOf(m) + 1).some((x) => !x.side && (x.author === 'user' || x.author === m.author));
 }
 
 const jobStep = (j: Job): number => (j.state === 'plan' ? 0 : j.state === 'ready' ? 3 : j.whole ? 2 : 1);
@@ -55,8 +80,8 @@ export function nowOf(room: RoomSnapshot): SessionNow {
 
   // An answer that ends in a question, with nobody at work any more.
   if (!now.wait && last && last.author !== 'user' && last.kind === 'text' && !last.streaming && !Object.keys(agents).length && !room.queue.length) {
-    const line = plain(last.text).trim().split('\n').at(-1) ?? '';
-    if (/\?\s*$/.test(line)) now.wait = { kind: 'question', agentId: last.author, text: line };
+    const line = asksWith(last.text);
+    if (line) now.wait = { kind: 'question', agentId: last.author, text: line };
   }
   const ask = room.permissions.find((p) => p.careful) ?? room.permissions[0];
   if (ask) now.wait = { kind: ask.careful ? 'careful' : 'command', agentId: ask.agentId, text: ask.about ?? ask.title, ...(ask.wants && { wants: ask.wants }) };

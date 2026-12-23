@@ -45,7 +45,24 @@ const WAIT_TEXT: Record<WaitKind, string> = {
 
 export interface Standing {
   text: string;
-  tone: '' | 'on' | 'warn' | 'err';
+  tone: '' | 'on' | 'warn' | 'err' | 'new';
+}
+
+/** An AI has answered, or stopped with an error, since the user last had the session before their eyes. */
+export const isNew = (state: UiState, x: SessionMeta): boolean => x.id !== state.looking && (x.answered ?? 0) > (x.seen ?? 0);
+
+/**
+ * How urgently a session waits for the user, 0 the most; undefined when it doesn't. One that stopped with an error waits
+ * until it was looked at: then the user knows, and may leave it so.
+ */
+export function urgency(state: UiState, x: SessionMeta, now: SessionNow | undefined): number | undefined {
+  if (now?.wait) return WAITS.indexOf(now.wait.kind);
+  return isNew(state, x) && failedIn(now) !== undefined ? WAITS.indexOf('stuck') : undefined;
+}
+/** The AI whose last answer ended in an error, with nobody at work since. */
+export function failedIn(now: SessionNow | undefined): string | undefined {
+  const at = Object.entries(now?.agents ?? {});
+  return at.some(([, a]) => a.doing === 'work') ? undefined : at.find(([, a]) => a.doing === 'error')?.[0];
 }
 /** An agent has to let another session of the folder change its files first. */
 export const WAITS_FILES = '파일 차례 대기 중';
@@ -61,16 +78,17 @@ export function standing(state: UiState, x: SessionMeta, now: SessionNow | undef
   if (works.length) return { text: works.length > 1 ? `AI ${works.length}명이 일하는 중` : `${nameOf(works[0][0])} 일하는 중`, tone: 'on' };
   if (now?.job?.stopped) return { text: '하던 중에 멈췄어요', tone: '' };
   if (at.some(([, a]) => a.doing === 'error')) return { text: '오류로 멈췄어요', tone: 'err' };
+  if (isNew(state, x)) return { text: '새 답이 왔어요', tone: 'new' };
   return { text: x.count ? ago(x.updatedAt) : '아직 비어 있어요', tone: '' };
 }
 
 /** The sessions that wait for the user, of all folders, the most urgent first, then the one that waits longest. */
 export function waitingIn(state: UiState): (SessionMeta & { dir: string })[] {
-  const rank = (x: SessionMeta) => WAITS.indexOf(nowIn(state, x)!.wait!.kind);
   return sectorsOf(state)
-    .flatMap((s) => foldOld(state, s).list.map((x) => ({ ...x, dir: s.dir })))
-    .filter((x) => nowIn(state, x)?.wait)
-    .sort((a, b) => rank(a) - rank(b) || a.updatedAt - b.updatedAt);
+    .flatMap((s) => foldOld(state, s).list.map((x) => ({ x: { ...x, dir: s.dir }, rank: urgency(state, x, nowIn(state, x)) })))
+    .filter((r) => r.rank !== undefined)
+    .sort((a, b) => a.rank! - b.rank! || a.x.updatedAt - b.x.updatedAt)
+    .map((r) => r.x);
 }
 
 /** Who sums a conversation up. One that only listens does it only when there is nobody else. */

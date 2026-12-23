@@ -200,6 +200,16 @@ if (mine()) {
   const seen = events.filter((e) => e.type === 'room' && e.ev.type === 'message').map((e) => (e.ev as RoomEvent & { type: 'message' }).message.author);
   check(seen.includes('say') && !seen.includes('slow'), 'the window gets the messages of the session it shows', seen.join());
 
+  // What is news to the user: an answer that ended since they last had the session before their eyes.
+  const fresh = (x: SessionMeta | undefined) => (x?.answered ?? 0) > (x?.seen ?? 0);
+  const mine2 = () => told().list.find((x) => x.id === s2);
+  check(fresh(mine2()) && !fresh(told().list.find((x) => x.id === s1)), 'an answer is news until it was seen, one under way is none yet');
+  app.sawSession(s2);
+  check(!fresh(mine2()), 'seen, it is none any more');
+  await sleep(5);
+  r2.reactAsUser(r2.snapshot().messages.at(-1)!.id, '👍');
+  check(!fresh(mine2()), 'nor does a reaction make it new again');
+
   await app.openProject(dirs[1]);
   const p1 = () => told().others.find((o) => o.dir === dirs[0]);
   check(app.projectDir === dirs[1] && works(p1()?.list.find((x) => x.id === s1)) && app.busy() && (await app.work()).length === 1, 'another folder opens beside it: the first one goes on there, and the app is busy');
@@ -214,6 +224,7 @@ if (mine()) {
   check(r1.snapshot().messages.at(-1)!.text.endsWith('done') && (app as any).projects.size === 2, 'done out of sight, it stays open for a while');
   (app as any).idleSince.set(r1, 0);
   await (app as any).closeIdle();
+  check(fresh(p1()?.list.find((x) => x.id === s1)) && !fresh(p1()?.list.find((x) => x.id === s2)), 'answered out of sight, it is news, also once it is closed');
   check((app as any).projects.size === 1 && !app.busy() && saved().endsWith('done') && !works(p1()?.list.find((x) => x.id === s1)), 'and is saved and closed, with its project', saved());
 
   await app.switchSession(here());
@@ -225,6 +236,7 @@ if (mine()) {
   await next.openProject(dirs[1]);
   const later = (next.state() as any).sessions as Told;
   check(later.others[0]?.dir === dirs[0] && later.others[0].list.find((x) => x.id === s2)?.now?.wait?.text === '어느 쪽으로 할까요?', 'the question is there after a restart too');
+  check(fresh(later.others[0].list.find((x) => x.id === s1)) && !fresh(later.others[0].list.find((x) => x.id === s2)), 'and so is what is news');
   await next.openProject(dirs[0], false, s2);
   check(!(next.state() as any).sessions.list.find((x: SessionMeta) => x.id === s2).now, 'and is read from its conversation once that is open');
   await next.shutdown();

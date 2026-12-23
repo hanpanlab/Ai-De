@@ -4,6 +4,7 @@ import remarkGfm from 'remark-gfm';
 import { isFileLink, linkedFile } from '../core/links';
 import { mdParts } from '../core/mdparts';
 import { QUICK_EMOJI, shownSoFar } from '../core/reactions';
+import { canRetry } from '../core/now';
 import { listens, MAX_ATTACHMENTS, type AgentProfile, type Attachment, type ChatMessage, type PermissionRequestInfo, type PlanEntry, type ReplyTo, type ToolDetail, type ToolEvent, type TurnStep } from '../core/types';
 import { token } from './api';
 import { Boundary } from './Boundary';
@@ -22,6 +23,8 @@ const KIND_LABEL: Record<string, string> = { edit: '파일 수정', execute: '�
 /** What can be done with a message. One object for all of them, the same until the agents change: messages redraw only when they change. */
 interface MessageActs {
   react: (id: string, emoji: string) => void;
+  /** Asks its agent again, after an error. */
+  again: (m: ChatMessage) => void;
   reply: (m: ChatMessage) => void;
   goTo: (id: string) => void;
   /** Who wrote it, for a reader: '나' or the agent's name. */
@@ -100,7 +103,20 @@ export function Chat() {
   }, []);
 
   const byId = useMemo(() => new Map(profiles.map((p) => [p.id, p])), [profiles]);
-  useEffect(() => onUiCommand((c) => c === 'find' && setFinding(true)), []);
+  const chat = useRef<HTMLElement>(null);
+  useEffect(
+    () =>
+      onUiCommand((c) => {
+        if (c === 'find') setFinding(true);
+        if (c !== 'focus-card') return;
+        const all = (what: string) => [...(chat.current?.querySelectorAll<HTMLElement>(what) ?? [])];
+        // On the card, not on a button of it: an Enter too many decides nothing.
+        const card = all('.perm.careful')[0] ?? all('.perm')[0] ?? all('.orc:not(.over)').at(-1);
+        card?.focus({ preventScroll: true });
+        card?.scrollIntoView({ block: 'nearest' });
+      }),
+    [],
+  );
 
   const [, setReply] = useReplyDraft();
   const now = useRef({ act, setReply, messages: room.messages, toast });
@@ -108,6 +124,7 @@ export function Chat() {
   const acts = useMemo<MessageActs>(
     () => ({
       react: (id, emoji) => void now.current.act('msg.react', { id, emoji }),
+      again: (m) => void now.current.act('room.retry', { id: m.id }),
       reply: (m) => {
         now.current.setReply({ id: m.id, n: m.n, author: m.author, text: m.text.slice(0, 300) });
         sendUiCommand('focus-composer');
@@ -128,6 +145,11 @@ export function Chat() {
     el.scrollIntoView({ block: 'center' });
     el.classList.add('flash');
     window.setTimeout(() => el.classList.remove('flash'), 1800);
+    // The keyboard goes along, but for one who is writing.
+    if (!document.activeElement?.matches('textarea, input')) {
+      el.tabIndex = -1;
+      el.focus({ preventScroll: true });
+    }
     clearWantedMessage();
     setWanted(null);
   }, [wanted, room.messages]);
@@ -149,7 +171,7 @@ export function Chat() {
   };
 
   return (
-    <section className="chat">
+    <section className="chat" ref={chat}>
       {finding && <FindBar listRef={listRef} onClose={() => setFinding(false)} />}
       <div className="messages" ref={listRef} onScroll={onScroll} onClick={onLink}>
         {all.length === 0 && <EmptyHint />}
@@ -159,7 +181,7 @@ export function Chat() {
           </button>
         )}
         {(start ? all.slice(start) : all).map((m) => (
-          <Message key={m.id} m={m} profile={byId.get(m.author)} acts={acts} />
+          <Message key={m.id} m={m} profile={byId.get(m.author)} acts={acts} again={m.kind === 'error' && room.activeAgentId !== m.author && !room.queue.includes(m.author) && canRetry(all, m)} />
         ))}
       </div>
       {room.permissions.length > 0 && (
@@ -485,7 +507,7 @@ const MdPart = memo(function MdPart({ id, text, next }: { id: string; text: stri
   );
 });
 
-const Message = memo(function Message({ m, profile, acts }: { m: ChatMessage; profile?: AgentProfile; acts: MessageActs }) {
+const Message = memo(function Message({ m, profile, acts, again }: { m: ChatMessage; profile?: AgentProfile; acts: MessageActs; /** It ended in an error, and can be asked for again. */ again?: boolean }) {
   if (m.kind === 'system') {
     return (
       <div className={`sys ${m.share ? 'share' : ''}`} data-mid={m.id}>
@@ -554,6 +576,12 @@ const Message = memo(function Message({ m, profile, acts }: { m: ChatMessage; pr
           {m.streaming && <span className="cursor" />}
         </div>
         <Detail text={m.detail} />
+        {again && (
+          <button type="button" className="btn small again" title="같은 말을 다시 보내서 이어서 답하게 해요" onClick={() => acts.again(m)}>
+            <Icon name="refresh" size={14} />
+            다시 시도
+          </button>
+        )}
         {m.files && <FilesChip m={m} />}
         {m.job && <JobCard j={m.job} />}
         <Reactions m={m} acts={acts} />
@@ -826,7 +854,7 @@ function Permission({ p, profile }: { p: PermissionRequestInfo; profile?: AgentP
   const only = (kind: string) => p.kind !== 'switch_mode' && p.options.filter((o) => o.kind === kind).length === 1;
   const label = (o: PermissionRequestInfo['options'][number]) => (o.kind === 'allow_once' && only(o.kind) ? '이번만 허용' : o.kind === 'reject_once' && only(o.kind) ? '거절' : o.name);
   return (
-    <div className={`perm${p.careful ? ' careful' : ''}`}>
+    <div className={`perm${p.careful ? ' careful' : ''}`} role="group" aria-label={`${subject(profile?.name ?? p.agentId)} ${p.wants}`} tabIndex={-1}>
       <div className="title">
         <Icon name={p.careful ? 'alert' : 'lock'} /> {subject(profile?.name ?? p.agentId)} {p.wants}
         {p.sub !== undefined && <span className="hint">하위 에이전트{p.sub && `: ${p.sub}`}</span>}
@@ -1194,7 +1222,7 @@ function Composer({ profiles }: { profiles: AgentProfile[] }) {
           )}
           {(!busy || canSend) && (
             <button className="btn primary" disabled={!canSend} onClick={send} title="보내기 (Enter) · 줄바꿈은 Shift+Enter">
-              {busy ? '이어서 보내기' : '보내기'}
+              {busy && <span className="wide">이어서</span>} 보내기
             </button>
           )}
         </div>

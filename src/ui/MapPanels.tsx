@@ -1,11 +1,11 @@
 // What lies over the session map in words: the sessions that wait for the user, and the box a new one starts from. In a
 // conversation the lists take the map's place, under the room of that session: they lead to the others without going back.
 import { useEffect, useRef, useState, type Ref } from 'react';
-import { WAITS, type SessionNow } from '../core/now';
+import type { SessionNow } from '../core/now';
 import type { AgentProfile } from '../core/types';
 import { Icon } from './icons';
 import { MenuButton, PopButton } from './Menu';
-import { castIn, type Standing } from './sessions';
+import { castIn, failedIn, urgency, type Standing } from './sessions';
 import type { SectorState, SessionMeta, UiState } from './store';
 import { ago, agentIcon, Avatar, folderName, onUiCommand, subject, useApp, useDraft, useOneAtATime } from './util';
 
@@ -19,18 +19,22 @@ export interface Row {
 
 /** What a waiting session asks, with who asks it: "Claude가 파일을 지우려고 해요". */
 function asks(state: UiState, now: SessionNow): string {
-  const { agentId, text, wants } = now.wait!;
-  const name = state.config?.profiles.find((p) => p.id === agentId)?.name;
+  const nameOf = (id: string | undefined) => state.config?.profiles.find((p) => p.id === id)?.name;
+  if (!now.wait) return `${subject(nameOf(failedIn(now)) ?? 'AI')} 오류로 멈췄어요`;
+  const { agentId, text, wants } = now.wait;
+  const name = nameOf(agentId);
   return !name ? text : wants ? `${subject(name)} ${wants}` : `${name}: ${text}`;
 }
 
 export function SessionLists({ rows, open, onOpen, ref }: { rows: Row[]; open: boolean; onOpen: (dir: string, id: string) => void; ref: Ref<HTMLElement> }) {
   const { state } = useApp();
   const activeId = state.sessions?.activeId;
-  const rank = (r: Row) => WAITS.indexOf(r.now!.wait!.kind);
-  const waits = rows.filter((r) => r.now?.wait).sort((a, b) => rank(a) - rank(b) || a.x.updatedAt - b.x.updatedAt);
+  const rank = (r: Row) => urgency(state, r.x, r.now);
+  const waits = rows.filter((r) => rank(r) !== undefined).sort((a, b) => rank(a)! - rank(b)! || a.x.updatedAt - b.x.updatedAt);
+  const lately = (a: Row, b: Row) => b.x.updatedAt - a.x.updatedAt;
+  const fresh = rows.filter((r) => r.says.tone === 'new').sort(lately);
   const works = rows.filter((r) => !r.now?.wait && r.says.tone === 'on');
-  const rest = rows.filter((r) => !waits.includes(r) && !works.includes(r) && r.x.id !== activeId).sort((a, b) => b.x.updatedAt - a.x.updatedAt);
+  const rest = rows.filter((r) => !waits.includes(r) && !fresh.includes(r) && !works.includes(r) && r.x.id !== activeId).sort(lately);
   const row = (r: Row, tone: string, text: string) => (
     <button key={r.x.id} type="button" className={`map-row ${tone}${open && r.x.id === activeId ? ' now' : ''}`} title={`${folderName(r.dir)} · ${r.x.title}\n${r.now?.wait?.text ?? text}`} aria-current={(open && r.x.id === activeId) || undefined} onClick={() => onOpen(r.dir, r.x.id)}>
       <b>{r.x.title}</b>
@@ -48,6 +52,12 @@ export function SessionLists({ rows, open, onOpen, ref }: { rows: Row[]; open: b
       )}
       {waits.map((r) => row(r, r.says.tone, asks(state, r.now!)))}
       {!open && !waits.length && <p>내 답을 기다리는 세션이 없어요</p>}
+      {fresh.length > 0 && (
+        <h3>
+          새 답 <em className="new">{fresh.length}</em>
+        </h3>
+      )}
+      {fresh.map((r) => row(r, 'new', ago(r.x.answered!)))}
       {open && works.length > 0 && (
         <h3>
           일하는 중 <em className="on">{works.length}</em>
