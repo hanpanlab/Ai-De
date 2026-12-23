@@ -11,9 +11,11 @@ export interface CloseFacts {
   keeps: boolean;
   /** What isn't saved. */
   lost: string[];
+  /** What the user has just said yes to (the `about` of the question): asked again only when there is more to it by now. */
+  agreed?: string[];
 }
 
-export type CloseStep = { do: 'hide' } | { do: 'close' } | { do: 'ask'; body: string };
+export type CloseStep = { do: 'hide' } | { do: 'close' } | { do: 'ask'; body: string; about: string[] };
 
 export function closeStep(f: CloseFacts): CloseStep {
   // A server that is there but doesn't answer in time is busy: something may well be running. Nothing ends without a word.
@@ -26,5 +28,6 @@ export function closeStep(f: CloseFacts): CloseStep {
     work.length ? `${end} 멈추는 것: ${work.join(', ')}` : '',
     silent ? `지금 돌고 있는 일이 있는지 확인하지 못했어요. ${end} 에이전트의 작업과 터미널 명령이 모두 멈춰요.` : '',
   ].filter(Boolean);
-  return lines.length ? { do: 'ask', body: lines.join('\n') } : { do: 'close' };
+  const about = [...f.lost, ...work, ...(silent ? ['?'] : [])];
+  return about.some((x) => !f.agreed?.includes(x)) ? { do: 'ask', body: lines.join('\n'), about } : { do: 'close' };
 }

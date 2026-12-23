@@ -93,9 +93,13 @@ check(!off.length, 'a command nobody described is told by its steps', off.map(([
 check(withoutShell('powershell -NoProfile -Command ls') === 'ls' && withoutShell('npm test') === 'npm test', 'the shell around it is taken off');
 
 const looks = ['cat a.js src/b.js; cat package.json', 'git -C sub diff HEAD~1 | head -50', 'git log --oneline -3', "sed -n '1,40p' a.ts", 'for f in src/*.js; do echo "== $f =="; cat "$f"; done', 'powershell.exe -Command "Get-Content a.ts | Select-Object -First 5"',
-  'grep -rn "=>" src 2>/dev/null | wc -l', 'cd src && ls -la 2>&1', 'rg -n todo src | sort | uniq -c', 'uniq -c a', 'tree src', 'find . -name "*.ts"'];
+  'grep -rn "=>" src 2>/dev/null | wc -l', 'cd src && ls -la 2>&1', 'rg -n todo src | sort | uniq -c', 'uniq -c a', 'tree src', 'find . -name "*.ts"',
+  "sed -n '$p' a", "sed -ne '/start/,/end/p' a", "sed -n '10,20p;30q' a b", "sed -nE 's/(a|b)/x/gp' a", "sed -n '/a/{p;q}' a", 'git -c core.quotepath=false diff --stat', 'git --no-pager log -p -- src', 'git diff --text --no-ext-diff', 'git grep -n todo -- src', 'sort -t, -k2,2n a | sort -rn', 'fd -e ts', 'rg --pretty todo', "rg -n 'foo$' src", 'rg "^import .*;$" src'];
 const acts = ['cat a > b', 'echo x >> a.ts', "sed -i 's/a/b/' a.ts", 'sed -n "1w out" a', 'rm a.ts', 'npm test', 'node a.js', 'git commit -am x', 'git checkout -b x', 'git -c a=b add .', 'cat a | tee b', 'find . -exec touch {} +', 'cp a b', 'mkdir x', 'sort -o a a', 'uniq a b', 'uniq - b', 'tree -o a', 'sort --compress-program=./x a', 'rg --hostname-bin ./x a', 'zap a',
-  'bash -c "cat a > b"', 'cd x && bash -c "cat a > b"', 'bash a.sh', 'sed -n "s/a/b/w out" a', 'cat .env', 'cat ../../other/a', 'curl https://a.b', 'cat a; mv a b', 'git diff --output=x', 'Set-Content a.ts x', 'cat "$(rm a)"', ''];
+  'bash -c "cat a > b"', 'cd x && bash -c "cat a > b"', 'bash a.sh', 'sed -n "s/a/b/w out" a', 'cat .env', 'cat ../../other/a', 'curl https://a.b', 'cat a; mv a b', 'git diff --output=x', 'Set-Content a.ts x', 'cat "$(rm a)"', '',
+  // Words after "--", options cut short as GNU and git allow, values stuck to a letter, and sed's other commands.
+  'uniq -- a -out', 'uniq -c -- a b', 'git grep -O./x todo', 'git grep -nO todo', 'git grep --open=./x todo', 'git diff --outp=x', 'git -c diff.external=./x diff', 'git -c core.pager=./x log', 'git -p log', 'sort --outp=x a', 'sort --o x a', 'sort --comp=./x a', 'sort a /o b', 'less --log-file=x a', 'less a',
+  "sed -n '1e rm x' a", "sed -n '1e' a", "sed -n 's/a/b/e' a", "sed -n 's/a/b/gw out' a", "sed -n -e 1p -e '2w x' a", 'sed -n -f x.sed a', 'p="1e x"; sed -n "$p" a', 'o="-o x"; sort $o a', "sort $o a; echo '$o'", 'rg "${o}" a', 'fd -X zap', 'tree -R a', "find . '-delete'", 'rg --pr=./x a'];
 const unsure = [...looks.filter((c) => !onlyReads(c, cwd, has)), ...acts.filter((c) => onlyReads(c, cwd, has))];
 check(!unsure.length, 'a command that only looks is told from one that may change something', unsure.join(' | '));
 

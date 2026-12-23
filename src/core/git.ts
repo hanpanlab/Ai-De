@@ -19,6 +19,23 @@ export async function prefixOf(dir: string): Promise<string> {
   return r.code === 0 ? r.stdout.replace(/\r?\n$/, '') : '';
 }
 
+const CASELESS = process.platform === 'win32';
+
+/**
+ * A path of the repository as seen from a folder in it (`prefix`, see prefixOf); undefined for one outside. On Windows the
+ * folder's name on the disk, which is what the prefix has, and in git may differ in capitals.
+ */
+export function under(prefix: string, p: string): string | undefined {
+  const head = p.slice(0, prefix.length);
+  return head === prefix || (CASELESS && head.toLowerCase() === prefix.toLowerCase()) ? p.slice(prefix.length) : undefined;
+}
+
+/** What names a file in a folder of the repository to git, or without `p` all of the folder, whatever capitals git has it in. */
+export function specOf(prefix: string, p = ''): string {
+  if (CASELESS && prefix) return `:(top,icase,literal)${p ? prefix + p : prefix.replace(/\/$/, '')}`;
+  return p ? `:(literal)${p}` : '.';
+}
+
 export async function isGitRepo(dir: string): Promise<boolean> {
   const r = await git(dir, ['rev-parse', '--is-inside-work-tree']);
   return r.code === 0 && r.stdout.trim() === 'true';
@@ -144,7 +161,7 @@ export async function commitFolder(dir: string, message: string): Promise<void> 
   if (busy) throw new Error(`진행 중인 git 작업(${busy})이 있어요. 그걸 끝내거나 취소한 뒤에 커밋해 주세요.`);
   // On Windows a folder's name may have other capitals than git knows it by; "." then leaves out all that git has of it.
   const prefix = await prefixOf(dir);
-  const here = prefix && process.platform === 'win32' ? `:(top,icase,literal)${prefix.replace(/\/$/, '')}` : '.';
+  const here = specOf(prefix);
   await orStagedAsBefore(dir, async (staged) => {
     await gitLong(dir, ['add', '-A', '--', here], '커밋하지 못했어요');
     await staged();
@@ -233,6 +250,16 @@ async function statusEntries(dir: string): Promise<{ xy: string; path: string }[
 }
 
 /**
+ * What .gitignore keeps out of the changes: files, and folders ("local/") as one entry each where a rule names the folder.
+ * git doesn't look into those, so a large node_modules costs nothing.
+ */
+export async function ignoredEntries(dir: string): Promise<string[]> {
+  const r = await git(dir, ['--no-optional-locks', 'status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignored=matching', '--no-renames', '--ignore-submodules=all'], LONG_MS);
+  if (r.code !== 0) throw new Error(`무시되는 파일을 확인하지 못했어요 (git status): ${gitError(r, LONG_MS)}`);
+  return zList(r.stdout).flatMap((e) => (e.startsWith('!! ') ? [e.slice(3)] : []));
+}
+
+/**
  * What commitAll would take in now: the folder's changes, less the files its setup made that are still as setup left
  * them. A task folder's other changes are in no commit, so removing the folder would lose them.
  */
@@ -274,14 +301,15 @@ export interface Uncommitted {
   isNew: boolean;
   /** What it holds now (see fingerprints): tells whether it changed since. */
   print: string;
+  /** Covered by .gitignore, so never committed; `folder` is the ignored folder it lies in (see ignored.ts). */
+  ignored?: true;
+  folder?: string;
 }
 
 /** The changed files of a project folder that may lie inside a repository: only those in it, with their paths from it. */
 export async function changedInside(dir: string): Promise<string[]> {
   const prefix = await prefixOf(dir);
-  // The folder's name as it is on the disk, and as git knows it: on Windows the capitals may differ.
-  const same = process.platform === 'win32' ? (a: string, b: string) => a.toLowerCase() === b.toLowerCase() : (a: string, b: string) => a === b;
-  return (await changedPaths(dir)).filter((p) => same(p.slice(0, prefix.length), prefix)).map((p) => p.slice(prefix.length));
+  return (await changedPaths(dir)).map((p) => under(prefix, p)).filter((p) => p !== undefined);
 }
 
 /** Paths in groups short enough for one command line. */
@@ -529,15 +557,28 @@ export async function diffRange(repo: string, base: string, ref: string): Promis
  * its own, with paths from that folder.
  */
 export async function workingDiff(dir: string): Promise<{ diff: string; status: string; isRepo: boolean }> {
-  // "true" and the commit; without a commit yet, "true" and an error.
-  const [inside, head] = (await git(dir, ['rev-parse', '--is-inside-work-tree', 'HEAD'])).stdout.split(/\r?\n/);
+  // "true", where the folder lies (see prefixOf) and the commit; without a commit yet, an error in its place.
+  const [inside, prefix, head] = (await git(dir, ['rev-parse', '--is-inside-work-tree', '--show-prefix', 'HEAD'])).stdout.split(/\r?\n/);
   if (inside !== 'true') return { diff: '', status: '', isRepo: false };
   const hasHead = /^[0-9a-f]{40,64}$/.test(head ?? '');
-  const diff = git(dir, ['--no-optional-locks', 'diff', '--no-ext-diff', '--relative', hasHead ? 'HEAD' : '--cached']);
+  const diff = ownDiff(dir, prefix, hasHead ? 'HEAD' : '--cached');
   // --short, not --porcelain: only that one gives paths from this folder.
-  const status = git(dir, ['--no-optional-locks', '-c', 'color.status=false', '-c', 'status.relativePaths=true', 'status', '--short', '--no-branch', '--untracked-files=all', '--', '.']);
+  const status = git(dir, ['--no-optional-locks', '-c', 'color.status=false', '-c', 'status.relativePaths=true', 'status', '--short', '--no-branch', '--untracked-files=all', '--', specOf(prefix)]);
   const [d, s] = await Promise.all([diff, status]);
-  return { diff: d.stdout, status: s.stdout, isRepo: true };
+  return { diff: d, status: s.stdout, isRepo: true };
+}
+
+/** The changes of a folder's own files, or of `paths` in it, since a commit (or staged ones), with paths from the folder. */
+export async function ownDiff(dir: string, prefix: string, since: string, paths: string[] = []): Promise<string> {
+  const specs = paths.length ? paths.map((p) => specOf(prefix, p)) : [specOf(prefix)];
+  let from = ['--relative'];
+  if (CASELESS && prefix) {
+    // --relative goes by git's name for the folder, letter for letter. There may be two, once one was committed anew.
+    const r = await git(dir, ['--no-optional-locks', 'diff', '--name-only', '-z', '--no-renames', since, '--', ...specs]);
+    from = [...new Set(zList(r.stdout).map((p) => `--relative=${p.slice(0, prefix.length)}`))];
+  }
+  const all = await Promise.all(from.map((x) => git(dir, ['--no-optional-locks', 'diff', '--no-ext-diff', x, since, '--', ...specs])));
+  return all.map((d) => d.stdout).join('');
 }
 
 /** A merge, rebase, cherry-pick or revert the user has under way in the repository, or undefined. */

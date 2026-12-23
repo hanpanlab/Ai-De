@@ -1,12 +1,12 @@
 // 「리더에게 맡기기」 with scripted fake agents (no AI calls): the leader's plan, the parts' way through check, review and
 // send-backs, what the user decides on the card, putting the parts together and the merge.
 // Usage: npx tsx scripts/job-test.ts [part/parts]   (needs git on PATH)
-import { existsSync, mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import * as G from '../src/core/git';
 import { isFine, lineOf, planFromLines, readPlan, sizeOf, testsPassed } from '../src/core/jobs';
 import type { Room } from '../src/core/room';
-import { commitFiles } from '../src/server/gitops';
+import { commitContext, commitFiles, gitStatus } from '../src/server/gitops';
 import type { AgentProfile, ChatMessage, DriverEvents, Job, RoomSettings } from '../src/core/types';
 import { base, check, failed, gate, git, makeRoom, mine, profiles, sleep, until, type RoomExtras, type Script } from './fake-room';
 
@@ -844,7 +844,105 @@ if (mine()) {
   const named = (await host.uncommitted()).sort().join();
   await host.commitProject();
   check(named === 'main.ts,other.ts' && git(top, 'show', '--name-only', '--format=', 'HEAD').trim().split('\n').length === 2 && !/main|other/.test(git(top, 'status', '--porcelain', '-uall')), 'a folder whose name got other capitals still has its files named and committed', `${named} | ${git(top, 'status', '--porcelain', '-uall').trim()}`);
+  // The changes tab: the list, the diff, what an agent gets for the message, and the commit.
+  put(dir, 'main.ts', '5\n');
+  put(dir, 'more [1].ts', '1\n');
+  const other = git(top, 'ls-files').split('\n').find((f) => f.endsWith('/other.ts'))!;
+  git(top, 'mv', other, other.replace('other.ts', 'moved.ts'));
+  put(top, 'outside.txt', '1\n');
+  const st = await gitStatus(dir);
+  const seen = st.files.map((f) => `${f.xy.trim()} ${f.from ? `${f.from}>` : ''}${f.path}`).sort().join();
+  const shown = (await G.workingDiff(dir)).diff;
+  const told = await commitContext(dir, st.files.map((f) => f.path));
+  check(seen === '?? more [1].ts,M main.ts,R other.ts>moved.ts', 'the changes tab lists them, with paths from the folder', seen);
+  check([shown, told].every((d) => d.includes('diff --git a/main.ts b/main.ts') && d.includes('+5') && !d.includes('outside')), 'and has their diff', `${shown.slice(0, 200)} | ${told.slice(0, 200)}`);
+  const did = await commitFiles(dir, 'from the tab', st.files.map((f) => f.path)).then((c) => c.commit, (e) => String(e.message));
+  const rest = git(top, 'status', '--porcelain', '-uall').trim();
+  check(git(top, 'log', '-1', '--format=%h %s').trim() === `${did} from the tab` && /outside\.txt/.test(rest) && !/main|other|moved|more/.test(rest), 'and commits them, the rename with both its sides', `${did} | ${rest}`);
   await room.dispose();
+}
+
+// 19. A merged job's folders go by themselves: one in which the user left a file .gitignore covers stays, and says why.
+if (mine()) {
+  const log = (cwd: string, name: string) => appendFileSync(path.join(cwd, name), 'x\n');
+  const t = await open('leftfile', {
+    work: { '검색 넣기': async (_p, { cwd }) => (put(cwd, 'find.ts', 'ok\n'), log(cwd, 'agent.log'), '했어요.') },
+    review: async (_p, { cwd }) => (log(cwd, 'agent.log'), log(cwd, 'review.log'), 'LGTM'),
+  }, { hooks: { copy: [], setup: '', check: `node -e "require('fs').appendFileSync('check.log','c')"`, postMerge: '', dev: '' } });
+  put(t.dir, '.gitignore', '*.log\n.env*\n');
+  git(t.dir, 'add', '.gitignore');
+  git(t.dir, 'commit', '-qm', 'ignore');
+  await t.post('나눠 줘');
+  const j = t.job();
+  await t.room.jobs.start(j.id);
+  await until(() => j.state === 'ready', 'ready', 60000);
+  await t.idle('idle');
+  const folder = (p: { taskId?: string }) => t.room.snapshot().tasks.find((x) => x.id === p.taskId)!;
+  const [due, find] = j.parts.map(folder);
+  put(due.worktree, '.env.local', 'MINE=1\n');
+  const merged = await t.room.jobs.merge(j.id);
+  const kept = t.room.snapshot().tasks.find((x) => x.id === due.id)!;
+  check(merged && existsSync(path.join(due.worktree, '.env.local')) && kept.status === 'done' && !kept.job && !!kept.note?.includes('.env.local') && !existsSync(find.worktree), "the folder with the user's own ignored file is kept with a word, the others go", `${merged} ${kept.status} ${kept.note} ${existsSync(find.worktree)}`);
+  await t.room.dispose();
+}
+
+// 20. A conflict with the project that the leader leaves unresolved: asked once more, or after a stop, it gets that conflict again.
+if (mine()) {
+  const hold = gate();
+  const t = await open('unfit', {
+    resolve: async (_p, { cwd, n, stop }) => {
+      if (n === 1) return '못 풀었어요.';
+      if (n === 2) return hold.open(), await stop, '중단';
+      put(cwd, 'main.ts', 'export const x = 2; // connected\n');
+      return '맞췄어요.';
+    },
+  });
+  await t.post('나눠 줘');
+  const j = t.job();
+  await t.room.jobs.start(j.id);
+  await until(() => j.state === 'ready', 'ready', 60000);
+  await t.idle('idle');
+  put(t.dir, 'main.ts', 'export const x = 2;\n');
+  git(t.dir, 'commit', '-qam', 'the user goes on');
+  const first = await t.room.jobs.merge(j.id);
+  await until(() => j.whole!.state === 'stuck', 'the conflict is not resolved', 60000);
+  await t.idle('idle after that');
+  const whole = t.room.snapshot().tasks.find((x) => x.id === j.whole!.taskId)!;
+  check(!first && j.whole!.say!.includes('충돌 표시가 남아 있는') && read(whole.worktree, 'main.ts') === 'export const x = 1; // connected\n', 'an unresolved conflict waits for the user, with the folder as it was', JSON.stringify([first, j.whole!.say, read(whole.worktree, 'main.ts')]));
+  const wholes = t.kinds('whole').length;
+  await t.room.jobs.again(j.id, 'whole');
+  const asked = await Promise.race([hold.wait.then(() => 'resolve'), until(() => j.state === 'ready', 'or ready', 60000).then(() => 'ready', () => 'neither')]);
+  check(asked === 'resolve' && t.kinds('resolve')[1]?.prompt.includes('main.ts'), 'once more means the conflict once more, not "all done"', `${asked} ${t.kinds('resolve').length}`);
+  if (asked === 'resolve') {
+    await t.room.jobs.stop(j.id);
+    await t.room.jobs.resume(j.id);
+    await until(() => j.state === 'ready', 'ready again', 60000);
+    await t.idle('idle again');
+    check(t.kinds('resolve').length === 3 && t.kinds('whole').length === wholes && !j.whole!.unfit, 'so does going on after a stop', `${t.kinds('resolve').length} ${t.kinds('whole').length}`);
+    check((await t.room.jobs.merge(j.id)) === true && read(t.dir, 'main.ts') === 'export const x = 2; // connected\n', 'then it goes in');
+  }
+  await t.room.dispose();
+}
+
+// 21. Stopped just as a review begins, when the reviewer has not been started yet.
+if (mine()) {
+  // Ends only when it is told to.
+  const t = await open('early', { review: async (_p, { stop }) => (await stop, '중단') });
+  await t.post('나눠 줘');
+  const j = t.job();
+  const asides = (t.room as any).asides as Map<string, unknown>;
+  const set = asides.set.bind(asides);
+  let stopping: Promise<string> | undefined;
+  asides.set = (k, v) => {
+    set(k, v);
+    stopping ??= t.room.jobs.stop(j.id).then(() => 'stopped');
+    return asides;
+  };
+  await t.room.jobs.start(j.id);
+  await until(() => !!stopping, 'a review begins', 60000);
+  const how = await Promise.race([stopping, sleep(15000).then(() => 'still going')]);
+  check(how === 'stopped' && j.state === 'stopped' && !t.kinds('review').length, 'a job stopped as a review begins starts none', `${how} ${j.state} ${t.kinds('review').length}`);
+  await t.room.dispose();
 }
 
 console.log(failed() ? `\n${failed()}개 실패` : '\n모두 통과');

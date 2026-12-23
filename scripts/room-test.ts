@@ -2284,6 +2284,16 @@ if (mine()) {
   check(step({}) === 'hide' && step({ keeps: false }).includes('확인하지 못했어요. 닫으면'), 'one that is too busy to answer in time ends nothing by itself', `${step({})} | ${step({ keeps: false })}`);
   check(step({ quit: true, said: { ...busy, keep: true } }) === '끝내면 멈추는 것: 터미널 명령(npm)' && step({ quit: true }).includes('확인하지 못했어요. 끝내면') && step({ quit: true, said: idle }) === 'close', 'ending the app asks about what runs', step({ quit: true }));
   check(step({ connected: false }) === 'close' && step({ connected: false, lost: ['a.ts 편집'] }) === '저장하지 않은 것: a.ts 편집', 'with the server gone nothing runs: only what is not saved is asked about');
+  // The other window went while this one's question about an unsaved file was up.
+  const lost = ['a.ts 편집'];
+  const agreed = ['a.ts 편집'];
+  check(step({ said: idle, lost, agreed }) === 'close' && step({ said: idle, lost: [], agreed }) === 'close', 'after a yes it closes when nothing more is at stake', step({ said: idle, lost, agreed }));
+  check(
+    step({ said: { work: [], keep: true }, lost, agreed }) === 'hide' && step({ said: busy, lost, agreed }).includes('닫으면 멈추는 것: 터미널 명령(npm)') && step({ keeps: false, lost, agreed }).includes('확인하지 못했어요'),
+    'as the last window by then it hides, or asks about what would stop',
+    step({ said: busy, lost, agreed }),
+  );
+  check(step({ said: busy, lost, agreed: [...agreed, '터미널 명령(npm)'] }) === 'close' && step({ said: busy, lost: ['b.ts 편집'], agreed: [...agreed, '터미널 명령(npm)'] }) !== 'close', 'and what has been agreed to is not asked about twice');
 }
 
 // A window's terminals: nothing twice, nothing missing and in order, whatever came first after a pause of the connection.
@@ -2531,6 +2541,78 @@ if (mine()) {
   seen.length = 0;
   await t.room.oneOff('a', '요약해 줘');
   check(seen.join() === 'a starting,a answers,none', 'a question outside the conversation only starts and answers', seen.join());
+}
+
+// Files at places .gitignore covers go with a task's folder, and git says nothing of them. What the app's own work left
+// there goes without a word; what the user put there is asked about.
+if (mine()) {
+  let runs = 0;
+  const t = await makeRoom('ignored', { mode: 'parallel', leaderId: 'a', maxConcurrentTasks: 2 }, {
+    b: (_p, _r, _n, { cwd }) => {
+      runs++;
+      writeFileSync(path.join(cwd, 'work.ts'), `export const n = ${runs};\n`);
+      writeFileSync(path.join(cwd, 'agent.log'), `${'x'.repeat(runs)}\n`);
+      mkdirSync(path.join(cwd, 'data'), { recursive: true });
+      writeFileSync(path.join(cwd, 'data', 'made.csv'), `${runs}\n`);
+      return '했어요';
+    },
+  }, { git: true });
+  writeFileSync(path.join(t.dir, '.gitignore'), '.env*\nlocal/\ndata/\n*.log\nnode_modules/\n');
+  git(t.dir, 'add', '.gitignore');
+  git(t.dir, 'commit', '-qm', 'ignore');
+  writeFileSync(path.join(t.dir, '.env'), 'A=1\n');
+  writeFileSync(path.join(t.dir, '.env.same'), 'S=1\n');
+  const check1 = `node -e "const f=require('fs');f.appendFileSync('check.log','c');f.appendFileSync('data/made.csv','c');f.appendFileSync('.env.local','c');process.exit(f.existsSync('stop.log')?3:0)"`;
+  t.room.updateSettings({ hooks: { copy: ['.env'], setup: '', check: check1, postMerge: '', dev: '' } });
+  // Done is shown before the agent's program has ended; until then what comes up in the folder is its work.
+  const ended = (task: { id: string; status: string }, what: string) => until(() => task.status === 'done' && !(t.room as any).taskRuns.has(task.id), what, 60000);
+  const make = async (title: string) => {
+    const task = (await t.room.createTask('b', title, 'user'))!;
+    await ended(task, `${title} ends`);
+    return task;
+  };
+  const merge = (id: string, dropUncommitted = false): Promise<any> => t.room.mergeTask(id, { dropUncommitted }).then(() => undefined, (e) => e);
+  const put = (task: { worktree: string }, file: string, text: string) => (mkdirSync(path.dirname(path.join(task.worktree, file)), { recursive: true }), writeFileSync(path.join(task.worktree, file), text));
+
+  const quiet = await make('조용히');
+  put(quiet, 'node_modules/x/i.js', '1\n');
+  put(quiet, '.env.same', 'S=1\n');
+  const none = await merge(quiet.id);
+  check(!none && quiet.status === 'merged' && !existsSync(quiet.worktree), "what the agent, the check and tools made goes without a question, and so does a file the project has too", String(none?.message));
+
+  const task = await make('내 파일');
+  put(task, '.env', 'A=mine\n');
+  put(task, 'data/mine.csv', 'mine\n');
+  put(task, 'local/a.txt', '1\n');
+  put(task, 'local/deep/b.txt', '2\n');
+  const asked = await merge(task.id);
+  check(
+    asked?.code === 'UNCOMMITTED' && task.status === 'done' && /무시되는 파일이 4개/.test(asked.message) && ['.env', 'data/mine.csv', 'local/ (2개)'].every((x) => asked.message.includes(x)) && !/agent\.log|check\.log|made\.csv/.test(asked.message),
+    'what the user put where .gitignore covers it is named before the merge takes the folder away',
+    String(asked?.message),
+  );
+  await t.room.followUpTask(task.id, '하나 더');
+  await ended(task, 'the follow-up ends');
+  put(task, 'plain.txt', 'new\n');
+  const again = await merge(task.id);
+  check(again?.code === 'UNCOMMITTED' && /수정이 1개 있어요: plain\.txt/.test(again.message) && /무시되는 파일도 4개/.test(again.message) && !/agent\.log/.test(again.message), "it stays the user's through another run of the agent, and is told apart from what could be committed", String(again?.message));
+  rmSync(path.join(task.worktree, 'plain.txt'));
+  put(task, '.env.local', 'L=1\n');
+  await merge(task.id);
+  // The check writes to a file the user has just agreed to lose, and it runs in the task's own folder.
+  const over = await merge(task.id, true);
+  check(!over && (task.status as string) === 'merged' && !existsSync(task.worktree) && !t.systemMsgs().some((m) => m.includes('임시 폴더에 꺼내서')), 'agreed to, they go; the check still runs in the folder and may write to them', String(over?.message));
+
+  // A task from an earlier version: what is there at the first look is nobody's, what comes later is the user's.
+  const old = await make('예전 작업');
+  rmSync(path.join(git(old.worktree, 'rev-parse', '--absolute-git-dir').trim(), 'ai-de-made.json'), { force: true });
+  put(old, 'stop.log', '1\n');
+  const first = await merge(old.id);
+  rmSync(path.join(old.worktree, 'stop.log'));
+  put(old, 'later.log', '1\n');
+  const then = await merge(old.id);
+  check(/확인 실패/.test(first?.message) && then?.code === 'UNCOMMITTED' && /파일이 1개 있어요: later\.log/.test(then.message), 'one from an earlier version starts its list at the first look', `${first?.message} | ${then?.message}`);
+  await t.room.dispose();
 }
 
 rmSync(base, { recursive: true, force: true });

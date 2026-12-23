@@ -1,10 +1,10 @@
 // The project's git from the app: status with branch, commit of chosen files, a new branch, push and a pull request.
 // Arguments always go as argv. Nothing here forces anything: no force push, no reset, no checkout over changes.
 import { execFile } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { git, operationInProgress, orStagedAsBefore, prefixOf } from '../core/git';
+import { git, operationInProgress, orStagedAsBefore, ownDiff, prefixOf, specOf, under } from '../core/git';
 import { endAt, isBundled, programPath, which } from '../core/proc';
 import { summarizePr } from '../core/prstatus';
 import type { PrStatus } from '../core/types';
@@ -34,16 +34,19 @@ export interface GitStatus {
 
 /** The project's own changes: of a folder inside a repository, only what is in that folder, with paths from it. */
 export async function gitStatus(dir: string): Promise<GitStatus> {
+  const where = prefixOf(dir);
+  // The usual project is the whole repository: no need to wait for where it lies in one.
+  const spec = existsSync(path.join(dir, '.git')) ? '.' : specOf(await where);
   const [r, prefix, operation, remotes] = await Promise.all([
-    git(dir, ['--no-optional-locks', 'status', '--porcelain=v1', '-z', '-b', '--untracked-files=all', '--', '.']),
-    prefixOf(dir),
+    git(dir, ['--no-optional-locks', 'status', '--porcelain=v1', '-z', '-b', '--untracked-files=all', '--', spec]),
+    where,
     operationInProgress(dir),
     git(dir, ['remote']),
   ]);
   if (r.code !== 0) return { isRepo: false, ahead: 0, behind: 0, files: [], hasRemote: false };
   const parts = r.stdout.split('\0');
   // git names them from the top of the repository.
-  const own = (p: string) => (prefix && p.startsWith(prefix) ? p.slice(prefix.length) : p);
+  const own = (p: string) => under(prefix, p) ?? p;
   const out: GitStatus = { isRepo: true, ahead: 0, behind: 0, files: [], hasRemote: false };
   for (let i = 0; i < parts.length; i++) {
     const rec = parts[i];
@@ -98,27 +101,29 @@ export async function commitFiles(dir: string, message: string, paths: string[])
 
 async function commitChosen(dir: string, msg: string, st: GitStatus, chosen: string[], staged: () => Promise<void>): Promise<{ commit: string; output: string }> {
   const known = new Map(st.files.map((f) => [f.path, f]));
+  const prefix = await prefixOf(dir);
+  const named = (paths: string[]) => paths.map((p) => specOf(prefix, p)).join('\0');
   const tmp = mkdtempSync(path.join(os.tmpdir(), 'ai-de-commit-'));
   try {
     const list = path.join(tmp, 'paths');
     const untracked = chosen.filter((p) => known.get(p)!.xy === '??');
     if (untracked.length) {
-      writeFileSync(list, untracked.join('\0'));
-      const add = await git(dir, ['--literal-pathspecs', 'add', `--pathspec-from-file=${list}`, '--pathspec-file-nul']);
+      writeFileSync(list, named(untracked));
+      const add = await git(dir, ['add', `--pathspec-from-file=${list}`, '--pathspec-file-nul']);
       if (add.code !== 0) throw new Error(`파일을 추가하지 못했어요: ${(add.stderr || add.stdout).trim()}`);
       await staged();
     }
     // A rename commits both sides.
     const all = chosen.flatMap((p) => [p, ...(known.get(p)!.from ? [known.get(p)!.from!] : [])]);
-    writeFileSync(list, all.join('\0'));
+    writeFileSync(list, named(all));
     const msgFile = path.join(tmp, 'message');
     writeFileSync(msgFile, msg + '\n');
     const unbornAll = st.unborn;
     const r = await git(
       dir,
       unbornAll
-        ? ['--literal-pathspecs', 'commit', '-F', msgFile, `--pathspec-from-file=${list}`, '--pathspec-file-nul']
-        : ['--literal-pathspecs', 'commit', '--only', '-F', msgFile, `--pathspec-from-file=${list}`, '--pathspec-file-nul'],
+        ? ['commit', '-F', msgFile, `--pathspec-from-file=${list}`, '--pathspec-file-nul']
+        : ['commit', '--only', '-F', msgFile, `--pathspec-from-file=${list}`, '--pathspec-file-nul'],
       120000,
     );
     if (r.code !== 0) {
@@ -301,8 +306,10 @@ export async function commitContext(dir: string, paths: string[], maxDiff = 3000
   const tracked = chosen.filter((f) => f.xy !== '??').map((f) => f.path);
   let diff = '';
   if (tracked.length && !st.unborn) {
-    const d = await git(dir, ['--literal-pathspecs', 'diff', '--no-ext-diff', '--relative', 'HEAD', '--', ...tracked.slice(0, 200)]);
-    diff = d.stdout;
+    const prefix = await prefixOf(dir);
+    // Windows takes a command line of 32,767 characters, and the diff is cut anyway.
+    let room = 20_000;
+    diff = await ownDiff(dir, prefix, 'HEAD', tracked.slice(0, 200).filter((p) => (room -= specOf(prefix, p).length + 3) > 0));
   }
   if (diff.length > maxDiff) diff = diff.slice(0, maxDiff) + '\n… (diff 일부만)';
   return [

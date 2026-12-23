@@ -458,7 +458,7 @@ function ReadyCard({ j }: { j: Job }) {
           return;
         } catch (e: any) {
           if (e?.code !== 'UNCOMMITTED') return toast(e?.message ?? String(e));
-          if (!(await confirm({ title: '커밋 안 된 수정', body: e.message, ok: '버리고 합치기', danger: true }))) return;
+          if (!(await confirm({ title: '커밋 안 된 것', body: e.message, ok: '버리고 합치기', danger: true }))) return;
         }
       }
     });

@@ -328,9 +328,79 @@ function summaryOf(command: string): string {
   return name && name.length <= 40 ? `${name} 명령을 실행해요` : '명령을 실행해요';
 }
 
+// Not less and bat: both start other programs and write files in more ways than are worth telling apart.
 const READERS =
-  /^(cat|type|head|tail|less|more|bat|get-content|gc|ls|dir|tree|find|fd|get-childitem|gci|pwd|get-location|cd|chdir|sl|set-location|test-path|rg|grep|egrep|findstr|select-string|sls|select-object|select|where-object|measure-object|sort-object|format-table|out-string|wc|sort|uniq|cut|tr|nl|echo|printf|write-output|write-host|true|test|which|where|get-command)$/;
+  /^(cat|type|head|tail|more|get-content|gc|ls|dir|tree|find|fd|get-childitem|gci|pwd|get-location|cd|chdir|sl|set-location|test-path|rg|grep|egrep|findstr|select-string|sls|select-object|select|where-object|measure-object|sort-object|format-table|out-string|wc|sort|uniq|cut|tr|nl|echo|printf|write-output|write-host|true|test|which|where|get-command)$/;
 const GIT_READS = /^(status|diff|log|show|blame|ls-files|rev-parse|describe|grep|cat-file|merge-base)$/;
+/** Settings for one command that only change how it prints; others may name a program. */
+const GIT_SETS = /^(core\.quotepath|color\.[\w.]+)=|^core\.pager=(cat)?$/i;
+/** Readers that some option, or a word too many, makes write a file or start a program. */
+const CHOOSY = /^(git|sed|sort|uniq|tree|find|fd|rg)$/;
+const LONG = ['output', 'compress-program', 'hostname-bin', 'pager', 'ext-diff', 'textconv', 'open-files-in-pager', 'pre', 'exec', 'exec-batch'];
+
+/** Whether an option is one of LONG, or short for one: GNU's programs and git take `--outp` for `--output`. */
+function longAct(arg: string): boolean {
+  const name = /^--([\w-]+)/.exec(arg)?.[1].toLowerCase();
+  return !!name && name !== 'text' && LONG.some((x) => x.startsWith(name));
+}
+
+/** Whether a sed script only picks lines and prints them, `s` without its `w` and `e` included. What is not known is no. */
+function sedPrints(script: string): boolean {
+  const word = /\s+|[;,!{}$]|\d+|[+~]\d+|\/(?:\\.|[^/\\\n])*\/I?|s([^\w\s\\])(?:\\.|(?!\1)[^\\\n])*\1(?:\\.|(?!\1)[^\\\n])*\1[gpi\d]*|[pqQld=]/iy;
+  while (word.lastIndex < script.length) if (!word.test(script)) return false;
+  return true;
+}
+
+/** Whether a reader does no more than read, going by its words. */
+function justReads(name: string, args: string[], command: string): boolean {
+  if (!CHOOSY.test(name)) return READERS.test(name);
+  // What a variable holds may be an option. In single quotes, and at the end of a pattern ("end$"), it is none.
+  if (args.some((a) => /\$[^\s)|/]/.test(a) && command.replaceAll(`'${a}'`, '').includes(a))) return false;
+  if (args.some(longAct)) return false;
+  const end = args.indexOf('--');
+  const options = args.slice(0, end < 0 ? undefined : end).filter((a) => /^-./.test(a));
+  switch (name) {
+    case 'git': {
+      let i = 0;
+      for (; i < args.length && args[i].startsWith('-'); i++) {
+        if (args[i] === '-C') i++;
+        else if (args[i] === '-c') {
+          if (!GIT_SETS.test(args[++i] ?? '')) return false;
+        } else if (!/^--(no-pager|no-optional-locks|literal-pathspecs|git-dir=.*|work-tree=.*)$/.test(args[i])) return false;
+      }
+      // `git grep -O` opens what it finds with a program.
+      return GIT_READS.test(args[i] ?? '') && !(args[i] === 'grep' && options.some((a) => /^-[^-]*O/.test(a)));
+    }
+    case 'sed': {
+      const scripts: string[] = [];
+      let quiet = false;
+      let given = false;
+      for (let i = 0; i < args.length; i++) {
+        const a = args[i];
+        if (/^-[nErsuz]*e?$/.test(a) && a !== '-') {
+          quiet ||= a.includes('n');
+          if (a.endsWith('e')) scripts.push(args[++i] ?? 'e');
+        } else if (/^--(quiet|silent|regexp-extended)$/.test(a)) quiet ||= a !== '--regexp-extended';
+        else if (a.startsWith('-') && a !== '-') return false;
+        else if (!scripts.length && !given) scripts.push(a);
+        else given = true;
+      }
+      return quiet && scripts.every(sedPrints);
+    }
+    case 'sort':
+      return !options.some((a) => /^-[^-]*o/.test(a)) && !args.some((a) => /^\/o/i.test(a));
+    case 'uniq':
+      // Its second file is the one it writes.
+      return args.filter((a, i) => (end >= 0 && i > end) || a === '-' || !a.startsWith('-')).length < 2;
+    case 'tree':
+      return !options.some((a) => /^-[^-]*[oR]/.test(a));
+    case 'fd':
+      return !options.some((a) => /^-[^-]*x/i.test(a));
+    case 'find':
+      return !args.some((a) => /^-(exec|ok|delete|fprint|fls)/i.test(a));
+  }
+  return true;
+}
 
 /** Whether all a command does is look: every program in it only reads, and nothing is written to a file. Not sure is no. */
 export function onlyReads(whole: string, cwd: string, has?: (name: string) => boolean): boolean {
@@ -338,21 +408,9 @@ export function onlyReads(whole: string, cwd: string, has?: (name: string) => bo
   // A shell further in is not a reader: what it is told to do is in quotes, which are left out below.
   const command = withoutShell(whole);
   if (careful.length || unknown.length || /-exec|-ok\b|-delete|-fprint|-fls|--output|--pre\b|\btee\b/i.test(command)) return false;
-  // Options that name a program to run.
-  if (/--(compress-program|hostname-bin|pager|ext-diff|textconv|open-files-in-pager)\b/i.test(command)) return false;
   if (/>/.test(command.replace(/\d?>\s*(&\d|\/dev\/null|\$null|nul\b)/gi, '').replace(/"[^"$`]*"|'[^']*'/g, ''))) return false;
   const { programs } = programsIn(oneLiner(command), cwd, has);
-  return (
-    !!programs.length &&
-    programs.every(({ name, args }) => {
-      if (name === 'git') return GIT_READS.test(args.find((a, i) => !a.startsWith('-') && args[i - 1] !== '-C' && args[i - 1] !== '-c') ?? '');
-      // `sed -n '1w x'`, `sort -o x`, `tree -o x`, `less -o x` and `uniq a x` write x.
-      if (name === 'sed') return args.includes('-n') && !args.some((a) => /^-\w*i|^--in-place|(^|[^a-z])w\s*\S/i.test(a));
-      if (/^(sort|tree|less)$/.test(name) && args.some((a) => /^-\w*o/i.test(a))) return false;
-      if (name === 'uniq' && args.filter((a) => a === '-' || !a.startsWith('-')).length > 1) return false;
-      return READERS.test(name);
-    })
-  );
+  return !!programs.length && programs.every(({ name, args }) => justReads(name, args, command));
 }
 
 /** Longer than anyone reads, or this can in a moment. */

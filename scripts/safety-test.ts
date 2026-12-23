@@ -661,6 +661,8 @@ async function lateEdits(): Promise<void> {
   await room.mergeTask(saved.id);
   check((saved.status as string) === 'merged' && existsSync(path.join(saved.worktree, 'on-close.txt')) && said().some((m) => m.includes('on-close.txt') && m.includes('남겨 뒀어요')), 'a file a terminal there saves as it is closed keeps the folder', said().at(-1)?.slice(0, 200));
   const gone = await make('폴더 없음');
+  // Until its run is over the app itself is in the folder.
+  await (room as any).taskRuns.get(gone.id);
   rmSync(gone.worktree, { recursive: true, force: true });
   await room.mergeTask(gone.id);
   check((gone.status as string) === 'merged' && existsSync(path.join(dir, `${gone.id}.txt`)), 'a finished task merges without its folder: the work is on its branch');

@@ -561,7 +561,8 @@ const actions: Record<string, Handler> = {
     const keep = last && app.keepsRunning();
     return { work: flag('--keep-alive') || !last || (keep && b.quit !== true) ? [] : await app.work(), keep };
   },
-  /** The user said no after all. */
+  'app.commands': async () => (await app.userCommands()).length > 0,
+  /** The window asks the user, and asks here again before it goes. */
   'app.stays': (b) => void leaving.delete(String(b.win ?? '')),
   'app.keepRunning': (b) => app.setKeepRunning(b.on === true),
   'agents.logs': (b) => app.agentLogs(String(b.agentId)),

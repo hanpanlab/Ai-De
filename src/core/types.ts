@@ -260,6 +260,8 @@ export interface JobPart {
   checked?: { command: string; commit?: string };
   /** The user takes it as it is, whatever the check or the review said. */
   asIs?: boolean;
+  /** Of the whole: a merge found that it conflicts with the project's latest commit, and nobody has resolved that yet. */
+  unfit?: boolean;
 }
 
 export interface PermissionOption {

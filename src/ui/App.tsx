@@ -140,6 +140,18 @@ export function App() {
     }
   }, [state.buildId]);
 
+  // In the Edge fallback window the page has to know by itself whether a terminal runs a command: a browser that closes a
+  // page waits for no answer. One begins and ends with output, so that is when to ask.
+  const commands = useRef(false);
+  const looking = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const lookAtCommands = () => {
+    if (appWindow() || looking.current) return;
+    looking.current = setTimeout(() => {
+      looking.current = undefined;
+      call<boolean>('app.commands').then((on) => (commands.current = on), () => undefined);
+    }, 1000);
+  };
+
   /** What a close or a reload of the page would lose. */
   const unsavedNow = () => [...(editorGuard.dirty ? [`${fileRelRef.current ?? '파일'} 편집`] : []), ...unsavedForms()];
 
@@ -152,26 +164,34 @@ export function App() {
     if (closing.current) return host.postMessage('asking');
     // The window closes when nothing comes back in 2 s, and a hidden page's timers run up to a second late.
     host.postMessage('wait');
-    const w = await Promise.race([
-      call<{ work: string[]; keep: boolean }>('app.closing', { quit, win: windowId }).catch(() => undefined),
-      new Promise<undefined>((r) => setTimeout(() => r(undefined), 1200)),
-    ]);
-    const lost = [...unsavedNow(), ...(longDraft() ? ['쓰고 있던 글'] : [])];
-    const now = live.current.state;
-    const step = closeStep({ quit, said: w, connected: now.connected, keeps: now.config?.keepRunning !== false, lost });
-    if (step.do === 'hide') {
-      const told = localStorage.getItem(HIDDEN_KEY);
-      localStorage.setItem(HIDDEN_KEY, '1');
-      return host.postMessage(told ? 'hide' : 'hide first');
+    try {
+      for (let agreed: string[] | undefined; ; ) {
+        const w = await Promise.race([
+          call<{ work: string[]; keep: boolean }>('app.closing', { quit, win: windowId }).catch(() => undefined),
+          new Promise<undefined>((r) => setTimeout(() => r(undefined), 1200)),
+        ]);
+        const lost = [...unsavedNow(), ...(longDraft() ? ['쓰고 있던 글'] : [])];
+        const now = live.current.state;
+        const step = closeStep({ quit, said: w, connected: now.connected, keeps: now.config?.keepRunning !== false, lost, agreed });
+        if (step.do === 'hide') {
+          const told = localStorage.getItem(HIDDEN_KEY);
+          localStorage.setItem(HIDDEN_KEY, '1');
+          return host.postMessage(told ? 'hide' : 'hide first');
+        }
+        if (step.do === 'close') return host.postMessage('close');
+        closing.current = true;
+        host.postMessage('asking');
+        // While the question is up this window stays, for another one that is closed meanwhile.
+        void call('app.stays', { win: windowId }).catch(() => undefined);
+        dialog?.resolve(null);
+        const yes = await new Promise<boolean>((resolve) => ask({ title: quit ? 'Ai-De를 끝낼까요?' : '창을 닫을까요?', body: step.body, ok: quit ? '끝내기' : '닫기', danger: true, resolve: (v) => resolve(v === true) }));
+        if (!yes) return;
+        // The question may have been up for long: this may be the last window by now, and something may run.
+        agreed = step.about;
+      }
+    } finally {
+      closing.current = false;
     }
-    if (step.do === 'close') return host.postMessage('close');
-    closing.current = true;
-    host.postMessage('asking');
-    dialog?.resolve(null);
-    const yes = await new Promise<boolean>((resolve) => ask({ title: quit ? 'Ai-De를 끝낼까요?' : '창을 닫을까요?', body: step.body, ok: quit ? '끝내기' : '닫기', danger: true, resolve: (v) => resolve(v === true) }));
-    closing.current = false;
-    if (yes) return host.postMessage('close');
-    void call('app.stays', { win: windowId }).catch(() => undefined);
   };
   useEffect(() => {
     const host = (window as any).chrome?.webview;
@@ -181,7 +201,7 @@ export function App() {
     host?.addEventListener('message', onHost);
     // A browser asks with its own words; it can't be told what is at stake.
     const onLeave = (e: BeforeUnloadEvent) => {
-      if (unsavedNow().length || (!host && (live.current.busy || live.current.working))) e.preventDefault();
+      if (unsavedNow().length || (!host && (live.current.busy || live.current.working || commands.current))) e.preventDefault();
     };
     window.addEventListener('beforeunload', onLeave);
     return () => {
@@ -193,10 +213,14 @@ export function App() {
   useEffect(
     () =>
       connectEvents(
-        (ev) => ptyEvent(ev) || setupEvent(ev) || dispatch({ type: 'event', ev }),
+        (ev) => {
+          if (/^(pty|term)/.test(ev.type)) lookAtCommands();
+          return ptyEvent(ev) || setupEvent(ev) || dispatch({ type: 'event', ev });
+        },
         (c) => {
           dispatch({ type: 'connected', value: c });
           if (c) {
+            lookAtCommands();
             setEverConnected(true);
             void ptySync();
           }

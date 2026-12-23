@@ -314,10 +314,14 @@ try {
     const leaves = path.join(base, 'left.mjs');
     writeFileSync(leaves, "import { writeFileSync } from 'node:fs';\nwriteFileSync('left.pid', String(process.pid));\nsetTimeout(() => undefined, 60_000);\n");
     const run = await api('term.run', { command: `Start-Process -NoNewWindow node -ArgumentList '"${leaves}"'; while (-not (Test-Path left.pid)) { Start-Sleep -Milliseconds 50 }; 'started'` });
+    // What a window without an app around it has to know by itself before it may close.
+    const during = (await api('app.commands', {})).result;
     const of = () => said.filter((e) => e.type === 'term' && e.id === run.result?.id);
     for (let i = 0; i < 400 && !of().some((e) => e.done); i++) await sleep(100);
     const text = of().map((e) => e.data).join('');
     check(of().some((e) => e.done && e.code === 0) && /started/.test(text) && /계속 돌고 있어요/.test(text), 'a command in the command tab ends with its own program, not with the one it left running', JSON.stringify(text));
+    const over = (await api('app.commands', {})).result;
+    check(during === true && over === false, 'whether a command runs can be asked for', `${during} ${over}`);
     try {
       process.kill(Number(readFileSync(path.join(proj, 'left.pid'), 'utf8')));
     } catch {

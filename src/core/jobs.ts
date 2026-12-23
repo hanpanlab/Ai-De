@@ -348,7 +348,7 @@ export interface JobHost {
   files(t: TaskInfo): Promise<string[]>;
   /**
    * Takes the project's latest commit in; false when the leader has to resolve conflicts first (a run is in line). Throws,
-   * with the folder as it was, when the job is not waiting for its merge any more.
+   * with the folder as it was, when the job was stopped, sent back or thrown away meanwhile.
    */
   latest(t: TaskInfo): Promise<boolean>;
   /** `begin` is called right before git changes the project; when it throws, nothing is merged. */
@@ -366,6 +366,8 @@ export interface RunEnd {
   stopped?: boolean;
   usage?: ChatMessage['usage'];
 }
+
+const FITTING = '그사이 프로젝트가 바뀌어서 겹친 곳을 맞추고 있어요';
 
 /** Who a send-back is from, for the agent: the app itself when the check command failed. */
 const asker = (by: string | undefined): string | undefined => (by === 'check' ? 'system' : by);
@@ -635,6 +637,7 @@ export class Jobs {
     if (j.state !== 'work') return;
     if (!this.h.agent(p.agentId)) return this.stuck(j, p, `${p.agentId} 연결이 끊겨 있어요.`);
     const t = this.task(p);
+    if (t?.status === 'done' && p.unfit) return this.fit(j, p, t);
     const from = p.state;
     if (t?.status === 'done' && from !== 'work' && from !== 'todo' && from !== 'stuck') return this.step(j, p, (live) => this.examine(j, p, t, live));
     p.state = 'work';
@@ -653,6 +656,18 @@ export class Jobs {
     this.h.startTasks();
   }
 
+  /**
+   * The whole once more with the project's latest commit, which it conflicted with: a run that was stopped or failed took
+   * the merge back, so there is nothing in the folder to go on with. It may fit by now, and goes on to the checks then.
+   */
+  private async fit(j: Job, p: JobPart, t: TaskInfo): Promise<void> {
+    Object.assign(p, { state: 'work', say: FITTING, by: undefined, reviewer: undefined });
+    this.save(j);
+    if (!(await this.h.latest(t))) return;
+    p.unfit = undefined;
+    this.step(j, p, (live) => this.examine(j, p, t, live));
+  }
+
   /** A task's run has ended. */
   ended(t: TaskInfo, end: RunEnd): void {
     const at = this.of(t);
@@ -663,6 +678,7 @@ export class Jobs {
     if (end.stopped) return this.stuck(j, p, '작업을 중단했어요.');
     if (end.error !== undefined) return this.stuck(j, p, lineOf(end.error, 200) || '작업을 끝내지 못했어요.');
     p.result = lineOf(t.summary ?? '') || p.result;
+    p.unfit = undefined;
     this.step(j, p, (live) => this.examine(j, p, t, live));
   }
 
@@ -873,12 +889,12 @@ export class Jobs {
       }
       this.clock(j, true);
       // Its work is done and nothing was found in it: a check that was stopped, or could not run. Only that is done again.
-      if (t?.status === 'done' && !p.last) {
+      if (t?.status === 'done' && !p.last && !p.unfit) {
         Object.assign(p, { state: 'review', say: undefined, by: undefined, reviewer: undefined });
         this.save(j);
         return this.step(j, p, (live) => this.examine(j, p, t, live));
       }
-      if (t?.status === 'done') {
+      if (t?.status === 'done' && !p.unfit) {
         p.tries++;
         return this.redo(j, p, t, p.by ?? 'user', p.say ?? '', p.last!);
       }
@@ -909,6 +925,7 @@ export class Jobs {
     const p = this.stuckPart(j, 'whole');
     if (this.task(p)?.status !== 'done') throw new Error('합치는 일이 끝나지 않아서 볼 결과가 없어요');
     p.asIs = true;
+    p.unfit = undefined;
     p.state = 'passed';
     p.reviewer = undefined;
     this.next(j);
@@ -1019,7 +1036,7 @@ export class Jobs {
           const fits = await this.h.latest(t);
           if (!fits) {
             j.state = 'work';
-            Object.assign(p, { state: 'work', by: undefined, last: undefined, say: '그사이 프로젝트가 바뀌어서 겹친 곳을 맞추고 있어요', asIs: undefined, tries: 0 });
+            Object.assign(p, { state: 'work', by: undefined, last: undefined, say: FITTING, asIs: undefined, tries: 0, unfit: true });
             this.clock(j, true);
             this.save(j);
             return false;
