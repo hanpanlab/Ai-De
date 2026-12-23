@@ -6,9 +6,8 @@ import { cp949Codes, DECODE_SRC } from './textfile';
 export interface FoundLine {
   /** Its number, from 1. */
   line: number;
-  /** Where in the line the text begins, and how long it is: for the editor. */
+  /** Where in the line the text begins. */
   col: number;
-  len: number;
   /** The line around it, cut to what a narrow list has room for. */
   before: string;
   hit: string;
@@ -61,18 +60,20 @@ async function load(rel) {
   try {
     const st = await fs.promises.lstat(full);
     if (!st.isFile() || !st.size || !inside(path.dirname(full))) return;
-    if (st.size <= w.bytes) {
-      const buf = await fs.promises.readFile(full);
-      return buf.subarray(0, 8000).includes(0) ? undefined : buf;
-    }
     const fh = await fs.promises.open(full, 'r');
-    const head = Buffer.alloc(8000);
-    try { await fh.read(head, 0, 8000, 0); } finally { await fh.close(); }
-    return head.includes(0) ? undefined : BIG;
+    try {
+      // As long as it is now: one that is being written to may grow on.
+      const { size } = await fh.stat();
+      const buf = Buffer.alloc(size > w.bytes ? 8000 : size);
+      const { bytesRead } = await fh.read(buf, 0, buf.length, 0);
+      if (buf.subarray(0, Math.min(bytesRead, 8000)).includes(0)) return;
+      return size > w.bytes ? BIG : buf.subarray(0, bytesRead);
+    } finally { await fh.close(); }
   } catch {}
 }
 function look(rel, buf) {
-  const text = textOf(buf).replace(/^\\ufeff/, '');
+  // Lines and places as the editor counts them, which knows one kind of line end.
+  const text = textOf(buf).replace(/^\\ufeff/, '').replace(/\\r\\n?/g, '\\n');
   const lines = [];
   let more = 0, line = 1, counted = 0;
   re.lastIndex = 0;
@@ -86,7 +87,6 @@ function look(rel, buf) {
       lines.push({
         line,
         col: m.index - from,
-        len: m[0].length,
         before: cutStart(text.slice(Math.max(from, m.index - 400), m.index), 24),
         hit: m[0],
         after: text.slice(m.index + m[0].length, Math.min(stop, m.index + m[0].length + 160)).trimEnd(),

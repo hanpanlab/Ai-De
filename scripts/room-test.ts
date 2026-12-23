@@ -29,6 +29,7 @@ import { directives, emojiOf, QUICK_EMOJI, shownSoFar } from '../src/core/reacti
 import { Room } from '../src/core/room';
 import { asksWith, canRetry, isOld, nowOf, oldOf } from '../src/core/now';
 import { closeStep } from '../src/ui/closing';
+import { placeIn, type Place as FilePlace } from '../src/ui/place';
 import { closed as closedFile, MOST, moved, NONE, opened as openedFile, restored, tabNames } from '../src/ui/filetabs';
 import { around, CORNERS, edge, inShape, joined, key, middle, next, type Place } from '../src/ui/hex';
 import { iconShapes } from '../src/ui/icons';
@@ -2673,6 +2674,27 @@ if (mine()) {
   const off = links.filter(([href, want]) => linkedFile(href, root) !== want).map(([href]) => `${href} -> ${linkedFile(href, root)}`);
   check(!off.length && isFileLink('a.ts:42') && isFileLink('C:/a.ts') && !isFileLink('javascript:alert(1)') && !isFileLink('https://a.b:80/'), "a link to a file of the project is told from a web address", off.join(' | '));
   const lines = ['src/a.ts:42', 'a.ts:42:7', '/src/a.ts#L10', 'c:/work/a.ts:3', 'src/a.ts', 'C:/Work/a.ts', 'https://a.b:80/'].map((x) => linkedLine(x) ?? 0);
+  // Where a line that was found is, in a text that may have been edited since.
+  const code = ['let a = 1;', '  let b = a;', 'let c = a;', '', '  let b = a;', 'a'].join('\n');
+  const spot = (t: string, at: FilePlace, moved = true) => {
+    const p = placeIn(t, at, moved);
+    return p ? `${t.slice(0, p.from).split('\n').length}:${p.from - (t.lastIndexOf('\n', p.from - 1) + 1)}:${t.slice(p.from, p.to)}` : 'none';
+  };
+  const b2: FilePlace = { line: 5, col: 6, hit: 'b', before: 'let ', after: ' = a;' };
+  const spots = [
+    spot(code, b2), // as it was
+    spot(`x\nx\n${code}`, b2), // two lines more above
+    spot(code.replace('  let b = a;\n', ''), b2), // the other one is gone
+    spot(code.replaceAll(' b ', ' d '), b2), // both are
+    spot(`let c = b;\n${code}`, { line: 3, col: 8, hit: 'a', before: 'let c = ', after: ';' }), // the same words, not another line's at that place
+    spot(code, { line: 6, col: 0, hit: 'a', before: '', after: '' }),
+    spot(code, b2, false),
+    spot(code.slice(0, 20), b2, false), // cut off before it
+    spot('long line', { line: 1, col: 20, hit: 'x' }, false), // cut off within its line
+    spot(code, { line: 2 }, false),
+    spot(code, { line: 9 }, false),
+  ];
+  check(spots.join() === '5:6:b,7:6:b,4:6:b,none,4:8:a,6:0:a,5:6:b,none,none,2:0:  let b = a;,none', 'a line that was found is found again after an edit, and told missing when it is', spots.join());
   check(lines.join() === '42,42,10,3,0,0,0', 'and the line it names, when it does', lines.join());
   check(mdParts(tabbed).map(draw).join('\n') === draw(tabbed) && whole(`\ufeff\`\`\`\n${fill}`), 'tabs and hard spaces are not taken for spaces');
 }

@@ -30,7 +30,7 @@ import { useNotifications } from './notify';
 import { nowOf } from '../core/now';
 import { initialState, reducer, type SessionMeta } from './store';
 import type { GitStatus } from '../server/gitops';
-import { AppCtx, Detail, focusMessage, folderName, membersOf, offerDraft, onUiCommand, sendUiCommand, subject, useApp, useGitVersion, useModalKeys, type Ctx, type DialogOpts, type FolderPickOpts, type Panel, type RightTab } from './util';
+import { AppCtx, Detail, focusMessage, folderName, membersOf, offerDraft, onUiCommand, sendUiCommand, subject, useApp, useGitVersion, useModalKeys, useSmall, type Ctx, type DialogOpts, type FolderPickOpts, type Panel, type RightTab } from './util';
 
 interface DialogState extends DialogOpts {
   input?: { value: string; placeholder?: string };
@@ -542,9 +542,7 @@ export function App() {
   const onMap = !!room && layout === 'map';
   const showChat = !onMap || inSession;
   findText.current = (text) => {
-    // The files are on the right beside the map; the list on the left has its own, but gives way in a small window.
-    if (onMap) ctx.showTab('file');
-    else if (!document.querySelector('.sidebar')?.getClientRects().length) setRightOpen(false);
+    if (filesRight) ctx.showTab('file');
     askFindText(text);
   };
   const mapAlone = useRef(false);
@@ -558,6 +556,9 @@ export function App() {
 
   // Before a project is open there is nothing to show there but the agents' logs.
   const showRight = rightOpen && (!!room || tab === 'logs');
+  /** The files are on the right: beside the map, and in a small window, where the list gives way to the panel. */
+  const small = useSmall();
+  const filesRight = onMap || (small && showRight);
   const running = room?.tasks.filter((t) => t.status === 'running' || t.status === 'queued').length ?? 0;
   const bell = useNotifications(state);
   const keeps = state.config?.keepRunning !== false;
@@ -704,7 +705,7 @@ export function App() {
           ) : (
             room && (
               <Boundary name="왼쪽 목록" of={room.projectDir}>
-                <Sidebar selectedFile={fileRel} />
+                <Sidebar selectedFile={fileRel} files={!filesRight} />
               </Boundary>
             )
           )}
@@ -724,7 +725,7 @@ export function App() {
           )}
           {showRight && (
             <Boundary name="오른쪽 패널" of={`${room?.projectDir} ${tab} ${fileRel}`}>
-              <RightPanel tab={tab} setTab={setTab} fileRel={fileRel} tree={onMap} />
+              <RightPanel tab={tab} setTab={setTab} fileRel={fileRel} tree={filesRight} />
             </Boundary>
           )}
         </div>

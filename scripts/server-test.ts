@@ -629,6 +629,7 @@ try {
     const at = path.join(proj, 'findme');
     mkdirSync(path.join(at, 'sub'), { recursive: true });
     writeFileSync(path.join(at, 'a.ts'), 'one\r\n    const Needle = needle(1);\r\nthree\r\nNEEDLE\r\n');
+    writeFileSync(path.join(at, 'cr.txt'), 'one\rtwo oldmac\rlast');
     writeFileSync(path.join(at, 'bom.txt'), '\ufeffneedle first\n');
     writeFileSync(path.join(at, 'sub', 'old.txt'), Buffer.from([0x31, 0x0a, 0xc7, 0xd1, 0xb1, 0xdb, 0x20, 0x6e, 0x65, 0x65, 0x64, 0x6c, 0x65, 0x0a])); // CP949: 한글 needle
     writeFileSync(path.join(at, 'data.bin'), Buffer.from('needle\0needle'));
@@ -652,6 +653,17 @@ try {
     check(of(f3, 'findme/sub/old.txt')?.lines[0].col === 0, 'Korean is found in both encodings', JSON.stringify(f3.files.map((x: any) => x.rel)));
     const none = [(await find('  ')).result, (await find('no such words anywhere')).result];
     check(none.every((x) => x.count === 0 && !x.files.length), 'nothing typed, or nothing there: nothing found', JSON.stringify(none));
+    const cr = (await find('oldmac')).result.files[0].lines[0];
+    check(cr.line === 2 && cr.col === 4 && cr.before === 'two ' && cr.after === '', 'lines that end in CR alone count as in the editor', JSON.stringify(cr));
+    // Sent at once the two may come in either order, and a search may be done by then: a moment apart, and a few times.
+    const shut: unknown[] = [];
+    while (shut.length < 5 && !shut.includes(null)) {
+      const going = find('needle', 'shut');
+      await new Promise((r) => setTimeout(r, 15));
+      const empty = await find('', 'shut');
+      shut.push(empty.result?.count === 0 ? ((await going).result?.count ?? null) : 'not empty');
+    }
+    check(shut.at(-1) === null, 'a box that is emptied or closed calls off its search', JSON.stringify(shut));
     const both = await Promise.all([find('needle', 'same'), find('three', 'same'), find('needle', 'other')]);
     check(both.every((x) => x.ok) && both[1].result.count === 1 && both[2].result.count === f1.count && (both[0].result === null || both[0].result.count === f1.count), "the next search of a box calls off its last one, not another box's", JSON.stringify(both.map((x) => x.result?.count ?? x.result)));
     writeFileSync(secret, 'outside\n');

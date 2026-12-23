@@ -20,6 +20,7 @@ import { Compartment, EditorState, type Extension } from '@codemirror/state';
 import { oneDark } from '@codemirror/theme-one-dark';
 import { EditorView, keymap } from '@codemirror/view';
 import { basicSetup } from 'codemirror';
+import { placeIn, type Place } from './place';
 
 export function languageFor(rel: string): Extension {
   const name = rel.split('/').pop()?.toLowerCase() ?? '';
@@ -82,8 +83,8 @@ export interface EditorHandle {
   setText(text: string): void;
   getText(): string;
   setReadOnly(ro: boolean): void;
-  /** Goes to a line and marks a part of it (see Place); the last line when the text has become shorter. */
-  reveal(at: { line: number; col?: number; len?: number }): void;
+  /** Goes to a place and marks what was found there; to its line when that is gone, or the last one. */
+  reveal(at: Place): void;
   destroy(): void;
 }
 
@@ -129,10 +130,11 @@ export function createEditor(
     setReadOnly(v) {
       view.dispatch({ effects: ro.reconfigure(EditorState.readOnly.of(v)) });
     },
-    reveal({ line, col = 0, len = 0 }) {
-      const l = view.state.doc.line(Math.max(1, Math.min(line, view.state.doc.lines)));
-      const anchor = Math.min(l.from + col, l.to);
-      view.dispatch({ selection: { anchor, head: Math.min(anchor + len, l.to) }, effects: EditorView.scrollIntoView(anchor, { y: 'center' }) });
+    reveal(at) {
+      const { doc } = view.state;
+      const start = doc.line(Math.max(1, Math.min(at.line, doc.lines))).from;
+      const { from, to } = (at.hit && placeIn(doc.toString(), at, true)) || { from: start, to: start };
+      view.dispatch({ selection: { anchor: from, head: to }, effects: EditorView.scrollIntoView(from, { y: 'center' }) });
     },
     destroy: () => view.destroy(),
   };

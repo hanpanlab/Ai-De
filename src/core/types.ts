@@ -113,6 +113,8 @@ export interface TurnFiles {
 
 /** How many images one message takes. */
 export const MAX_ATTACHMENTS = 20;
+/** Letters of a text to find in the files. */
+export const MAX_FIND = 500;
 
 /** An image the user attached to a message; the file lives in the project's data folder (attachments/<id>). */
 export interface Attachment {

@@ -2,7 +2,7 @@ import { createContext, useContext, useEffect, useMemo, useRef, useState, useSyn
 import { providerOf } from '../core/providers';
 import { listens, type AgentProfile, type DiffComment, type Role, type RoomSettings, type UsageInfo } from '../core/types';
 import { Icon, type IconName } from './icons';
-import type { Place } from './openfiles';
+import type { Place } from './place';
 import type { Action, SessionMeta, UiState } from './store';
 import { drafts } from './unsaved';
 
@@ -109,6 +109,14 @@ export function useFsVersion(): number {
   return v;
 }
 export const useApp = () => useContext(AppCtx);
+
+/** No room for the side list beside the open panel: as in styles.css. */
+const small = matchMedia('(max-width: 840px)');
+const onSmall = (l: () => void) => {
+  small.addEventListener('change', l);
+  return () => small.removeEventListener('change', l);
+};
+export const useSmall = (): boolean => useSyncExternalStore(onSmall, () => small.matches);
 
 // What the user is writing (a message, a commit message, a task) outlives the place it is written in: another tab, a closed
 // panel or another project takes that place off the screen. Kept in memory, for the project it was written in.

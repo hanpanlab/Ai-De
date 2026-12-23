@@ -21,7 +21,7 @@ import { killTree, nodeRuntime, onEnded, programPath, resolveCommand, run, runti
 import { TOOL_COMMANDS, TOOLS, type ToolId } from '../core/providers';
 import { BRIDGE_SERVER, Room, taskDir } from '../core/room';
 import { envCheck, gitIdentity, initRepo, leadsOut, risky, setGitIdentity, type EnvItem, type WindowInfo } from './envcheck';
-import { castOf, MAX_ATTACHMENTS, shortError, toldError, type AgentProfile, type Attachment, type Cast, type ChatMessage, type PrStatus, type RoomEvent, type RoomSettings, type StartSetup, type TaskInfo, type ToolDetail } from '../core/types';
+import { castOf, MAX_ATTACHMENTS, MAX_FIND, shortError, toldError, type AgentProfile, type Attachment, type Cast, type ChatMessage, type PrStatus, type RoomEvent, type RoomSettings, type StartSetup, type TaskInfo, type ToolDetail } from '../core/types';
 import { acpMcpServers, BROWSER_MANIFEST, EXAMPLE_MANIFEST, expandCommand, loadPlugins, MANIFEST, pluginFingerprint, pluginInfo, type LoadedPlugin } from './plugins';
 import { readJsonFile, writeFileAtomic } from './files';
 import { listFolders, warmFolders, type FolderListing } from './folders';
@@ -1937,7 +1937,7 @@ export class App {
    * The project's files for quick open: git's list (tracked and untracked, ignored ones left out) in a repository,
    * otherwise a walk that skips the usual build and package folders.
    */
-  async listFiles(): Promise<{ files: string[]; capped: boolean }> {
+  async listFiles(signal?: AbortSignal): Promise<{ files: string[]; capped: boolean }> {
     const room = this.requireRoom();
     const LIMIT = 20000;
     const r = await G.git(room.projectDir, ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], 30000);
@@ -1948,7 +1948,7 @@ export class App {
     const SKIP = new Set(['.git', 'node_modules', 'dist', 'build', 'out', '.next', 'target', '.venv', 'venv', '__pycache__', '.cache', 'Library', 'Temp', 'obj', 'bin']);
     const files: string[] = [];
     const walk = async (dir: string, rel: string): Promise<void> => {
-      if (files.length >= LIMIT) return;
+      if (files.length >= LIMIT || signal?.aborted) return;
       const entries = await fsp.readdir(dir, { withFileTypes: true }).catch(() => []);
       for (const e of entries) {
         if (files.length >= LIMIT) return;
@@ -1965,7 +1965,7 @@ export class App {
   private finding = new Map<string, AbortController>();
   /**
    * Finds a text in the files quick open lists. `who` is the box it was typed in: its next search calls this one off,
-   * which then answers null.
+   * which then answers null. An empty one only does that, when the box is emptied or closed.
    */
   async searchFiles(query: string, who: string): Promise<FoundText | null> {
     const { projectDir } = this.requireRoom();
@@ -1974,8 +1974,8 @@ export class App {
     const mine = new AbortController();
     this.finding.set(who, mine);
     try {
-      const { files, capped } = await this.listFiles();
-      const r = await findText(projectDir, files.sort(), query.slice(0, 500), mine.signal);
+      const { files, capped } = await this.listFiles(mine.signal);
+      const r = await findText(projectDir, files.sort(), query.slice(0, MAX_FIND), mine.signal);
       if (!r) return null;
       return capped && !r.cut ? { ...r, cut: 'files' } : r;
     } finally {

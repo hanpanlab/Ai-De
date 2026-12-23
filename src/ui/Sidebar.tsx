@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { closeFiles, editedIn, renameFiles } from './openfiles';
 import { Chevron, Icon } from './icons';
-import { FindText, takeAsked } from './FindText';
+import { findAgain, FindText, takeAsked } from './FindText';
 import { MenuButton } from './Menu';
 import { nowIn, standing, useSessionActs, useSessionHits, type Hit } from './sessions';
 import { ago, bumpFs, focusMessage, onUiCommand, timeText, useApp, useDraft, useFsVersion } from './util';
@@ -9,12 +9,13 @@ import { ago, bumpFs, focusMessage, onUiCommand, timeText, useApp, useDraft, use
 /** Whether the file tree is unfolded: folded the first time, then as the user left it. */
 const FILES_KEY = 'ai-de.files';
 
-export function Sidebar({ selectedFile }: { selectedFile: string | null }) {
+/** `files`: not when the right panel has them. */
+export function Sidebar({ selectedFile, files }: { selectedFile: string | null; files: boolean }) {
   const { state } = useApp();
   return (
     <aside className="sidebar">
       <Sessions />
-      {state.room && <Files selectedFile={selectedFile} />}
+      {files && state.room && <Files selectedFile={selectedFile} />}
     </aside>
   );
 }
@@ -101,7 +102,7 @@ export function Files({ selectedFile }: { selectedFile: string | null }) {
               <button className="icon-btn" title="새 폴더" aria-label="새 폴더" onClick={() => create(true)}>
                 <Icon name="folderPlus" />
               </button>
-              <button className="icon-btn" title="새로고침" aria-label="새로고침" onClick={() => setTreeKey((k) => k + 1)}>
+              <button className="icon-btn" title="새로고침" aria-label="새로고침" onClick={() => (finding ? findAgain() : setTreeKey((k) => k + 1))}>
                 <Icon name="refresh" />
               </button>
             </>

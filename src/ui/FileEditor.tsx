@@ -5,7 +5,9 @@ import { createEditor, type EditorHandle } from './codemirror';
 import { EmptyState } from './Mascot';
 import { Icon } from './icons';
 import { tabNames } from './filetabs';
-import { closeFiles, dropKept, hasEdits, keepEdits, keptEdits, renameFiles, setEdited, showFile, takePlace, useOpenFiles, type Place } from './openfiles';
+import { closeFiles, dropKept, hasEdits, keepEdits, keptEdits, renameFiles, setEdited, showFile, takePlace, useOpenFiles } from './openfiles';
+import { placeIn, type Place } from './place';
+import { findAgain } from './FindText';
 import { bumpFs, useApp, useFsVersion } from './util';
 
 interface FileData {
@@ -88,29 +90,29 @@ function FileTabs({ project, list, now }: { project: string; list: string[]; now
   );
 }
 
-/** A file that is not edited here, with the place one came for marked. */
-function PlainText({ text, at }: { text: string; at?: Place }) {
+/** A file that is not edited here, with the place one came for marked. `cut`: only its first part. */
+function PlainText({ text, at, cut }: { text: string; at?: Place; cut?: boolean }) {
   const here = useRef<HTMLElement>(null);
   useEffect(() => {
     here.current?.scrollIntoView({ block: 'center' });
   }, [at]);
-  let from = 0;
-  for (let i = 1; at && i < at.line && from >= 0; i++) from = text.indexOf('\n', from) + 1 || -1;
-  if (!at || from < 0)
+  const p = at && placeIn(text, at, !cut);
+  if (!p)
     return (
       <>
-        {at && <div className="hint" style={{ marginBottom: 6 }}>찾은 {at.line}번째 줄은 여기에 안 보이는 뒷부분에 있어요.</div>}
+        {at && (
+          <div className="hint" style={{ marginBottom: 6 }}>
+            {cut ? '찾은 곳은 여기에 안 보이는 뒷부분에 있어요.' : '찾은 곳이 지금은 이 파일에 없어요.'}
+          </div>
+        )}
         <div className="file-view">{text}</div>
       </>
     );
-  const end = text.indexOf('\n', from);
-  const a = at.len ? from + (at.col ?? 0) : from;
-  const b = at.len ? a + at.len : end < 0 ? text.length : end;
   return (
     <div className="file-view">
-      {text.slice(0, a)}
-      <mark ref={here}>{text.slice(a, b)}</mark>
-      {text.slice(b)}
+      {text.slice(0, p.from)}
+      <mark ref={here}>{text.slice(p.from, p.to)}</mark>
+      {text.slice(p.to)}
     </div>
   );
 }
@@ -196,6 +198,7 @@ function FileEditor({ project, rel, hidden }: { project: string; rel: string; hi
         try {
           const r = await call<{ mtimeMs: number; size: number }>('fs.write', { rel, text, baseMtime: force ? undefined : d.mtimeMs, eol: d.eol, bom: d.bom });
           toast('저장했어요', 'info');
+          findAgain();
           // Its editor is gone by now, and what it left behind is this text.
           if (keptEdits(project, rel)?.text === text) dropKept(project, rel);
           if (mine !== turn.current || ed.current !== h) return;
@@ -357,7 +360,7 @@ function FileEditor({ project, rel, hidden }: { project: string; rel: string; hi
       ) : data.truncated ? (
         <>
           <div className="hint" style={{ marginBottom: 6 }}>200KB가 넘는 파일이라 앞부분만 읽기 전용으로 보여 드려요. 편집은 VS Code로 해 주세요.</div>
-          <PlainText text={data.text} at={place} />
+          <PlainText text={data.text} at={place} cut />
         </>
       ) : data.legacy ? (
         <>

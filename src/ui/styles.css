@@ -268,6 +268,16 @@ details.thought div { white-space: pre-wrap; border-left: 2px solid var(--line-2
 /* In a low window the command gets what the stack has left, so that the buttons are seen without scrolling. */
 .perm pre { max-height: clamp(40px, calc(45vh - 185px), 160px); overflow: auto; background: #0b0d12; border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; font: 12px/1.45 var(--mono); margin: 6px 0; white-space: pre-wrap; }
 .perm .opts { display: flex; gap: 6px; flex-wrap: wrap; }
+/* Too high for the window all the same: the rest scrolls behind them. Not with several cards, where they would cover another one's words. */
+.perm:only-child .opts { position: sticky; bottom: 0; margin: 0 -11px -9px; padding: 6px 11px 9px; border-radius: 0 0 11px 11px; background: var(--panel); }
+/* The lowest windows: the words around a command give way, not the command. One to be careful with is never folded there. */
+@media (max-height: 520px) {
+  .perm-stack { max-height: min(240px, calc(100vh - 205px)); }
+  .perm .about { font-size: 13px; margin: 1px 0 5px; }
+  .perm .facts { margin-bottom: 5px; }
+  .perm.careful .more { display: none; }
+  .perm pre { max-height: clamp(40px, calc(100vh - 355px), 90px); }
+}
 
 .composer { padding: 8px 24px 16px; position: relative; }
 .composer-box { container-type: inline-size; border: 1px solid var(--line-2); background: var(--panel); border-radius: 12px; padding: 10px 10px 8px; display: flex; flex-direction: column; gap: 4px; }

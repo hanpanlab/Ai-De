@@ -2,6 +2,7 @@
 // with the panel or when another project is open; its edits are kept here and are in it again when it is back.
 import { useSyncExternalStore } from 'react';
 import { closed, isUnder, moved, opened, restored, type OpenFiles } from './filetabs';
+import type { Place } from './place';
 import { drafts } from './unsaved';
 
 export interface KeptEdit {
@@ -60,12 +61,6 @@ export function useOpenFiles(project: string | undefined): OpenFiles | undefined
   return project ? filesOf(project) : undefined;
 }
 
-/** A place in a file: its line from 1, and there from 0 what is to be marked. */
-export interface Place {
-  line: number;
-  col?: number;
-  len?: number;
-}
 const places = new Map<string, Place>();
 /** Where the editor of a file is to go now. Told once: after that it is where the user left it. */
 export function takePlace(project: string, rel: string): Place | undefined {
@@ -75,8 +70,10 @@ export function takePlace(project: string, rel: string): Place | undefined {
 }
 
 export function showFile(project: string, rel: string, at?: Place): void {
-  if (at) places.set(editKey(project, rel), at);
-  put(project, opened(filesOf(project), rel, (x) => hasEdits(project, x)));
+  const now = opened(filesOf(project), rel, (x) => hasEdits(project, x));
+  // By the name of its tab, which may have other capitals.
+  if (at) places.set(editKey(project, now.recent[0]), at);
+  put(project, now);
 }
 /** Closes a file, or all of a folder, and lets go of what was not saved: ask first. */
 export function closeFiles(project: string, entry: string): void {
