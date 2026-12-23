@@ -157,9 +157,44 @@ async function startedTwice(gap: number | 'closing') {
   // The other one says why it ended: it found this one.
   return { gap, over, alive, answered, found: said.includes('이미 실행 중인') };
 }
+/** A server that hung until another one had taken over its settings folder, and then goes on. */
+async function cameBack() {
+  const dir = path.join(base, 'back');
+  mkdirSync(dir, { recursive: true });
+  const config = path.join(dir, 'config.json');
+  writeFileSync(config, JSON.stringify({ profiles: [] }));
+  const [hang, go, stall] = ['hang', 'go', 'stall.mjs'].map((n) => path.join(dir, n));
+  // It stands still from when `hang` is there until `go` is.
+  writeFileSync(stall, `import { existsSync } from 'node:fs';\nconst nap = new Int32Array(new SharedArrayBuffer(4));\nsetInterval(() => { if (existsSync(${JSON.stringify(hang)})) while (!existsSync(${JSON.stringify(go)})) Atomics.wait(nap, 0, 0, 100); }, 50).unref();\n`);
+  const p = spawn(process.execPath, ['--import', `file:///${stall.replace(/\\/g, '/')}`, 'dist/server.js', '--no-open', '--keep-alive', '--port', '0'], {
+    cwd: path.resolve(import.meta.dirname, '..'),
+    env: { ...startEnv, AI_DE_DATA_DIR: dir, GIT_CONFIG_GLOBAL: gitGlobal },
+    stdio: 'ignore',
+  });
+  const ended = new Promise<unknown>((r) => p.on('exit', r));
+  const info = path.join(dir, 'server.json');
+  for (let i = 0; i < 150 && !existsSync(info); i++) await sleep(100);
+  await sleep(500);
+  const first = JSON.parse(readFileSync(info, 'utf8')) as { port: number; token: string };
+  writeFileSync(hang, '');
+  await sleep(300);
+  // As the next one does: its number in server.json, and settings of its own. This test stands in for it.
+  writeFileSync(info, JSON.stringify({ ...first, pid: process.pid }));
+  writeFileSync(config, JSON.stringify({ profiles: [], theirs: true }));
+  // Asked of it while it hangs: answered once it goes on, and not to be saved.
+  const late = fetch(`http://127.0.0.1:${first.port}/api/profiles.save`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-ai-de-token': first.token }, body: JSON.stringify({ profiles: [] }) }).then((r) => r.text(), (e) => String(e));
+  await sleep(9000);
+  writeFileSync(go, '');
+  const how = await Promise.race([ended.then(() => 'ended'), sleep(15000).then(() => 'still there')]);
+  if (how !== 'ended') p.kill();
+  return { how, kept: /theirs/.test(readFileSync(config, 'utf8')) && JSON.parse(readFileSync(info, 'utf8')).pid === process.pid, late: (await late).slice(0, 200) };
+}
+
 // Mostly waiting: it runs beside the rest.
 const closing = startedTwice('closing');
 closing.catch(() => undefined);
+const back = cameBack();
+back.catch(() => undefined);
 
 // server.json is written before the start project has opened (a busy machine takes a while): wait for it.
 for (let i = 0; i < 150 && !(await api('state', {})).result?.room && exited === undefined; i++) await sleep(100);
@@ -173,6 +208,17 @@ try {
   check(exited === undefined, 'the server is still running after them', String(exited));
   const ui = await req('GET', '/');
   check(ui.status === 200, 'normal requests still work', String(ui.status));
+
+  // 1b. A window that shows another project than the open one (another window went on to it) changes nothing in it.
+  const shown = (await api('state', {})).result.room.projectDir;
+  const stale = path.join(base, 'elsewhere');
+  const asks: [string, object][] = [['fs.create', { rel: 'made.txt' }], ['fs.rename', { from: 'utf8.txt', to: 'moved.txt' }], ['fs.delete', { rel: 'utf8.txt' }], ['fs.write', { rel: 'utf8.txt', text: 'x', eol: 'lf' }], ['git.push', {}], ['instructions.save', { project: 'x' }]];
+  const refused = await Promise.all(asks.map(([a, b]) => api(a, { ...b, inProject: stale })));
+  check(refused.every((r) => !r.ok && /다른 창에서 프로젝트를 바꿨어요/.test(r.error)) && existsSync(path.join(proj, 'utf8.txt')) && !existsSync(path.join(proj, 'made.txt')) && !existsSync(path.join(proj, 'moved.txt')), 'what a window asks for the project it shows never lands in another one', JSON.stringify(refused.map((r) => r.ok)));
+  const looks = [await api('fs.read', { rel: 'utf8.txt', inProject: shown }), await api('fs.folders', { inProject: stale }), await api('room.stop', { inProject: stale })];
+  check(looks.every((r) => r.ok), "the open project's own window goes on, and what no project is needed for works anyway", JSON.stringify(looks.map((r) => r.ok)));
+  const many = await api('room.post', { text: 'x', attachments: Array.from({ length: 21 }, () => ({ id: 'a' })) });
+  check(!many.ok && /20장까지/.test(many.error), 'more pictures than one message takes are refused, not dropped without a word', JSON.stringify(many.error));
 
   // 2. A CP949 file opens read-only, shown decoded, and the server refuses to save over it.
   const r = await api('fs.read', { rel: 'cp949.txt' });
@@ -680,6 +726,9 @@ try {
   for (const r of await Promise.all([startedTwice(0), startedTwice(150)])) check(r.over !== 'none' && r.found && r.alive, `started twice ${r.gap} ms apart: one server is left`, JSON.stringify(r));
   const c = await closing;
   check(c.over === 'a' && c.alive && !c.answered, 'started again while it closes: the closing one no longer answers, and a new one takes over', JSON.stringify(c));
+
+  const b = await back;
+  check(b.how === 'ended' && b.kept, 'a server that hung until another one took over ends, and leaves the files to that one', JSON.stringify(b));
 
   // 6. Release updates check the download against the release's SHA256.
   const hex = 'ab'.repeat(32);

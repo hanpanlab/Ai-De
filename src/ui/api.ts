@@ -33,7 +33,7 @@ async function send(action: string, body: Record<string, unknown>): Promise<any>
     if (r.status !== 401) j = await r.json();
   } catch {
     // The browser's own words for it ("Failed to fetch") tell the user nothing.
-    throw new Error('Ai-De 서버에 연결하지 못했어요. 잠시 뒤에 다시 해 보고, 계속 안 되면 창을 닫고 다시 실행해 주세요.');
+    throw Object.assign(new Error('Ai-De 서버에 연결하지 못했어요. 잠시 뒤에 다시 해 보고, 계속 안 되면 창을 닫고 다시 실행해 주세요.'), { offline: true });
   }
   if (r.status === 401) throw new Error('인증이 끝났어요. 창을 닫고 Ai-De를 다시 실행해 주세요.');
   return j;
@@ -46,7 +46,11 @@ interface Waiting {
   /** Being asked for now; `again`: told of meanwhile, so what comes back may be too old to say. */
   asking?: boolean;
   again?: boolean;
+  /** Since when the server can't be reached for it. */
+  lost?: number;
 }
+/** How long an answer is waited for while the server can't be reached. */
+const LOST_MS = 60_000;
 const waiting = new Map<string, Waiting>();
 /** Answers told of before the number they belong to got here; other windows' numbers are among them. */
 const early = new Set<string>();
@@ -69,12 +73,19 @@ async function fetchAnswer(id: string): Promise<void> {
     do {
       w.again = false;
       j = await send('answer', { id });
+      w.lost = undefined;
     } while (j.ok && j.result.waiting && w.again);
     w.asking = false;
     if (j.ok && j.result.waiting) return;
     waiting.delete(id);
     w.done(j.ok ? JSON.parse(j.result.text) : j);
-  } catch (e) {
+  } catch (e: any) {
+    w.asking = false;
+    // The work goes on without the connection, and the server keeps its answer: asked for again until it can be reached.
+    if (e?.offline && Date.now() - (w.lost ??= Date.now()) < LOST_MS) {
+      window.setTimeout(() => waiting.has(id) && void fetchAnswer(id), 2000);
+      return;
+    }
     waiting.delete(id);
     w.fail(e);
   }
@@ -92,17 +103,21 @@ const askAgain = () => {
   for (const id of [...waiting.keys()]) void fetchAnswer(id);
 };
 
+/** The project this page shows. A request says it, so that one meant for a project never lands in another. */
+export const page: { project?: string } = {};
+
 export async function call<T = any>(action: string, body: Record<string, unknown> = {}): Promise<T> {
   // The server is a hidden program, so Windows would put that window behind this one. The app window has the
   // foreground now (the user just clicked), so it tells Windows to let the next window come up in front.
   if (OUTSIDE.has(action)) (window as any).chrome?.webview?.postMessage('outside');
-  let j = await send(action, body);
+  let j = await send(action, { inProject: page.project, ...body });
   if (j.later) j = await answerOf(j.later);
   if (!j.ok) {
     const err: Error & { code?: string } = new Error(j.error ?? '알 수 없는 오류');
     err.code = j.code;
     throw err;
   }
+  if (action === 'project.open' && typeof j.result === 'string') page.project = j.result;
   return j.result as T;
 }
 
@@ -131,6 +146,7 @@ export function connectEvents(onEvent: (ev: any) => void, onStatus: (connected: 
     es.onmessage = (m) => {
       try {
         const ev = JSON.parse(m.data);
+        if (ev.type === 'state') page.project = ev.state?.room?.projectDir;
         if (ev.type === 'answer') void fetchAnswer(ev.id);
         else onEvent(ev);
       } catch {

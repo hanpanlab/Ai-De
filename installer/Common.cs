@@ -179,6 +179,20 @@ static class Common
         return found.Count;
     }
 
+    /// <summary>
+    /// Runs cmd.exe commands that go on after this program has ended. They name the folder as %AI_DE_DIR%: written out, a
+    /// % in its own name would be read as a variable's.
+    /// </summary>
+    public static void CmdOn(string dir, string commands)
+    {
+        ProcessStartInfo psi = new ProcessStartInfo("cmd.exe", "/d /c " + commands);
+        psi.EnvironmentVariables["AI_DE_DIR"] = dir;
+        psi.CreateNoWindow = true;
+        psi.UseShellExecute = false;
+        psi.WorkingDirectory = Path.GetTempPath();
+        Process.Start(psi);
+    }
+
     public static Dictionary<string, string> ReadIni(string file)
     {
         Dictionary<string, string> d = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);

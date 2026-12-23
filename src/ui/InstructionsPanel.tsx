@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { page } from './api';
 import { useUnsaved } from './unsaved';
 import { LoadFailed, useApp, useModalKeys } from './util';
 
@@ -21,8 +22,11 @@ export function InstructionsPanel({ onClose }: { onClose: () => void }) {
   const [saving, setSaving] = useState(false);
 
   const [failed, setFailed] = useState(false);
+  /** Whose project text this is: another window may open another project before it is saved. */
+  const of = useRef<string>(undefined);
   const load = () => {
     setFailed(false);
+    of.current = page.project;
     void act<InstructionsData>('instructions.get').then((d) => {
       if (!d) return setFailed(true);
       setData(d);
@@ -38,9 +42,9 @@ export function InstructionsPanel({ onClose }: { onClose: () => void }) {
   const save = async () => {
     if (!data) return;
     setSaving(true);
-    const body: Record<string, string> = {};
+    const body: Record<string, string | undefined> = {};
     if (global !== data.global) body.global = global;
-    if (project !== data.project && data.projectFile) body.project = project;
+    if (project !== data.project && data.projectFile) Object.assign(body, { project, inProject: of.current });
     const r = await act('instructions.save', body);
     setSaving(false);
     if (r !== undefined) {

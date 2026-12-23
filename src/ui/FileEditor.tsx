@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { MenuButton } from './Menu';
-import { call } from './api';
+import { call, page } from './api';
 import { createEditor, type EditorHandle } from './codemirror';
 import { EmptyState } from './Mascot';
+import { keepEdit, keptEdit, letEditGo } from './unsaved';
 import { bumpFs, useApp, useFsVersion } from './util';
 
 interface FileData {
@@ -17,8 +18,8 @@ interface FileData {
   bom: boolean;
 }
 
-/** Read by App before switching files, so unsaved edits aren't dropped silently. */
-export const editorGuard = { dirty: false };
+/** Read by App before switching files, so unsaved edits aren't dropped silently. `letGo`: the user said to open another project without them. */
+export const editorGuard = { dirty: false, letGo: false };
 
 export function FileEditor({ rel }: { rel: string | null }) {
   const { state, act, toast, confirm, promptText, openFile } = useApp();
@@ -31,6 +32,10 @@ export function FileEditor({ rel }: { rel: string | null }) {
   const holder = useRef<HTMLDivElement>(null);
   const ed = useRef<EditorHandle | null>(null);
   const savedText = useRef('');
+  /** What the editor begins with: the file, or the edits kept from before. */
+  const startText = useRef('');
+  /** The project of the file: this editor is made anew for another one. */
+  const [project] = useState(state.room?.projectDir);
   const dataRef = useRef<FileData | null>(null);
   dataRef.current = data;
   // Counts up whenever what is being read is no longer wanted: another file, a newer read, a save. An answer that comes
@@ -40,6 +45,7 @@ export function FileEditor({ rel }: { rel: string | null }) {
 
   const setDirty = (v: boolean) => {
     editorGuard.dirty = v;
+    if (v) editorGuard.letGo = false;
     setDirtyState(v);
   };
 
@@ -52,10 +58,16 @@ export function FileEditor({ rel }: { rel: string | null }) {
       if (mine !== turn.current) return;
       turn.current++;
       savedText.current = r.text;
-      setData(r);
+      // Edits kept when another window went to another project: they are back in the editor.
+      const kept = project && !r.binary && !r.truncated && !r.legacy ? keptEdit(project) : undefined;
+      const back = kept?.rel === path ? kept : undefined;
+      if (back) letEditGo(project!);
+      const edited = !!back && back.text !== r.text;
+      startText.current = edited ? back.text : r.text;
+      setData(edited ? { ...r, mtimeMs: back.mtimeMs } : r);
       setLoadErr(null);
-      setDirty(false);
-      setChangedOnDisk(false);
+      setDirty(edited);
+      setChangedOnDisk(edited && Math.abs(r.mtimeMs - back.mtimeMs) > 1);
       setLoadId((n) => n + 1);
     } catch (e: any) {
       if (mine !== turn.current) return;
@@ -74,7 +86,13 @@ export function FileEditor({ rel }: { rel: string | null }) {
     if (rel) void load(rel);
     return () => {
       turn.current++;
-      editorGuard.dirty = false;
+      // Another window went to another project, or the server started again and has none open yet, and nobody here was
+      // asked about the edits: kept for when it is back.
+      if (rel && project && editorGuard.dirty && !editorGuard.letGo && page.project !== project && ed.current && dataRef.current) {
+        keepEdit(project, { rel, text: ed.current.getText(), mtimeMs: dataRef.current.mtimeMs });
+        if (page.project) toast(`다른 창에서 프로젝트를 바꿨어요. ${rel}의 저장하지 않은 편집은 남겨 뒀어요. 이 프로젝트를 다시 열면 이어서 고칠 수 있어요.`);
+      }
+      editorGuard.dirty = editorGuard.letGo = false;
     };
   }, [rel]);
 
@@ -128,7 +146,7 @@ export function FileEditor({ rel }: { rel: string | null }) {
   useEffect(() => {
     if (!editable || !holder.current || !rel) return;
     const h = createEditor(holder.current, {
-      text: savedText.current,
+      text: startText.current,
       rel,
       onChange: (t) => setDirty(t !== savedText.current),
       onSave: () => void saveRef.current(),
@@ -155,7 +173,7 @@ export function FileEditor({ rel }: { rel: string | null }) {
           setChangedOnDisk(true);
           return;
         }
-        savedText.current = r.text;
+        savedText.current = startText.current = r.text;
         setData(r);
         const canEdit = (f: FileData) => !f.binary && !f.truncated && !f.legacy;
         if (ed.current && canEdit(r) && canEdit(d)) ed.current.setText(r.text);

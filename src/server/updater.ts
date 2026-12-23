@@ -6,7 +6,7 @@
 //   and starts the new version.
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { createReadStream, createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { createReadStream, createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync, statSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
@@ -169,7 +169,15 @@ export class Updater {
 
   /** Git mode: kept in .git (not the work tree) from a successful pull until the build after it succeeds. */
   private get pendingFile(): string {
-    return path.join(this.appRoot, '.git', 'ai-de-update-pending.json');
+    const dot = path.join(this.appRoot, '.git');
+    let dir = dot;
+    try {
+      // In a worktree, or a submodule, it is a file that names the folder.
+      if (statSync(dot).isFile()) dir = path.resolve(this.appRoot, /^gitdir:\s*(.+)$/m.exec(readFileSync(dot, 'utf8'))![1].trim());
+    } catch {
+      /* read and written there, and told of, as any other */
+    }
+    return path.join(dir, 'ai-de-update-pending.json');
   }
 
   private readPending(): { install: boolean } | undefined {

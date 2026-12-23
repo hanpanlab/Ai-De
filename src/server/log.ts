@@ -32,6 +32,10 @@ const PATTERNS: [RegExp, string][] = [
   [/\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{4,}(?:\.[A-Za-z0-9_-]*)?/g, HIDDEN],
   [/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi, `$1 ${HIDDEN}`],
   [/((?:api[-_ ]?key|access[-_ ]?key|token|secret|password|passwd|authorization|cookie)["']?\s{0,3}[:=]\s{0,3}["']?)(?!\(가림\)|Bearer |Basic )[^\s"',;&]{6,}/gi, `$1${HIDDEN}`],
+  // The same as a switch of a command, with a space between: "--api-key x", "mysql -u root -px", "curl -u name:x".
+  [/((?:^|\s)--?(?:[a-z][\w-]{0,30}[-_])?(?:api-?key|key|token|secret|password|passwd|pass)\s{1,3}["']?)(?!-|\(가림\))[^\s"',;&]{4,}/gi, `$1${HIDDEN}`],
+  [/(\bmysql(?:dump|admin)?(?:\.exe)?\b[^\n|;&]{0,300}?\s-p["']?)[^\s"']{3,}/gi, `$1${HIDDEN}`],
+  [/(\s-u\s{1,3}["']?[^\s:"']{1,100}:)[^\s"']{3,}/g, `$1${HIDDEN}`],
   [/[\w.+-]{1,64}@(?:[\w-]{1,63}\.){1,5}[A-Za-z]{2,24}\b/g, '(메일)'],
 ];
 

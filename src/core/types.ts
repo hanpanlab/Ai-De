@@ -78,6 +78,8 @@ export interface ToolDetail {
   diffs?: { path: string; text: string }[];
   /** Images the tool gave back (a browser's screenshot), saved as the project's attachments. */
   images?: { id: string; mime: string }[];
+  /** The whole command, where the event's `brief` has only the start of it. */
+  command?: string;
 }
 
 /** A file that differs between two checkpoints. status: A added, M modified, D deleted. */
@@ -108,6 +110,9 @@ export interface TurnFiles {
   added?: number;
   removed?: number;
 }
+
+/** How many images one message takes. */
+export const MAX_ATTACHMENTS = 20;
 
 /** An image the user attached to a message; the file lives in the project's data folder (attachments/<id>). */
 export interface Attachment {
@@ -256,8 +261,8 @@ export interface JobPart {
   reviewer?: string;
   /** What came of it, in its agent's words. */
   result?: string;
-  /** The check command it has passed, and at which commit. */
-  checked?: { command: string; commit?: string };
+  /** The check command it has passed, and at which commit; `alone`: without the uncommitted changes of its folder. */
+  checked?: { command: string; commit?: string; alone?: boolean };
   /** The user takes it as it is, whatever the check or the review said. */
   asIs?: boolean;
   /** Of the whole: a merge found that it conflicts with the project's latest commit, and nobody has resolved that yet. */
@@ -472,6 +477,8 @@ export interface RoomSettings {
   reviewerId?: string;
   /** Setup and merge commands for parallel tasks. */
   hooks?: TaskHooks;
+  /** New files and folders ("report/") the user said this check command makes: a merge doesn't ask about losing them again. */
+  checkMakes?: { command: string; names: string[] };
   /** Leader mode ('parallel'): the leader's plan waits for the user, who can change it, before it starts. */
   taskApproval?: boolean;
   /** Leader mode: how often a part is sent back to its agent before the user is asked. */
@@ -589,6 +596,8 @@ export interface DriverEvents {
   onTool(ev: ToolEvent, detail?: ToolDetail): void;
   /** An image in a tool's result (base64): kept as a file, the id goes in the tool's details. */
   onImage?(data: string): { id: string; mime: string } | undefined;
+  /** The oldest part of the conversation was left out: with it, the model could not take the message. */
+  onForgot?(): void;
   /** Resolve with the chosen optionId, or null to cancel. */
   onPermission(req: PermissionAsk): Promise<string | null>;
 }
@@ -596,6 +605,11 @@ export interface DriverEvents {
 /** A prompt refused before it reached the agent (busy, mode not set, no session): the room keeps its messages unsent. */
 export class NotSentError extends Error {
   readonly notSent = true;
+}
+
+/** A message that is by itself longer than the model can take: a shorter one may go through. */
+export class TooLongError extends Error {
+  readonly tooLong = true;
 }
 
 export interface PromptResult {

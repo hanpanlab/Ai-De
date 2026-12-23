@@ -458,7 +458,7 @@ export function onEnded(child: ChildProcess, done: (code: number | null, left: b
 }
 
 /** `killed`: stopped at the time limit (its exit code then says nothing). */
-export function run(file: string, args: string[], cwd: string, timeoutMs = 60000, input?: string): Promise<{ code: number; stdout: string; stderr: string; killed?: boolean }> {
+export function run(file: string, args: string[], cwd: string, timeoutMs = 60000, input?: string): Promise<{ code: number; stdout: string; stderr: string; killed?: boolean; cut?: boolean }> {
   return new Promise((resolve) => {
     let late = false;
     const child = execFile(programPath(file), args, { cwd, windowsHide: true, maxBuffer: 32 * 1024 * 1024, encoding: 'utf8' }, (err: any, stdout, stderr) => {
@@ -468,6 +468,7 @@ export function run(file: string, args: string[], cwd: string, timeoutMs = 60000
         stdout: String(stdout ?? ''),
         stderr: String(stderr ?? (err?.message ?? '')),
         ...(err && (late || err.killed) ? { killed: true } : {}),
+        ...((err as any)?.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' ? { cut: true } : {}),
       });
     });
     const limit = endAt(child, timeoutMs, () => (late = true));

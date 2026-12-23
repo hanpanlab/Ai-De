@@ -104,7 +104,7 @@ function GitFlow({ onReady, onDone, onReload }: { onReady: () => void; onDone: (
   };
   const commit = () =>
     run('커밋', async () => {
-      const r = await act<{ commit: string }>('git.commit', { message: msg, paths: [...picked] });
+      const r = await act<{ commit: string }>('git.commit', { message: msg, paths: [...picked], branch: st.branch });
       if (r) {
         setMsg((now) => (now === msg ? '' : now));
         toast(`커밋했어요 (${r.commit})`, 'info');
@@ -120,13 +120,13 @@ function GitFlow({ onReady, onDone, onReload }: { onReady: () => void; onDone: (
     const name = await promptText({ title: '새 브랜치', body: '지금 상태 그대로 새 브랜치로 옮겨요. 바뀐 파일은 그대로 남아요.', placeholder: 'feature/할-일', ok: '만들기' });
     if (name) await run('브랜치', async () => (await act('git.branch', { name })) !== undefined && toast(`브랜치 ${name}로 옮겼어요`, 'info'));
   };
-  const doPush = () => run('push', async () => (await act('git.push')) !== undefined && toast('올렸어요', 'info'));
+  const doPush = () => run('push', async () => (await act('git.push', { branch: st.branch })) !== undefined && toast('올렸어요', 'info'));
   const pr = async () => {
     if (st.branch === 'main' || st.branch === 'master') {
       if (!(await confirm({ title: 'PR 만들기', body: `지금 브랜치가 ${st.branch}예요. 보통은 새 브랜치를 만들어 커밋한 뒤에 PR을 만들어요. 그래도 만들어 볼까요?`, ok: '만들기' }))) return;
     }
     await run('PR', async () => {
-      const url = await act<string>('git.pr', {});
+      const url = await act<string>('git.pr', { branch: st.branch });
       if (url) {
         toast('PR을 만들었어요', 'info');
         if (/^https:\/\//.test(url)) window.open(url, '_blank', 'noopener');

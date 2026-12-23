@@ -52,7 +52,8 @@ const KEEP_DAYS = 30;
 const KEEP_LAST = 50;
 const DAY_MS = 24 * 3600 * 1000;
 const GONE = `되돌리기 기록이 지워졌어요. ${KEEP_DAYS}일이 지난 기록은 최근 ${KEEP_LAST}개만 남겨 둬요.`;
-const SHA_RE = /^[0-9a-f]{40}$/;
+/** Longer where the user's git is set to make its repositories with SHA-256 (init.defaultObjectFormat). */
+const SHA_RE = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
 
 interface GitResult {
   code: number;

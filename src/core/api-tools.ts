@@ -307,6 +307,9 @@ export async function runTool(name: string, args: any, ctx: ToolCtx): Promise<To
   };
   try {
     if ((def.kind === 'edit' || def.kind === 'execute') && !ctx.canWrite) return advisorOnly;
+    // Taken for empty, content a model left out would empty the file.
+    const missing = (def.parameters.required as string[]).filter((k) => typeof args?.[k] !== 'string');
+    if (missing.length) return { ok: false, output: `${missing.join(', ')}이(가) 빠졌거나 글자가 아니라서 아무것도 하지 않았어. 넣어서 다시 불러 줘` };
     switch (name) {
       case 'list_files': {
         const dir = await readablePath(ctx.cwd, args?.path);

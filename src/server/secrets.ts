@@ -50,10 +50,14 @@ export class SecretStore {
     return Object.keys(this.load());
   }
 
-  /** Saves one key (empty deletes it). One at a time, in the order asked: each reads the file, so none undoes another. */
-  set(name: string, value: string): Promise<void> {
+  /**
+   * Saves one key (empty deletes it). One at a time, in the order asked: each reads the file, so none undoes another.
+   * `ok` has the last word, right before the key changes: when it throws, nothing does.
+   */
+  set(name: string, value: string, ok?: () => void): Promise<void> {
     const run = this.saving.then(async () => {
       const blob = value ? await ps(PS_PROTECT, Buffer.from(value, 'utf8').toString('base64')) : undefined;
+      ok?.();
       const all = this.load();
       if (blob) all[name] = blob;
       else delete all[name];
@@ -63,6 +67,20 @@ export class SecretStore {
     });
     this.saving = run.catch(() => undefined);
     return run;
+  }
+
+  /** A key as it is saved, to put back with `restore`. */
+  saved(name: string): { blob?: string; value?: string } {
+    return { blob: this.load()[name], value: this.cache.get(name) };
+  }
+
+  restore(name: string, was: { blob?: string; value?: string }): void {
+    const all = this.load();
+    if (was.blob) all[name] = was.blob;
+    else delete all[name];
+    writeFileAtomic(this.file, JSON.stringify(all, null, 2));
+    if (was.value) this.cache.set(name, was.value);
+    else this.cache.delete(name);
   }
 
   async get(name: string): Promise<string | undefined> {

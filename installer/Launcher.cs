@@ -88,16 +88,12 @@ static class Launcher
             try { Registry.CurrentUser.DeleteSubKeyTree(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\" + reg, false); } catch { }
 
         // This exe is running from the folder, so a short-lived cmd removes the known parts after it exits.
-        string q = "\"" + dir + "\\";
-        string cmd = "/d /c ping -n 3 127.0.0.1 >nul & rmdir /s /q " + q + "app\" & rmdir /s /q " + q + "runtime\" & rmdir /s /q " + q + "window\" & rmdir /s /q " + q + "tools\" & del /f /q " + q + "Ai-De.exe\" " + q + "install.ini\" & rmdir \"" + dir + "\"";
-        ProcessStartInfo psi = new ProcessStartInfo("cmd.exe", cmd);
-        psi.CreateNoWindow = true;
-        psi.UseShellExecute = false;
-        psi.WorkingDirectory = Path.GetTempPath();
+        string q = "\"%AI_DE_DIR%\\";
+        string cmd = "ping -n 3 127.0.0.1 >nul & rmdir /s /q " + q + "app\" & rmdir /s /q " + q + "runtime\" & rmdir /s /q " + q + "window\" & rmdir /s /q " + q + "tools\" & del /f /q " + q + "Ai-De.exe\" " + q + "install.ini\" & rmdir \"%AI_DE_DIR%\"";
         // The message first: while it is open this exe still runs from the folder, so a delete started before it would
         // leave Ai-De.exe and the folder behind (and the uninstall entry is already gone).
         if (!silent) Ui.Ask(Common.AppName + "를 제거했어요.", Common.AppName, Ui.Kind.Info, false);
-        Process.Start(psi);
+        Common.CmdOn(dir, cmd);
         return 0;
     }
 }

@@ -7,14 +7,14 @@ import { Mascot } from './Mascot';
 import { MenuButton, PopButton } from './Menu';
 import { PluginsPanel } from './PluginsPanel';
 import { UpdatePanel } from './UpdatePanel';
-import { call, connectEvents, windowId } from './api';
+import { call, connectEvents, page, windowId } from './api';
 import { Boundary } from './Boundary';
 import { Chat } from './Chat';
 import { closeStep } from './closing';
 import { FolderPicker } from './FolderPicker';
 import { Guide } from './Guide';
 import { editorGuard } from './FileEditor';
-import { drafted, longDraft, unsavedForms } from './unsaved';
+import { drafted, keptEdit, keptEdits, longDraft, unsavedForms } from './unsaved';
 import { RightPanel } from './RightPanel';
 import { SetupsPanel } from './SetupsPanel';
 import { EnvPanel } from './EnvPanel';
@@ -91,9 +91,11 @@ export function App() {
   /** Which question it is: the next one starts afresh, not with what was typed for the one before it. */
   const asked = useRef(0);
   /** One question at a time: a new one takes the place of the one open, which then counts as cancelled. */
+  const askedIn = useRef<string>(undefined);
   const ask = useCallback((d: DialogState | null) => {
     if (d) openDialog.current?.resolve(null);
     openDialog.current = d;
+    askedIn.current = page.project;
     asked.current++;
     setDialog(d);
   }, []);
@@ -125,9 +127,20 @@ export function App() {
     setRightOpen(!rightOpen);
   };
 
-  // Another project: the open file was this project's (its edits were asked about before the switch).
+  // Another project: the open file was the other one's (its edits were asked about before the switch, or are kept when
+  // another window made it), and so was an open question. Edits kept from before open again.
   const projectDir = state.room?.projectDir;
-  useEffect(() => setFileRel(null), [projectDir]);
+  useEffect(() => {
+    if (openDialog.current && askedIn.current !== projectDir) {
+      openDialog.current.resolve(null);
+      ask(null);
+    }
+    const kept = keptEdit(projectDir);
+    setFileRel(kept?.rel ?? null);
+    if (!kept) return;
+    setTab('file');
+    setRightOpen(true);
+  }, [projectDir]);
 
   // After an update the server restarts with a new build; reload so the window runs the new UI too.
   useEffect(() => {
@@ -135,7 +148,7 @@ export function App() {
     if (!firstBuild.current) firstBuild.current = state.buildId;
     else if (firstBuild.current !== state.buildId) {
       // Edits and changed settings would go with the page: the user reloads it when they are ready.
-      if (editorGuard.dirty || unsavedForms().length) setNewBuild(true);
+      if (editorGuard.dirty || keptEdits().length || unsavedForms().length) setNewBuild(true);
       else location.reload();
     }
   }, [state.buildId]);
@@ -153,7 +166,7 @@ export function App() {
   };
 
   /** What a close or a reload of the page would lose. */
-  const unsavedNow = () => [...(editorGuard.dirty ? [`${fileRelRef.current ?? '파일'} 편집`] : []), ...unsavedForms()];
+  const unsavedNow = () => [...(editorGuard.dirty ? [`${fileRelRef.current ?? '파일'} 편집`] : []), ...keptEdits().map((e) => `${e.rel} 편집`), ...unsavedForms()];
 
   // The app window's close button (and Alt+F4) asks here first: see installer/Window.cs. The last window hides, with
   // everything in it as it is, and the app goes on; `quit` (the menu, or the icon by the clock) ends it.
@@ -320,7 +333,10 @@ export function App() {
   const act = useCallback(
     async <T,>(action: string, body: Record<string, unknown> = {}): Promise<T | undefined> => {
       // Wherever a project switch starts, the open file's unsaved edits are asked about first.
-      if (action === 'project.open' && !(await dropEdits('다른 프로젝트를 열까요'))) return undefined;
+      if (action === 'project.open') {
+        if (!(await dropEdits('다른 프로젝트를 열까요'))) return undefined;
+        editorGuard.letGo = editorGuard.dirty;
+      }
       for (;;) {
         if (OPENING.has(action)) setOpening((n) => n + 1);
         try {
@@ -331,10 +347,14 @@ export function App() {
             const yes = await new Promise<boolean>((resolve) =>
               ask({ title: '믿는 폴더인가요?', body: e.message, ok: '믿고 열기', danger: true, resolve: (v) => resolve(v === true) }),
             );
-            if (!yes) return undefined;
+            if (!yes) {
+              editorGuard.letGo = false;
+              return undefined;
+            }
             body = { ...body, trustGit: true };
             continue;
           }
+          if (action === 'project.open') editorGuard.letGo = false;
           toast(e?.message ?? String(e));
           return undefined;
         }

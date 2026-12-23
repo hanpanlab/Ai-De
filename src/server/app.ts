@@ -4,6 +4,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, promises as fsp, readdirSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 import { AcpDriver, type LoginMethod } from '../core/acp-driver';
 import { ApiDriver, listApiModels } from '../core/api-driver';
 import { Checkpoints } from '../core/checkpoints';
@@ -17,7 +18,7 @@ import { killTree, nodeRuntime, onEnded, programPath, resolveCommand, run, runti
 import { TOOL_COMMANDS, TOOLS, type ToolId } from '../core/providers';
 import { BRIDGE_SERVER, Room, taskDir } from '../core/room';
 import { envCheck, gitIdentity, initRepo, leadsOut, risky, setGitIdentity, type EnvItem, type WindowInfo } from './envcheck';
-import { castOf, type AgentProfile, type Attachment, type Cast, type ChatMessage, type PrStatus, type RoomEvent, type RoomSettings, type StartSetup, type TaskInfo, type ToolDetail } from '../core/types';
+import { castOf, MAX_ATTACHMENTS, type AgentProfile, type Attachment, type Cast, type ChatMessage, type PrStatus, type RoomEvent, type RoomSettings, type StartSetup, type TaskInfo, type ToolDetail } from '../core/types';
 import { acpMcpServers, BROWSER_MANIFEST, EXAMPLE_MANIFEST, expandCommand, loadPlugins, MANIFEST, pluginFingerprint, pluginInfo, type LoadedPlugin } from './plugins';
 import { readJsonFile, writeFileAtomic } from './files';
 import { listFolders, warmFolders, type FolderListing } from './folders';
@@ -963,12 +964,18 @@ export class App {
     // Said before the agent is asked: a turn of its would be spent on a conversation that can't open.
     this.assertIdle();
     const oldTitle = proj.data.sessions.find((x) => x.id === proj.data.activeSession)?.title ?? '이전 대화';
-    const transcript = room.transcript(120_000);
-    if (!transcript.trim()) throw new Error('요약할 대화가 없어요');
+    if (!room.transcript(1000).trim()) throw new Error('요약할 대화가 없어요');
     // A message sent meanwhile would start a turn the moment the summary is in, and the new conversation could not open.
     this.summarizing = true;
     try {
-      await this.summarizeWith(room, proj, agentId, oldTitle, transcript);
+      for (let most = 120_000; ; most /= 2) {
+        try {
+          return await this.summarizeWith(room, proj, agentId, oldTitle, room.transcript(most));
+        } catch (e: any) {
+          // Longer than this model takes in one message (a small one, often a local one): the newest part of it.
+          if (!e?.tooLong || most < 10_000) throw e;
+        }
+      }
     } finally {
       this.summarizing = false;
     }
@@ -1201,15 +1208,27 @@ export class App {
     const to = path.join(this.pluginDir, id);
     // Copying a folder that holds the plugin folder would copy into itself (another drive is never such a folder).
     if (path.relative(from, to) === '' || within(from, this.pluginDir)) throw new Error('앱의 플러그인 폴더가 들어 있는 폴더는 설치할 수 없어요');
-    if (existsSync(to)) {
-      if (!overwrite) {
-        const e: any = new Error(`"${id}" 플러그인이 이미 있어요`);
-        e.code = 'EXISTS';
-        throw e;
-      }
-      await fsp.rm(to, { recursive: true, force: true });
+    const had = existsSync(to);
+    if (had && !overwrite) {
+      const e: any = new Error(`"${id}" 플러그인이 이미 있어요`);
+      e.code = 'EXISTS';
+      throw e;
     }
-    await fsp.cp(from, to, { recursive: true, filter: (s) => path.basename(s) !== '.git' && path.basename(s) !== 'node_modules' });
+    // Copied beside it first: a file that can't be read must not cost the user the one that works.
+    const beside = path.join(this.dataDir, `plugin-${id}-${randomUUID().slice(0, 8)}`);
+    const old = `${beside}-old`;
+    try {
+      await fsp.cp(from, beside, { recursive: true, filter: (s) => path.basename(s) !== '.git' && path.basename(s) !== 'node_modules' });
+      if (had) await fsp.rename(to, old);
+      await fsp.rename(beside, to).catch(async (e) => {
+        if (had) await fsp.rename(old, to);
+        throw e;
+      });
+    } catch (e: any) {
+      await fsp.rm(beside, { recursive: true, force: true }).catch(() => undefined);
+      throw new Error(`플러그인을 설치하지 못했어요. ${had ? '전에 있던 플러그인은 그대로예요. ' : ''}플러그인 폴더의 파일을 쓰는 프로그램이 있으면 닫고 다시 해 주세요: ${e?.message ?? e}`);
+    }
+    if (had) await fsp.rm(old, { recursive: true, force: true }).catch(() => undefined);
     this.reloadPlugins();
     // A new global plugin is on at once; give running agents its MCP servers.
     if (this.plugins.find((x) => x.key === `global:${id}`)?.manifest?.mcpServers?.length) await this.room?.restartAgents();
@@ -1265,8 +1284,9 @@ export class App {
   post(text: string, ids: string[] = [], replyTo?: string): void {
     const room = this.requireRoom();
     if (this.summarizing) throw new Error('대화를 요약하는 중이에요. 끝나거나 ■ 중단한 뒤에 보내 주세요.');
+    if (ids.length > MAX_ATTACHMENTS) throw new Error(`이미지는 한 번에 ${MAX_ATTACHMENTS}장까지 보낼 수 있어요. 몇 장을 빼고 다시 보내 주세요.`);
     const atts: Attachment[] = [];
-    for (const raw of ids.slice(0, 20)) {
+    for (const raw of ids) {
       const a = raw && typeof raw === 'object' ? (raw as any) : { id: raw };
       const id = String(a.id ?? '');
       const f = this.attachmentFile(id);
@@ -1314,15 +1334,30 @@ export class App {
       if (p.driver === 'acp' && !p.command?.trim()) throw new Error(`${p.name}: 실행 명령이 비어 있어요`);
     }
     this.room?.checkProfiles(profiles);
+    const was = { profiles: this.config.profiles, key: key && this.secrets.saved(key.name) };
     if (key) {
-      await this.secrets.set(key.name, key.value).catch((e: any) => {
-        throw new Error(`API 키를 저장하지 못해서 에이전트 설정도 바꾸지 않았어요: ${e?.message ?? e}`);
+      let refused: unknown;
+      // Locking the key takes a moment, and a turn may start meanwhile: with the new key it would go to the old address.
+      const ok = () => {
+        try {
+          this.room?.checkProfiles(profiles);
+        } catch (e) {
+          throw (refused = e);
+        }
+      };
+      await this.secrets.set(key.name, key.value, ok).catch((e: any) => {
+        throw refused ?? new Error(`API 키를 저장하지 못해서 에이전트 설정도 바꾸지 않았어요: ${e?.message ?? e}`);
       });
-      // Saving the key took a moment: a turn may have started.
-      this.room?.checkProfiles(profiles);
     }
-    this.config.profiles = profiles;
-    this.saveConfig();
+    try {
+      this.room?.checkProfiles(profiles);
+      this.config.profiles = profiles;
+      this.saveConfig();
+    } catch (e) {
+      this.config.profiles = was.profiles;
+      if (key) this.secrets.restore(key.name, was.key!);
+      throw e;
+    }
     await this.room?.updateProfiles(profiles);
     this.broadcast({ type: 'state', state: this.state() });
   }
@@ -1366,6 +1401,19 @@ export class App {
   }
 
   private checks = new Map<string, (e: Error) => void>();
+  /** Agents started only to look at them or to log them in: they are in no room that would end them. */
+  private trials = new Set<AcpDriver>();
+
+  private async trial<T>(profile: AgentProfile, use: (d: AcpDriver) => Promise<T>, log: (line: string) => void = () => undefined): Promise<T> {
+    const driver = new AcpDriver(profile, this.checkDir(), log);
+    this.trials.add(driver);
+    try {
+      return await use(driver);
+    } finally {
+      await driver.dispose();
+      this.trials.delete(driver);
+    }
+  }
   /** A summary is being written for a new conversation (see summarizeToNew). */
   private summarizing = false;
 
@@ -1388,12 +1436,7 @@ export class App {
       resolveCommand(profile.command!); // says so when it isn't installed
       return { agent: own.name, methods: [{ id: 'own-login', name: `${own.name} 로그인`, description: '', kind: 'terminal' }] };
     }
-    const driver = new AcpDriver(profile, this.checkDir(), () => undefined);
-    try {
-      return await withTimeout(driver.loginInfo(), CHECK_LIMIT_MS, `${CHECK_LIMIT_MS / 1000}초 안에 시작하지 못했어요`);
-    } finally {
-      await driver.dispose();
-    }
+    return this.trial(profile, (d) => withTimeout(d.loginInfo(), CHECK_LIMIT_MS, `${CHECK_LIMIT_MS / 1000}초 안에 시작하지 못했어요`));
   }
 
   /**
@@ -1411,7 +1454,10 @@ export class App {
       const t = await this.ptys.open(room.projectDir, 'powershell', 100, 28, { label: `${profile.name} 로그인`, command: psCall(c.file, c.args), env: profile.env });
       return { terminal: t.id };
     }
-    const driver = new AcpDriver(profile, this.checkDir(), () => undefined);
+    return this.trial(profile, (d) => this.loginWith(d, profile, methodId, loginId));
+  }
+
+  private async loginWith(driver: AcpDriver, profile: AgentProfile, methodId: string, loginId: string): Promise<{ terminal?: string; notYet?: string }> {
     // Stopped: the agent goes, and what was waiting for it ends.
     if (loginId) this.checks.set(loginId, () => void driver.dispose());
     try {
@@ -1436,7 +1482,6 @@ export class App {
       return {};
     } finally {
       if (loginId) this.checks.delete(loginId);
-      await driver.dispose();
     }
   }
 
@@ -1478,21 +1523,17 @@ export class App {
         this.rememberModels(profile.id, models);
         return { agent: profile.apiFormat === 'anthropic' ? 'Anthropic API' : 'OpenAI 호환 API', models, modes: [], images: profile.sendImages ?? profile.apiFormat === 'anthropic', modelFound: want ? ids.includes(want) : undefined, ms: Date.now() - started };
       }
-      const dir = path.join(os.tmpdir(), 'ai-de-check');
-      mkdirSync(dir, { recursive: true });
       const lines: string[] = [];
-      const driver = new AcpDriver(profile, dir, (l) => lines.push(l.slice(0, 500)));
-      try {
+      const look = async (driver: AcpDriver) => {
         await Promise.race([driver.start(), stopped]);
         const info = driver.describe();
         this.rememberModels(profile.id, info.models);
         return { ...info, modelFound: want && info.models.length ? info.models.some((m) => m.id === want) : undefined, ms: Date.now() - started };
-      } catch (e: any) {
+      };
+      return await this.trial(profile, look, (l) => lines.push(l.slice(0, 500))).catch((e: any) => {
         const tail = lines.filter((l) => !/^연결됨/.test(l)).slice(-6);
         throw new Error(String(e?.message ?? e) + (tail.length ? `\n\n최근 로그:\n${tail.join('\n')}` : ''));
-      } finally {
-        await driver.dispose();
-      }
+      });
     } finally {
       clearTimeout(limit);
       if (checkId) this.checks.delete(checkId);
@@ -1832,9 +1873,14 @@ export class App {
     return room;
   }
 
-  async gitCommit(message: string, paths: string[]) {
+  /** The open project's folder. */
+  get projectDir(): string | undefined {
+    return this.room?.projectDir;
+  }
+
+  async gitCommit(message: string, paths: string[], branch?: string) {
     const room = this.gitIdle();
-    const r = await commitFiles(room.projectDir, message, paths);
+    const r = await commitFiles(room.projectDir, message, paths, branch);
     return r;
   }
 
@@ -1842,11 +1888,11 @@ export class App {
     await createBranch(this.gitIdle().projectDir, name);
   }
 
-  async gitPush() {
-    return push(this.gitIdle().projectDir);
+  async gitPush(branch?: string) {
+    return push(this.gitIdle().projectDir, branch);
   }
 
-  async gitPr(opts: { title?: string; body?: string; draft?: boolean }) {
+  async gitPr(opts: { title?: string; body?: string; draft?: boolean; branch?: string }) {
     return createPr(this.requireRoom().projectDir, opts);
   }
 
@@ -1906,9 +1952,11 @@ export class App {
     });
     this.terms.set(id, child);
     this.broadcast({ type: 'term', id, command, data: '', started: true });
-    const send = (d: Buffer) => this.broadcast({ type: 'term', id, data: d.toString('utf8') });
-    child.stdout.on('data', send);
-    child.stderr.on('data', send);
+    // A letter of several bytes may come in two pieces.
+    for (const out of [child.stdout, child.stderr]) {
+      const text = new StringDecoder('utf8');
+      out.on('data', (d: Buffer) => this.broadcast({ type: 'term', id, data: text.write(d) }));
+    }
     onEnded(child, (code, left) => {
       this.terms.delete(id);
       this.broadcast({ type: 'term', id, data: left ? '\n(이 명령이 켠 프로그램은 계속 돌고 있어요. 그 출력은 여기에 더 나오지 않아요)\n' : '', done: true, code });
@@ -1928,19 +1976,20 @@ export class App {
   }
 
   /** The user's own commands a restart would end: in a terminal, or in the command tab. */
-  async userCommands(): Promise<string[]> {
-    const names = (await this.ptys.running()).map((t) => t.title);
-    return this.terms.size ? [...names, `명령 탭 (${this.terms.size}개)`] : names;
+  async userCommands(): Promise<{ ids: string[]; names: string[] }> {
+    const open = await this.ptys.running();
+    const names = open.map((t) => t.title);
+    return { ids: [...open.map((t) => t.id), ...this.terms.keys()], names: this.terms.size ? [...names, `명령 탭 (${this.terms.size}개)`] : names };
   }
 
   /** What stops when the app ends, for the question before it does. */
   async work(): Promise<string[]> {
-    const commands = await this.userCommands();
+    const commands = (await this.userCommands()).names;
     return [...(this.busy() ? ['에이전트의 응답이나 작업'] : []), ...(commands.length ? [`터미널 명령(${commands.join(', ')})`] : [])];
   }
 
   async shutdown(): Promise<void> {
-    await Promise.all([this.ptys.closeAll(), this.tools.closeAll(), this.github.cancel()]);
+    await Promise.all([this.ptys.closeAll(), this.tools.closeAll(), this.github.cancel(), ...[...this.trials].map((d) => d.dispose())]);
     for (const [, c] of this.terms) await killTree(c.pid);
     this.terms.clear();
     clearInterval(this.tidying);

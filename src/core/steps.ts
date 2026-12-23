@@ -13,6 +13,7 @@ export interface Program {
 /** Something a command runs that the app can't place: a program, a script of package.json, a package npx would fetch. */
 export interface Unknown {
   kind: 'program' | 'script' | 'package';
+  /** Whole: a lasting yes goes by it. */
   name: string;
 }
 
@@ -260,10 +261,7 @@ export function programsIn(command: string, cwd: string, has = (name: string) =>
   const vars = new Map<string, string>();
   const own = new Set<string>();
   let whole = true;
-  const ask = (kind: Unknown['kind'], name: string) => {
-    const n = name.length > 40 ? `${name.slice(0, 40)}…` : name;
-    unknown.set(`${kind} ${n}`, { kind, name: n });
-  };
+  const ask = (kind: Unknown['kind'], name: string) => void unknown.set(`${kind} ${name}`, { kind, name });
 
   const read = (text: string, depth: number) => {
     if (depth > MAX_DEPTH) return void (whole = false);

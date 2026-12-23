@@ -26,6 +26,19 @@ window.addEventListener('pagehide', () => {
   }
 });
 
+/** The unsaved edits of the file that was open when another window went to another project, or the server started again: here until the project is back. */
+export interface KeptEdit {
+  rel: string;
+  text: string;
+  /** The file as it was when they were made: saving asks if it has changed since. */
+  mtimeMs: number;
+}
+const EDIT = '\nedit';
+export const keepEdit = (project: string, e: KeptEdit): void => void drafts.set(project + EDIT, e);
+export const keptEdit = (project: string | undefined): KeptEdit | undefined => drafts.get(project + EDIT) as KeptEdit | undefined;
+export const letEditGo = (project: string): void => void drafts.delete(project + EDIT);
+export const keptEdits = (): KeptEdit[] => [...drafts].filter(([k]) => k.endsWith(EDIT)).map(([, v]) => v as KeptEdit);
+
 /** Settings windows with changes in them, by what they are called. */
 const forms = new Map<object, string>();
 

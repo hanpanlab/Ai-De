@@ -622,11 +622,20 @@ async function lateEdits(): Promise<void> {
   await room.mergeTask(second.id, { dropUncommitted: true });
   check((second.status as string) === 'merged' && !existsSync(second.worktree) && existsSync(path.join(dir, `${second.id}.txt`)), 'merged anyway once the user lets it go');
 
-  // During the check: what the check itself makes is no reason to stop, a change to the task's own file is.
+  // During the check: a new file is the check's own or the user's. Asked about once; from then on it is the check's.
   await room.updateSettings({ hooks: { copy: [], setup: '', dev: '', postMerge: '', check: "Set-Content report.txt 'made by the check'" } });
   const third = await make('확인');
-  await room.mergeTask(third.id);
-  check((third.status as string) === 'merged', 'a new file the check makes does not stop the merge');
+  const e3 = await room.mergeTask(third.id).then(() => undefined, (e) => e);
+  check(e3?.code === 'UNCOMMITTED' && /도는 동안 생긴 파일이에요: report\.txt/.test(e3.message) && existsSync(path.join(third.worktree, 'report.txt')), 'a new file that comes up during the check is asked about once', String(e3?.message).slice(0, 300));
+  await room.mergeTask(third.id, { dropUncommitted: true });
+  const third2 = await make('확인 또');
+  const own = await make('확인 중 메모');
+  await room.mergeTask(third2.id);
+  check((third.status as string) === 'merged' && (third2.status as string) === 'merged', 'the next time what the check makes does not stop the merge');
+  await room.updateSettings({ hooks: { copy: [], setup: '', dev: '', postMerge: '', check: "Set-Content report.txt x\nSet-Content memo.txt 'the user saves this meanwhile'" } });
+  room.updateSettings({ checkMakes: { ...room.snapshot().settings.checkMakes!, command: room.snapshot().settings.hooks!.check } });
+  const eo = await room.mergeTask(own.id).then(() => undefined, (e) => e);
+  check(eo?.code === 'UNCOMMITTED' && /memo\.txt/.test(eo.message) && !/report\.txt/.test(eo.message) && existsSync(path.join(own.worktree, 'memo.txt')), 'another new file is asked about', String(eo?.message).slice(0, 300));
   // A commit made there meanwhile was not checked.
   const on = path.join(base, 'late', 'check-runs');
   const over = path.join(base, 'late', 'check-over');
@@ -725,6 +734,7 @@ async function duringCheck(): Promise<void> {
     const over = path.join(top, `${title}-over`);
     const check = `Set-Content report.txt ([Guid]::NewGuid())\nif (-not (Test-Path '${on}')) { Set-Content '${on}' x; while (-not (Test-Path '${over}')) { Start-Sleep -Milliseconds 50 } }`;
     room.updateSettings({ hooks: { copy: [], setup: '', dev: '', postMerge: '', check } });
+    room.updateSettings({ checkMakes: { command: check, names: ['report.txt'] } });
     const t = (await room.createTask('b', title, 'user'))!;
     await until(() => t.status === 'done' && !room.isBusy(), `${title} done`);
     return { t, on, over };

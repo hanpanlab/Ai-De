@@ -302,6 +302,8 @@ export interface CheckOutcome {
   ok: boolean;
   stopped?: boolean;
   output: string;
+  /** It ran on the commit by itself, not beside changes in the folder that are in no commit. */
+  alone?: boolean;
 }
 
 /** What Jobs needs of the room. Nothing here writes to the conversation by itself, except say(). */
@@ -331,8 +333,10 @@ export interface JobHost {
   start(j: Job, p: JobPart): Promise<void>;
   /** Puts more work for a task that has ended in line, in its folder. */
   again(t: TaskInfo, text: string, by?: string): Promise<void>;
-  /** The commit the task's folder is at. */
+  /** The last commit of the task's branch. Throws when its folder has something else checked out. */
   tip(t: TaskInfo): Promise<string | undefined>;
+  /** Whether the folder has changes that are in no commit (or git can't tell). */
+  edited(t: TaskInfo): Promise<boolean>;
   /** Whether again() can go on in the folder of a task that stopped halfway. */
   canGoOn(t: TaskInfo): boolean;
   /** The part is done with, or waits for the user: what was allowed "until the task ends" ends. */
@@ -721,7 +725,7 @@ export class Jobs {
       }
       if (!r.ok)
         return this.sendBack(j, p, t, 'check', failLine(r.output) || '확인 명령이 실패했어요', `확인 명령(${command})이 실패했어. 네 변경 때문이면 고쳐. 네 변경과 상관없으면 고치지 말고 그렇다고 적어.\n${r.output.slice(-OUTPUT_MAX)}`);
-      p.checked = { command, commit: await this.h.tip(t) };
+      p.checked = { command, commit: await this.h.tip(t), alone: r.alone };
       if (!live()) return;
     }
     const { diff, files } = await this.h.diff(t);
@@ -1046,7 +1050,10 @@ export class Jobs {
         const command = this.h.settings().hooks?.check;
         const commit = await this.h.tip(t);
         still();
-        const passed = !command || p.asIs || (p.checked?.command === command && !!commit && p.checked.commit === commit);
+        // Changes that are let go of now may have been what made it pass.
+        const beside = !!command && !!opts.dropUncommitted && !p.checked?.alone && (await this.h.edited(t));
+        still();
+        const passed = !command || p.asIs || (p.checked?.command === command && !!commit && p.checked.commit === commit && !beside);
         if (passed && !moved) break;
         if (n >= 5) throw new Error('합치는 사이에 프로젝트가 계속 바뀌어서 합치지 않았어요. 잠시 뒤에 다시 해 주세요.');
         if (passed) continue;
@@ -1059,7 +1066,7 @@ export class Jobs {
           this.sendBack(j, p, t, 'check', failLine(r.output) || '확인 명령이 실패했어요', `${took ? '프로젝트의 최신 커밋을 받아들였더니' : '프로젝트에 합치기 전에 돌린'} 확인 명령(${command})이 실패했어. 고쳐 줘.\n${r.output.slice(-OUTPUT_MAX)}`);
           return false;
         }
-        p.checked = { command, commit };
+        p.checked = { command, commit, alone: r.alone };
       }
       await this.h.merge(t, opts, () => (still(), (at.late = true)));
       j.state = 'merged';

@@ -4,7 +4,7 @@ import remarkGfm from 'remark-gfm';
 import { isFileLink, linkedFile } from '../core/links';
 import { mdParts } from '../core/mdparts';
 import { QUICK_EMOJI, shownSoFar } from '../core/reactions';
-import { listens, type AgentProfile, type Attachment, type ChatMessage, type PermissionRequestInfo, type PlanEntry, type ReplyTo, type ToolDetail, type ToolEvent, type TurnStep } from '../core/types';
+import { listens, MAX_ATTACHMENTS, type AgentProfile, type Attachment, type ChatMessage, type PermissionRequestInfo, type PlanEntry, type ReplyTo, type ToolDetail, type ToolEvent, type TurnStep } from '../core/types';
 import { token } from './api';
 import { Boundary } from './Boundary';
 import { FilesChip, UserRestore } from './Checkpoints';
@@ -917,9 +917,15 @@ function Composer({ profiles }: { profiles: AgentProfile[] }) {
   const attach = async (files: File[]) => {
     const images = files.filter((f) => f.type.startsWith('image/'));
     if (files.length && !images.length) toast('이미지 파일만 첨부할 수 있어요');
-    for (const f of images.slice(0, 10)) {
+    // As many as one message takes. What is in the box is counted for each: another paste may be on its way too.
+    for (const [i, f] of images.entries()) {
       const tmp = `pending-${Math.random()}`;
-      setAtts((a) => [...a, { id: tmp, name: f.name || 'image', mime: f.type, size: f.size, pending: true }]);
+      let full = false;
+      setAtts((a) => ((full = a.length >= MAX_ATTACHMENTS) ? a : [...a, { id: tmp, name: f.name || 'image', mime: f.type, size: f.size, pending: true }]));
+      if (full) {
+        toast(`이미지는 한 번에 ${MAX_ATTACHMENTS}장까지 보낼 수 있어요. ${images.length - i}장은 붙이지 않았어요.`);
+        break;
+      }
       try {
         const img = await prepareImage(f);
         const saved = await act<Attachment>('attach.add', img);
@@ -1036,7 +1042,8 @@ function Composer({ profiles }: { profiles: AgentProfile[] }) {
     const sum = /^\/summary(?:\s+@([\w-]+))?\s*$/.exec(t);
     if (!ready.length && sum) {
       setPop(null);
-      if (await summarize(sum[1])) setText('');
+      // Only the command leaves the box: the next question may be in it by now.
+      if (await summarize(sum[1])) setText((now) => (now.startsWith(text) ? now.slice(text.length).trimStart() : now));
       return;
     }
     setPop(null);

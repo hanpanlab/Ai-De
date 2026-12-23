@@ -82,17 +82,24 @@ export async function gitStatus(dir: string): Promise<GitStatus> {
   return out;
 }
 
+/** What the user saw when they pressed the button may be old: another branch was checked out since, outside the app. */
+function sameBranch(st: GitStatus, shown: string | undefined): void {
+  if (shown && shown !== st.branch)
+    throw new Error(`화면에는 ${shown} 브랜치가 보였는데 지금은 ${st.branch ?? '브랜치가 아닌 커밋'}에 있어요. 앱 밖에서 바뀐 것 같아서 하지 않았어요. 새로고침한 화면을 보고 다시 눌러 주세요.`);
+}
+
 /**
  * Commits exactly the chosen files (their work-tree state), whatever else is staged. Hooks run as usual.
  * Untracked ones are added first; the list goes through a file, so long selections don't hit the command line limit.
  */
-export async function commitFiles(dir: string, message: string, paths: string[]): Promise<{ commit: string; output: string }> {
+export async function commitFiles(dir: string, message: string, paths: string[], shown?: string): Promise<{ commit: string; output: string }> {
   const msg = message.trim();
   if (!msg) throw new Error('커밋 메시지를 써 주세요');
   if (!paths.length) throw new Error('커밋할 파일을 골라 주세요');
   const op = await operationInProgress(dir);
   if (op) throw new Error(`진행 중인 git 작업(${op})이 있어요. 그걸 끝내거나 취소한 뒤에 커밋해 주세요.`);
   const st = await gitStatus(dir);
+  sameBranch(st, shown);
   const known = new Set(st.files.map((f) => f.path));
   const chosen = paths.filter((p) => known.has(p));
   if (!chosen.length) throw new Error('고른 파일에 바뀐 내용이 없어요. 목록을 새로고침해 주세요.');
@@ -170,9 +177,10 @@ function exec(file: string, args: string[], cwd: string, timeoutMs: number): Pro
  * the user's git settings send it (its upstream, or their push remote for a fork); one without an upstream goes to origin
  * under its own name. Never forced.
  */
-export async function push(dir: string): Promise<string> {
+export async function push(dir: string, shown?: string): Promise<string> {
   const st = await gitStatus(dir);
   if (!st.isRepo) throw new Error('git 저장소가 아니에요');
+  sameBranch(st, shown);
   if (st.detached || !st.branch) throw new Error('브랜치가 아닌 커밋에 있어요. 브랜치를 만든 뒤에 올려 주세요.');
   if (st.unborn) throw new Error('아직 커밋이 없어요');
   if (!st.hasRemote) throw new Error('원격 저장소(remote)가 없어요. 먼저 git remote add origin <주소> 로 연결해 주세요.');
@@ -215,8 +223,9 @@ async function pushTarget(dir: string, branch: string, upstream: string): Promis
 }
 
 /** Opens a pull request for the current branch with gh, from its commits (--fill). Returns the PR's address. */
-export async function createPr(dir: string, opts: { title?: string; body?: string; draft?: boolean }): Promise<string> {
+export async function createPr(dir: string, opts: { title?: string; body?: string; draft?: boolean; branch?: string }): Promise<string> {
   const st = await gitStatus(dir);
+  sameBranch(st, opts.branch);
   if (st.detached || !st.branch) throw new Error('브랜치에서만 PR을 만들 수 있어요');
   if (!st.upstream) throw new Error('먼저 브랜치를 올려(push) 주세요');
   if (st.ahead > 0) throw new Error(`올리지 않은 커밋이 ${st.ahead}개 있어요. 먼저 올려(push) 주세요.`);

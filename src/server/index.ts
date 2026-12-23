@@ -13,7 +13,7 @@ import type { ToolId } from '../core/providers';
 import { App } from './app';
 import type { EnvItem } from './envcheck';
 import { makeFolder } from './folders';
-import { writeFileAtomic } from './files';
+import { writeFileAtomic, writeOnlyWhile } from './files';
 import { LastRun } from './lastrun';
 import { AppLog, errorText } from './log';
 import { agentReport, makeReport } from './report';
@@ -339,22 +339,29 @@ const fullState = () => ({ ...app.state(), update: updater.info, buildId });
 /** On its way to a restart: a message or a task started now would be cut off a moment later. */
 let restarting = false;
 
-/** `stopCommands`: the user was shown the commands of their own that are running, and lets the restart end them. */
+/** The commands of their own the user was told an update would end. */
+let told = new Set<string>();
+
+/** `stopCommands`: the user was shown those, and lets the restart end them. One started since is asked about too. */
 async function applyUpdate(stopCommands: boolean): Promise<{ restarting: boolean }> {
   // Stopping the project mid-merge or mid-command would leave it half done (a merge with its folder gone, a command
   // nobody can stop).
   if (app.busy()) throw new Error('에이전트가 응답 중이거나 병렬 작업·명령이 돌고 있어요. 끝나거나 중단한 뒤에 업데이트해 주세요.');
-  if (!stopCommands) {
-    const running = await app.userCommands();
-    if (running.length) {
-      throw Object.assign(new Error(`명령이 돌고 있는 터미널이 있어요: ${running.join(', ')}\n업데이트하면 앱이 다시 시작되면서 그 명령도 멈춰요.`), { code: 'COMMANDS' });
-    }
+  const agreed = stopCommands ? told : new Set<string>();
+  const others = async () => {
+    const now = await app.userCommands();
+    return now.ids.every((x) => agreed.has(x)) ? undefined : now;
+  };
+  const running = await others();
+  if (running) {
+    told = new Set(running.ids);
+    throw Object.assign(new Error(`명령이 돌고 있는 터미널이 있어요: ${running.names.join(', ')}\n업데이트하면 앱이 다시 시작되면서 그 명령도 멈춰요.`), { code: 'COMMANDS' });
   }
   /** What was started while the new version came down and was built, or undefined. */
   const startedMeanwhile = async () => {
     if (app.busy()) return '에이전트가 응답을 시작했거나 작업·명령이 돌기 시작해서';
-    const running = stopCommands ? [] : await app.userCommands();
-    return running.length ? `터미널에서 명령이 돌기 시작해서(${running.join(', ')})` : undefined;
+    const running = await others();
+    return running && `터미널에서 명령이 돌기 시작해서(${running.names.join(', ')})`;
   };
   let agentsStopped = false;
   let r: Awaited<ReturnType<Updater['apply']>>;
@@ -491,6 +498,13 @@ function fetchAnswer(id: string): { waiting: true } | { text: string } {
   return { text };
 }
 
+/** What is done to the open project. The window says which one it shows: another window may have opened another since. */
+const IN_PROJECT = /^(?:fs\.(?!folders|makeFolder)|git\.|room\.(?!stop)|msg\.|session\.|task\.|job\.|schedule\.|checkpoint\.|setups\.apply|instructions\.save|env\.gitInit|pty\.open|term\.run)/;
+function sameProject(action: string, shown: unknown): void {
+  if (typeof shown !== 'string' || !app.projectDir || shown === app.projectDir || !IN_PROJECT.test(action)) return;
+  throw new Error('다른 창에서 프로젝트를 바꿨어요. 이 창에 보이던 프로젝트가 아니라서 하지 않았어요.');
+}
+
 const actions: Record<string, Handler> = {
   // Asked by a second start: a window opened on a server that is closing would be left without one.
   ping: () => {
@@ -501,7 +515,10 @@ const actions: Record<string, Handler> = {
   answer: (b) => fetchAnswer(String(b.id ?? '')),
   'update.check': () => updater.check(),
   'update.apply': (b) => applyUpdate(b.stopCommands === true),
-  'project.open': (b) => app.openProject(String(b.dir ?? ''), b.trustGit === true),
+  'project.open': async (b) => {
+    await app.openProject(String(b.dir ?? ''), b.trustGit === true);
+    return app.projectDir;
+  },
   'fs.folders': (b) => app.folders(typeof b.dir === 'string' ? b.dir : undefined),
   'fs.makeFolder': (b) => makeFolder(String(b.parent ?? ''), String(b.name ?? '')),
   'room.post': (b) => app.post(String(b.text ?? ''), Array.isArray(b.attachments) ? b.attachments : [], b.replyTo ? String(b.replyTo) : undefined),
@@ -561,7 +578,7 @@ const actions: Record<string, Handler> = {
     const keep = last && app.keepsRunning();
     return { work: flag('--keep-alive') || !last || (keep && b.quit !== true) ? [] : await app.work(), keep };
   },
-  'app.commands': async () => (await app.userCommands()).length > 0,
+  'app.commands': async () => (await app.userCommands()).ids.length > 0,
   /** The window asks the user, and asks here again before it goes. */
   'app.stays': (b) => void leaving.delete(String(b.win ?? '')),
   'app.keepRunning': (b) => app.setKeepRunning(b.on === true),
@@ -641,10 +658,10 @@ const actions: Record<string, Handler> = {
   'fs.openInCode': (b) => app.openInCode(String(b.rel ?? '')),
   'git.diff': () => app.gitDiff(),
   'git.status': () => app.gitStatus(),
-  'git.commit': (b) => app.gitCommit(String(b.message ?? ''), Array.isArray(b.paths) ? b.paths.map(String) : []),
+  'git.commit': (b) => app.gitCommit(String(b.message ?? ''), Array.isArray(b.paths) ? b.paths.map(String) : [], typeof b.branch === 'string' ? b.branch : undefined),
   'git.branch': (b) => app.gitBranch(String(b.name ?? '')),
-  'git.push': () => app.gitPush(),
-  'git.pr': (b) => app.gitPr({ title: b.title, body: b.body, draft: !!b.draft }),
+  'git.push': (b) => app.gitPush(typeof b.branch === 'string' ? b.branch : undefined),
+  'git.pr': (b) => app.gitPr({ title: b.title, body: b.body, draft: !!b.draft, branch: typeof b.branch === 'string' ? b.branch : undefined }),
   'git.draft': (b) => app.gitDraft(String(b.agentId ?? ''), Array.isArray(b.paths) ? b.paths.map(String) : []),
   'term.run': (b) => ({ id: app.runCommand(String(b.command ?? '')) }),
   'term.kill': (b) => app.killCommand(String(b.id)),
@@ -783,6 +800,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
       try {
         const body = await readJson(req);
         if (restarting && name !== 'answer') throw new Error('새 버전으로 다시 시작하는 중이에요. 잠시 뒤에 다시 해 주세요.');
+        sameProject(name, body.inProject);
         const result = await handler(body);
         noteAction(name, performance.now() - from);
         return JSON.stringify({ ok: true, result: result ?? null });
@@ -894,12 +912,22 @@ process.on('SIGINT', () => void shutdown('Ctrl+C로 종료해요'));
 process.on('SIGTERM', () => void shutdown('종료 신호를 받았어요'));
 ready = true;
 
+/**
+ * Another server has the data folder: this one hung for so long that the next start went on without it (see
+ * claimDataDir). server.json names this one from its start on, so somebody else's number there is that one's.
+ */
+function replaced(): boolean {
+  const other = Number(readJsonOr(lockFile).pid);
+  return !!other && other !== process.pid && pidAlive(other);
+}
+
 // A server that stands still answers nobody and can't say so: written down once it goes on.
 let tick = performance.now();
 let ticks = 0;
 setInterval(() => {
   const late = performance.now() - tick - 5000;
   tick = performance.now();
+  if (port && late > 3000 && replaced()) return void shutdown('멈춰 있는 동안 Ai-De가 새로 켜져서 이쪽은 종료해요');
   if (++ticks % 12 === 0) lastRun.beat();
   if (late > 3000) log.add('주의', `서버가 ${(late / 1000).toFixed(0)}초 동안 멈춰 있었어요 (PC가 절전에서 깨어났을 때도 이렇게 나와요)`);
 }, 5000).unref();
@@ -938,6 +966,7 @@ server.on('listening', () => {
 async function onListening(): Promise<void> {
   port = (server.address() as AddressInfo).port;
   writeFileAtomic(lockFile, JSON.stringify({ pid: process.pid, port, token }));
+  writeOnlyWhile(() => !replaced());
   app.bridge = { url: `http://127.0.0.1:${port}`, token: bridgeToken, script: path.join(here, 'mcp-bridge.js') };
   const url = `http://127.0.0.1:${port}/#t=${token}`;
   console.log(`Ai-De 서버: http://127.0.0.1:${port}  (UI: ${uiDir ?? '빌드 없음'})`);

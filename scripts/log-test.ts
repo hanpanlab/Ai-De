@@ -33,13 +33,17 @@ const gone: [string, RegExp][] = [
   ['ghp_abcdefghijklmnopqrstuvwxyz12 x', /abcdefghij/],
   ['fail for me.name+x@mail.example.com', /mail\.example/],
   [`the value ${known}`, /made-up/],
+  ['node server.js --api-key abcd1234efgh', /abcd1234/],
+  ["node s.js --auth-token 'zzzz99998888' --port 3000", /zzzz9999/],
+  ['mysql -u root -phunter2222 shop', /hunter/],
+  ['curl -u admin:hunter2222 https://a.example.com', /hunter/],
   ['C:\\Users\\tester\\a.txt c:/users/TESTER/b C:\\\\Users\\\\tester\\\\c', /tester/i],
 ];
 const left = gone.filter(([s, re]) => re.test(hideSecrets(s, [known], home)));
 const korean = 'at file:///C:/Users/%ED%99%8D%EA%B8%B8/app/server.js:1 C:\\Users\\홍길\\a C%3A%5CUsers%5C%ED%99%8D%EA%B8%B8%5Cb';
 check(hideSecrets(korean, [], 'C:\\Users\\홍길') === 'at file:///~/app/server.js:1 ~\\a ~%5Cb', "the user's folder is found in addresses too", hideSecrets(korean, [], 'C:\\Users\\홍길'));
 check(!left.length, `${gone.length} kinds of keys, addresses and names are taken out`, left.map(([s]) => hideSecrets(s, [known], home)).join(' | '));
-const plain = ['codex-acp@0.5.1 @agentclientprotocol/x@1.2.3 @모두 tokens: 1234', 'C:\\Users\\tester2\\a', 'src/a.ts:42 오류: 파일이 없어요', 'https://example.com/a/b'];
+const plain = ['codex-acp@0.5.1 @agentclientprotocol/x@1.2.3 @모두 tokens: 1234', 'C:\\Users\\tester2\\a', 'src/a.ts:42 오류: 파일이 없어요', 'https://example.com/a/b', 'node a.js --token --port 3000', 'git push -u origin main', 'mkdir -p src/a', 'mysql -u root -p shop'];
 check(plain.every((s) => hideSecrets(s, [known], home) === s), 'ordinary lines stay as they are', plain.map((s) => hideSecrets(s, [known], home)).join(' | '));
 check(hideFolder('C:\\p\\app\\a.ts c:/p/app C:\\p\\app2', 'C:\\p\\app', '(P)') === '(P)\\a.ts (P) C:\\p\\app2', "the project's folder is named, one that only starts like it isn't");
 

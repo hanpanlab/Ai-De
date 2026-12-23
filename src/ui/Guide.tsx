@@ -21,7 +21,7 @@ const STEPS: { id: StepId; label: string }[] = [
 ];
 
 const MODES: { id: RoomMode; label: string; text: string }[] = [
-  { id: 'chat', label: '그룹 채팅', text: '참가하는 AI가 모두 차례로 답해요. 의견을 두루 들을 때 좋아요.' },
+  { id: 'chat', label: '그룹 채팅', text: '참가하는 AI가 차례로 답해요. 의견을 두루 들을 때 좋아요. 「듣기」로 바꾼 AI는 부를 때만 답해요.' },
   { id: 'lead', label: '리더 + 자문', text: '리더 한 명이 답하고 파일을 고쳐요. 필요하면 다른 에이전트에게 의견을 물어요.' },
   { id: 'parallel', label: '리더에게 맡기기', text: '목표만 적으면 리더가 여러 AI에게 나눠 맡기고, 서로 확인하게 한 뒤 합칠 준비까지 해요.' },
 ];

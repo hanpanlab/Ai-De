@@ -217,7 +217,8 @@ function Connect({ v, hidden, onAway, onBack }: { v: Provider; hidden: boolean; 
   // ---------------------------------------------------------------- with a key, or a server on this computer
 
   const [key, setKey] = useState('');
-  const ref = w.connection.apiKeyRef;
+  // An agent that is there already may keep its key under a name of its own.
+  const ref = connectedProfile(profiles, v, w).apiKeyRef;
   const keySaved = !!ref && state.secretNames.includes(ref);
   const keyToSave = () => (key.trim() && ref ? { name: ref, value: key.trim() } : undefined);
 

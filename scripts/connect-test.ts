@@ -92,6 +92,16 @@ const way = (id: string, kind: string) => of(id).ways.find((w) => w.kind === kin
   const wrong = PROVIDERS.flatMap((v) => v.ways.filter((w) => providerOf(connectedProfile([], v, w)) !== v).map((w) => `${v.id}/${w.kind}`));
   check(!wrong.length && !providerOf({ ...codex, command: 'my-bot.exe' }), 'each connected agent is known as its own AI (its picture), and one of the user\'s making as none', wrong.join(' '));
   check(agentOf([codex], of('gpt'))?.id === 'codex' && usesWay(codex, way('gpt', 'cli')) && connectedProfile([codex], of('gpt'), way('gpt', 'cli')).id === 'codex', 'a Codex agent from before counts as GPT');
+  // One of the user's own under the AI's name, at another address: left as it is, and the AI's agent goes beside it.
+  const own: AgentProfile = { ...structuredClone(apiGpt), baseUrl: 'https://proxy.example.com/v1', apiKeyRef: 'my-proxy', enabled: true, name: '사내 GPT' };
+  const beside = connectedProfile([own], of('gpt'), way('gpt', 'cli'));
+  const both = withProfile([own], beside);
+  check(beside.id === 'gpt-2' && beside.name === 'GPT' && !beside.instructions && both.length === 2 && both[0] === own, "connecting an AI never takes the place of the user's own agent that has its name", JSON.stringify(beside));
+  check(agentOf([own], of('gpt')) === undefined && agentOf(both, of('gpt')) === beside && connectedProfile(both, of('gpt'), way('gpt', 'api')).id === 'gpt-2', 'the one beside it is the AI\'s from then on', agentOf(both, of('gpt'))?.id);
+  check(agentOf([{ ...own, baseUrl: way('gpt', 'api').connection.baseUrl! }, { ...beside, enabled: true }], of('gpt'))?.id === 'gpt', 'with the AI\'s own agent there, another numbered one is not taken for it');
+  const keyed = connectedProfile([{ ...apiGpt, apiKeyRef: 'my-openai' }], of('gpt'), way('gpt', 'api'));
+  const unkeyed = connectedProfile([{ ...apiGpt, apiKeyRef: undefined }], of('gpt'), way('gpt', 'api'));
+  check(keyed.apiKeyRef === 'my-openai' && unkeyed.apiKeyRef === way('gpt', 'api').connection.apiKeyRef, 'a key is kept under the name its agent reads', `${keyed.apiKeyRef}, ${unkeyed.apiKeyRef}`);
   check(usesWay({ ...DEFAULT_PROFILES[1], command: 'C:\\x\\agy.exe' }, way('gemini', 'cli')) && usesWay({ ...toApi, apiFormat: 'openai', baseUrl: 'http://localhost:1234/v1' }, way('local', 'local')), 'agy elsewhere and a local server at another port are known');
 }
 

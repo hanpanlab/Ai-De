@@ -249,6 +249,17 @@ async function statusEntries(dir: string): Promise<{ xy: string; path: string }[
     .map((e) => ({ xy: e.slice(0, 2), path: e.slice(3) }));
 }
 
+/** New files that are in no commit and not ignored. */
+export async function untracked(dir: string): Promise<string[]> {
+  return (await statusEntries(dir)).flatMap((e) => (e.xy === '??' ? [e.path] : []));
+}
+
+/** The same with a folder that has nothing else in it as one entry ("report/"). */
+export async function untrackedPlaces(dir: string): Promise<string[]> {
+  const r = await git(dir, ['--no-optional-locks', 'ls-files', '--others', '--exclude-standard', '--directory', '--no-empty-directory', '-z'], LONG_MS);
+  return r.code === 0 ? zList(r.stdout) : [];
+}
+
 /**
  * What .gitignore keeps out of the changes: files, and folders ("local/") as one entry each where a rule names the folder.
  * git doesn't look into those, so a large node_modules costs nothing.
@@ -373,7 +384,7 @@ async function fingerprint(file: string): Promise<string> {
  */
 export async function folderDiff(dir: string, base: string, skip?: { has(p: string): boolean }): Promise<string> {
   const d = await git(dir, ['--no-optional-locks', 'diff', base], LONG_MS);
-  let out = d.code === 0 ? d.stdout : `(변경 내용을 읽지 못했어요: ${gitError(d, LONG_MS)})\n`;
+  let out = d.code === 0 || d.cut ? whole(d) : `(변경 내용을 읽지 못했어요: ${gitError(d, LONG_MS)})\n`;
   const o = await git(dir, ['--no-optional-locks', 'ls-files', '--others', '--exclude-standard', '-z'], LONG_MS);
   const files = o.code === 0 ? o.stdout.split('\0').filter((p) => p && !skip?.has(p)) : [];
   const MAX_FILES = 100;
@@ -457,7 +468,7 @@ export async function isAncestor(dir: string, a: string, b: string): Promise<boo
 export async function mergeInto(dir: string, commit: string, message: string, agentName: string): Promise<{ ok: boolean; conflicts: string[]; output: string }> {
   const lost = await wouldOverwrite(dir, commit);
   if (lost.length) return { ok: false, conflicts: [], output: overwriteText(lost, '작업 폴더') };
-  const r = await git(dir, [...(await identityArgs(dir, agentName)), 'merge', '--no-edit', '-m', message, commit], MERGE_MS);
+  const r = await git(dir, [...(await identityArgs(dir, agentName)), 'merge', '--commit', '--no-squash', '--no-edit', '-m', message, commit], MERGE_MS);
   if (r.code === 0) return { ok: true, conflicts: [], output: r.stdout.trim() };
   const output = gitError(r, MERGE_MS);
   if (r.killed) await dropLeftLock(dir);
@@ -547,10 +558,15 @@ export async function diffStat(repo: string, base: string, ref: string): Promise
   return r.stdout.trim();
 }
 
+/** Throws when git can't tell: an empty diff would read as "nothing changed". */
 export async function diffRange(repo: string, base: string, ref: string): Promise<string> {
   const r = await git(repo, ['diff', '--no-ext-diff', `${base}..${ref}`], LONG_MS);
-  return r.stdout;
+  if (r.code !== 0 && !r.cut) throw new Error(`변경 내용을 읽지 못했어요: ${gitError(r, LONG_MS)}`);
+  return whole(r);
 }
+
+/** A diff longer than what is taken from a program ends at a whole line, and says that there is more. */
+const whole = (r: { stdout: string; cut?: boolean }): string => (r.cut ? `${r.stdout.slice(0, r.stdout.lastIndexOf('\n') + 1)}\n(변경이 너무 커서 앞부분만 보여요)\n` : r.stdout);
 
 /**
  * Uncommitted changes of a working tree, including untracked files listed as new. Of a folder inside a repository, only
@@ -578,7 +594,7 @@ export async function ownDiff(dir: string, prefix: string, since: string, paths:
     from = [...new Set(zList(r.stdout).map((p) => `--relative=${p.slice(0, prefix.length)}`))];
   }
   const all = await Promise.all(from.map((x) => git(dir, ['--no-optional-locks', 'diff', '--no-ext-diff', x, since, '--', ...specs])));
-  return all.map((d) => d.stdout).join('');
+  return all.map(whole).join('');
 }
 
 /** A merge, rebase, cherry-pick or revert the user has under way in the repository, or undefined. */
@@ -618,9 +634,10 @@ export async function mergeBranch(
   if (!tip) return { ok: false, aborted: false, output: `브랜치 ${branch}가 없어요` };
   const lost = await wouldOverwrite(repo, tip);
   if (lost.length) return { ok: false, aborted: false, output: overwriteText(lost, '프로젝트') };
-  // The commit just looked at, not the branch: that may move meanwhile.
-  const r = await git(repo, [...(await identityArgs(repo, 'merge')), 'merge', '--no-ff', '--no-edit', '-m', message, tip], limitMs);
-  if (r.code === 0) return { ok: true, aborted: false, output: r.stdout.trim() };
+  // The commit just looked at, not the branch: that may move meanwhile. The user's git may be set to stop before the
+  // commit (branch.main.mergeOptions = --no-commit), and says it went well then: hence the switches, and the look after.
+  const r = await git(repo, [...(await identityArgs(repo, 'merge')), 'merge', '--commit', '--no-squash', '--no-ff', '--no-edit', '-m', message, tip], limitMs);
+  if (r.code === 0 && (await isAncestor(repo, tip, 'HEAD'))) return { ok: true, aborted: false, output: r.stdout.trim() };
   if (r.killed) await dropLeftLock(repo);
   // Stopped in the user's own post-merge hook: the merge itself is done, whatever git's exit code says.
   if ((await git(repo, ['rev-parse', '-q', '--verify', 'HEAD^2'])).stdout.trim() === tip) {

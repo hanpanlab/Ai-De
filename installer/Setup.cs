@@ -56,6 +56,10 @@ static class Setup
         try { Version = ReadTrailer().Version; }
         catch (Exception e) { return Fail("설치 파일이 손상됐어요: " + e.Message); }
 
+        string other = NotOurs();
+        if (other != null)
+            return Fail("이 폴더에는 다른 프로그램이 쓰는 " + other + "이(가) 있어서 설치하지 않았어요. 비어 있는 폴더를 골라 주세요.\n\n설치 위치: " + Dir);
+
         if (!Silent && !Update)
         {
             string msg = Common.AppName + " " + Version + " 버전을 설치할까요?\n\n설치 위치: " + Dir + "\n시작 메뉴와 바탕 화면에 바로 가기를 만들어요.";
@@ -96,6 +100,22 @@ static class Setup
                 Start(new string[0]);
         }
         return 0;
+    }
+
+    /// <summary>
+    /// What is in the install folder under a name the install would replace, when the folder is no Ai-De install; else null.
+    /// An install cut short has app\RELEASE.json already, and one that lost files still has the other two.
+    /// </summary>
+    static string NotOurs()
+    {
+        if (File.Exists(Path.Combine(Dir, "app", "RELEASE.json"))) return null;
+        if (File.Exists(Path.Combine(Dir, "install.ini")) && File.Exists(Path.Combine(Dir, "Ai-De.exe"))) return null;
+        foreach (string name in new string[] { "app", "runtime", "window", "install.ini", "Ai-De.exe" })
+        {
+            string p = Path.Combine(Dir, name);
+            if (Directory.Exists(p) || File.Exists(p)) return name;
+        }
+        return null;
     }
 
     static bool Running(string dir) { return Common.AnyNodeIn(dir) || Common.AnyWindowIn(dir); }
@@ -182,7 +202,8 @@ static class Setup
         if (OldDir != null) { Common.CloseWindowsIn(OldDir); Common.StopNodeIn(OldDir); }
 
         Directory.CreateDirectory(Dir);
-        string staging = Path.Combine(Dir, ".staging");
+        // Emptied before use, so its name is one that nobody else's folder has.
+        string staging = Path.Combine(Dir, ".ai-de-staging");
         if (Directory.Exists(staging)) Directory.Delete(staging, true);
         string zip = Path.Combine(Path.GetTempPath(), "ai-de-setup-" + Guid.NewGuid().ToString("N") + ".zip");
         try
@@ -344,15 +365,7 @@ static class Setup
     static void DeleteLater(string dir)
     {
         try { Directory.Delete(dir, true); return; } catch { }
-        try
-        {
-            ProcessStartInfo psi = new ProcessStartInfo("cmd.exe", "/d /c ping -n 6 127.0.0.1 >nul & rmdir /s /q \"" + dir + "\"");
-            psi.CreateNoWindow = true;
-            psi.UseShellExecute = false;
-            psi.WorkingDirectory = Path.GetTempPath();
-            Process.Start(psi);
-        }
-        catch { }
+        try { Common.CmdOn(dir, "ping -n 6 127.0.0.1 >nul & rmdir /s /q \"%AI_DE_DIR%\""); } catch { }
     }
 
     static void MakeShortcut(string lnk)

@@ -4,7 +4,7 @@ import Anthropic from '@anthropic-ai/sdk';
 import { describeCall, runTool, TOOL_DEFS, type ToolCtx } from './api-tools';
 import { postJson } from './longpost';
 import { cap, formatRawInput, MAX_INPUT, MAX_OUTPUT } from './tooldetail';
-import { NotSentError, type AgentDriver, type AgentProfile, type DriverEvents, type PromptExtra, type PromptImage, type PromptResult, type Role } from './types';
+import { NotSentError, TooLongError, type AgentDriver, type AgentProfile, type DriverEvents, type PromptExtra, type PromptImage, type PromptResult, type Role } from './types';
 
 const MAX_STEPS = 30;
 
@@ -13,10 +13,17 @@ const PASSING = new Set([401, 402, 403, 408, 409, 425, 429, 502, 503, 504, 529])
 const refuses = (status: unknown) => typeof status === 'number' && status >= 400 && !PASSING.has(status);
 /** Of a message the API refused, this much stays in the history: its length may be what was refused. */
 const REFUSED_KEEP = 8000;
+/** Of what a tool gave back, this much stays when a turn has grown too long for the model. */
+const TOOL_KEEP = 2000;
 
 function apiError(message: string, status?: number): Error {
   return Object.assign(new Error(message), { status });
 }
+
+/** An API's refusal of more than the model can take; each says it in its own words. */
+const tooLong = (status: unknown, text: string): boolean =>
+  (status === 400 || status === 413 || status === 422) &&
+  /context[ _-]?(length|window|size|limit)|prompt is too long|(input|request|prompt|messages?)[^.]{0,40}too (long|large)|too many (input )?tokens|(exceeds?|over|maximum)[^.]{0,60}(tokens?\b|context)|request_too_large|reduce the length/i.test(text);
 
 /** An API's own words without the key it was sent: some repeat it in their errors, which the conversation keeps. */
 function hideKey(text: string, key: string | undefined): string {
@@ -54,6 +61,8 @@ export class ApiDriver implements AgentDriver {
   private client?: Anthropic;
   /** The key and address the client was made with: a key saved or changed later makes a new one. */
   private clientFor?: string;
+  /** Where this turn's message is in the history. */
+  private turnAt = 0;
   /** Aborted when the role becomes advisor, which ends a command still running; a new one for the next leader. */
   private writes = new AbortController();
 
@@ -126,7 +135,7 @@ export class ApiDriver implements AgentDriver {
     const images = this.imagesOn() ? (extra?.images ?? []) : [];
     const claude = this.profile.apiFormat === 'anthropic';
     const history: any[] = claude ? this.anthropicHistory : this.openaiHistory;
-    const mark = history.length;
+    this.turnAt = history.length;
     const did: string[] = [];
     const told: DriverEvents = {
       ...ev,
@@ -138,20 +147,60 @@ export class ApiDriver implements AgentDriver {
     try {
       await this.start();
       const r = claude ? await this.runAnthropic(text, told, this.abort.signal, images) : await this.runOpenAI(text, told, this.abort.signal, images);
-      if (r.stopReason === 'cancelled') closeTurn(history, mark, '사용자가 여기서 중단했어');
+      if (r.stopReason === 'cancelled') closeTurn(history, this.turnAt, '사용자가 여기서 중단했어');
       return r;
     } catch (e: any) {
       if (this.abort.signal.aborted) {
-        closeTurn(history, mark, '사용자가 여기서 중단했어');
+        closeTurn(history, this.turnAt, '사용자가 여기서 중단했어');
         return { stopReason: 'cancelled' };
       }
       const why = `오류로 끝내지 못했어: ${String(e?.message ?? e).slice(0, 300)}${did.length ? `. 그 전에 한 일: ${did.slice(-20).join(', ')}` : ''}`;
-      closeTurn(history, mark, why, refuses(e?.status) ? { text, pictures: images.length } : undefined);
+      closeTurn(history, this.turnAt, why, refuses(e?.status) ? { text, pictures: images.length } : undefined);
       throw e;
     } finally {
       this.busy = false;
       this.abort = undefined;
     }
+  }
+
+  /**
+   * Makes room in a conversation that has outgrown the model: the older half of the earlier turns goes, then, when this
+   * turn alone is too long, what its tools gave back is cut. False when nothing is left to take out.
+   */
+  private shorten(ev: DriverEvents): boolean {
+    const history: any[] = this.profile.apiFormat === 'anthropic' ? this.anthropicHistory : this.openaiHistory;
+    const size = (m: any) => JSON.stringify(m).length;
+    if (this.turnAt > 0) {
+      const all = history.slice(0, this.turnAt).reduce((n, m) => n + size(m), 0);
+      let cut = 0;
+      for (let gone = 0; cut < this.turnAt; ) {
+        gone += size(history[cut++]);
+        if (gone * 2 >= all && startsTurn(history[cut])) break;
+      }
+      history.splice(0, cut);
+      this.turnAt -= cut;
+      // Thinking holds only in the conversation it came from, which this no longer is.
+      history.forEach(dropThinking);
+      const note = '(이 앞의 대화는 길어서 뺐어)';
+      const first = history[0];
+      if (typeof first.content === 'string') first.content = first.content.startsWith(note) ? first.content : `${note}\n${first.content}`;
+      else if (first.content[0]?.text !== note) first.content.unshift({ type: 'text', text: note });
+      ev.onForgot?.();
+      return true;
+    }
+    const cap = (text: unknown) => (typeof text === 'string' && text.length > TOOL_KEEP ? `${text.slice(0, TOOL_KEEP)}\n…(뒤는 길어서 뺐어. 필요하면 나눠서 다시 읽어)` : undefined);
+    let any = false;
+    for (const m of history) {
+      if (any) dropThinking(m);
+      const at = m.role === 'tool' ? [m] : m.role === 'user' && Array.isArray(m.content) ? m.content.filter((b: any) => b.type === 'tool_result') : [];
+      for (const x of at) {
+        const short = cap(x.content);
+        if (short === undefined) continue;
+        x.content = short;
+        any = true;
+      }
+    }
+    return any;
   }
 
   // ------------------------------------------------------------ OpenAI-compatible (chat completions)
@@ -169,7 +218,7 @@ export class ApiDriver implements AgentDriver {
       role: 'user',
       content: images.length ? [{ type: 'text', text }, ...images.map((i) => ({ type: 'image_url', image_url: { url: `data:${i.mime};base64,${i.data}` } }))] : text,
     });
-    const mark = this.openaiHistory.length - 1;
+    this.turnAt = this.openaiHistory.length - 1;
     const ctx = this.toolCtx(ev, signal);
     for (let step = 0; step < MAX_STEPS; step++) {
       const body = (): any => ({
@@ -180,8 +229,12 @@ export class ApiDriver implements AgentDriver {
       });
       let res = await postJson(`${base}/chat/completions`, headers, body(), signal);
       // Pictures an earlier model took may be what this one refuses: once more without the old ones.
-      if (refuses(res.status) && dropPictures(this.openaiHistory, mark)) res = await postJson(`${base}/chat/completions`, headers, body(), signal);
-      if (res.status < 200 || res.status > 299) throw apiError(`API 오류 ${res.status}: ${hideKey(res.text, key).slice(0, 500)}`, res.status);
+      if (refuses(res.status) && dropPictures(this.openaiHistory, this.turnAt)) res = await postJson(`${base}/chat/completions`, headers, body(), signal);
+      while (tooLong(res.status, res.text) && this.shorten(ev)) res = await postJson(`${base}/chat/completions`, headers, body(), signal);
+      if (res.status < 200 || res.status > 299) {
+        const said = `API 오류 ${res.status}: ${hideKey(res.text, key).slice(0, 500)}`;
+        throw tooLong(res.status, res.text) ? Object.assign(new TooLongError(said), { status: res.status }) : apiError(said, res.status);
+      }
       let data: any;
       try {
         data = JSON.parse(res.text);
@@ -204,7 +257,10 @@ export class ApiDriver implements AgentDriver {
       for (const k of ['reasoning_content', 'reasoning_details']) if (m[k]) assistant[k] = m[k];
       this.openaiHistory.push(assistant);
       if (typeof m.content === 'string' && m.content) ev.onText(m.content + (calls.length ? '\n' : ''));
-      if (!calls.length) {
+      const cut = choice?.finish_reason === 'length' || choice?.finish_reason === 'content_filter';
+      // Cut off or refused with a tool call in it: the call is not run, but the API wants a result for each.
+      if (cut) for (const tc of calls) this.openaiHistory.push({ role: 'tool', tool_call_id: tc.id, content: '답이 끝까지 오지 않아서 실행하지 않았어' });
+      if (cut || !calls.length) {
         if (choice?.finish_reason === 'length') {
           ev.onText('\n(출력 한도에 닿아 잘렸어요)');
           return { stopReason: 'max_tokens' };
@@ -282,6 +338,12 @@ export class ApiDriver implements AgentDriver {
         // Streamed, though shown whole: an answer that takes over five minutes would otherwise be cut off as no answer.
         resp = await this.client.beta.messages.stream(params, { signal }).finalMessage();
       } catch (e) {
+        const long = e instanceof Anthropic.APIError && tooLong(e.status, e.message);
+        if (long && this.shorten(ev)) {
+          step--;
+          continue;
+        }
+        if (long) throw Object.assign(new TooLongError(`${this.profile.name}: API 오류 ${e.status} ${hideKey(e.message, key)}`), { status: e.status });
         if (e instanceof Anthropic.AuthenticationError) throw apiError(`${this.profile.name}: API 키가 없거나 틀렸어요`, e.status);
         if (e instanceof Anthropic.RateLimitError) throw apiError(`${this.profile.name}: 요청 한도에 걸렸어요. 잠시 뒤 다시 해 주세요.`, e.status);
         if (e instanceof Anthropic.APIError) throw apiError(`${this.profile.name}: API 오류 ${e.status ?? ''} ${hideKey(e.message, key)}`, e.status);
@@ -366,6 +428,15 @@ function closeTurn(history: any[], mark: number, why: string, refused?: { text: 
   } else if (history.at(-1).role === 'assistant') return;
   history.push({ role: 'assistant', content: `(${why})` });
 }
+
+function dropThinking(m: any): void {
+  if (m.role !== 'assistant' || !Array.isArray(m.content)) return;
+  const rest = m.content.filter((b: any) => b.type !== 'thinking' && b.type !== 'redacted_thinking');
+  m.content = rest.length ? rest : '(답이 없었어)';
+}
+
+/** A user's message, not what tools gave back. */
+const startsTurn = (m: any): boolean => m?.role === 'user' && (!Array.isArray(m.content) || m.content.some((b: any) => b.type !== 'tool_result'));
 
 /** Takes the pictures out of the messages before `end`; false when there were none. */
 function dropPictures(history: any[], end: number): boolean {

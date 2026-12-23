@@ -58,7 +58,7 @@ function git(name: string, how: RegExp): { test(text: string): boolean } {
 
 /** `git checkout a.txt`, `git checkout HEAD~1 src`: files put back over the changes in them, where one name alone is a branch. */
 function checksOutFiles(text: string, cwd: string): boolean {
-  for (const [, rest] of text.matchAll(/\bgit\s+(?:-\S+\s+(?:[^-\s]\S*\s+)?){0,20}checkout\b([^\n;&|]*)/gi)) {
+  for (const [, rest] of text.matchAll(/\bgit(?:\.exe)?["']?\s+(?:-\S+\s+(?:[^-\s]\S*\s+)?){0,20}checkout\b([^\n;&|]*)/gi)) {
     if (/\s(-b|-B|--orphan|--detach|-d)\b/.test(rest)) continue;
     const names = rest.split(/\s+/).map((x) => x.replace(/[)"'`]/g, '')).filter((x) => x && !/^-|[<>]/.test(x));
     if (names.length > 1 || (names[0] && (/\.[a-z]\w{0,4}$/i.test(names[0]) || existsSync(path.join(cwd, names[0]))))) return true;
@@ -473,7 +473,9 @@ export function readCommand(whole: string, cwd: string, temp: string[] = [], bes
     careful.push('outside');
     facts.push({ level: 'careful', text: `작업 폴더 밖에 접근해요: ${far.other!.length > 60 ? `${far.other!.slice(0, 60)}…` : far.other}` });
   } else if (far.temp) facts.push({ level: 'note', text: '임시 폴더를 써요' });
-  for (const u of runs.unknown.slice(0, 3)) facts.push({ level: 'note', text: `${UNKNOWN[u.kind]}: ${u.name}` });
+  // Long names are often alike at the start: both ends are shown.
+  const shown = (name: string) => (name.length > 60 ? `${name.slice(0, 28)}…${name.slice(-31)}` : name);
+  for (const u of runs.unknown.slice(0, 3)) facts.push({ level: 'note', text: `${UNKNOWN[u.kind]}: ${shown(u.name)}` });
   if (runs.unknown.length > 3) facts.push({ level: 'note', text: `앱이 모르는 것이 ${runs.unknown.length - 3}개 더 있어요` });
   const programs = PROGRAMS.filter(([on]) => on.test(command)).map(([, name]) => name);
   if (programs.length) facts.push({ level: 'note', text: `프로그램 실행: ${programs.slice(0, 3).join(', ')}` });

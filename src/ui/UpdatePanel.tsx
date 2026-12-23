@@ -1,6 +1,8 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { call } from './api';
+import { editorGuard } from './FileEditor';
 import { Mascot } from './Mascot';
+import { keptEdits, longDraft, unsavedForms } from './unsaved';
 import { useApp, useModalKeys } from './util';
 
 export function UpdatePanel({ onClose }: { onClose: () => void }) {
@@ -9,8 +11,29 @@ export function UpdatePanel({ onClose }: { onClose: () => void }) {
   const [asked, setRestarting] = useState(false);
   // An error after that: the new version couldn't be started, and this one goes on.
   const restarting = asked && !u?.error;
+  /** The version that asked for the update came back: the setup program couldn't install the new one. */
+  const [failed, setFailed] = useState(false);
+  const from = useRef<string>(undefined);
+  /** What the server said last before it ended. */
+  const gone = useRef<typeof state.config>(undefined);
+  useEffect(() => {
+    if (!asked) return;
+    if (!state.connected) gone.current ??= state.config;
+    else if (gone.current && gone.current !== state.config) {
+      // Another build reloads the page, or says so when something in it isn't saved (App).
+      gone.current = undefined;
+      setFailed(state.buildId === from.current);
+      setRestarting(false);
+    }
+  }, [asked, state.connected, state.config]);
 
   const apply = async () => {
+    // The window itself may be closed for the new version's.
+    const lost = [...(editorGuard.dirty ? ['열어 둔 파일의 편집'] : []), ...keptEdits().map((e) => `${e.rel} 편집`), ...unsavedForms(), ...(longDraft() ? ['쓰고 있던 글'] : [])];
+    if (lost.length && !(await confirm({ title: '저장 안 한 내용', body: `저장하지 않은 것이 있어요: ${lost.join(', ')}\n업데이트하면 앱이 다시 시작되면서 사라질 수 있어요.`, ok: '그래도 업데이트', danger: true }))) return;
+    setFailed(false);
+    gone.current = undefined;
+    from.current = state.buildId;
     for (let stopCommands = false; ; stopCommands = true) {
       try {
         const r = await call<{ restarting: boolean }>('update.apply', { stopCommands });
@@ -68,6 +91,7 @@ export function UpdatePanel({ onClose }: { onClose: () => void }) {
           ) : u.checkedAt && !u.error ? (
             <div className="note">최신 버전이에요.</div>
           ) : null}
+          {failed && <div className="note" style={{ marginTop: 8, color: 'var(--err)' }}>새 버전을 설치하지 못해서 지금 버전으로 다시 시작했어요. 잠시 뒤에 다시 업데이트해 주세요.</div>}
           {u?.error && <div className="note" style={{ marginTop: 8, color: 'var(--err)', whiteSpace: 'pre-wrap' }}>{u.error}</div>}
           {!!u?.log.length && <div className="update-log">{u.log.join('\n')}</div>}
         </div>

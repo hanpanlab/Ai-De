@@ -18,6 +18,7 @@
     "test:chat": "tsx scripts/chat-regression.ts",
     "test:tasks": "tsx scripts/task-regression.ts",
     "test:command": "tsx scripts/command-test.ts",
+    "test:review": "tsx scripts/review-test.ts",
     "test:safety": "tsx scripts/safety-test.ts",
     "test:driver": "node scripts/build.mjs && tsx scripts/driver-test.ts",
     "test:connect": "node scripts/build.mjs && tsx scripts/connect-test.ts",

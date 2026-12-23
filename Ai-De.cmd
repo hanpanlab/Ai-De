@@ -1,7 +1,8 @@
 @echo off
 rem Ai-De launcher: installs and builds when needed, then starts the local server hidden. The server opens an Edge app window.
 cd /d "%~dp0"
-if not exist "node_modules" (
+rem npm writes this file last: without it an install was cut short.
+if not exist "node_modules\.package-lock.json" (
   echo Installing dependencies...
   call npm ci --no-audit --no-fund || exit /b 1
 )
@@ -16,4 +17,6 @@ goto run
 echo Building...
 call npm run build || exit /b 1
 :run
-powershell -NoProfile -WindowStyle Hidden -Command "Start-Process -FilePath node -ArgumentList '\"%~dp0dist\server.js\"' -WorkingDirectory '%~dp0' -WindowStyle Hidden"
+rem The folder goes in a variable: written into the command, a ' in its name would end the text there.
+set "AI_DE_HERE=%~dp0"
+powershell -NoProfile -WindowStyle Hidden -Command "$s = '\"' + $env:AI_DE_HERE + 'dist\server.js\"'; $env:AI_DE_HERE = $null; Start-Process -FilePath node -ArgumentList $s -WindowStyle Hidden"

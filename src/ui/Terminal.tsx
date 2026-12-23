@@ -203,10 +203,14 @@ export function TerminalPanel({ fallback }: { fallback: React.ReactNode }) {
       <div className="term-tabs">
         {list.map((t) => (
           <span key={t.id} className={`term-tab ${t.id === current ? 'on' : ''} ${t.alive ? '' : 'dead'}`} onClick={() => setCurrent(t.id)} title={t.cwd}>
-            {t.title}
+            {/* A button, so the keyboard reaches it; its click is the tab's. */}
+            <button type="button" className="row-main" aria-current={t.id === current || undefined}>
+              {t.title}
+            </button>
             <button
               className="x"
               title="닫기 (셸과 그 안에서 띄운 프로그램을 모두 끝내요)"
+              aria-label={`${t.title} 닫기`}
               onClick={(e) => {
                 e.stopPropagation();
                 close(t.id);

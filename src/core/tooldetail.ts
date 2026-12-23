@@ -85,10 +85,14 @@ function textOfOutput(raw: unknown): string {
   return String(raw);
 }
 
+function commandOf(rawInput: any): string | undefined {
+  const cmd = rawInput && typeof rawInput === 'object' ? (rawInput.command ?? rawInput.cmd ?? rawInput.CommandLine) : undefined;
+  return typeof cmd === 'string' ? cmd : Array.isArray(cmd) ? cmd.join(' ') : undefined;
+}
+
 /** The command a tool ran, or the first path it names: a one-line hint under its title. */
 function briefOf(rawInput: any, paths: string[]): string | undefined {
-  const cmd = rawInput && typeof rawInput === 'object' ? (rawInput.command ?? rawInput.cmd ?? rawInput.CommandLine) : undefined;
-  let s = typeof cmd === 'string' ? cmd : Array.isArray(cmd) ? cmd.join(' ') : paths[0];
+  let s = commandOf(rawInput) ?? paths[0];
   if (!s) {
     const p = rawInput && typeof rawInput === 'object' ? (rawInput.file_path ?? rawInput.path ?? rawInput.pattern ?? rawInput.url ?? rawInput.query) : undefined;
     if (typeof p === 'string') s = p;
@@ -159,6 +163,8 @@ export function acpToolUpdate(u: any, prev?: ToolEvent, prevDetail?: ToolDetail)
   const event: Partial<ToolEvent> = {};
   const brief = briefOf(raw, paths) ?? prev?.brief;
   if (brief) event.brief = brief;
+  const command = commandOf(raw);
+  if (command && command !== brief) detail.command = cap(command, MAX_INPUT);
   if (edits?.length) event.edits = edits;
   if (detail.input || detail.output || detail.diffs?.length || detail.images?.length) event.hasDetail = true;
   return { event, detail };

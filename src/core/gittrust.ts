@@ -86,7 +86,10 @@ export async function repoPrograms(dir: string): Promise<RepoProgram[]> {
 
 function readHook(file: string): string {
   try {
-    return readFileSync(file, 'utf8').slice(0, 2000);
+    const all = readFileSync(file);
+    const text = all.toString('utf8');
+    // Shown in part; what the user's yes holds for is all of it (see programsKey).
+    return text.length <= 2000 ? text : `${text.slice(0, 2000)}\n… (모두 ${text.length.toLocaleString('ko-KR')}자 중 앞부분이에요. 전체의 지문: ${createHash('sha256').update(all).digest('hex').slice(0, 32)})`;
   } catch {
     return file;
   }

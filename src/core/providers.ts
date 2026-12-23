@@ -327,23 +327,37 @@ export function usesWay(p: AgentProfile, w: Way): boolean {
 /** Which AI an agent is, by what it connects through; undefined for one of the user's own making. */
 export const providerOf = (p: AgentProfile): Provider | undefined => PROVIDERS.find((v) => v.ways.some((w) => usesWay(p, w)));
 
+/** One of the user's own making that only has this AI's name: it talks to an address that isn't this AI's. */
+const another = (p: AgentProfile, v: Provider): boolean => p.driver === 'api' && !!trimUrl(p.baseUrl) && !v.ways.some((w) => usesWay(p, w));
+
 /** The user's agent for this AI: one that is on, else the one under its name. */
 export function agentOf(profiles: AgentProfile[], v: Provider): AgentProfile | undefined {
+  const mine = profiles.filter((p) => !another(p, v));
+  // The name is taken by one of the user's own: the AI's agent is the one connected beside it, gpt-2.
+  const taken = profiles.some((p) => p.id === v.id && another(p, v));
+  const beside = taken ? mine.filter((p) => p.id.startsWith(`${v.id}-`) && /^\d+$/.test(p.id.slice(v.id.length + 1)) && v.ways.some((w) => usesWay(p, w))) : [];
   const ids = [v.id, ...(v.also ?? [])];
-  return ids.map((id) => profiles.find((p) => p.id === id && p.enabled)).find(Boolean) ?? profiles.find((p) => p.id === v.id);
+  return ids.map((id) => mine.find((p) => p.id === id && p.enabled)).find(Boolean) ?? beside.find((p) => p.enabled) ?? mine.find((p) => p.id === v.id) ?? beside[0];
+}
+
+function freeId(profiles: AgentProfile[], id: string): string {
+  const has = (x: string) => profiles.some((p) => p.id.toLowerCase() === x.toLowerCase());
+  if (!has(id)) return id;
+  for (let n = 2; ; n++) if (!has(`${id}-${n}`)) return `${id}-${n}`;
 }
 
 /**
  * The profile that connecting makes: the AI's agent as it is when it already connects this way, only switched on; else
- * the same agent (name, colour, instructions) connected the new way; or a new one.
+ * the same agent (name, colour, instructions) connected the new way; or a new one, which never takes the place of one of
+ * the user's own that has the AI's name.
  */
 export function connectedProfile(profiles: AgentProfile[], v: Provider, w: Way, pick: { model?: string; baseUrl?: string } = {}): AgentProfile {
   const old = agentOf(profiles, v);
   const same = !!old && usesWay(old, w);
   const c = structuredClone(w.connection);
   const base: AgentProfile = same
-    ? { ...old, enabled: true }
-    : { id: old?.id ?? v.id, name: old?.name ?? v.name, color: old?.color ?? v.color, enabled: true, ...(old?.instructions ? { instructions: old.instructions } : {}), ...c };
+    ? { ...old, enabled: true, ...(c.apiKeyRef && !old.apiKeyRef ? { apiKeyRef: c.apiKeyRef } : {}) }
+    : { id: old?.id ?? freeId(profiles, v.id), name: old?.name ?? v.name, color: old?.color ?? v.color, enabled: true, ...(old?.instructions ? { instructions: old.instructions } : {}), ...c };
   if (pick.baseUrl) base.baseUrl = pick.baseUrl;
   if (pick.model !== undefined) base.model = pick.model;
   return withoutApiName(base);
