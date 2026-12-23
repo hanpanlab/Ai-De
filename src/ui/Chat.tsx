@@ -845,10 +845,10 @@ function Permission({ p, profile }: { p: PermissionRequestInfo; profile?: AgentP
   // One main button: the yes that covers only this request.
   const main = (p.options.find((o) => o.kind === 'allow_once') ?? p.options.find((o) => o.kind.startsWith('allow')))?.optionId;
   // A command is folded: what it is for and what to look out for tell more than its text. Not a short one, which reads
-  // as fast, nor one to be careful with that nobody described.
+  // as fast, nor one to be careful with: what the AI says about it may be wrong, and the yes is to the command itself.
   const code = p.command;
   const short = code !== undefined && code.length <= 80 && !code.trim().includes('\n');
-  const [open, setOpen] = useState(code === undefined || short || (!!p.careful && !p.said));
+  const [open, setOpen] = useState(code === undefined || short || !!p.careful);
   const lines = code?.trim().split('\n').length ?? 0;
   // The plain yes and no in the app's words; where there is more than one of a kind, the agent's names tell them apart.
   const only = (kind: string) => p.kind !== 'switch_mode' && p.options.filter((o) => o.kind === kind).length === 1;
@@ -860,7 +860,7 @@ function Permission({ p, profile }: { p: PermissionRequestInfo; profile?: AgentP
         {p.sub !== undefined && <span className="hint">하위 에이전트{p.sub && `: ${p.sub}`}</span>}
         {p.taskId && <span className="hint">작업 #{p.taskId}</span>}
       </div>
-      <div className="about" title={p.said ? 'AI가 적은 설명이에요. 실제 명령은 「명령 보기」에서 볼 수 있어요.' : undefined}>
+      <div className="about" title={p.said ? `AI가 적은 설명이에요. 실제 명령은 ${open ? '아래에 있어요' : '「명령 보기」에서 볼 수 있어요'}.` : undefined}>
         {p.about ?? p.title}
       </div>
       {!!p.facts?.length && (
@@ -874,7 +874,7 @@ function Permission({ p, profile }: { p: PermissionRequestInfo; profile?: AgentP
       )}
       {code !== undefined && !(short && !p.detail) && (
         <button type="button" className="more" aria-expanded={open} onClick={() => setOpen(!open)}>
-          <Chevron open={open} /> 명령 보기{lines > 1 ? ` (${lines}줄)` : ''}
+          <Chevron open={open} /> {open ? '명령' : '명령 보기'}{lines > 1 ? ` (${lines}줄)` : ''}
         </button>
       )}
       {open && code !== undefined && <pre>{code}</pre>}

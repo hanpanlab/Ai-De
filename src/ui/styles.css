@@ -265,7 +265,8 @@ details.thought div { white-space: pre-wrap; border-left: 2px solid var(--line-2
 .perm:focus, .orc:focus, .msg:focus { outline: none; }
 .perm:focus-visible, .orc:focus-visible { outline: 2px solid var(--accent-2); }
 .msg .again { display: inline-flex; align-items: center; gap: 5px; margin-top: 6px; }
-.perm pre { max-height: 160px; overflow: auto; background: #0b0d12; border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; font: 12px/1.45 var(--mono); margin: 6px 0; white-space: pre-wrap; }
+/* In a low window the command gets what the stack has left, so that the buttons are seen without scrolling. */
+.perm pre { max-height: clamp(40px, calc(45vh - 185px), 160px); overflow: auto; background: #0b0d12; border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; font: 12px/1.45 var(--mono); margin: 6px 0; white-space: pre-wrap; }
 .perm .opts { display: flex; gap: 6px; flex-wrap: wrap; }
 
 .composer { padding: 8px 24px 16px; position: relative; }
