@@ -29,8 +29,10 @@ import { directives, emojiOf, QUICK_EMOJI, shownSoFar } from '../src/core/reacti
 import { Room } from '../src/core/room';
 import { nowOf } from '../src/core/now';
 import { closeStep } from '../src/ui/closing';
-import { around, edge, key, next, type Place } from '../src/ui/hex';
+import { around, edge, key, inShape, middle, next, type Place } from '../src/ui/hex';
+import { iconShapes } from '../src/ui/icons';
 import { PtyFeeds } from '../src/ui/ptyfeed';
+import { desksIn, OUTLINE, robotName, type Robot, type RoomLook, type Seat } from '../src/ui/roomart';
 import { initialState, reducer, type UiState } from '../src/ui/store';
 import { NotSentError, type AgentDriver, type AgentProfile, type ChatMessage, type DriverEvents, type Job, type Role, type RoomEvent, type RoomSettings, type TaskInfo } from '../src/core/types';
 import { base, check, failed, fmt, FakeDriver, gate, git, makeRoom, mine, own, profiles, sleep, until } from './fake-room';
@@ -2677,6 +2679,18 @@ if (mine()) {
     taken.push(n);
   }
   check(new Set(taken.map(key)).size === 40 && !alone && !edge(taken).some((x) => taken.some((y) => key(x) === key(y))), 'each new session gets a free place next to another one', `${alone} alone`);
+
+  // What the canvas has instead of elements: finding the room under the mouse, and one picture for all that look the same.
+  const [mx, my] = middle([1, 0]);
+  check(inShape([0, 0], OUTLINE) && inShape([100, -110], OUTLINE) && !inShape([0, -170], OUTLINE) && !inShape([mx, my], OUTLINE) && !inShape([mx / 2, my / 2], OUTLINE), 'a click is in its room, its walls included, and in no other');
+  const seat = (id: string, more: Partial<Seat> = {}): Seat => ({ id, name: id, color: '#d97757', doing: 'rest', ...more });
+  const looks: RoomLook = { seats: Array.from({ length: 9 }, (_, i) => seat(`${i}`)), asleep: false, open: false };
+  const desks = desksIn(looks);
+  check(desks.length === 6 && desks.every((d, i) => !i || desks[i - 1].y <= d.y) && desks.every((d) => inShape([d.x, d.y], OUTLINE)), 'six desks at most, the nearer ones over the others');
+  const robot = (s: Seat, tick: boolean, wink = false): Robot => ({ seat: s, flip: false, asleep: false, beat: { tick, tock: tick, wink }, hot: false });
+  const names = (s: Seat) => new Set([robotName(robot(s, false)), robotName(robot(s, true)), robotName(robot(s, true, true))]).size;
+  check(names(seat('a', { doing: 'work' })) === 3 && names(seat('a', { quiet: true })) === 2 && names(seat('a')) === 1 && robotName(robot(seat('a'), false)) === robotName(robot(seat('A'), false)), 'a picture is made for each movement a robot makes, and none for the others');
+  check(iconShapes('monitor').every((x) => x.d && !x.d.includes('undefined') && !x.d.includes('NaN')) && iconShapes('rocket').some((x) => x.filled), 'the icons on the computers are read from the same drawings');
 }
 
 // Files at places .gitignore covers go with a task's folder, and git says nothing of them. What the app's own work left

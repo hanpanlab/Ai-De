@@ -75,6 +75,21 @@ const MARKUP = {
 
 export type IconName = keyof typeof MARKUP;
 
+/** An icon's lines for a canvas, on its 16 x 16; filled: a dot, not a line. */
+export function iconShapes(name: IconName): { d: string; filled: boolean }[] {
+  return [...MARKUP[name].matchAll(/<(\w+) ([^>]*)\/>/g)].map(([, tag, rest]) => {
+    const a = Object.fromEntries([...rest.matchAll(/([\w-]+)="([^"]*)"/g)].map((m) => [m[1], m[2]]));
+    const n = (k: string) => Number(a[k] ?? 0);
+    const d =
+      tag === 'circle' ? `M${n('cx') - n('r')} ${n('cy')} a${n('r')} ${n('r')} 0 1 0 ${2 * n('r')} 0 a${n('r')} ${n('r')} 0 1 0 ${-2 * n('r')} 0`
+      : tag === 'line' ? `M${a.x1} ${a.y1} L${a.x2} ${a.y2}`
+      : tag === 'polyline' ? `M${a.points}`
+      : tag === 'rect' ? `M${n('x')} ${n('y')} h${n('width')} v${n('height')} h${-n('width')} Z`
+      : a.d;
+    return { d, filled: a.fill === 'currentColor' };
+  });
+}
+
 export function Icon({ name, size = 16, className }: { name: IconName; size?: number; className?: string }) {
   return <svg className={`ic${className ? ' ' + className : ''}`} width={size} height={size} viewBox="0 0 16 16" aria-hidden="true" dangerouslySetInnerHTML={{ __html: MARKUP[name] }} />;
 }

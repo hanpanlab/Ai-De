@@ -780,7 +780,7 @@ a.btn { text-decoration: none; }
 .gh-code { display: flex; flex-direction: column; align-items: center; gap: 10px; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; font-size: 13px; color: var(--text-2); width: 100%; }
 .gh-digits { font-size: 24px; letter-spacing: 3px; color: var(--text); font-weight: 600; user-select: all; }
 
-/* ---------- 세션 지도 (SessionMap.tsx, SessionRoom.tsx) */
+/* ---------- 세션 지도 (SessionMap.tsx; the rooms and robots: roomart.ts) */
 /* The map alone; with a conversation it keeps a third of the width, and with the right panel too it goes where there is no room for all three. */
 .main.on-map { grid-template-columns: minmax(0, 1fr) 420px; }
 .main.on-map.right-closed { grid-template-columns: minmax(0, 1fr); }
@@ -811,19 +811,15 @@ a.btn { text-decoration: none; }
 
 .map { position: relative; min-width: 0; min-height: 0; overflow: hidden; outline: none; touch-action: none; user-select: none; cursor: grab; background: var(--bg) radial-gradient(ellipse at 50% 42%, #171d2d 0, transparent 68%); }
 .map:active { cursor: grabbing; }
-.map > svg { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
-.map .room, .map .free { cursor: pointer; }
-.map .free polygon { fill: #ffffff03; stroke: #333e58; stroke-width: 2.2; stroke-dasharray: 10 11; stroke-linecap: round; }
-.map .free:hover polygon, .map .free.on polygon, .map .free.first polygon { fill: #6ea8fe14; stroke: var(--accent); }
-.map .way { fill: none; stroke: var(--accent); stroke-width: 7; stroke-linecap: round; stroke-dasharray: 1 13; pointer-events: none; }
-.map .seat { outline: none; }
-.map .seat:hover .bot, .map .seat:focus-visible .bot { filter: brightness(1.18); }
-.map .seat:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 10px; }
+.map > canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
 
 /* Signs keep their size whatever the zoom: only their places move (--x and --y on the map, --z the zoom). */
 .map-signs { position: absolute; left: 0; top: 0; width: 0; height: 0; }
 .map-signs > * { position: absolute; left: 0; top: 0; transform: translate(calc(var(--x) * var(--z, 1)), calc(var(--y) * var(--z, 1))) translate(-50%, 0); }
 /* No wider than its room's front corner, so that it hides nobody in the rooms below; in full under the mouse. */
+/* Over each robot, which is drawn on the canvas. */
+.map-seat { width: calc(var(--w) * var(--z, 1)); height: calc(var(--h) * var(--z, 1)); padding: 0; border: 0; border-radius: 10px; background: none; }
+.map-seat:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .map-sign { width: max-content; max-width: max(132px, calc(188px * var(--z, 1))); display: flex; align-items: center; border: 1px solid var(--line-2); border-radius: 9px; background: #151922f2; }
 .map-sign:hover { border-color: #56648a; max-width: 320px; z-index: 2; }
 .map-sign.warn { border-color: #8a6b2f; }
@@ -867,7 +863,6 @@ a.btn { text-decoration: none; }
 .map.far .map-name { flex-direction: row; gap: 6px; padding: 3px 9px; }
 .map.far .map-name .dot.small { display: block; }
 .map.far .map-name b { max-width: 130px; font-size: 12px; font-weight: 500; }
-.map.far .fine { visibility: hidden; }
 .map-zoom { position: absolute; right: 12px; bottom: 12px; display: flex; flex-direction: column; gap: 2px; padding: 3px; border: 1px solid var(--line-2); border-radius: 9px; background: var(--panel); cursor: default; }
 .map-tip { position: absolute; z-index: 4; max-width: 260px; padding: 6px 10px; border: 1px solid var(--line-2); border-radius: 8px; background: var(--panel-2); font-size: 12px; color: var(--text-2); transform: translate(-50%, calc(-100% - 8px)); pointer-events: none; box-shadow: 0 6px 18px #0008; }
 .map-tip b { color: var(--text); }
@@ -875,16 +870,5 @@ a.btn { text-decoration: none; }
 .popover.map-ask { max-width: 320px; }
 .map-ask .menu-label { overflow: hidden; text-overflow: ellipsis; }
 .ic.turned { transform: scaleX(-1); }
-
-/*
- * What moves: SessionMap sets .tick and .tock (and .wink for a moment) on the map by a clock of its own, a few times a
- * second. An animation of a part of a drawing, also one in steps, is worked out for every frame of the screen.
- */
-.map.tick .type-a, .map:not(.tick) .type-b { transform: translateY(-3.5px); }
-.map.tick .seat:nth-child(odd) .type-a, .map:not(.tick) .seat:nth-child(odd) .type-b { transform: none; }
-.map:not(.tick) .seat:nth-child(odd) .type-a, .map.tick .seat:nth-child(odd) .type-b { transform: translateY(-3.5px); }
-.map.tock .bot.busy .head { transform: translateY(1.6px); }
-.map.tock .bot.hears .head { transform: translateY(2.2px); }
-.map.tock .lamp, .map.tock .map-sign.on .dot { opacity: .4; }
-.map.tock .hand, .map.tock .bubble { transform: translateY(-4px); }
-.map.wink .eyes { opacity: 0; }
+/* In step with the robots (SessionMap's clock): an animation would be worked out for every frame of the screen. */
+.map.tock .map-sign.on .dot { opacity: .4; }

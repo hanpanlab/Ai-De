@@ -1,11 +1,13 @@
 // The sessions of a project as a map: a room for each, with its AIs at their desks, and dotted places around them for new
-// ones. The map only shows and leads there; what is decided is decided in the conversation.
+// ones. The map only shows and leads there; what is decided is decided in the conversation. The rooms are drawn on a canvas
+// (mapcanvas.ts); what has words or is clicked lies over it as real buttons, so the keyboard and a screen reader reach it.
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent as Pointer } from 'react';
 import type { SessionNow, WaitKind } from '../core/now';
-import { around, BOX, CORNERS, DEEP, edge, key, middle, next, R, type Place } from './hex';
+import { around, BOX, DEEP, edge, key, middle, next, R, type Place } from './hex';
 import { Icon } from './icons';
+import { FAR, MapCanvas, type Camera } from './mapcanvas';
 import { MenuButton, Popover } from './Menu';
-import { DESKS, desksOf, Floor, SessionRoom, type RoomLook } from './SessionRoom';
+import { DESKS, desksIn, SEAT_BOX, type RoomLook } from './roomart';
 import { canLeave, castIn, isAsleep, nowIn, useSessionActs } from './sessions';
 import type { SessionMeta, UiState } from './store';
 import { ago, agentIcon, useApp } from './util';
@@ -75,11 +77,6 @@ function usePlaces(project: string, list: SessionMeta[], wanted: { current: Plac
   }, [name, list.map((x) => x.id).join()]);
 }
 
-interface Camera {
-  x: number;
-  y: number;
-  z: number;
-}
 const NEAREST = 1.7;
 const FARTHEST = 0.24;
 const hold = (z: number, min = FARTHEST, max = NEAREST) => Math.min(max, Math.max(min, z));
@@ -130,7 +127,24 @@ export function SessionMap({ open, onOpen, onNew, wanted }: MapProps) {
   // ---------------------------------------------------------------- the camera
   // It moves outside React: a drag redraws nothing, it only shifts what is there.
   const box = useRef<HTMLDivElement>(null);
-  const world = useRef<SVGGElement>(null);
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const art = useRef<MapCanvas | null>(null);
+  useLayoutEffect(() => {
+    const a = (art.current = new MapCanvas(canvas.current!));
+    return () => a.dispose();
+  }, []);
+  useLayoutEffect(() => {
+    const lit = (p: Place) => over === key(p) || (!!asked && key(asked.place) === key(p));
+    art.current!.show({
+      rooms: first ? [] : rooms.map((r) => ({ id: r.x.id, at: r.at, look: r.look })),
+      free: first ? [{ key: first.id, at: middle(places.get(first.id)!), on: true }] : free.map((p) => ({ key: key(p), at: middle(p), on: lit(p) })),
+      // A session that went on from the one next to it.
+      ways: rooms.flatMap((r) => {
+        const from = rooms.find((o) => o.x.id === r.x.from);
+        return from && around(from.place).some((p) => key(p) === key(r.place)) ? [[from.at, r.at] as const] : [];
+      }),
+    });
+  });
   const signs = useRef<HTMLDivElement>(null);
   const cam = useRef<Camera>({ x: 0, y: 0, z: 1 });
   const aim = useRef<Aim>('all');
@@ -138,13 +152,15 @@ export function SessionMap({ open, onOpen, onNew, wanted }: MapProps) {
 
   const show = (c: Camera) => {
     cam.current = c;
-    world.current?.setAttribute('transform', `translate(${c.x.toFixed(2)},${c.y.toFixed(2)}) scale(${c.z.toFixed(4)})`);
+    art.current?.move(c);
     const s = signs.current;
     if (s) {
-      s.style.transform = `translate(${c.x.toFixed(2)}px,${c.y.toFixed(2)}px)`;
+      // On whole dots of the screen, as the canvas is when it is still.
+      const d = devicePixelRatio;
+      s.style.transform = `translate(${Math.round(c.x * d) / d}px,${Math.round(c.y * d) / d}px)`;
       s.style.setProperty('--z', c.z.toFixed(4));
     }
-    box.current?.classList.toggle('far', c.z < 0.55);
+    box.current?.classList.toggle('far', c.z < FAR);
     box.current?.classList.toggle('near', c.z >= 0.85);
   };
   const fly = (to: Camera, quick = false) => {
@@ -160,6 +176,9 @@ export function SessionMap({ open, onOpen, onNew, wanted }: MapProps) {
       const share = Math.abs(to.z - from.z) < 1e-4 ? e : (z - from.z) / (to.z - from.z);
       show({ z, x: from.x + (to.x - from.x) * share, y: from.y + (to.y - from.y) * share });
       if (k < 1) flight.current = requestAnimationFrame(step);
+      else art.current?.settle();
+      // Now, not with the next frame: the signs have moved already.
+      art.current?.draw();
     };
     flight.current = requestAnimationFrame(step);
   };
@@ -195,35 +214,38 @@ export function SessionMap({ open, onOpen, onNew, wanted }: MapProps) {
   useLayoutEffect(() => {
     let size = '';
     const o = new ResizeObserver(() => {
-      const now = `${box.current?.clientWidth} ${box.current?.clientHeight}`;
+      const { clientWidth: w, clientHeight: h } = box.current!;
+      const now = `${w} ${h}`;
       if (now === size) return;
+      art.current!.resize(w, h);
       const was = size;
       size = now;
       // Opening a conversation narrows the map: that is flown, a window that is being resized is followed.
       // The first size may come late: a page behind another one starts without any.
       latest.current(!(was && was !== '0 0' && was.split(' ')[1] === now.split(' ')[1]));
+      art.current!.draw();
     });
     o.observe(box.current!);
     return () => o.disconnect();
   }, []);
   useEffect(() => () => cancelAnimationFrame(flight.current), []);
 
-  // What the robots move by (see .tick in styles.css): nothing while nobody works or asks, or nobody looks.
+  // What the robots move by, a few times a second: nothing while nobody works or asks, or nobody looks.
   const moves = rooms.some((r) => r.look.seats.some((s) => s.doing === 'work' || s.doing === 'wait' || (s.quiet && !r.look.asleep)));
   useEffect(() => {
     if (!moves || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
     let n = 0;
     const t = setInterval(() => {
-      const c = box.current?.classList;
-      if (!c || document.hidden) return;
+      if (document.hidden) return;
       n++;
-      c.toggle('tick', n % 2 === 1);
-      c.toggle('tock', n % 8 >= 4);
-      c.toggle('wink', n % 23 === 0);
+      const tock = n % 8 >= 4;
+      art.current?.step({ tick: n % 2 === 1, tock, wink: n % 23 === 0 });
+      box.current?.classList.toggle('tock', tock);
     }, 230);
     return () => {
       clearInterval(t);
-      box.current?.classList.remove('tick', 'tock', 'wink');
+      art.current?.step({ tick: false, tock: false, wink: false });
+      box.current?.classList.remove('tock');
     };
   }, [moves]);
 
@@ -302,7 +324,10 @@ export function SessionMap({ open, onOpen, onNew, wanted }: MapProps) {
   const spot = ([x, y]: readonly [number, number]) => ({ '--x': `${x}px`, '--y': `${y}px` }) as CSSProperties;
   const near = asked ? around(asked.place).flatMap((p) => rooms.filter((r) => key(r.place) === key(p) && r.x.count > 0)) : [];
   const lit = (p: Place) => (over === key(p) || (asked && key(asked.place) === key(p)) ? ' on' : '');
-  const dots = CORNERS.map((p) => p.map((v) => v * 0.93).join(',')).join(' ');
+  const under = (e: { clientX: number; clientY: number }) => {
+    const b = box.current!.getBoundingClientRect();
+    return art.current!.find(e.clientX - b.left, e.clientY - b.top);
+  };
 
   return (
     <section
@@ -322,36 +347,23 @@ export function SessionMap({ open, onOpen, onNew, wanted }: MapProps) {
         e.preventDefault();
       }}
     >
-      <svg aria-hidden={false}>
-        <defs>
-          <Floor />
-        </defs>
-        <g ref={world}>
-          {free.map((p) => (
-            <g key={key(p)} className={`free${lit(p)}`} transform={`translate(${middle(p)})`} onPointerEnter={() => setOver(key(p))} onPointerLeave={() => setOver('')} onClick={() => box.current?.querySelector<HTMLElement>(`[data-free="${key(p)}"]`)?.click()}>
-              <polygon points={dots} />
-            </g>
-          ))}
-          {first ? (
-            <g className="free first" transform={`translate(${middle(places.get(first.id)!)})`} onClick={() => onOpen(first.id)}>
-              <polygon points={dots} />
-            </g>
-          ) : (
-            rooms.map((r) => (
-              <g key={r.x.id} transform={`translate(${r.at})`}>
-                <SessionRoom look={r.look} title={r.x.title} onSeat={(id) => onOpen(r.x.id, id)} />
-              </g>
-            ))
-          )}
-          {/* A session that went on from the one next to it: steps lead over the gap between the two. */}
-          {rooms.map((r) => {
-            const from = rooms.find((o) => o.x.id === r.x.from);
-            if (!from || !around(from.place).some((p) => key(p) === key(r.place))) return null;
-            const on = (k: number) => from.at.map((v, i) => v + (r.at[i] - v) * k);
-            return <path key={`way-${r.x.id}`} className="way" d={`M${on(0.4)} L${on(0.6)}`} />;
-          })}
-        </g>
-      </svg>
+      <canvas
+        ref={canvas}
+        aria-hidden="true"
+        onPointerMove={(e) => {
+          if (e.pointerType !== 'mouse' || e.buttons) return;
+          const hit = under(e);
+          e.currentTarget.style.cursor = hit.room || hit.free ? 'pointer' : '';
+          setOver(hit.free ?? '');
+        }}
+        onPointerLeave={() => setOver('')}
+        onClick={(e) => {
+          const hit = under(e);
+          const id = hit.room ?? (first && hit.free);
+          if (id) onOpen(id);
+          else if (hit.free) box.current?.querySelector<HTMLElement>(`[data-free="${hit.free}"]`)?.click();
+        }}
+      />
       <div className="map-signs" ref={signs}>
         {first && (
           <button type="button" className="map-first" style={spot(middle(places.get(first.id)!))} onClick={() => onOpen(first.id)}>
@@ -360,6 +372,23 @@ export function SessionMap({ open, onOpen, onNew, wanted }: MapProps) {
             <span>AI들이 여기서 함께 일해요</span>
           </button>
         )}
+        {!first &&
+          rooms.map(({ x, at, look: l }) =>
+            desksIn(l).map(({ seat: s, x: dx, y: dy, size }) => (
+              <button
+                key={`${x.id} ${s.id}`}
+                type="button"
+                className="map-seat"
+                style={{ ...spot([at[0] + dx, at[1] + dy + SEAT_BOX.top * size]), '--w': `${(SEAT_BOX.right - SEAT_BOX.left) * size}px`, '--h': `${(SEAT_BOX.bottom - SEAT_BOX.top) * size}px` } as CSSProperties}
+                aria-label={`${x.title}: ${s.name}${s.note ? `, ${s.note}` : ''}`}
+                data-name={s.name}
+                data-note={s.note ?? (s.quiet ? '듣고 있어요. 부르면 답해요' : l.asleep ? '한참 쉬고 있어요' : '쉬고 있어요')}
+                onPointerEnter={() => art.current?.light(`${x.id} ${s.id}`)}
+                onPointerLeave={() => art.current?.light('')}
+                onClick={() => onOpen(x.id, s.id)}
+              />
+            )),
+          )}
         {free.map((p) => (
           <button
             key={key(p)}
@@ -370,6 +399,7 @@ export function SessionMap({ open, onOpen, onNew, wanted }: MapProps) {
             onPointerEnter={() => setOver(key(p))}
             onPointerLeave={() => setOver('')}
             aria-haspopup="menu"
+            aria-label="새 세션"
             onClick={(e) => setAsked({ place: p, anchor: e.currentTarget })}
           >
             <Icon name="plus" size={20} />
@@ -404,16 +434,15 @@ export function SessionMap({ open, onOpen, onNew, wanted }: MapProps) {
             </div>
           ))}
         {!first &&
-          rooms.map(({ x, at, look: l }) => {
-            const desks = desksOf(l.seats.length);
-            return l.seats.slice(0, DESKS).map((s, i) => (
-              <span key={`${x.id} ${s.id}`} className={`map-who${l.open ? ' open' : ''}`} style={spot([at[0] + desks[i][0], at[1] + desks[i][1]])} aria-hidden="true">
+          rooms.map(({ x, at, look: l }) =>
+            desksIn(l).map(({ seat: s, x: dx, y: dy, size }) => (
+              <span key={`${x.id} ${s.id}`} className="map-who" style={spot([at[0] + dx, at[1] + dy + 24 * size])} aria-hidden="true">
                 {s.name}
                 {s.quiet ? ' · 듣기' : ''}
-                {l.seats.length > DESKS && i === DESKS - 1 ? ` 외 ${l.seats.length - DESKS}` : ''}
+                {l.seats.length > DESKS && s === l.seats[DESKS - 1] ? ` 외 ${l.seats.length - DESKS}` : ''}
               </span>
-            ));
-          })}
+            )),
+          )}
       </div>
       <Tip box={box} />
       <div className="map-zoom" onPointerDown={(e) => e.stopPropagation()}>
@@ -470,7 +499,7 @@ function Tip({ box }: { box: { current: HTMLDivElement | null } }) {
   useEffect(() => {
     const el = box.current!;
     const over = (e: Event) => {
-      const seat = (e.target as Element).closest?.<SVGGElement>('.seat');
+      const seat = (e.target as Element).closest?.<HTMLElement>('.map-seat');
       // A click gives the focus too: only the keyboard's is meant here.
       if (!seat || (e.type === 'focusin' && !seat.matches(':focus-visible'))) return setTip(null);
       const [a, b] = [seat.getBoundingClientRect(), el.getBoundingClientRect()];

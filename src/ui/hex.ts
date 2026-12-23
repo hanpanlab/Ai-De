@@ -23,6 +23,14 @@ export const CORNERS: [number, number][] = [
   [-HALF, (-R / 2) * DEEP],
 ];
 
+/** Whether a point is in a shape without dents, whose points are given clockwise. */
+export function inShape([x, y]: readonly [number, number], shape: readonly (readonly [number, number])[]): boolean {
+  return shape.every(([ax, ay], i) => {
+    const [bx, by] = shape[(i + 1) % shape.length];
+    return (bx - ax) * (y - ay) - (by - ay) * (x - ax) >= 0;
+  });
+}
+
 /** What a place with its sign takes on the map, from its middle. */
 export const BOX = { left: -HALF - 14, right: HALF + 14, top: -R * DEEP - 60, bottom: R * DEEP + 46 };
 
