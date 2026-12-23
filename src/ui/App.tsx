@@ -20,16 +20,15 @@ import { SetupsPanel } from './SetupsPanel';
 import { EnvPanel } from './EnvPanel';
 import { ReportPanel } from './ReportPanel';
 import { Icon } from './icons';
-import type { Place } from './hex';
 import { SessionBar } from './SessionBar';
-import { SessionMap } from './SessionMap';
+import { SessionMap, type Spot } from './SessionMap';
 import { canLeave, summarizer, waitingIn } from './sessions';
 import { Sidebar } from './Sidebar';
 import { useNotifications } from './notify';
 import { nowOf } from '../core/now';
 import { initialState, reducer, type SessionMeta } from './store';
 import type { GitStatus } from '../server/gitops';
-import { AppCtx, focusMessage, membersOf, offerDraft, onUiCommand, sendUiCommand, subject, useApp, useGitVersion, useModalKeys, type Ctx, type DialogOpts, type FolderPickOpts, type Panel, type RightTab } from './util';
+import { AppCtx, focusMessage, folderName, membersOf, offerDraft, onUiCommand, sendUiCommand, subject, useApp, useGitVersion, useModalKeys, type Ctx, type DialogOpts, type FolderPickOpts, type Panel, type RightTab } from './util';
 
 interface DialogState extends DialogOpts {
   input?: { value: string; placeholder?: string };
@@ -97,7 +96,7 @@ export function App() {
     setInSession(l === 'map');
   };
   /** The place on the map that was picked for the next new session. */
-  const wantedPlace = useRef<Place | null>(null);
+  const wantedPlace = useRef<Spot | null>(null);
   const [everConnected, setEverConnected] = useState(false);
   const [panel, setPanel] = useState<Panel | null>(null);
   /** The first-run guide: open, out of the way while a terminal login runs, or closed. */
@@ -420,8 +419,18 @@ export function App() {
   const activeId = state.sessions?.activeId;
   /** An AI whose desk was clicked: its last words are looked for once its session is here. */
   const wantedAgent = useRef<{ session: string; agent: string } | null>(null);
-  const openSession = async (id: string, agent?: string) => {
+  /** The folder that is being opened from the map: there it goes on in a session, not on the map. */
+  const goingTo = useRef<string | null>(null);
+  const goTo = async (dir: string): Promise<boolean> => {
+    if (dir === projectDir) return true;
+    goingTo.current = dir;
+    if ((await act('project.open', { dir })) !== undefined) return true;
+    goingTo.current = null;
+    return false;
+  };
+  const openSession = async (dir: string, id: string, agent?: string) => {
     wantedAgent.current = agent ? { session: id, agent } : null;
+    if (dir !== projectDir && canLeave(state) && !(await goTo(dir))) return;
     if (id !== activeId) {
       if (!canLeave(state)) return toast('에이전트가 답하는 중에는 다른 세션을 열 수 없어요');
       if ((await act('session.switch', { id })) === undefined) return;
@@ -480,12 +489,15 @@ export function App() {
   };
   useEffect(() => onUiCommand((c) => c === 'to-map' && setInSession(false)), []);
   // Another project starts on its map.
-  useEffect(() => setInSession(false), [projectDir]);
+  useEffect(() => {
+    if (goingTo.current !== projectDir) setInSession(false);
+    goingTo.current = null;
+  }, [projectDir]);
   const waiting = waitingIn(state);
   const nextWaiting = () => {
     const at = waiting.findIndex((x) => x.id === activeId && (inSession || layout === 'list'));
     const to = waiting[(at + 1) % waiting.length];
-    if (to) void openSession(to.id);
+    if (to) void openSession(to.dir, to.id);
   };
   const onMap = !!room && layout === 'map';
   const showChat = !onMap || inSession;
@@ -628,11 +640,13 @@ export function App() {
             <Boundary name="지도" of={room.projectDir}>
               <SessionMap
                 open={inSession}
-                onOpen={(id, agent) => void openSession(id, agent)}
-                onNew={(place, from) => {
-                  wantedPlace.current = place;
-                  void newSession.current(from);
+                onOpen={(dir, id, agent) => void openSession(dir, id, agent)}
+                onNew={async (spot, from) => {
+                  if (!(await goTo(spot.dir))) return;
+                  wantedPlace.current = spot;
+                  await newSession.current(from);
                 }}
+                onFolder={() => void pickProject()}
                 wanted={wantedPlace}
               />
             </Boundary>
@@ -943,7 +957,6 @@ function ProjectMenu({ onPick, onClose }: { onPick: () => void; onClose: () => v
   );
 }
 
-const folderName = (dir: string) => dir.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || dir;
 
 /** A recent project as its folder name, then the folder it is in (the end of that path when it is cut). */
 function RecentPath({ dir }: { dir: string }) {

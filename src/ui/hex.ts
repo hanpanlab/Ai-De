@@ -9,9 +9,8 @@ export const R = 190;
 /** How much of its depth the floor keeps, and of its height what stands on it. */
 export const DEEP = 0.6;
 export const TALL = 0.8;
-const HALF = (R * Math.sqrt(3)) / 2;
-const GAP = 1.12;
-const ROW = 1.5 * R * DEEP * GAP + 26;
+export const HALF = (R * Math.sqrt(3)) / 2;
+const ROW = 1.5 * R * DEEP;
 
 /** The floor's points from the top one clockwise. */
 export const CORNERS: [number, number][] = [
@@ -31,13 +30,15 @@ export function inShape([x, y]: readonly [number, number], shape: readonly (read
   });
 }
 
-/** What a place with its sign takes on the map, from its middle. */
-export const BOX = { left: -HALF - 14, right: HALF + 14, top: -R * DEEP - 60, bottom: R * DEEP + 46 };
+/** What a place takes on the map with the wall behind it and its sign, from its middle. */
+export const BOX = { left: -HALF - 30, right: HALF + 30, top: -R * DEEP - 56, bottom: R * DEEP + 46 };
 
-export const middle = ([q, r]: Place): [number, number] => [2 * HALF * GAP * (q + r / 2), ROW * r];
+/** The places of a sector lie side by side without gaps. */
+export const middle = ([q, r]: Place): [number, number] => [2 * HALF * (q + r / 2), ROW * r];
 export const key = ([q, r]: Place): string => `${q},${r}`;
 
-const AROUND: Place[] = [[1, 0], [0, 1], [-1, 1], [-1, 0], [0, -1], [1, -1]];
+/** The neighbours, in the order of the sides they are at: the side from corner i to the next one leads to AROUND[i]. */
+const AROUND: Place[] = [[1, -1], [1, 0], [0, 1], [-1, 1], [-1, 0], [0, -1]];
 export const around = ([q, r]: Place): Place[] => AROUND.map(([a, b]) => [q + a, r + b] as const);
 
 /** The free places next to those taken. */
@@ -54,11 +55,13 @@ export function edge(taken: Place[]): Place[] {
 }
 
 /** Where the next session goes by itself: the free place nearest to the first one. Windows are wider than high, so is the map. */
-export function next(taken: Place[]): Place {
+export function next(taken: Place[], may: (p: Place) => boolean = () => true): Place {
   if (!taken.length) return [0, 0];
   const far = (p: Place) => {
     const [x, y] = middle(p);
     return Math.hypot(x, y * 1.7) + (y < 0 ? 1 : 0) + (x < 0 ? 0.5 : 0);
   };
-  return edge(taken).reduce((a, b) => (far(b) < far(a) ? b : a));
+  const all = edge(taken);
+  const list = all.filter(may);
+  return (list.length ? list : all).reduce((a, b) => (far(b) < far(a) ? b : a));
 }

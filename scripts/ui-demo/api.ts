@@ -9,6 +9,9 @@ export const page: { project?: string } = {};
 export const windowId = 'demo';
 
 const DIR = 'C:\\Projects\\todo-app';
+const BLOG = 'C:\\Projects\\my-blog';
+const SHOP = 'C:\\Projects\\shop-api';
+const DIRS = [DIR, BLOG, SHOP];
 page.project = DIR;
 const MIN = 60_000;
 const HOUR = 60 * MIN;
@@ -16,7 +19,8 @@ const DAY = 24 * HOUR;
 const T0 = Date.now();
 
 const gpt: AgentProfile = { ...EXTRA_PRESETS.find((p) => p.id === 'codex')!, id: 'gpt', name: 'GPT', enabled: true };
-const profiles: AgentProfile[] = [...DEFAULT_PROFILES.map((p) => ({ ...p, enabled: true })), gpt];
+const grok: AgentProfile = { ...gpt, id: 'grok', name: 'Grok', color: '#8c96ab' };
+const profiles: AgentProfile[] = [...DEFAULT_PROFILES.map((p) => ({ ...p, enabled: true })), gpt, grok];
 const nameOf = (id: string) => profiles.find((p) => p.id === id)?.name ?? id;
 
 interface Session {
@@ -37,7 +41,11 @@ const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 // ---------------------------------------------------------------- telling the window
 
 const metaOf = (s: Session): SessionMeta => ({ ...s.meta, count: s.room.messages.filter((m) => !m.side).length, cast: castOf(s.room.settings), now: nowOf(s.room) });
-const sessionsState = () => ({ activeId: active.meta.id, parallel: true, list: sessions.map(metaOf).sort((a, b) => b.updatedAt - a.updatedAt) });
+const listOf = (dir: string) => sessions.filter((s) => s.room.projectDir === dir).map(metaOf).sort((a, b) => b.updatedAt - a.updatedAt);
+const sessionsState = () => {
+  const dir = active.room.projectDir;
+  return { activeId: active.meta.id, parallel: true, list: listOf(dir), others: DIRS.filter((d) => d !== dir).map((d) => ({ dir: d, list: listOf(d) })) };
+};
 let told: ReturnType<typeof setTimeout> | undefined;
 const tellSessions = () => {
   told ??= setTimeout(() => {
@@ -50,7 +58,7 @@ const tell = (s: Session, ev: any) => {
   tellSessions();
 };
 const fullState = () => ({
-  config: { profiles, recentProjects: [DIR, 'C:\\Projects\\blog'], guideSeen: true, keepRunning: true, lastProject: DIR },
+  config: { profiles, recentProjects: DIRS, guideSeen: true, keepRunning: true, lastProject: DIR },
   secretNames: [],
   room: { ...active.room, messages: [...active.room.messages] },
   sessions: sessionsState(),
@@ -250,11 +258,11 @@ function plan(s: Session, goal: string): Job {
 
 // ---------------------------------------------------------------- the made-up sessions
 
-function add(title: string, age: number, settings: Partial<RoomSettings>, messages: ChatMessage[] = [], more: Partial<SessionMeta> = {}): Session {
+function add(title: string, age: number, settings: Partial<RoomSettings>, messages: ChatMessage[] = [], more: Partial<SessionMeta> = {}, dir = active?.room.projectDir ?? DIR): Session {
   const at = T0 - age;
   const s: Session = {
     meta: { id: id('s'), title, createdAt: at - HOUR * (12 - sessions.length), updatedAt: at, count: 0, ...more },
-    room: { projectDir: DIR, settings: { ...DEFAULT_SETTINGS, memberIds: ['claude'], executorIds: ['claude'], leaderId: 'claude', ...settings }, messages, tasks: [], permissions: [], queue: [], isGitRepo: true },
+    room: { projectDir: dir, settings: { ...DEFAULT_SETTINGS, memberIds: ['claude'], executorIds: ['claude'], leaderId: 'claude', ...settings }, messages, tasks: [], permissions: [], queue: [], isGitRepo: true },
     run: 0,
     answers: new Map(),
   };
@@ -334,6 +342,32 @@ add('프로젝트 구조 살펴보기', 2 * DAY, { memberIds: ['gemini', 'gpt'],
   say('gemini', '`src/store.ts`가 할 일을 저장하고, 화면은 `src/App.tsx`에서 시작해요. 할 일 하나는 `TodoItem`이 그려요.', old(2 * DAY + 2 * MIN)),
   say('gpt', '덧붙이면 테스트는 `test/`에 있고 `npm test`로 돌려요.', old(2 * DAY)),
 ]);
+
+// ---------------------------------------------------------------- two more folders
+
+const TALK = (who: string, what: string, age: number) => [say('user', what, old(age + 3 * MIN)), say(who, '다 했어요. 확인해 주세요.', old(age))];
+const theme = add('새 테마 입히기', 1000, { memberIds: ['gemini', 'gpt'], executorIds: ['gemini'], leaderId: 'gemini' }, [say('user', '블로그에 새 테마를 입혀 줘.', { ts: T0 - 5 * MIN })], {}, BLOG);
+void answer(theme, 'gemini', [read('theme.css'), edit('theme.css', 64, 40), read('post.html'), edit('post.html', 22, 18), edit('index.html', 12, 9), run('npm run build')], `새 테마를 입혔어요. 글씨가 커지고 여백이 넓어졌어요.`, { pace: 26_000 });
+add('글 목록 정리', 40 * MIN, { memberIds: ['claude', 'gemini', 'gpt'], executorIds: ['claude'] }, TALK('claude', '글 목록을 날짜순으로 정리해 줘.', 40 * MIN), {}, BLOG);
+add('사진 줄이기', 3 * DAY, { memberIds: ['claude', 'gpt'], executorIds: ['claude'] }, TALK('gpt', '사진 용량을 줄여 줘.', 3 * DAY), {}, BLOG);
+
+add('상품 문서 쓰기', 25 * MIN, { memberIds: ['claude', 'gemini', 'gpt', 'grok'], executorIds: ['claude'] }, TALK('gemini', '상품 API 문서를 써 줘.', 25 * MIN), {}, SHOP);
+const order = add('주문 조회 빠르게', 1000, { memberIds: ['claude', 'grok', 'gemini'], executorIds: ['claude'] }, [say('user', '주문 조회가 느려. 빠르게 해 줘.', { ts: T0 - 4 * MIN })], {}, SHOP);
+void answer(order, 'claude', [read('orders.sql'), run('npm run bench'), edit('orders.sql', 9, 4), edit('src/orders.ts', 31, 22), run('npm run bench')], '조회가 1.8초에서 0.2초로 줄었어요.', { pace: 30_000 });
+void (async () => {
+  // Every now and then Claude asks Grok something: it goes over to its desk.
+  for (;;) {
+    await sleep(6000);
+    if (order.room.activeAgentId !== 'claude') return;
+    order.room.asking = { from: 'claude', to: 'grok' };
+    status(order);
+    await sleep(17_000);
+    order.room.asking = undefined;
+    status(order);
+    await sleep(9000);
+  }
+})();
+add('배송비 계산', 2 * HOUR, { memberIds: ['gemini', 'gpt'], executorIds: ['gpt'] }, TALK('gpt', '지역마다 다른 배송비를 계산해 줘.', 2 * HOUR), {}, SHOP);
 active = done;
 
 // ---------------------------------------------------------------- what the window asks for
@@ -399,6 +433,14 @@ const GIT = [
 ];
 
 const actions: Record<string, (b: any) => unknown> = {
+  'project.open': (b) => {
+    const list = listOf(b.dir);
+    if (!list.length) throw new Error('예시 화면에서는 예시 폴더만 열 수 있어요');
+    active = found(list[0].id);
+    page.project = b.dir;
+    tellAll();
+    return b.dir;
+  },
   'session.switch': (b) => {
     active = found(b.id);
     tellAll();
@@ -430,8 +472,11 @@ const actions: Record<string, (b: any) => unknown> = {
     const s = found(b.id);
     s.run++;
     sessions.splice(sessions.indexOf(s), 1);
-    if (!sessions.length) actions['session.new']({});
-    else if (active === s) active = sessions[0];
+    if (active === s) {
+      const rest = listOf(s.room.projectDir);
+      if (rest.length) active = found(rest[0].id);
+      else actions['session.new']({});
+    }
     tellAll();
     return true;
   },

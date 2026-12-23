@@ -77,9 +77,11 @@ export function Chat() {
     if (!stick.current && el.scrollTop < 600) older();
   };
   useLayoutEffect(() => {
+    const end = all.at(-1);
+    // What the user has just sent is at the end, whatever they were reading before.
+    if (other || (end?.author === 'user' && end.id !== last.current)) stick.current = true;
     top.current = all[start]?.id;
-    last.current = all.at(-1)?.id;
-    if (other) stick.current = true;
+    last.current = end?.id;
     const el = listRef.current;
     if (!el) return;
     if (fromEnd.current !== undefined) el.scrollTop = el.scrollHeight - fromEnd.current;
@@ -945,6 +947,11 @@ function Composer({ profiles }: { profiles: AgentProfile[] }) {
   const ref = useRef<HTMLTextAreaElement>(null);
   useEffect(() => onUiCommand((c) => c === 'focus-composer' && ref.current?.focus()), []);
   useEffect(() => setPop(null), [chat]);
+  // One goes on after what is there already, such as the name of the AI whose robot was clicked: a new box starts before it.
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (el) el.selectionStart = el.selectionEnd = el.value.length;
+  }, [chat]);
   // As tall as the text, however it got there: typed, sent, or another conversation's.
   useLayoutEffect(() => {
     const el = ref.current;

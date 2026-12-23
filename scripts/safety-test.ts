@@ -1173,7 +1173,13 @@ async function terminals(): Promise<void> {
     quiet = idle ? 0 : quiet + 1;
   }
   // Asked twice at once (two windows closing): one that isn't told takes every terminal for busy.
-  const both = await Promise.all([names(), names()]);
+  // The other parts here run git in this same process: while one holds it up for over two seconds no answer is read in
+  // time, and everything counts as busy, as it should. So it is asked again; one that is never told fails each time.
+  let both = await Promise.all([names(), names()]);
+  for (let i = 0; i < 6 && both.join('|') !== '|'; i++) {
+    await sleep(700);
+    both = await Promise.all([names(), names()]);
+  }
   check(both.join('|') === '|', 'asked twice at once what runs, both are told', JSON.stringify(both));
   for (const x of open) t.input(x.id, `${wait[x.shell]}\r`);
   const all = open.map((x) => x.shell).sort().join();

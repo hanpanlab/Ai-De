@@ -2,7 +2,7 @@
 import { WAITS, type SessionNow, nowOf } from '../core/now';
 import { listens, type AgentProfile, type RoomSettings } from '../core/types';
 import type { MenuEntry } from './Menu';
-import type { SessionMeta, UiState } from './store';
+import type { SectorState, SessionMeta, UiState } from './store';
 import { exportConversation, leaderOf, membersOf, sendUiCommand, useApp } from './util';
 
 /** An AI is at work in the open session. */
@@ -27,10 +27,19 @@ export function castIn(state: UiState, x: SessionMeta): AgentProfile[] {
   return (state.config?.profiles ?? []).filter((p) => p.enabled && ids?.includes(p.id));
 }
 
-/** The sessions that wait for the user, the most urgent first, then the one that waits longest. */
-export function waitingIn(state: UiState): SessionMeta[] {
+/** The folders with their sessions, the open one first. */
+export function sectorsOf(state: UiState): SectorState[] {
+  const dir = state.room?.projectDir ?? '';
+  return [{ dir, list: state.sessions?.list ?? [] }, ...(state.sessions?.others ?? []).filter((o) => o.dir !== dir)];
+}
+
+/** The sessions that wait for the user, of all folders, the most urgent first, then the one that waits longest. */
+export function waitingIn(state: UiState): (SessionMeta & { dir: string })[] {
   const rank = (x: SessionMeta) => WAITS.indexOf(nowIn(state, x)!.wait!.kind);
-  return (state.sessions?.list ?? []).filter((x) => nowIn(state, x)?.wait).sort((a, b) => rank(a) - rank(b) || a.updatedAt - b.updatedAt);
+  return sectorsOf(state)
+    .flatMap((s) => s.list.map((x) => ({ ...x, dir: s.dir })))
+    .filter((x) => nowIn(state, x)?.wait)
+    .sort((a, b) => rank(a) - rank(b) || a.updatedAt - b.updatedAt);
 }
 
 /** Who sums a conversation up. One that only listens does it only when there is nobody else. */

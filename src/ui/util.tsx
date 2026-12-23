@@ -410,6 +410,9 @@ export function onUiCommand(l: (c: UiCommand) => void): () => void {
   };
 }
 
+/** The last part of a folder's path. */
+export const folderName = (dir: string) => dir.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || dir;
+
 /** How long ago, in one word or two. */
 export function ago(ts: number): string {
   const s = Math.max(0, (Date.now() - ts) / 1000);

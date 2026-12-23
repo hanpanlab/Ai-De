@@ -29,9 +29,17 @@ export interface SessionMeta {
   from?: string;
 }
 
+/** A folder with its sessions: a sector of the map. */
+export interface SectorState {
+  dir: string;
+  list: SessionMeta[];
+}
+
 export interface SessionsState {
   activeId?: string;
   list: SessionMeta[];
+  /** The other folders, once the server keeps several open. Until then the map has one sector. */
+  others?: SectorState[];
   /** Several sessions can work at the same time: another one can be opened while this one is at it. */
   parallel?: boolean;
 }

@@ -12,7 +12,7 @@ export type WaitKind = (typeof WAITS)[number];
 
 export interface SessionNow {
   /** Only those that do something. */
-  agents: Record<string, { doing: Doing; note?: string }>;
+  agents: Record<string, { doing: Doing; note?: string; /** The agent it asks, or whose work it reviews. */ with?: string }>;
   wait?: { kind: WaitKind; agentId?: string; text: string };
   /** The goal the leader split, while it is under way: which step it is in (계획, 작업, 확인, 합치기) and where its parts are. */
   job?: { step: number; done: number; parts: { agentId: string; title: string; at: number }[]; stopped?: boolean };
@@ -32,13 +32,16 @@ export function nowOf(room: RoomSnapshot): SessionNow {
   if (last?.kind === 'error' && last.author !== 'system') agents[last.author] = { doing: 'error', note: '오류로 멈췄어요' };
   for (const t of room.tasks) if (t.status === 'running') agents[t.agentId] = { doing: 'work', note: t.title };
   if (room.activeAgentId) agents[room.activeAgentId] = { doing: 'work', note: '답하고 있어요' };
-  if (room.asking) agents[room.asking.to] = { doing: 'work', note: '다른 AI의 질문에 답하고 있어요' };
+  if (room.asking) {
+    agents[room.asking.from] = { doing: 'work', note: '다른 AI에게 묻고 있어요', with: room.asking.to };
+    agents[room.asking.to] = { doing: 'work', note: '다른 AI의 질문에 답하고 있어요' };
+  }
 
   const job = own.findLast((m) => m.job)?.job;
   if (job && (job.state === 'plan' || job.state === 'work' || job.state === 'stopped' || job.state === 'ready')) {
     const parts = job.parts.filter((p) => p.state !== 'dropped');
     now.job = { step: jobStep(job), done: parts.filter((p) => p.state === 'passed').length, parts: parts.map((p) => ({ agentId: p.agentId, title: p.title, at: partStep(job, p) })), ...(job.state === 'stopped' && { stopped: true }) };
-    for (const p of job.parts) if (p.reviewer && p.state === 'review') agents[p.reviewer] = { doing: 'work', note: `「${p.title}」 리뷰` };
+    for (const p of job.parts) if (p.reviewer && p.state === 'review') agents[p.reviewer] = { doing: 'work', note: `「${p.title}」 리뷰`, ...(p.reviewer !== p.agentId && { with: p.agentId }) };
     const stuck = stuckParts(job)[0];
     if (stuck) now.wait = { kind: 'stuck', agentId: stuck.agentId, text: `「${stuck.title}」에서 막혔어요` };
     else if (job.state === 'ready') now.wait = { kind: 'ready', agentId: job.leaderId, text: '결과를 보고 합칠지 정해 주세요' };
