@@ -1,9 +1,10 @@
 // What can be done with a session wherever it is shown: on the map, in the list, over its conversation.
-import { WAITS, type SessionNow, nowOf } from '../core/now';
+import { useEffect, useState } from 'react';
+import { WAITS, isOld, nowOf, oldOf, type SessionNow, type WaitKind } from '../core/now';
 import { listens, type AgentProfile, type RoomSettings } from '../core/types';
 import type { MenuEntry } from './Menu';
 import type { SectorState, SessionMeta, UiState } from './store';
-import { exportConversation, leaderOf, membersOf, sendUiCommand, useApp } from './util';
+import { ago, exportConversation, leaderOf, membersOf, sendUiCommand, useApp } from './util';
 
 /** An AI is at work in the open session. */
 export const isBusy = (state: UiState): boolean => !!state.room?.activeAgentId || (state.room?.queue.length ?? 0) > 0;
@@ -11,9 +12,6 @@ export const isBusy = (state: UiState): boolean => !!state.room?.activeAgentId |
 /** Another session can be opened or begun now: always, once the server lets several work at the same time. */
 export const canLeave = (state: UiState): boolean => !!state.sessions?.parallel || !isBusy(state);
 
-const DAY = 86_400_000;
-/** Nobody has worked here since the day before yesterday or so. */
-export const isAsleep = (x: SessionMeta, now: SessionNow | undefined): boolean => Date.now() - x.updatedAt > 1.5 * DAY && !now?.wait && !Object.values(now?.agents ?? {}).some((a) => a.doing === 'work');
 
 /** What goes on in a session: the open one from what the window has of it, the others as the server tells it. */
 export function nowIn(state: UiState, x: SessionMeta): SessionNow | undefined {
@@ -33,11 +31,44 @@ export function sectorsOf(state: UiState): SectorState[] {
   return [{ dir, list: state.sessions?.list ?? [] }, ...(state.sessions?.others ?? []).filter((o) => o.dir !== dir)];
 }
 
+/** Only what is current has a room on the map: the old sessions of a folder are counted on its sign. One is always there, and so is the open one. */
+export function foldOld(state: UiState, s: SectorState): SectorState & { past: SessionMeta[] } {
+  const past = oldOf(s.list, (x) => x.id !== state.sessions?.activeId && isOld(x, nowIn(state, x)));
+  return { ...s, list: s.list.filter((x) => !past.includes(x)), past };
+}
+
+/** What a session waits for. Who asks is told by the robot with its hand up. */
+const WAIT_TEXT: Record<WaitKind, string> = {
+  careful: '위험한 명령 확인',
+  command: '허락을 기다려요',
+  question: '답을 기다려요',
+  stuck: '막혔어요',
+  ready: '결과를 봐 주세요',
+  plan: '계획을 봐 주세요',
+};
+
+export interface Standing {
+  text: string;
+  tone: '' | 'on' | 'warn' | 'err';
+}
+/** One line on how a session stands. */
+export function standing(state: UiState, x: SessionMeta, now: SessionNow | undefined): Standing {
+  const nameOf = (id: string | undefined) => state.config?.profiles.find((p) => p.id === id)?.name ?? 'AI';
+  if (now?.wait) return { text: WAIT_TEXT[now.wait.kind], tone: now.wait.kind === 'careful' ? 'err' : 'warn' };
+  const at = Object.entries(now?.agents ?? {});
+  const works = at.filter(([, a]) => a.doing === 'work');
+  if (now?.job && works.length) return { text: now.job.step === 1 ? `작업 ${now.job.parts.length}개 중 ${now.job.done}개 끝남` : now.job.step === 2 ? '합쳐서 확인하는 중' : '계획을 짜는 중', tone: 'on' };
+  if (works.length) return { text: works.length > 1 ? `AI ${works.length}명이 일하는 중` : `${nameOf(works[0][0])} 일하는 중`, tone: 'on' };
+  if (now?.job?.stopped) return { text: '하던 중에 멈췄어요', tone: '' };
+  if (at.some(([, a]) => a.doing === 'error')) return { text: '오류로 멈췄어요', tone: 'err' };
+  return { text: x.count ? ago(x.updatedAt) : '아직 비어 있어요', tone: '' };
+}
+
 /** The sessions that wait for the user, of all folders, the most urgent first, then the one that waits longest. */
 export function waitingIn(state: UiState): (SessionMeta & { dir: string })[] {
   const rank = (x: SessionMeta) => WAITS.indexOf(nowIn(state, x)!.wait!.kind);
   return sectorsOf(state)
-    .flatMap((s) => s.list.map((x) => ({ ...x, dir: s.dir })))
+    .flatMap((s) => foldOld(state, s).list.map((x) => ({ ...x, dir: s.dir })))
     .filter((x) => nowIn(state, x)?.wait)
     .sort((a, b) => rank(a) - rank(b) || a.updatedAt - b.updatedAt);
 }
@@ -48,8 +79,28 @@ export function summarizer(profiles: AgentProfile[], settings: RoomSettings): st
   return [lead, ...membersOf(profiles, settings).map((x) => x.id)].find((x) => x && !listens(settings, x)) ?? lead;
 }
 
+/** A line of a conversation, or a session's name (`messageId` is empty), that has the words looked for. */
+export type Hit = { sessionId: string; title: string; messageId: string; author: string; ts: number; snippet: string };
+/** What is found in the sessions of the open folder; null while nothing is looked for, or not known yet. */
+export function useSessionHits(query: string): Hit[] | null {
+  const { act } = useApp();
+  const [hits, setHits] = useState<Hit[] | null>(null);
+  useEffect(() => {
+    const q = query.trim();
+    setHits((was) => (q ? was : null));
+    if (!q) return;
+    let gone = false;
+    const t = window.setTimeout(() => void act<Hit[]>('session.search', { query: q }).then((r) => gone || setHits(r ?? [])), 250);
+    return () => {
+      gone = true;
+      window.clearTimeout(t);
+    };
+  }, [query]);
+  return hits;
+}
+
 export function useSessionActs() {
-  const { state, act, confirm, promptText } = useApp();
+  const { state, act, confirm, promptText, takeOver } = useApp();
   const rename = async (x: SessionMeta) => {
     const t = await promptText({ title: '세션 이름 바꾸기', value: x.title, ok: '바꾸기' });
     if (t) await act('session.rename', { id: x.id, title: t });
@@ -63,6 +114,7 @@ export function useSessionActs() {
   };
   const menu = (x: SessionMeta): MenuEntry[] => [
     { label: '이름 바꾸기', icon: 'pencil', onClick: () => void rename(x) },
+    x.count > 0 && { label: '이어받아 새 세션', icon: 'redo', title: 'AI가 이 대화를 요약하고, 그 요약으로 새 세션을 시작해요', disabled: !canLeave(state), onClick: () => takeOver(x) },
     { label: 'Markdown으로 내보내기', icon: 'download', onClick: () => void exportConversation(act, x.id) },
     { label: '삭제', icon: 'trash', danger: true, onClick: () => void remove(x) },
   ];

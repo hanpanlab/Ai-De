@@ -5,7 +5,7 @@ import { CORNERS, HALF, inShape } from './hex';
 import { BUBBLE_BOX, drawAsk, drawGlow, drawRobot, drawSay, drawStand, drawThing, FEET_BOX, GLOW_BOX, itemName, loadArt, MINI, ROBOT_BOX, robotName, SEAT_BOX, standOf, thingBox, WALK_BOX, type Beat, type Box, type Pen, type Robot, type RoomLook, type Seat } from './roomart';
 import { RoomLife, type Actor } from './roomlife';
 import { planFor, type Plan } from './roomplans';
-import { AROUND, drawGhost, drawGround, drawWay, type Ground } from './sectorart';
+import { AROUND, drawGround, drawWay, type Ground } from './sectorart';
 import type { XY } from './sectors';
 
 /** What is on the map. */
@@ -13,8 +13,6 @@ export interface Scene {
   sectors: Ground[];
   /** From the farthest to the nearest, so that these are drawn over the ones behind them. `plan`: how it is furnished. */
   rooms: { id: string; at: XY; look: RoomLook; plan: number }[];
-  /** Where a new session can go: on the floor of a sector, or next to it (`hue`), which shows under the mouse only, unless `always`. */
-  free: { key: string; at: XY; hue?: number; always?: boolean }[];
   ways: [from: XY, to: XY][];
 }
 
@@ -27,7 +25,6 @@ export interface Camera {
 export interface Hit {
   room?: string;
   agent?: string;
-  free?: string;
 }
 
 /** Below this the floors are bare, and the map's .far and .near rules change the signs (SessionMap.tsx). */
@@ -36,7 +33,7 @@ export const FAR = 0.42;
 export const NEAR = 1.05;
 /** Pictures that nobody looked at in the last frame go beyond this many dots, about 64 MB. */
 const ROOM_FOR = 16e6;
-/** The robots' clock: how long a movement of the hands takes, and a part of a step. */
+/** The robots' clock: how long a movement of the hands takes, and a part of a step. Two steps to a beat or more. */
 const BEAT = 240;
 export const STEP = 100;
 
@@ -60,14 +57,12 @@ const TAG_BOX: Box = { left: -90, right: 90, top: 0, bottom: 18 };
 
 export class MapCanvas {
   readonly cam: Camera = { x: 0, y: 0, z: 1 };
-  private scene: Scene = { sectors: [], rooms: [], free: [], ways: [] };
+  private scene: Scene = { sectors: [], rooms: [], ways: [] };
   private rooms: Room[] = [];
   private said = '';
   private beat: Beat = { tick: false, tock: false, wink: false };
   private time = 0;
   private beats = 0;
-  /** Those that rest walk about: somebody looks at the map, and does not mind movement. */
-  private about: boolean;
   private hot: Hit = {};
   private size: [number, number] = [0, 0];
   private readonly pen: CanvasRenderingContext2D;
@@ -82,11 +77,10 @@ export class MapCanvas {
   private sharp = 0;
   private settling: ReturnType<typeof setTimeout> | undefined;
 
-  constructor(private readonly ground: HTMLCanvasElement, private readonly el: HTMLCanvasElement, lively: boolean) {
+  constructor(private readonly ground: HTMLCanvasElement, private readonly el: HTMLCanvasElement, /** They walk: the user does not mind movement. */ private readonly walks: boolean) {
     this.pen = el.getContext('2d')!;
     // Nothing shows through the lower one: that spares the graphics card half of the work of laying them over each other.
     this.floor = ground.getContext('2d', { alpha: false })!;
-    this.about = lively;
     // The graphics card was reset, as after sleep: what it held is gone.
     for (const c of [el, ground]) c.addEventListener('contextrestored', this.forget);
     // Until then the rooms are empty; without them the names and signs still say all there is to know.
@@ -126,7 +120,7 @@ export class MapCanvas {
     this.rooms = scene.rooms.map(({ id, at, look, plan: kind }) => {
       const plan = planFor(kind, look.seats.length, !!look.board);
       const life = was.get(id) ?? new RoomLife();
-      life.show(plan, look.seats, look.asleep, this.about);
+      life.show(plan, look.seats, this.walks);
       return { id, at, look, plan, life };
     });
     this.ask(true);
@@ -158,8 +152,7 @@ export class MapCanvas {
   }
 
   /** So many milliseconds went by. Says whether somebody walks: then the next step is due soon, otherwise the next beat is. */
-  step(ms: number, about: boolean): { tock: boolean; walks: boolean } {
-    this.about = about;
+  step(ms: number): { tock: boolean; walks: boolean } {
     this.time += ms;
     let changed = false;
     if (this.time >= BEAT) {
@@ -170,21 +163,18 @@ export class MapCanvas {
     }
     let walks = false;
     for (const r of this.rooms) {
-      if (r.look.asleep || !this.sees(r.at)) continue;
-      if (r.life.step(ms, about)) changed = true;
+      if (r.life.step(ms) && this.sees(r.at)) changed = true;
       walks ||= r.life.moves;
     }
     if (changed && this.size[0]) this.ask();
     return { tock: this.beat.tock, walks };
   }
 
-  /** What is under the mouse. The robot there stands still until the mouse is gone. */
+  /** What is under the mouse. */
   light(hit: Hit): void {
-    if (hit.room === this.hot.room && hit.agent === this.hot.agent && hit.free === this.hot.free) return;
-    const floors = hit.free !== this.hot.free;
+    if (hit.room === this.hot.room && hit.agent === this.hot.agent) return;
     this.hot = hit;
-    for (const r of this.rooms) r.life.hold(r.id === hit.room ? (hit.agent ?? '') : '');
-    this.ask(floors);
+    this.ask();
   }
 
   /** What is at a point of the element. */
@@ -195,7 +185,7 @@ export class MapCanvas {
       if (Math.abs(p[0] - r.at[0]) > HALF + 30 || Math.abs(p[1] - r.at[1]) > 170) continue;
       for (const a of r.life.actors) {
         const b = a.home ? SEAT_BOX : FEET_BOX;
-        const [ax, ay] = [r.at[0] + a.x, r.at[1] + a.y - a.up];
+        const [ax, ay] = [r.at[0] + a.x, r.at[1] + a.y];
         if (p[0] < ax + b.left * MINI || p[0] > ax + b.right * MINI || p[1] < ay + b.top * MINI || p[1] > ay + b.bottom * MINI) continue;
         if (!best || ay > best.y) best = { room: r.id, agent: a.id, y: ay };
       }
@@ -203,7 +193,7 @@ export class MapCanvas {
     if (best) return { room: best.room, agent: best.agent };
     const on = (at: XY) => inShape([p[0] - at[0], p[1] - at[1]], CORNERS);
     const room = this.rooms.find((r) => on(r.at));
-    return room ? { room: room.id } : { free: this.scene.free.find((f) => on(f.at))?.key };
+    return room ? { room: room.id } : {};
   }
   /** Over a robot's head, on the element. */
   headOf(room: string, agent: string): XY | undefined {
@@ -256,18 +246,27 @@ export class MapCanvas {
         if (a.home) {
           // Two that sit next to each other do not type in step.
           const robot: Robot = { seat, flip: a.desk.flip, asleep, beat: { ...this.beat, tick: this.beat.tick !== (n % 2 === 1) }, hot };
-          list.push({ y: a.y, draw: () => this.lay(g, `robot|${robotName(robot)}`, ROBOT_BOX, place(r.at, a.x, a.y), MINI, (pen) => drawRobot(pen, robot)) });
+          // One that has nothing to do is faint, so that the others are seen at once. Its desk is not.
+          const faint = seat.doing === 'rest' && !seat.quiet && !r.look.fresh && !hot;
+          list.push({
+            y: a.y,
+            draw: () => {
+              if (faint) this.thing(r, `desk|${a.desk.flip}`, 'desk', a.x, a.y, a.desk.flip, place);
+              g.globalAlpha = faint ? 0.42 : 1;
+              this.lay(g, `robot|${robotName(robot)}`, ROBOT_BOX, place(r.at, a.x, a.y), MINI, (pen) => drawRobot(pen, robot));
+              g.globalAlpha = 1;
+            },
+          });
         } else {
           list.push({ y: a.desk.y, draw: () => this.thing(r, `desk|${a.desk.flip}`, 'desk', a.desk.x, a.desk.y, a.desk.flip, place) });
-          // Held under the mouse it turns to us.
-          const { pose, flip } = standOf(hot && !seatAway(seat) && a.body !== 'sit' ? { body: 'stand', look: a.look === 'ne' || a.look === 'se' ? 'se' : 'sw' } : a);
-          list.push({ y: a.y, draw: () => this.lay(g, `stand|${pose}|${flip}|${seat.color}|${hot}`, WALK_BOX2, place(r.at, a.x, a.y - a.up), MINI, (pen) => drawStand(pen, pose, flip, seat.color, hot)) });
+          const { pose, flip } = standOf(a);
+          list.push({ y: a.y, draw: () => this.lay(g, `stand|${pose}|${flip}|${seat.color}|${hot}`, WALK_BOX2, place(r.at, a.x, a.y), MINI, (pen) => drawStand(pen, pose, flip, seat.color, hot)) });
         }
         const [hx, hy] = head(a);
         const wait = seat.doing === 'wait' ? (r.look.wait ?? 'question') : undefined;
         if (wait) over.push(() => this.lay(g, `ask|${wait}`, BUBBLE_BOX, place(r.at, hx, hy - (this.beat.tock ? 2 : 0)), 0.68, (pen) => drawAsk(pen, wait)));
         else if (a.say) over.push(() => this.lay(g, `say|${a.say}`, BUBBLE_BOX, place(r.at, hx, hy), 0.56, (pen) => drawSay(pen, a.say!)));
-        if (this.cam.z >= NEAR) over.push(() => this.tag(g, seat, place(r.at, a.x, a.y - a.up + (a.home ? 17 : 5))));
+        if (this.cam.z >= NEAR) over.push(() => this.tag(g, seat, place(r.at, a.x, a.y + (a.home ? 17 : 5))));
       }
       list.sort((a, b) => a.y - b.y);
       for (const x of list) x.draw();
@@ -286,11 +285,6 @@ export class MapCanvas {
     g.fillStyle = back;
     g.fillRect(0, 0, pw, ph);
     const bare = this.cam.z < FAR;
-    for (const f of this.scene.free)
-      if (f.hue !== undefined && (f.always || f.key === this.hot.free)) {
-        g.setTransform(z, 0, 0, z, ox, oy);
-        drawGhost(g, f.at, f.hue, f.key === this.hot.free);
-      }
     for (const s of this.scene.sectors) {
       g.setTransform(z, 0, 0, z, ox + s.at[0] * z, oy + s.at[1] * z);
       drawGround(g, s, bare);
@@ -373,7 +367,5 @@ export class MapCanvas {
 
 /** Mirrored it takes the same place. */
 const WALK_BOX2: Box = { ...WALK_BOX, left: Math.min(WALK_BOX.left, -WALK_BOX.right), right: Math.max(WALK_BOX.right, -WALK_BOX.left), bottom: WALK_BOX.bottom + 6 };
-/** It is at another one's desk for a reason: the mouse does not stop that. */
-const seatAway = (s: Seat): boolean => s.doing !== 'rest';
 /** Where its bubble points to, from the middle of the room. */
-const head = (a: Actor): XY => (a.home ? [a.x + (a.desk.flip ? -22 : 22) * MINI, a.y - 106 * MINI] : [a.x, a.y - a.up - 86 * MINI]);
+const head = (a: Actor): XY => (a.home ? [a.x + (a.desk.flip ? -22 : 22) * MINI, a.y - 106 * MINI] : [a.x, a.y - 86 * MINI]);

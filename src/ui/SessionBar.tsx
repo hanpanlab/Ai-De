@@ -1,8 +1,7 @@
 // Over a conversation opened from the map: which session it is, how it stands, and the way back.
 import { Icon } from './icons';
 import { MenuButton } from './Menu';
-import { standing } from './SessionMap';
-import { nowIn, useSessionActs } from './sessions';
+import { nowIn, standing, useSessionActs } from './sessions';
 import { useApp } from './util';
 
 export function SessionBar({ onBack }: { onBack: () => void }) {

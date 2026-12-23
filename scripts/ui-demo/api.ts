@@ -4,6 +4,13 @@ import { DEFAULT_PROFILES, EXTRA_PRESETS } from '../../src/core/presets';
 import { castOf, DEFAULT_SETTINGS, type AgentProfile, type ChatMessage, type Job, type JobPart, type PermissionRequestInfo, type RoomSettings, type RoomSnapshot, type TaskInfo, type ToolEvent } from '../../src/core/types';
 import type { SessionMeta } from '../../src/ui/store';
 
+// Who has looked at an earlier example has its sessions' places stored: this one starts from its own.
+const EXAMPLE = '2';
+if (localStorage.getItem('ui-demo') !== EXAMPLE) {
+  for (const k of Object.keys(localStorage)) if (/^ai-de\.(map:|sectors$)/.test(k)) localStorage.removeItem(k);
+  localStorage.setItem('ui-demo', EXAMPLE);
+}
+
 export const token = '';
 export const page: { project?: string } = {};
 export const windowId = 'demo';
@@ -337,10 +344,10 @@ void (async () => {
 const readme = add('README 다듬기', 1000, { memberIds: ['claude', 'gemini'], executorIds: ['claude'], listenerIds: ['gemini'] }, [say('user', '처음 온 사람이 읽기 쉽게 README를 다듬어 줘. Gemini는 듣고 있다가 부르면 답해 줘.', { ts: T0 - MIN })]);
 void answer(readme, 'claude', [read('README.md'), read('package.json'), edit('README.md', 18, 30), edit('README.md', 12, 4), edit('docs/guide.md', 40), read('README.md')], '다듬었어요. 맨 위에 무엇을 하는 앱인지 한 줄로 적고, 설치 방법을 세 단계로 줄였어요. 긴 설명은 `docs/guide.md`로 옮겼어요.', { pace: 9000 });
 
-add('프로젝트 구조 살펴보기', 2 * DAY, { memberIds: ['gemini', 'gpt'], executorIds: [] }, [
-  say('user', '이 프로젝트가 어떻게 짜여 있는지 설명해 줘.', old(2 * DAY + 3 * MIN)),
-  say('gemini', '`src/store.ts`가 할 일을 저장하고, 화면은 `src/App.tsx`에서 시작해요. 할 일 하나는 `TodoItem`이 그려요.', old(2 * DAY + 2 * MIN)),
-  say('gpt', '덧붙이면 테스트는 `test/`에 있고 `npm test`로 돌려요.', old(2 * DAY)),
+add('프로젝트 구조 살펴보기', 4 * DAY, { memberIds: ['gemini', 'gpt'], executorIds: [] }, [
+  say('user', '이 프로젝트가 어떻게 짜여 있는지 설명해 줘.', old(4 * DAY + 3 * MIN)),
+  say('gemini', '`src/store.ts`가 할 일을 저장하고, 화면은 `src/App.tsx`에서 시작해요. 할 일 하나는 `TodoItem`이 그려요.', old(4 * DAY + 2 * MIN)),
+  say('gpt', '덧붙이면 테스트는 `test/`에 있고 `npm test`로 돌려요.', old(4 * DAY)),
 ]);
 
 // ---------------------------------------------------------------- two more folders
@@ -349,7 +356,7 @@ const TALK = (who: string, what: string, age: number) => [say('user', what, old(
 const theme = add('새 테마 입히기', 1000, { memberIds: ['gemini', 'gpt'], executorIds: ['gemini'], leaderId: 'gemini' }, [say('user', '블로그에 새 테마를 입혀 줘.', { ts: T0 - 5 * MIN })], {}, BLOG);
 void answer(theme, 'gemini', [read('theme.css'), edit('theme.css', 64, 40), read('post.html'), edit('post.html', 22, 18), edit('index.html', 12, 9), run('npm run build')], `새 테마를 입혔어요. 글씨가 커지고 여백이 넓어졌어요.`, { pace: 26_000 });
 add('글 목록 정리', 40 * MIN, { memberIds: ['claude', 'gemini', 'gpt'], executorIds: ['claude'] }, TALK('claude', '글 목록을 날짜순으로 정리해 줘.', 40 * MIN), {}, BLOG);
-add('사진 줄이기', 3 * DAY, { memberIds: ['claude', 'gpt'], executorIds: ['claude'] }, TALK('gpt', '사진 용량을 줄여 줘.', 3 * DAY), {}, BLOG);
+add('사진 줄이기', 5 * DAY, { memberIds: ['claude', 'gpt'], executorIds: ['claude'] }, TALK('gpt', '사진 용량을 줄여 줘.', 5 * DAY), {}, BLOG);
 
 add('상품 문서 쓰기', 25 * MIN, { memberIds: ['claude', 'gemini', 'gpt', 'grok'], executorIds: ['claude'] }, TALK('gemini', '상품 API 문서를 써 줘.', 25 * MIN), {}, SHOP);
 const order = add('주문 조회 빠르게', 1000, { memberIds: ['claude', 'grok', 'gemini'], executorIds: ['claude'] }, [say('user', '주문 조회가 느려. 빠르게 해 줘.', { ts: T0 - 4 * MIN })], {}, SHOP);
@@ -505,7 +512,7 @@ const actions: Record<string, (b: any) => unknown> = {
   },
   'room.member': (b) => {
     const { memberIds } = active.room.settings;
-    actions['room.settings']({ patch: { memberIds: b.on ? [...memberIds, b.id] : memberIds.filter((x) => x !== b.id) } });
+    actions['room.settings']({ patch: { memberIds: [...memberIds.filter((x) => x !== b.id), ...(b.on ? [b.id] : [])] } });
   },
   'perm.answer': (b) => active.answers.get(b.id)?.(b.optionId),
   'msg.react': (b) => {

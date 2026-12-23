@@ -4,7 +4,7 @@
 import type { Doing, WaitKind } from '../core/now';
 import { DEEP, TALL } from './hex';
 import { iconShapes, type IconName } from './icons';
-import type { Actor, Body, Word } from './roomlife';
+import type { Actor, Word } from './roomlife';
 import type { Item, Thing } from './roomplans';
 import type { XY } from './sectors';
 
@@ -156,6 +156,8 @@ export interface Seat {
   note?: string;
   /** The AI it asks, or whose work it reviews. */
   with?: string;
+  /** Who split the job it has a part of. */
+  leader?: string;
 }
 
 /** Where its movements are: the hands on the keys, the hand that waves, the eyes shut for a moment. */
@@ -184,6 +186,8 @@ export interface RoomLook {
   /** Nobody has worked here for long: the lights are off. */
   asleep: boolean;
   open: boolean;
+  /** Nothing was asked of it yet: its robots are not faint, as those that rest are. */
+  fresh?: boolean;
 }
 
 /** What makes two robots look the same. A movement that this one does not make is left out. */
@@ -261,7 +265,7 @@ export function drawRobot(g: Pen, { seat: s, flip, asleep, beat, hot }: Robot): 
 
 const FEET = { w: 262, h: 284, x: 131, y: 270, unit: 0.35 };
 const feet = (x: number, y: number): Piece => ({ x: x - FEET.x, y: y - FEET.y, w: FEET.w, h: FEET.h, foot: [x, y], unit: FEET.unit });
-/** By where the feet are in the sheet. */
+/** By where the feet are in the sheet, which has a few poses more. */
 const STANDS = {
   stand: feet(197, 322),
   step1: feet(579, 322),
@@ -270,10 +274,7 @@ const STANDS = {
   back: feet(203, 618),
   back1: feet(586, 618),
   back2: feet(970, 618),
-  reach: feet(1348, 619),
   cheer: feet(192, 952),
-  mug: feet(574, 956),
-  sit: feet(960, 948),
   read: feet(1342, 956),
 };
 type Stand = keyof typeof STANDS;
@@ -286,8 +287,7 @@ export function standOf(a: Pick<Actor, 'body' | 'look' | 'step'>): { pose: Stand
   const away = a.look === 'ne' || a.look === 'nw';
   const flip = a.look === 'se' || a.look === 'nw';
   if (a.step !== undefined) return { pose: (away ? AWAY : WALK)[a.step], flip };
-  const seen: Record<Body, Stand> = { stand: away ? 'back' : 'stand', reach: 'reach', talk: 'talk', cheer: 'cheer', mug: 'mug', sit: 'sit', read: 'read' };
-  return { pose: seen[a.body], flip };
+  return { pose: a.body === 'stand' && away ? 'back' : a.body, flip };
 }
 
 export function drawStand(g: Pen, pose: Stand, flip: boolean, color: string, hot: boolean): void {
@@ -295,7 +295,6 @@ export function drawStand(g: Pen, pose: Stand, flip: boolean, color: string, hot
   if (flip) g.scale(-1, 1);
   tinted(g, 'walk', STANDS[pose], color);
   if (hot) over(g, 'source-atop', '#ffffff24');
-  if (pose === 'sit') return;
   g.globalCompositeOperation = 'destination-over';
   ink(g, oval([1, -1], 27, 9), { fill: '#05070d', alpha: 0.34 });
 }
@@ -371,11 +370,6 @@ export function drawAsk(g: Pen, kind: WaitKind): void {
 
 const SAID: Record<Word, { d: string; fill?: string; line?: string }[]> = {
   dots: [{ d: 'M-6 0 v.1 M0 0 v.1 M6 0 v.1', line: '#4b557a' }],
-  note: [{ d: 'M-3 5 V-6 L5 -8 V3', line: '#5a63c4' }, { d: 'M-5.4 5 a2.4 2 0 1 0 4.8 0 a2.4 2 0 1 0 -4.8 0 M2.6 3 a2.4 2 0 1 0 4.8 0 a2.4 2 0 1 0 -4.8 0', fill: '#5a63c4' }],
-  heart: [{ d: 'M0 7 C-9 1 -8 -7 -3.6 -7 C-1.6 -7 -.4 -5.6 0 -4.4 C.4 -5.6 1.6 -7 3.6 -7 C8 -7 9 1 0 7 Z', fill: '#e8697f' }],
-  smile: [{ d: 'M-4.5 -3.5 v.1 M4.5 -3.5 v.1 M-5.5 1.5 C-3.5 6.5 3.5 6.5 5.5 1.5', line: '#3f7fd0' }],
-  bulb: [{ d: 'M0 -8 a5.6 5.6 0 0 1 3 10.2 V4 H-3 V2.2 A5.6 5.6 0 0 1 0 -8 Z', fill: '#f2bd4b' }, { d: 'M-2.2 7.4 H2.2', line: '#7f86a5' }],
-  cup: [{ d: 'M-6 -2 H4 V3 a4 4 0 0 1 -4 4 H-2 a4 4 0 0 1 -4 -4 Z M4 -.5 h1.6 a2.4 2.4 0 0 1 0 5 H4', line: '#7b5f4c' }, { d: 'M-3.5 -8 v2 M.5 -8 v2', line: '#a9adc4' }],
   check: [{ d: 'M-5.5 0 L-1.5 4.5 L6 -4.5', line: '#1f9a72' }],
 };
 /** What the robots say to one another: only a picture. */

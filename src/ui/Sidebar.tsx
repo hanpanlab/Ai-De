@@ -2,8 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { editorGuard } from './FileEditor';
 import { Chevron, Icon } from './icons';
 import { MenuButton } from './Menu';
-import { standing } from './SessionMap';
-import { canLeave, nowIn, useSessionActs } from './sessions';
+import { canLeave, nowIn, standing, useSessionActs, useSessionHits, type Hit } from './sessions';
 import { ago, bumpFs, focusMessage, timeText, useApp, useFsVersion } from './util';
 
 /** Whether the file tree is unfolded: folded the first time, then as the user left it. */
@@ -158,8 +157,6 @@ function TreeDir({ rel, depth, open: initialOpen, selected }: { rel: string; dep
   );
 }
 
-type Hit = { sessionId: string; title: string; messageId: string; author: string; ts: number; snippet: string };
-
 function Sessions() {
   const { state, act, toast } = useApp();
   const { menu } = useSessionActs();
@@ -172,16 +169,7 @@ function Sessions() {
     setQuery('');
     setSearching(false);
   };
-  const [hits, setHits] = useState<Hit[] | null>(null);
-  useEffect(() => {
-    const q = query.trim();
-    if (!q) {
-      setHits(null);
-      return;
-    }
-    const t = window.setTimeout(() => void act<Hit[]>('session.search', { query: q }).then((r) => setHits(r ?? [])), 250);
-    return () => window.clearTimeout(t);
-  }, [query]);
+  const hits = useSessionHits(query);
   if (!sessions) return null;
 
   const open = async (h: Hit) => {

@@ -2,7 +2,7 @@ import { createContext, useContext, useEffect, useMemo, useRef, useState, useSyn
 import { providerOf } from '../core/providers';
 import { listens, type AgentProfile, type DiffComment, type Role, type RoomSettings, type UsageInfo } from '../core/types';
 import { Icon, type IconName } from './icons';
-import type { Action, UiState } from './store';
+import type { Action, SessionMeta, UiState } from './store';
 import { drafts } from './unsaved';
 
 export interface Ctx {
@@ -19,6 +19,8 @@ export interface Ctx {
   confirm: (o: DialogOpts) => Promise<boolean>;
   /** In-app one-line text prompt; null when cancelled. */
   promptText: (o: DialogOpts & { value?: string; placeholder?: string }) => Promise<string | null>;
+  /** Starts a session with what an AI sums up of this one. */
+  takeOver: (x: SessionMeta) => void;
   openPanel: (p: Panel) => void;
   /** In-app folder picker; null when cancelled. */
   pickFolder: (o: FolderPickOpts) => Promise<string | null>;

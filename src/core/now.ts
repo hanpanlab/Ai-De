@@ -13,9 +13,10 @@ export type WaitKind = (typeof WAITS)[number];
 export interface SessionNow {
   /** Only those that do something. */
   agents: Record<string, { doing: Doing; note?: string; /** The agent it asks, or whose work it reviews. */ with?: string }>;
-  wait?: { kind: WaitKind; agentId?: string; text: string };
+  /** `wants`: what the agent is about to do, as its card says it (「파일을 지우려고 해요」). */
+  wait?: { kind: WaitKind; agentId?: string; text: string; wants?: string };
   /** The goal the leader split, while it is under way: which step it is in (계획, 작업, 확인, 합치기) and where its parts are. */
-  job?: { step: number; done: number; parts: { agentId: string; title: string; at: number }[]; stopped?: boolean };
+  job?: { step: number; leaderId: string; done: number; parts: { agentId: string; title: string; at: number }[]; stopped?: boolean };
   /** Agents that only listen. */
   quiet?: string[];
 }
@@ -40,7 +41,7 @@ export function nowOf(room: RoomSnapshot): SessionNow {
   const job = own.findLast((m) => m.job)?.job;
   if (job && (job.state === 'plan' || job.state === 'work' || job.state === 'stopped' || job.state === 'ready')) {
     const parts = job.parts.filter((p) => p.state !== 'dropped');
-    now.job = { step: jobStep(job), done: parts.filter((p) => p.state === 'passed').length, parts: parts.map((p) => ({ agentId: p.agentId, title: p.title, at: partStep(job, p) })), ...(job.state === 'stopped' && { stopped: true }) };
+    now.job = { step: jobStep(job), leaderId: job.leaderId, done: parts.filter((p) => p.state === 'passed').length, parts: parts.map((p) => ({ agentId: p.agentId, title: p.title, at: partStep(job, p) })), ...(job.state === 'stopped' && { stopped: true }) };
     for (const p of job.parts) if (p.reviewer && p.state === 'review') agents[p.reviewer] = { doing: 'work', note: `「${p.title}」 리뷰`, ...(p.reviewer !== p.agentId && { with: p.agentId }) };
     const stuck = stuckParts(job)[0];
     if (stuck) now.wait = { kind: 'stuck', agentId: stuck.agentId, text: `「${stuck.title}」에서 막혔어요` };
@@ -54,7 +55,7 @@ export function nowOf(room: RoomSnapshot): SessionNow {
     if (/\?\s*$/.test(line)) now.wait = { kind: 'question', agentId: last.author, text: line };
   }
   const ask = room.permissions.find((p) => p.careful) ?? room.permissions[0];
-  if (ask) now.wait = { kind: ask.careful ? 'careful' : 'command', agentId: ask.agentId, text: ask.about ?? ask.title };
+  if (ask) now.wait = { kind: ask.careful ? 'careful' : 'command', agentId: ask.agentId, text: ask.about ?? ask.title, ...(ask.wants && { wants: ask.wants }) };
   for (const p of room.permissions) agents[p.agentId] = { doing: 'wait', note: p.about ?? p.title };
   if (now.wait?.agentId) agents[now.wait.agentId] = { doing: 'wait', note: now.wait.text };
 
@@ -62,3 +63,12 @@ export function nowOf(room: RoomSnapshot): SessionNow {
   if (quiet.length) now.quiet = quiet;
   return now;
 }
+
+/** How long nobody has to have used a session for it to be an old one: a weekend is not long enough for that. */
+const OLD = 3 * 24 * 60 * 60 * 1000;
+/** Whether nobody has used it for days, and nothing goes on in it. A question left so long is no longer waited for; a command or a job is. */
+export const isOld = (x: { updatedAt: number }, now: SessionNow | undefined): boolean =>
+  Date.now() - x.updatedAt > OLD && (!now?.wait || now.wait.kind === 'question') && !Object.values(now?.agents ?? {}).some((a) => a.doing === 'work');
+
+/** The old sessions of a folder, the latest first. The one used last is never among them: a folder is not left without any. */
+export const oldOf = <T extends { updatedAt: number }>(list: readonly T[], old: (x: T) => boolean): T[] => [...list].sort((a, b) => b.updatedAt - a.updatedAt).filter((x, i) => i > 0 && old(x));

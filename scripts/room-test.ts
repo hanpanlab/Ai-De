@@ -27,9 +27,9 @@ import { Terminals } from '../src/server/terminals';
 import { copyIntoTask } from '../src/core/hooks';
 import { directives, emojiOf, QUICK_EMOJI, shownSoFar } from '../src/core/reactions';
 import { Room } from '../src/core/room';
-import { nowOf } from '../src/core/now';
+import { isOld, nowOf, oldOf } from '../src/core/now';
 import { closeStep } from '../src/ui/closing';
-import { around, CORNERS, edge, inShape, key, middle, next, type Place } from '../src/ui/hex';
+import { around, CORNERS, edge, inShape, joined, key, middle, next, type Place } from '../src/ui/hex';
 import { iconShapes } from '../src/ui/icons';
 import { PtyFeeds } from '../src/ui/ptyfeed';
 import { robotName, type Robot, type Seat } from '../src/ui/roomart';
@@ -2683,10 +2683,21 @@ if (mine()) {
   }
   check(new Set(taken.map(key)).size === 40 && !alone && !edge(taken).some((x) => taken.some((y) => key(x) === key(y))), 'each new session gets a free place next to another one', `${alone} alone`);
 
+  // One in the middle has gone: the greatest part of the floor stays, and what was cut off finds a place at it.
+  const row: Place[] = [[0, 0], [1, 0], [3, 0], [4, 0], [5, 0]];
+  const near = next([[0, 0], [1, 0], [2, 0], [3, 0]], undefined, [3, 0]);
+  check(joined(row).map(key).join(' ') === '3,0 4,0 5,0' && joined([]).length === 0 && around([3, 0]).some((p) => key(p) === key(near)), 'a floor in pieces is known, and a session that goes on from another gets a place next to it', JSON.stringify([joined(row), near]));
+
   // An AI that asks another one, or reviews its work, says so: on the map it goes over to that one's desk.
   const asking = room([m('user', '해 줘')], { activeAgentId: 'a', asking: { from: 'a', to: 'b' } });
   const reviews = job('work', [part('review', { reviewer: 'b' })]);
   check(asking.agents.a?.with === 'b' && asking.agents.b?.doing === 'work' && !asking.agents.b.with && reviews.agents.b?.with === 'a', 'who asks or reviews another AI is known to be with it', JSON.stringify([asking.agents, reviews.agents]));
+
+  // What was not used for days has no room on the map, unless it is open, at work, waiting, or the last one of its folder.
+  const some = [9, 0, 4, 2].map((days, i) => ({ id: 'abcd'[i], updatedAt: Date.now() - days * 86_400_000 }));
+  const old = (list: typeof some, active = '', now = idle) => oldOf(list, (x) => x.id !== active && isOld(x, now)).map((x) => x.id).join('');
+  const folded = [old(some), old(some, 'a'), old(some.slice(0, 1)), old(some, '', two), old(some, '', asking), old(some, '', room(asks))];
+  check(folded.join('|') === 'ca|c||||ca', 'sessions left for days are folded away, but not the open one, the last one of a folder, or one that works or asks for more than an answer', folded.join('|'));
 
   // A sector for each folder: apart from one another, each where it was, and with a border of its own.
   const [mx, my] = middle([1, 0]);
@@ -2711,65 +2722,65 @@ if (mine()) {
   check(round.length === 1 && round[0].length === 18 && hole.length === 2 && sizes[0] < 0 && sizes[1] > 0 && area(wider(round[0], 10)) > area(wider(round[0], 0)), 'the border goes once around the floor, and around a hole in it the other way');
   check(seams([[0, 0], [1, 0], [0, 1]]).length === 3 && seams([...ring, [0, 0]]).length === 12, 'each line between two sessions is there once');
 
-  // Every way a room is furnished: the desks are free to get up from, and all there is to do can be walked to.
+  // Every way a room is furnished: the desks are free to get up from, and each can be walked to from each.
   const rooms = Array.from({ length: PLANS }).flatMap((_, k) => [1, 2, 3, 4, 5, 6].flatMap((n) => [planFor(k, n, false), planFor(k, n, true)]));
   const bad = rooms.flatMap((r, i) => {
-    const goals = [...r.beside, ...r.spots.map((x) => [x.x, x.y] as const), ...r.meet.flatMap(([x, y]) => [[x - 17, y] as const, [x + 17, y] as const])];
-    const out = goals.filter(([x, y]) => !inShape([x, y], CORNERS));
-    const lost = r.beside.flatMap((from) => goals.filter((to) => {
+    const out = r.beside.filter(([x, y]) => !inShape([x, y], CORNERS));
+    const lost = r.beside.flatMap((from) => r.beside.filter((to) => {
       const way = r.floor.way(from, to);
-      // Its last step may lead onto a sofa; the others are on free floor, and none is a leap across the room.
-      return way.slice(0, -1).some(([x, y]) => !r.floor.free(x, y)) || Math.hypot(way.at(-2)![0] - to[0], way.at(-2)![1] - to[1]) > 34;
+      // All of it is on free floor, and none is a leap across the room.
+      return way.some(([x, y]) => !r.floor.free(x, y)) || Math.hypot(way.at(-2)![0] - to[0], way.at(-2)![1] - to[1]) > 34;
     }));
-    return [...(out.length ? [`${i}: ${out.join(' ')} outside`] : []), ...(lost.length ? [`${i}: no way to ${lost.join(' ')}`] : []), ...(r.meet.length ? [] : [`${i}: nowhere to meet`])];
+    return [...(out.length ? [`${i}: ${out.join(' ')} outside`] : []), ...(lost.length ? [`${i}: no way to ${lost.join(' ')}`] : [])];
   });
-  check(!bad.length, 'in every room one can walk from each desk to everything there is', bad.slice(0, 4).join(' | '));
+  check(!bad.length, 'in every room one can walk from each desk to each other', bad.slice(0, 4).join(' | '));
   check(planFor(0, 9, false).desks.length === DESKS && ring.every((p) => planAt(p) !== planAt([0, 0])) && planFor(2, 3, true) === planFor(2, 3, true), 'six desks at most, and no room is furnished as the one next to it');
 
-  // What the robots do. The same dice each time.
-  const dice = (seed: number) => () => ((seed = (seed * 48271) % 2147483647) - 1) / 2147483646;
+  // What the robots do: only what is true of the session.
   const people = (...l: Partial<Someone>[]): Someone[] => l.map((x, i) => ({ id: 'abcdef'[i], doing: 'rest', ...x }));
   const plan = planFor(1, 3, false);
-  const go = (life: RoomLife, seconds: number, about = true, each = () => undefined as void) => {
+  const go = (life: RoomLife, seconds: number, each = () => undefined as void) => {
     for (let t = 0; t < seconds * 1000; t += 80) {
-      life.step(80, about);
+      life.step(80);
       each();
     }
   };
-  let left = 0;
-  let met = 0;
+  const start = (...l: Partial<Someone>[]) => {
+    const life = new RoomLife(() => 0.5);
+    life.show(plan, people(...l));
+    return life;
+  };
+  /** One stands at the desk of the one with number `n`. */
+  const visits = (life: RoomLife, i: number, n: number) => !life.actors[i].home && Math.hypot(life.actors[i].x - plan.beside[n][0], life.actors[i].y - plan.beside[n][1]) < 2;
+  const home = (life: RoomLife) => life.actors.every((x) => x.home);
+  const calm = start({ doing: 'work' }, {}, { doing: 'wait' });
+  let up = 0;
+  go(calm, 60, () => void (home(calm) || up++));
+  check(!up && !calm.moves, 'without a reason nobody leaves its desk', `${up}`);
+  const life = start({ doing: 'work', with: 'b' }, { doing: 'work' }, {});
   let strays = 0;
-  let said = 0;
-  for (let seed = 1; seed <= 12; seed++) {
-    const life = new RoomLife(dice(seed * 7919));
-    life.show(plan, people({ doing: 'work' }, {}, {}), false, true);
-    go(life, 60, true, () => {
-      const [a, b, c] = life.actors;
-      if (!a.home) left++;
-      if (!b.home && !c.home && Math.abs(b.y - c.y) < 1 && Math.abs(Math.abs(b.x - c.x) - 34) < 1 && b.look !== c.look) met++;
-      if (b.say || c.say) said++;
-      for (const x of life.actors) if (!x.home && !inShape([x.x, x.y], CORNERS)) strays++;
-    });
-  }
-  check(!left && met > 50 && said > 50 && !strays, 'who works stays at its desk, those that rest walk about in their room and meet for a chat', `${left} left, ${met} met, ${said} said, ${strays} outside`);
-  const life = new RoomLife(dice(5));
-  life.show(plan, people({ doing: 'work', with: 'b' }, { doing: 'work' }, {}), false, true);
-  go(life, 12);
-  const [asker, asked] = life.actors;
-  const there = !asker.home && Math.hypot(asker.x - plan.beside[1][0], asker.y - plan.beside[1][1]) < 2 && asked.home;
-  life.show(plan, people({ doing: 'wait' }, {}, {}), false, true);
+  go(life, 12, () => life.actors.forEach((x) => x.home || inShape([x.x, x.y], CORNERS) || strays++));
+  const there = visits(life, 0, 1) && life.actors[1].home;
+  life.show(plan, people({ doing: 'wait' }, {}, {}));
   go(life, 8);
-  check(there && life.actors[0].home, "who asks another one goes to its desk, and is back at its own when the session needs it there", JSON.stringify(life.actors.map((x) => [x.id, x.home])));
-  const each = new RoomLife(dice(9));
-  each.show(plan, people({ doing: 'work', with: 'b' }, { doing: 'work', with: 'a' }), false, true);
+  check(there && !strays && home(life), 'who asks another one goes to its desk, and is back at its own when the session needs it there', JSON.stringify(life.actors.map((x) => [x.id, x.home])));
+  const each = start({ doing: 'work', with: 'b' }, { doing: 'work', with: 'a' });
   go(each, 12);
   check(each.actors[0].home && !each.actors[1].home, 'of two that review each other one stays at its desk');
-  const calm = new RoomLife(dice(3));
-  calm.show(plan, people({}, {}, {}), false, false);
-  const still = !Array.from({ length: 400 }, () => calm.step(80, false)).some(Boolean) && calm.actors.every((x) => x.home);
-  calm.show(plan, people({}, {}, {}), true, true);
-  go(calm, 40);
-  check(still && calm.actors.every((x) => x.home), 'while nobody looks nobody walks, and in a session long left alone all are asleep at their desks');
+  const tell = (leader?: string) => {
+    const l = start({}, { doing: 'work', leader }, {});
+    go(l, 2);
+    l.show(plan, people({}, { doing: 'rest', leader }, {}));
+    let told = 0;
+    // The session says the same again and again meanwhile.
+    go(l, 20, () => (l.show(plan, people({}, { doing: 'rest', leader }, {})), l.actors[1].say === 'check' && visits(l, 1, 0) && told++));
+    return `${told > 0} ${home(l)}`;
+  };
+  check(tell('a') === 'true true' && tell() === 'false true' && tell('b') === 'false true', 'done with its part of a job one tells the leader, once, and goes back', [tell('a'), tell(), tell('b')].join(' | '));
+  const still = new RoomLife();
+  still.show(plan, people({ doing: 'work', with: 'b' }, {}, {}), false);
+  go(still, 5);
+  check(home(still), 'nobody walks for a user who wants no movement');
 
   // One picture for all that look the same.
   const seat = (id: string, more: Partial<Seat> = {}): Seat => ({ id, name: id, color: '#d97757', doing: 'rest', ...more });

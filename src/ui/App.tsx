@@ -21,7 +21,8 @@ import { EnvPanel } from './EnvPanel';
 import { ReportPanel } from './ReportPanel';
 import { Icon } from './icons';
 import { SessionBar } from './SessionBar';
-import { SessionMap, type Spot } from './SessionMap';
+import { SessionFind } from './SessionFind';
+import { SessionMap } from './SessionMap';
 import { canLeave, summarizer, waitingIn } from './sessions';
 import { Sidebar } from './Sidebar';
 import { useNotifications } from './notify';
@@ -95,8 +96,6 @@ export function App() {
     // The list always has a conversation open: that one stays open on the map.
     setInSession(l === 'map');
   };
-  /** The place on the map that was picked for the next new session. */
-  const wantedPlace = useRef<Spot | null>(null);
   const [everConnected, setEverConnected] = useState(false);
   const [panel, setPanel] = useState<Panel | null>(null);
   /** The first-run guide: open, out of the way while a terminal login runs, or closed. */
@@ -329,14 +328,13 @@ export function App() {
       else if (!e.shiftKey && k === 'p' && st.room) hit(() => setQuickOpen(true));
       else if (!e.shiftKey && k === 'n' && st.room)
         hit(() => {
-          if (!canLeave(st)) toast('에이전트가 답하는 중에는 새 세션을 만들 수 없어요');
-          else {
-            wantedPlace.current = null;
-            void newSession.current();
-          }
+          // On the map one begins with what is to be done.
+          if (mapAlone.current) sendUiCommand('focus-composer');
+          else if (!canLeave(st)) toast('에이전트가 답하는 중에는 새 세션을 만들 수 없어요');
+          else void newSession.current();
         });
       else if (!e.shiftKey && k === 'm' && st.room) hit(() => backToMap.current());
-      else if (!e.shiftKey && k === 'l' && st.room) hit(() => inChat.current('focus-composer'));
+      else if (!e.shiftKey && k === 'l' && st.room) hit(() => (mapAlone.current ? sendUiCommand('focus-composer') : inChat.current('focus-composer')));
       else if (!e.shiftKey && k === 'b') hit(() => void toggleRight.current());
       else if (k === '/' || e.code === 'Slash') hit(() => setKeysHelp(true));
     };
@@ -411,6 +409,7 @@ export function App() {
       ),
     openPanel: (p) => setPanel(p),
     pickFolder: (o) => new Promise<string | null>((resolve) => setPicker({ ...o, resolve })),
+    takeOver: (x) => void newSession.current(x),
   };
 
   const room = state.room;
@@ -428,15 +427,16 @@ export function App() {
     goingTo.current = null;
     return false;
   };
-  const openSession = async (dir: string, id: string, agent?: string) => {
+  const openSession = async (dir: string, id: string, agent?: string): Promise<boolean> => {
     wantedAgent.current = agent ? { session: id, agent } : null;
-    if (dir !== projectDir && canLeave(state) && !(await goTo(dir))) return;
+    if (dir !== projectDir && canLeave(state) && !(await goTo(dir))) return false;
     if (id !== activeId) {
-      if (!canLeave(state)) return toast('에이전트가 답하는 중에는 다른 세션을 열 수 없어요');
-      if ((await act('session.switch', { id })) === undefined) return;
+      if (!canLeave(state)) return toast('에이전트가 답하는 중에는 다른 세션을 열 수 없어요'), false;
+      if ((await act('session.switch', { id })) === undefined) return false;
     }
     setInSession(true);
     if (id === activeId) findAgent.current();
+    return true;
   };
   const findAgent = useRef<() => void>(() => undefined);
   findAgent.current = () => {
@@ -474,6 +474,19 @@ export function App() {
     }
     if ((await act('session.new')) !== undefined) inChat.current('focus-composer');
   };
+  /** A new session from the map: with these AIs, and this as its first message. */
+  const startSession = async (dir: string, text: string, ids: string[]): Promise<boolean> => {
+    if (!canLeave(state)) return toast('에이전트가 답하는 중에는 새 세션을 시작할 수 없어요'), false;
+    // The open one was never used: it is the new one.
+    const blank = dir === projectDir && state.sessions?.list.some((x) => x.id === activeId && !x.count);
+    if (!(await goTo(dir))) return false;
+    if (!blank && (await act('session.new')) === undefined) return false;
+    inChat.current('focus-composer');
+    // Those that join come first: a session is never without any.
+    const all = (state.config?.profiles ?? []).filter((p) => p.enabled && !(blank && room!.settings.memberIds.includes(p.id) === ids.includes(p.id)));
+    for (const on of [true, false]) for (const p of all) if (ids.includes(p.id) === on && (await act('room.member', { id: p.id, on })) === undefined) return false;
+    return (await act('room.post', { text })) !== undefined;
+  };
   /** For the conversation: opened first when only the map is there. */
   const inChat = useRef<(c: 'find' | 'focus-composer') => void>(() => undefined);
   const wantedInChat = useRef<'find' | 'focus-composer' | null>(null);
@@ -501,6 +514,8 @@ export function App() {
   };
   const onMap = !!room && layout === 'map';
   const showChat = !onMap || inSession;
+  const mapAlone = useRef(false);
+  mapAlone.current = onMap && !inSession;
   // After the conversation is there to hear it.
   useEffect(() => {
     if (!showChat || !wantedInChat.current) return;
@@ -580,6 +595,13 @@ export function App() {
           </PopButton>
           {room && <BranchChip />}
           <div className="spacer" />
+          {onMap && (
+            <SessionFind
+              onOpen={async (dir, id, messageId) => {
+                if ((await openSession(dir, id)) && messageId) focusMessage(messageId);
+              }}
+            />
+          )}
           {waiting.length > 0 && (
             <button className="head-btn waiting" onClick={nextWaiting} title={`내 답이나 결정을 기다리는 세션이에요. 누르면 급한 것부터 하나씩 열어요\n${waiting.map((x) => `· ${x.title}`).join('\n')}`}>
               <Icon name="alert" />
@@ -641,13 +663,8 @@ export function App() {
               <SessionMap
                 open={inSession}
                 onOpen={(dir, id, agent) => void openSession(dir, id, agent)}
-                onNew={async (spot, from) => {
-                  if (!(await goTo(spot.dir))) return;
-                  wantedPlace.current = spot;
-                  await newSession.current(from);
-                }}
+                onStart={startSession}
                 onFolder={() => void pickProject()}
-                wanted={wantedPlace}
               />
             </Boundary>
           ) : (

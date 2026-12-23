@@ -8,9 +8,6 @@ export type Thing = (typeof THINGS)[number];
 
 /** Which way someone looks: to the lower left as the pictures do, to the lower right, or with the back to us. */
 export type Look = 'sw' | 'se' | 'ne' | 'nw';
-/** What it does there. */
-export type Act = 'sit' | 'cup' | 'book' | 'look';
-
 export interface Item {
   thing: Thing;
   x: number;
@@ -23,31 +20,21 @@ export interface Desk {
   y: number;
   flip: boolean;
 }
-/** A place where an AI that rests spends some time. */
-export interface Spot {
-  x: number;
-  y: number;
-  /** Above the floor, on what it sits on. */
-  up: number;
-  look: Look;
-  act: Act;
-}
-
-/** What a thing covers of the floor (two half-widths, one for desks' chairs too), and what can be done at it. Not mirrored. */
-const USE: Record<Thing | 'desk', { covers: [dx: number, dy: number, rx: number, ry: number][]; spots?: Omit<Spot, 'look'>[] }> = {
-  desk: { covers: [[-2, 0, 27, 15], [15, -13, 14, 9]] },
-  sofa: { covers: [[0, 0, 29, 16]], spots: [{ x: -11, y: 2, up: 8, act: 'sit' }, { x: 11, y: 8, up: 8, act: 'sit' }] },
-  bag: { covers: [[0, 0, 19, 10]], spots: [{ x: -2, y: 2, up: 7, act: 'sit' }] },
-  shelf: { covers: [[0, 0, 20, 12]], spots: [{ x: -19, y: 13, up: 0, act: 'book' }] },
-  bar: { covers: [[0, 0, 27, 14]], spots: [{ x: -18, y: 14, up: 0, act: 'cup' }] },
-  cooler: { covers: [[0, 0, 13, 8]], spots: [{ x: -16, y: 11, up: 0, act: 'cup' }] },
-  round: { covers: [[0, 0, 25, 14]] },
-  board: { covers: [[0, 0, 26, 12]], spots: [{ x: -16, y: 17, up: 0, act: 'look' }] },
-  lamp: { covers: [[0, 0, 9, 5]] },
-  rack: { covers: [[0, 0, 18, 11]], spots: [{ x: -18, y: 13, up: 0, act: 'look' }] },
-  low: { covers: [[0, 0, 23, 13]] },
-  tall: { covers: [[0, 0, 11, 6]], spots: [{ x: -15, y: 9, up: 0, act: 'look' }] },
-  plant: { covers: [[0, 0, 8, 5]] },
+/** What a thing covers of the floor: two half-widths, and one for the desks' chairs too. Not mirrored. */
+const COVERS: Record<Thing | 'desk', [dx: number, dy: number, rx: number, ry: number][]> = {
+  desk: [[-2, 0, 27, 15], [15, -13, 14, 9]],
+  sofa: [[0, 0, 29, 16]],
+  bag: [[0, 0, 19, 10]],
+  shelf: [[0, 0, 20, 12]],
+  bar: [[0, 0, 27, 14]],
+  cooler: [[0, 0, 13, 8]],
+  round: [[0, 0, 25, 14]],
+  board: [[0, 0, 26, 12]],
+  lamp: [[0, 0, 9, 5]],
+  rack: [[0, 0, 18, 11]],
+  low: [[0, 0, 23, 13]],
+  tall: [[0, 0, 11, 6]],
+  plant: [[0, 0, 8, 5]],
 };
 
 interface Sketch {
@@ -58,8 +45,6 @@ interface Sketch {
   /** The place of the board, which is there while a job is split; and what is there otherwise. */
   board: [x: number, y: number, flip: boolean, instead?: Thing];
   rug?: [x: number, y: number, rx: number, ry: number];
-  /** Where two meet for a chat. */
-  meet: XY[];
 }
 
 // The first desks are at the sides, below the middle: the signs of the rooms behind lie over the upper corners, its own over
@@ -71,7 +56,6 @@ const SKETCHES: Sketch[] = [
     items: [['shelf', -92, -50, true], ['cooler', 122, -38]],
     spare: { 2: [['tall', -44, -62]], 3: [['low', 52, -36]] },
     board: [18, -78, false, 'plant'],
-    meet: [[0, 4], [-8, 32]],
   },
   // A lounge: a sofa with a low table on a rug.
   {
@@ -80,7 +64,6 @@ const SKETCHES: Sketch[] = [
     spare: { 2: [['tall', -76, -54]], 3: [['plant', -142, -12]] },
     board: [10, -82, false, 'plant'],
     rug: [48, -18, 74, 36],
-    meet: [[-34, -4], [22, 28]],
   },
   // A reading room: shelves along the wall and a bean bag under the lamp.
   {
@@ -89,7 +72,6 @@ const SKETCHES: Sketch[] = [
     spare: { 2: [['low', 66, -40]], 3: [['plant', -70, 36]] },
     board: [20, -80, false, 'tall'],
     rug: [-96, 12, 48, 23],
-    meet: [[54, 30], [-34, -20]],
   },
   // A meeting room: a round table in the middle.
   {
@@ -98,7 +80,6 @@ const SKETCHES: Sketch[] = [
     spare: { 2: [['tall', -80, -52]], 3: [['plant', 74, -58]] },
     board: [22, -82, false, 'rack'],
     rug: [0, -12, 56, 28],
-    meet: [[0, 24], [-46, 14]],
   },
   // A kitchen corner: the coffee machine at the wall.
   {
@@ -106,7 +87,6 @@ const SKETCHES: Sketch[] = [
     items: [['bar', 62, -60], ['cooler', 106, -42], ['tall', 142, -14]],
     spare: { 2: [['sofa', -66, -44, true]], 3: [['plant', -146, -14]] },
     board: [4, -86, false, 'plant'],
-    meet: [[24, -10], [32, 28]],
   },
   // A machine room: racks at the wall.
   {
@@ -114,7 +94,6 @@ const SKETCHES: Sketch[] = [
     items: [['rack', 50, -72], ['rack', 90, -54], ['lamp', -136, -18]],
     spare: { 2: [['low', -60, -44]], 3: [['bag', 124, -10]] },
     board: [2, -86, false, 'plant'],
-    meet: [[12, -8], [-10, 28]],
   },
 ];
 /** Five or six: desks first. */
@@ -122,7 +101,6 @@ const FULL: Sketch = {
   desks: [[-114, 14, true], [114, 14, false], [-58, -36, true], [60, -36, false], [-46, 30, true], [48, 32, false]],
   items: [['plant', -24, -84], ['tall', 142, -20]],
   board: [16, -82, false, 'cooler'],
-  meet: [[0, -6]],
 };
 
 export const PLANS = SKETCHES.length;
@@ -136,8 +114,6 @@ export interface Plan {
   desks: Desk[];
   items: Item[];
   rug?: [x: number, y: number, rx: number, ry: number];
-  spots: Spot[];
-  meet: XY[];
   /** Where one gets up from its desk, and where another one stands to talk to it: on the side of the room's middle. */
   beside: XY[];
   floor: Floor;
@@ -160,17 +136,11 @@ export function planFor(kind: number, seats: number, board: boolean): Plan {
   ].map(([thing, x, y, flip]) => ({ thing, x, y, ...(flip && { flip }) }));
   const floor = new Floor();
   const cover = (what: Thing | 'desk', x: number, y: number, flip?: boolean) => {
-    for (const [dx, dy, rx, ry] of USE[what].covers) floor.cover(x + (flip ? -dx : dx), y + dy, rx, ry);
+    for (const [dx, dy, rx, ry] of COVERS[what]) floor.cover(x + (flip ? -dx : dx), y + dy, rx, ry);
   };
   for (const d of desks) cover('desk', d.x, d.y, d.flip);
   for (const i of items) cover(i.thing, i.x, i.y, i.flip);
-  const spots = items.flatMap((i): Spot[] =>
-    (USE[i.thing].spots ?? []).map((p) => {
-      const back = p.act !== 'sit';
-      return { ...p, x: i.x + (i.flip ? -p.x : p.x), y: i.y + p.y, look: i.flip ? (back ? 'nw' : 'se') : back ? 'ne' : 'sw' };
-    }),
-  );
-  const plan: Plan = { desks, items, rug: s.rug, spots, meet: s.meet.filter(([x, y]) => floor.free(x - 17, y) && floor.free(x + 17, y)), beside: desks.map((d) => floor.near([d.x + (d.flip ? 33 : -33), d.y - 15])), floor };
+  const plan: Plan = { desks, items, rug: s.rug, beside: desks.map((d) => floor.near([d.x + (d.flip ? 33 : -33), d.y - 15])), floor };
   made.set(name, plan);
   return plan;
 }
@@ -233,7 +203,7 @@ export class Floor {
     for (let i = 1; i < steps; i++) if (!this.free(a[0] + ((b[0] - a[0]) * i) / steps, a[1] + ((b[1] - a[1]) * i) / steps)) return false;
     return true;
   }
-  /** The points to walk to, one after the other; the last one is `to`, even where something stands: a sofa is sat on. */
+  /** The points to walk to, one after the other; the last one is `to`. */
   way(from: XY, to: XY): XY[] {
     const [a, b] = [this.cell(this.near(from)), this.cell(this.near(to))];
     const name = `${a} ${b}`;

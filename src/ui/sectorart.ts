@@ -20,10 +20,9 @@ export const hueOf = (n: number): { floor: string; edge: string } => HUES[n % CO
 
 export interface Cell {
   at: Place;
-  /** A place for the next session, not one that is there. */
-  free?: boolean;
   works?: boolean;
-  asleep?: boolean;
+  /** Nothing goes on there: its light is low. */
+  idle?: boolean;
   open?: boolean;
   wait?: WaitKind;
   rug?: readonly [x: number, y: number, rx: number, ry: number];
@@ -105,9 +104,8 @@ export function drawGround(g: Pen, s: Ground, bare: boolean): void {
     const tile = shape(CORNERS.map(([a, b]): XY => [x + a, y + b]));
     for (const l of strips.get(key(c.at)) ?? []) tile.addPath(shape(l));
     if (c.works || c.wait) ink(g, tile, { fill: '#ffffff', alpha: 0.055 });
-    if (c.asleep) ink(g, tile, { fill: '#05070d', alpha: 0.36 });
-    if (c.free) ink(g, tile, { fill: '#05070d', alpha: 0.2 });
-    if (!bare && !c.free) {
+    if (c.idle) ink(g, tile, { fill: '#05070d', alpha: 0.36 });
+    if (!bare) {
       const boards = new Path2D();
       for (let i = -9; i <= 9; i++)
         for (const k of [-1, 1]) {
@@ -116,13 +114,13 @@ export function drawGround(g: Pen, s: Ground, bare: boolean): void {
         }
       g.save();
       g.clip(tile);
-      ink(g, boards, { line: '#ffffff', width: 1.1, alpha: c.asleep ? 0.02 : 0.042 });
+      ink(g, boards, { line: '#ffffff', width: 1.1, alpha: c.idle ? 0.02 : 0.042 });
       g.restore();
     }
     if (c.rug) {
       const [a, b, rx, ry] = c.rug;
-      ink(g, oval([x + a, y + b], rx, ry), { fill: mix(edge, floor, 0.62), alpha: c.asleep ? 0.4 : 0.9 });
-      ink(g, oval([x + a, y + b], rx - 6, ry - 3.6), { line: mix(edge, floor, 0.3), width: 1.6, alpha: c.asleep ? 0.3 : 0.7 });
+      ink(g, oval([x + a, y + b], rx, ry), { fill: mix(edge, floor, 0.62), alpha: c.idle ? 0.4 : 0.9 });
+      ink(g, oval([x + a, y + b], rx - 6, ry - 3.6), { line: mix(edge, floor, 0.3), width: 1.6, alpha: c.idle ? 0.3 : 0.7 });
     }
   }
   g.restore();
@@ -175,15 +173,6 @@ function drawWindow(g: Pen, a: XY, b: XY, where: number, frame: string): void {
 
 /** What a sector takes on the map around its places. */
 export const AROUND = { side: HALF + EDGE + KERB + 6, top: R * DEEP + WALL + 14, bottom: R * DEEP + THICK + 30 };
-
-/** A dotted place outside of a sector, while the mouse is over it. */
-export function drawGhost(g: Pen, [x, y]: XY, hue: number, on: boolean): void {
-  const { edge } = hueOf(hue);
-  g.lineCap = 'round';
-  g.setLineDash([10, 11]);
-  ink(g, shape(CORNERS.map(([a, b]): XY => [x + a * 0.9, y + b * 0.9])), { fill: `${edge}1c`, line: on ? edge : '#3a4560', width: 2.4 });
-  g.setLineDash([]);
-}
 
 /** From a session to the one that went on from it: steps over the line between the two. */
 export function drawWay(g: Pen, a: XY, b: XY): void {
