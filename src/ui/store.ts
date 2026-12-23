@@ -25,6 +25,10 @@ export interface SessionMeta {
   cast?: Partial<Cast>;
   /** What goes on in it now, as the server tells it; not of the open one, which the window has the room of. */
   now?: SessionNow;
+  /** One that isn't in the window is not done: an agent answers or waits to ('turn'), or only its tasks run. */
+  busy?: 'turn' | 'work';
+  /** An AI sums it up for a new one: nothing can be sent to it meanwhile. */
+  summarizing?: boolean;
   /** The session whose summary it began with. */
   from?: string;
 }

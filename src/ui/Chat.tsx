@@ -1022,14 +1022,10 @@ function Composer({ profiles }: { profiles: AgentProfile[] }) {
       ok: '요약하기',
     });
     if (!ok) return false;
-    setSummarizing(true);
-    try {
-      return (await act('session.summarize', { agentId: p.id })) !== undefined;
-    } finally {
-      setSummarizing(false);
-    }
+    return (await act('session.summarize', { agentId: p.id, inSession: room.sessionId })) !== undefined;
   };
-  const [summarizing, setSummarizing] = useState(false);
+  // As the server says: the box is the same one for all sessions.
+  const summarizing = !!state.sessions?.list.find((x) => x.id === state.room?.sessionId)?.summarizing;
 
   const ready = atts.filter((a) => !a.pending);
   const uploading = atts.length > ready.length;

@@ -361,8 +361,10 @@ for (const mode of ['nomode', 'modefail']) {
   let open = 0;
   let closedEarly = 0;
   let plan = '';
+  let by: unknown;
   const srv = http.createServer((req, res) => {
     if (req.url === '/bridge/plan_tasks') {
+      by = req.headers['x-ai-de-bridge'];
       req.on('data', (d) => (plan += d));
       req.on('end', () => res.end(JSON.stringify(plan.includes('"files"') ? { ok: true, text: '받았어' } : { ok: false, error: '고쳐 줘' })));
       return;
@@ -379,7 +381,7 @@ for (const mode of ['nomode', 'modefail']) {
   await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r));
   const port = (srv.address() as any).port;
   const child = spawn(process.execPath, [path.join(root, 'dist', 'mcp-bridge.js')], {
-    env: { ...process.env, AI_DE_BRIDGE_URL: `http://127.0.0.1:${port}`, AI_DE_BRIDGE_TOKEN: 'tok', AI_DE_AGENT: 'a' },
+    env: { ...process.env, AI_DE_BRIDGE_URL: `http://127.0.0.1:${port}`, AI_DE_BRIDGE_TOKEN: 'tok' },
     stdio: ['pipe', 'pipe', 'inherit'],
   });
   let out = '';
@@ -399,7 +401,7 @@ for (const mode of ['nomode', 'modefail']) {
   send({ jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name: 'plan_tasks', arguments: { title: 't', tasks: [{ title: 'x', agent: 'b', work: 'w', done: 'd', files: ['a.ts'] }] } } });
   const reply = (id: number) => out.split('\n').filter(Boolean).map((l) => JSON.parse(l)).find((m) => m.id === id)?.result;
   for (const end = Date.now() + 5000; !reply(7) && Date.now() < end; ) await sleep(50);
-  check(JSON.parse(plan).args.tasks[0].files[0] === 'a.ts' && JSON.parse(plan).agent === 'a' && reply(7)?.content[0].text === '받았어' && !reply(7).isError, 'plan_tasks reaches the server as it was called', plan);
+  check(JSON.parse(plan).args.tasks[0].files[0] === 'a.ts' && by === 'tok' && reply(7)?.content[0].text === '받았어' && !reply(7).isError, 'plan_tasks reaches the server as it was called', plan);
   check(reply(6)?.tools.map((x: any) => x.name).join() === 'ask_agent,list_agents,plan_tasks', 'the bridge offers its three tools');
   send({ jsonrpc: '2.0', id: 8, method: 'tools/call', params: { name: 'plan_tasks', arguments: { title: 't' } } });
   plan = '';

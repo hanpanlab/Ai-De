@@ -256,11 +256,10 @@ function keptNote(kept: KeptFile[]): string {
   );
 }
 
-/**
- * Whether an agent asks the app before it changes files when it leads: one that calls an API can't do otherwise, and
- * Claude Code and Antigravity do so in their default mode. Codex writes in the folder without a word.
- */
-const asksFirst = (p: AgentProfile): boolean => p.driver === 'api' || p.modes?.leader === 'default';
+/** Programs that ask the app before each change in their default mode. Antigravity edits without a word in its, Codex in every one. */
+const ASKING = new Set(['$claude', '$grok', '$kimi', '$qwen']);
+/** Whether an agent asks before it changes files when it leads: one that calls an API can't do otherwise. */
+const asksFirst = (p: AgentProfile): boolean => p.driver === 'api' || (p.modes?.leader === 'default' && ASKING.has(p.command ?? ''));
 
 /** One main-room turn. stop() marks it and wakes whatever the turn is waiting on. */
 interface Turn {
@@ -276,15 +275,18 @@ interface Turn {
   edits: number;
   /** The one from after them. */
   after?: string | null;
-  /** The user's message that has the same checkpoint. */
+  /** The user's message it answers. */
   round?: ChatMessage;
   /** The project's files are asked for, for this turn to change; false when it was stopped first. */
   files?: Promise<boolean>;
   /** It changed files while another session had them, and the user was told. */
   loose?: boolean;
-  /** Resolves when the turn is stopped; race slow steps against it. */
+  /** It has ended, and nothing it still waits for is to come. */
+  over?: boolean;
+  /** Resolves when the turn is stopped, or over; race slow steps against it. */
   wake: Promise<void>;
   stop(): void;
+  end(): void;
 }
 
 /** An error's first part in one line: what follows may be a program's own output. */
@@ -297,6 +299,10 @@ function newTurn(): Turn {
     stopped: false,
     edits: 0,
     wake,
+    end: () => {
+      t.over = true;
+      fire();
+    },
     stop: () => {
       t.stopped = true;
       fire();
@@ -1043,8 +1049,20 @@ export class Room implements FolderSession {
     if (patch.hooks !== undefined) patch = { ...patch, hooks: cleanHooks(patch.hooks) };
     if (patch.redoLimit !== undefined) patch = { ...patch, redoLimit: REDO_LIMITS.includes(patch.redoLimit) ? patch.redoLimit : 2 };
     if (patch.schedules !== undefined) patch = { ...patch, schedules: cleanSchedules(patch.schedules, this.settings.schedules ?? [], this.now()) };
+    this.applySettings({ ...this.settings, ...patch });
+    this.schedulePersist();
+    for (const s of this.folder.sessions) if (s !== this) s.follow(this.settings);
+    return this.settings;
+  }
+
+  /** The settings of the project are the same in all its sessions; who takes part in one, and as what, is its own. */
+  follow(settings: RoomSettings): void {
+    this.applySettings({ ...settings, ...castOf(this.settings) } as RoomSettings);
+  }
+
+  private applySettings(settings: RoomSettings): void {
     const leading = this.turn?.leads && this.active && this.roleOf(this.active);
-    this.settings = { ...this.settings, ...patch };
+    this.settings = settings;
     // One that only listens from now on loses the turn it was waiting for, unless it was called by name.
     const waiting = this.queue.filter((q) => !(q.open && listens(this.settings, q.agentId)));
     if (waiting.length < this.queue.length) {
@@ -1057,15 +1075,6 @@ export class Room implements FolderSession {
       if (leading === 'leader') this.dropPermissions((p) => p.agentId === id && !p.taskId, true), this.endRunning(id);
       void this.activeDriver?.setRole(this.roleOf(id)).catch(() => undefined);
     }
-    this.emit({ type: 'settings', settings: this.settings });
-    this.schedulePersist();
-    for (const s of this.folder.sessions) if (s !== this) s.follow(this.settings);
-    return this.settings;
-  }
-
-  /** The settings of the project are the same in all its sessions; who takes part in one, and as what, is its own. */
-  follow(settings: RoomSettings): void {
-    this.settings = { ...settings, ...castOf(this.settings) } as RoomSettings;
     this.emit({ type: 'settings', settings: this.settings });
   }
 
@@ -1352,7 +1361,8 @@ export class Room implements FolderSession {
 
   /** True while a turn runs, turns are queued or a task of this session is running. */
   isBusy(): boolean {
-    return this.turnRunning() || this.accepting > 0 || this.jobs.busy() || this.tasks.some((t) => this.mine(t) && (t.status === 'running' || t.status === 'queued' || !!t.stage));
+    // taskRuns: a task that is done is still being put away, and the job it is part of goes on after that.
+    return this.turnRunning() || this.accepting > 0 || this.jobs.busy() || this.tasks.some((t) => this.mine(t) && (t.status === 'running' || t.status === 'queued' || !!t.stage || this.taskRuns.has(t.id)));
   }
 
   /** Counts as busy until it is done: with the project or the conversation closed meanwhile, what was asked for would be gone. */
@@ -1674,9 +1684,10 @@ export class Room implements FolderSession {
     if (role === 'leader' && !asksFirst(profile) && !(await this.takeFiles(turn))) return;
     turn.edits = this.folder.edits;
     turn.before = await this.snap(`@${profile.id} 차례 전`);
-    if (turn.before && round && !round.checkpoint) {
+    turn.round = round;
+    if (turn.before && round && (!round.checkpoint || (this.fresh?.m === round && this.fresh.edits !== turn.edits))) {
+      this.fresh = { m: round, edits: turn.edits };
       round.checkpoint = turn.before;
-      turn.round = round;
       this.emitMessage(round, true);
     }
     if (turn.stopped) return;
@@ -1809,7 +1820,9 @@ export class Room implements FolderSession {
       const was = this.step;
       this.setStep('files');
       const got = await this.folder.hold(turn, this, turn.wake);
-      if (this.turn === turn) this.setStep(was);
+      // Its program may have ended meanwhile, and the turn with it.
+      if (turn.over) return false;
+      this.setStep(was);
       if (!got) return false;
     }
     // Others changed files since this turn's checkpoint was made: undoing this one must leave that be.
@@ -1817,14 +1830,17 @@ export class Room implements FolderSession {
     return !turn.stopped;
   }
 
+  /** The user's message whose answers have changed no files yet: its checkpoint moves on past what other sessions change. */
+  private fresh?: { m: ChatMessage; edits: number };
+
+  /** Without a checkpoint there is nothing to go back to: the one from before would undo what the others did. */
   private beginAt(turn: Turn, checkpoint: string | null | undefined): void {
     turn.edits = this.folder.edits;
-    if (!checkpoint) return;
-    if (turn.round && turn.round.checkpoint === turn.before) {
-      turn.round.checkpoint = checkpoint;
-      this.emitMessage(turn.round, true);
-    }
     turn.before = checkpoint;
+    if (!turn.round || this.fresh?.m !== turn.round) return;
+    this.fresh.edits = turn.edits;
+    turn.round.checkpoint = checkpoint ?? undefined;
+    this.emitMessage(turn.round, true);
   }
 
   /**
@@ -1845,12 +1861,33 @@ export class Room implements FolderSession {
   /** The turn is over: the next one that waits may change files. */
   private letFilesGo(): void {
     const turn = this.turn;
-    if (!turn || !this.folder.holds(turn)) return;
+    if (!turn) return;
+    turn.end();
+    if (turn.loose || (turn.after ? turn.after !== turn.before : !!turn.files)) this.fresh = undefined;
+    if (!this.folder.holds(turn)) return;
     if (turn.files || (turn.after && turn.after !== turn.before)) {
       this.folder.edits++;
       this.folder.lastEdit = turn.after ?? undefined;
     }
     this.folder.release(turn);
+  }
+
+  /** For what the app itself changes in the project: not while a turn of another session does, and none begins to meanwhile. */
+  private async whileNobodyEdits<T>(fn: () => Promise<T>): Promise<T> {
+    const me = {};
+    if (!this.folder.tryHold(me, this)) {
+      const other = this.folder.editing!;
+      if (other !== this) throw new Error(`「${other.title()}」 세션이 파일을 고치는 중이에요. 끝난 뒤에 다시 해 주세요.`);
+      // Its own turn: the user sees that it is at work here.
+      return fn();
+    }
+    try {
+      return await fn();
+    } finally {
+      this.folder.edits++;
+      this.folder.lastEdit = undefined;
+      this.folder.release(me);
+    }
   }
 
   // ---------------------------------------------------------------- checkpoints
@@ -3532,8 +3569,10 @@ export class Room implements FolderSession {
           }
           // Another task merged while this one's check ran: what was checked is not what would be merged.
           if (checked && (await G.headCommit(this.projectDir)) !== checked) return true;
-          opts.begin?.();
-          const r = await G.mergeBranch(this.projectDir, tip, `Ai-De: 작업 #${t.id} 병합 (${t.agentId}): ${t.title}`);
+          const r = await this.whileNobodyEdits(() => {
+            opts.begin?.();
+            return G.mergeBranch(this.projectDir, tip, `Ai-De: 작업 #${t.id} 병합 (${t.agentId}): ${t.title}`);
+          });
           if (!r.ok) {
             const what = r.aborted
               ? '충돌이 나서 병합을 취소했고, 프로젝트는 병합 전 그대로예요. 작업 탭의 「최신 반영」을 누르면 에이전트가 충돌을 풀어요.'

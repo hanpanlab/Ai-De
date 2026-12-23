@@ -1,7 +1,7 @@
 // Ai-De server: serves the UI on 127.0.0.1 and opens it in the app's own WebView2 window (an Edge app window as fallback).
 // Usage: node dist/server.js [--no-open] [--keep-alive] [--port N] [--project DIR]
 import { spawn, type SpawnOptions } from 'node:child_process';
-import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { createReadStream, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -309,8 +309,21 @@ console.log(`켜는 중: Ai-De ${appVersion}, Node ${process.version}, ${os.vers
 // ---------------------------------------------------------------- server
 
 const token = inheritedToken && /^[0-9a-f]{48}$/.test(inheritedToken) ? inheritedToken : randomBytes(24).toString('hex');
-/** For agents' Ai-De MCP server (ask_agent); new every run, since agents restart with the server. */
-const bridgeToken = randomBytes(24).toString('hex');
+/** For agents' Ai-De MCP servers (ask_agent); new every run, since agents restart with the server. */
+const bridgeKey = randomBytes(24);
+const signed = (who: string): string => `${who}.${createHmac('sha256', bridgeKey).update(who).digest('hex')}`;
+/** Who calls is in the token itself: an agent can't speak for another one, or in another session. */
+function bridgeToken(session: string, agentId: string): string {
+  const t = signed(Buffer.from(JSON.stringify([session, agentId])).toString('base64url'));
+  log.learn(t);
+  return t;
+}
+function bridgeCaller(token: string): [session: string, agentId: string] | undefined {
+  const who = token.split('.')[0];
+  const given = Buffer.from(token);
+  const want = Buffer.from(signed(who));
+  return given.length === want.length && timingSafeEqual(given, want) ? JSON.parse(Buffer.from(who, 'base64url').toString()) : undefined;
+}
 const clients = new Set<http.ServerResponse>();
 let everConnected = false;
 /** Windows that were told another one stays, and when: on their way out, they don't count as that other one. */
@@ -328,7 +341,6 @@ function broadcast(ev: Record<string, unknown>): void {
 }
 
 log.learn(token);
-log.learn(bridgeToken);
 const app = new App(dataDir, broadcast, log);
 log.known = () => app.secrets.known();
 app.lastCrash = lastRun.last;
@@ -506,6 +518,9 @@ function sameProject(action: string, shown: unknown): void {
   throw new Error('다른 창에서 프로젝트를 바꿨어요. 이 창에 보이던 프로젝트가 아니라서 하지 않았어요.');
 }
 
+/** The session it was done in. Another window may show another one by now, and an agent there goes on meanwhile. */
+const at = (b: any) => app.roomOf(typeof b.inSession === 'string' ? b.inSession : undefined);
+
 const actions: Record<string, Handler> = {
   // Asked by a second start: a window opened on a server that is closing would be left without one.
   ping: () => {
@@ -522,12 +537,12 @@ const actions: Record<string, Handler> = {
   },
   'fs.folders': (b) => app.folders(typeof b.dir === 'string' ? b.dir : undefined),
   'fs.makeFolder': (b) => makeFolder(String(b.parent ?? ''), String(b.name ?? '')),
-  'room.post': (b) => app.post(String(b.text ?? ''), Array.isArray(b.attachments) ? b.attachments : [], b.replyTo ? String(b.replyTo) : undefined),
-  'msg.react': (b) => app.requireRoom().reactAsUser(String(b.id ?? ''), String(b.emoji ?? '')),
+  'room.post': (b) => app.post(String(b.text ?? ''), Array.isArray(b.attachments) ? b.attachments : [], b.replyTo ? String(b.replyTo) : undefined, at(b)),
+  'msg.react': (b) => at(b).reactAsUser(String(b.id ?? ''), String(b.emoji ?? '')),
   'attach.add': (b) => app.addAttachment(String(b.name ?? ''), String(b.data ?? '')),
   'attach.remove': (b) => app.removeAttachment(String(b.id ?? '')),
-  'room.stop': () => app.requireRoom().stop(),
-  'room.clear': () => app.requireRoom().clear(),
+  'room.stop': (b) => at(b).stop(),
+  'room.clear': (b) => at(b).clear(),
   'session.new': () => app.newSession(),
   'setups.list': () => app.setups(),
   'setups.save': (b) => app.saveSetup(b.setup),
@@ -539,7 +554,7 @@ const actions: Record<string, Handler> = {
   'session.delete': (b) => app.deleteSession(String(b.id ?? '')),
   'session.search': (b) => app.searchSessions(String(b.query ?? '')),
   'session.export': (b) => app.exportSession(String(b.id ?? '')),
-  'session.summarize': (b) => app.summarizeToNew(String(b.agentId ?? '')),
+  'session.summarize': (b) => app.summarizeToNew(String(b.agentId ?? ''), at(b)),
   'instructions.get': () => app.getInstructions(),
   'instructions.save': (b) => app.saveInstructions({ global: b.global, project: b.project }),
   'plugins.reload': () => app.refreshPlugins(),
@@ -552,9 +567,9 @@ const actions: Record<string, Handler> = {
   'plugins.example': () => app.createExamplePlugin(),
   'plugins.browser': () => app.createBrowserPlugin(),
   'plugins.openDir': (b) => app.openPluginDir(b.scope === 'project' ? 'project' : 'global'),
-  'room.settings': (b) => app.updateSettings(b.patch ?? {}),
-  'room.member': (b) => app.setMember(String(b.id ?? ''), b.on === true),
-  'perm.answer': (b) => app.requireRoom().answerPermission(String(b.id), b.optionId ?? null),
+  'room.settings': (b) => app.updateSettings(b.patch ?? {}, at(b)),
+  'room.member': (b) => app.setMember(String(b.id ?? ''), b.on === true, at(b)),
+  'perm.answer': (b) => at(b).answerPermission(String(b.id), b.optionId ?? null),
   'agents.save': (b) => app.saveProfiles(b.profiles, b.key && typeof b.key.name === 'string' && typeof b.key.value === 'string' && b.key.value ? { name: b.key.name, value: b.key.value } : undefined),
   'agents.registry': (b) => app.acpRegistry(b.force === true),
   'agents.setModel': (b) => app.setModel(String(b.id ?? ''), String(b.model ?? '')),
@@ -598,37 +613,37 @@ const actions: Record<string, Handler> = {
     broadcast({ type: 'state', state: app.state() });
   },
   'task.create': (b) =>
-    app.requireRoom().createTasks(Array.isArray(b.agentIds) ? b.agentIds.map(String) : [String(b.agentId ?? '')], String(b.description ?? ''), 'user'),
-  'task.pick': (b) => app.taskRoom(String(b.id)).pickTask(String(b.id), { skipCheck: b.skipCheck === true, dropUncommitted: b.dropUncommitted === true }),
+    at(b).createTasks(Array.isArray(b.agentIds) ? b.agentIds.map(String) : [String(b.agentId ?? '')], String(b.description ?? ''), 'user'),
+  'task.pick': (b) => app.taskRoom(String(b.id), at(b)).pickTask(String(b.id), { skipCheck: b.skipCheck === true, dropUncommitted: b.dropUncommitted === true }),
   'task.pr': (b) => app.taskPr(String(b.id), b.draft === true),
   'task.files': (b) => app.taskList(String(b.id), String(b.rel ?? '')),
   'task.read': (b) => app.taskRead(String(b.id), String(b.rel ?? '')),
   'task.reveal': (b) => app.taskReveal(String(b.id), String(b.rel ?? '')),
-  'task.cancel': (b) => app.taskRoom(String(b.id)).cancelTask(String(b.id)),
-  'task.merge': (b) => app.taskRoom(String(b.id)).mergeTask(String(b.id), { skipCheck: b.skipCheck === true, dropUncommitted: b.dropUncommitted === true }),
-  'task.check': (b) => app.taskRoom(String(b.id)).checkTask(String(b.id)),
-  'task.discard': (b) => app.taskRoom(String(b.id)).discardTask(String(b.id)),
-  'task.diff': async (b) => ({ diff: await app.requireRoom().taskDiff(String(b.id)) }),
-  'task.followup': (b) => app.taskRoom(String(b.id)).followUpTask(String(b.id), String(b.text ?? ''), b.comments),
-  'task.sync': (b) => app.taskRoom(String(b.id)).syncTask(String(b.id)),
-  'schedule.run': async (b) => (await app.requireRoom().runScheduleNow(String(b.id ?? ''))).map((t) => t.id),
+  'task.cancel': (b) => app.taskRoom(String(b.id), at(b)).cancelTask(String(b.id)),
+  'task.merge': (b) => app.taskRoom(String(b.id), at(b)).mergeTask(String(b.id), { skipCheck: b.skipCheck === true, dropUncommitted: b.dropUncommitted === true }),
+  'task.check': (b) => app.taskRoom(String(b.id), at(b)).checkTask(String(b.id)),
+  'task.discard': (b) => app.taskRoom(String(b.id), at(b)).discardTask(String(b.id)),
+  'task.diff': async (b) => ({ diff: await at(b).taskDiff(String(b.id)) }),
+  'task.followup': (b) => app.taskRoom(String(b.id), at(b)).followUpTask(String(b.id), String(b.text ?? ''), b.comments),
+  'task.sync': (b) => app.taskRoom(String(b.id), at(b)).syncTask(String(b.id)),
+  'schedule.run': async (b) => (await at(b).runScheduleNow(String(b.id ?? ''))).map((t) => t.id),
   // What the user decides on the card of a job the leader split; `at` is a part's place in it, or 'whole'.
-  'job.start': (b) => app.requireRoom().jobs.start(String(b.id), b.parts, b.commit === true),
-  'job.alone': (b) => app.requireRoom().jobs.alone(String(b.id)),
-  'job.again': (b) => app.requireRoom().jobs.again(String(b.id), b.at, b.leader === true),
-  'job.skip': (b) => app.requireRoom().jobs.skip(String(b.id), b.at),
-  'job.asIs': (b) => app.requireRoom().jobs.asIs(String(b.id)),
-  'job.stop': (b) => app.requireRoom().jobs.stop(String(b.id)),
-  'job.resume': (b) => app.requireRoom().jobs.resume(String(b.id)),
-  'job.change': (b) => app.requireRoom().jobs.change(String(b.id), String(b.text ?? '')),
-  'job.merge': async (b) => ({ merged: await app.requireRoom().jobs.merge(String(b.id), { dropUncommitted: b.dropUncommitted === true }) }),
-  'job.drop': (b) => app.requireRoom().jobs.drop(String(b.id)),
-  'task.todo': (b) => app.taskRoom(String(b.id)).todoTask(String(b.id), { add: b.add, toggle: b.toggle, remove: b.remove }),
+  'job.start': (b) => at(b).jobs.start(String(b.id), b.parts, b.commit === true),
+  'job.alone': (b) => at(b).jobs.alone(String(b.id)),
+  'job.again': (b) => at(b).jobs.again(String(b.id), b.at, b.leader === true),
+  'job.skip': (b) => at(b).jobs.skip(String(b.id), b.at),
+  'job.asIs': (b) => at(b).jobs.asIs(String(b.id)),
+  'job.stop': (b) => at(b).jobs.stop(String(b.id)),
+  'job.resume': (b) => at(b).jobs.resume(String(b.id)),
+  'job.change': (b) => at(b).jobs.change(String(b.id), String(b.text ?? '')),
+  'job.merge': async (b) => ({ merged: await at(b).jobs.merge(String(b.id), { dropUncommitted: b.dropUncommitted === true }) }),
+  'job.drop': (b) => at(b).jobs.drop(String(b.id)),
+  'task.todo': (b) => app.taskRoom(String(b.id), at(b)).todoTask(String(b.id), { add: b.add, toggle: b.toggle, remove: b.remove }),
   'task.prStatus': (b) => app.taskPrStatus(String(b.id), b.force === true),
-  'checkpoint.preview': (b) => app.requireRoom().checkpointPreview(String(b.id ?? '')),
-  'checkpoint.restore': (b) => app.requireRoom().checkpointRestore(String(b.id ?? '')),
-  'checkpoint.diff': (b) => app.requireRoom().checkpointDiff(String(b.from ?? ''), String(b.to ?? '')),
-  'tool.detail': (b) => app.requireRoom().toolDetail(String(b.msgId ?? ''), String(b.toolId ?? '')),
+  'checkpoint.preview': (b) => at(b).checkpointPreview(String(b.id ?? '')),
+  'checkpoint.restore': (b) => at(b).checkpointRestore(String(b.id ?? '')),
+  'checkpoint.diff': (b) => at(b).checkpointDiff(String(b.from ?? ''), String(b.to ?? '')),
+  'tool.detail': (b) => at(b).toolDetail(String(b.msgId ?? ''), String(b.toolId ?? '')),
   'fs.list': (b) => app.listDir(String(b.rel ?? '')),
   'fs.files': () => app.listFiles(),
   'pty.info': () => app.terminalInfo(),
@@ -653,9 +668,9 @@ const actions: Record<string, Handler> = {
       eol: b.eol === 'crlf' ? 'crlf' : 'lf',
       bom: !!b.bom,
     }),
-  'fs.create': (b) => app.changeFiles(() => app.createEntry(String(b.rel ?? ''), !!b.dir)),
-  'fs.rename': (b) => app.changeFiles(() => app.renameEntry(String(b.from ?? ''), String(b.to ?? ''))),
-  'fs.delete': (b) => app.changeFiles(() => app.deleteEntry(String(b.rel ?? ''))),
+  'fs.create': (b) => app.changeFiles((root) => app.createEntry(root, String(b.rel ?? ''), !!b.dir)),
+  'fs.rename': (b) => app.changeFiles((root) => app.renameEntry(root, String(b.from ?? ''), String(b.to ?? ''))),
+  'fs.delete': (b) => app.changeFiles((root) => app.deleteEntry(root, String(b.rel ?? ''))),
   'fs.openInCode': (b) => app.openInCode(String(b.rel ?? '')),
   'git.diff': () => app.gitDiff(),
   'git.status': () => app.gitStatus(),
@@ -749,9 +764,8 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
       res.writeHead(403).end();
       return;
     }
-    const given = Buffer.from(String(req.headers['x-ai-de-bridge'] ?? ''));
-    const want = Buffer.from(bridgeToken);
-    if (given.length !== want.length || !timingSafeEqual(given, want)) {
+    const caller = bridgeCaller(String(req.headers['x-ai-de-bridge'] ?? ''));
+    if (!caller) {
       res.writeHead(401).end();
       return;
     }
@@ -767,7 +781,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
     const from = performance.now();
     try {
       const body = await readJson(req);
-      const text = await app.bridgeCall(tool, String(body.agent ?? ''), body.args ?? {}, abort.signal, String(body.session ?? ''));
+      const text = await app.bridgeCall(tool, caller[1], body.args ?? {}, abort.signal, caller[0]);
       reply({ ok: true, text });
     } catch (e: any) {
       noteAction(`도구 ${tool.slice(0, 40)}`, performance.now() - from, e ?? '알 수 없는 오류');

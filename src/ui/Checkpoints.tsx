@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { ChatMessage, FileChange, KeptFile, TurnFiles } from '../core/types';
 import { editorGuard } from './FileEditor';
 import { Icon, type IconName } from './icons';
+import { answering } from './sessions';
 import { bumpFs, DiffView, LoadFailed, useApp, useModalKeys, type Ctx } from './util';
 
 const STATUS_LABEL: Record<string, string> = { A: '추가', M: '수정', D: '삭제' };
@@ -12,13 +13,14 @@ const KEPT_LABEL: Record<KeptFile['why'], string> = { ignored: '.gitignore에 �
 
 function turnBusy(ctx: Ctx): boolean {
   const r = ctx.state.room;
-  return !!r?.activeAgentId || (r?.queue.length ?? 0) > 0 || !!r?.asking;
+  return !!r?.activeAgentId || (r?.queue.length ?? 0) > 0 || !!r?.asking || !!answering(ctx.state);
 }
 
 /** Shows what restoring would change, asks, restores. `working`: what it is at, or nothing while it asks. */
 async function restoreTo(ctx: Ctx, id: string, title: string, working: (what?: string) => void): Promise<void> {
   if (turnBusy(ctx)) {
-    ctx.toast('에이전트가 답하는 중에는 되돌릴 수 없어요. 끝나거나 중단한 뒤에 해 주세요.');
+    const other = answering(ctx.state);
+    ctx.toast(other ? `「${other.title}」 세션에서 에이전트가 답하는 중이에요. 끝나거나 중단한 뒤에 되돌려 주세요.` : '에이전트가 답하는 중에는 되돌릴 수 없어요. 끝나거나 중단한 뒤에 해 주세요.');
     return;
   }
   working('바뀔 파일을 찾는 중…');

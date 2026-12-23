@@ -33,7 +33,8 @@ export function nowOf(room: RoomSnapshot): SessionNow {
   const last = own.findLast((m) => m.kind !== 'system');
 
   if (last?.kind === 'error' && last.author !== 'system') agents[last.author] = { doing: 'error', note: '오류로 멈췄어요' };
-  for (const t of room.tasks) if (t.status === 'running' && t.session === room.sessionId) agents[t.agentId] = { doing: 'work', note: t.title };
+  // A stage: the app checks or merges it.
+  for (const t of room.tasks) if ((t.status === 'running' || t.stage) && t.session === room.sessionId) agents[t.agentId] = { doing: 'work', note: t.title };
   if (room.activeAgentId) agents[room.activeAgentId] = { doing: 'work', note: room.step === 'files' ? '다른 세션이 파일을 다 고치기를 기다려요' : '답하고 있어요' };
   if (room.step === 'files') now.after = room.waitsFor ?? '';
   if (room.asking) {

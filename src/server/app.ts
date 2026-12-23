@@ -14,7 +14,7 @@ import { programsKey, repoPrograms } from '../core/gittrust';
 import { REDO_LIMITS } from '../core/jobs';
 import { leftOf, nowOf, type SessionNow } from '../core/now';
 import { decodeCp949 } from '../core/textfile';
-import { isGitName, leaves, realInside, within } from '../core/paths';
+import { isGitName, leaves, realInside, realOrSelf, within } from '../core/paths';
 import { PROFILE_UPGRADES, upgradeSavedProfiles } from '../core/presets';
 import { killTree, nodeRuntime, onEnded, programPath, resolveCommand, run, runtimeDir, setToolsDir, startApart, which } from '../core/proc';
 import { TOOL_COMMANDS, TOOLS, type ToolId } from '../core/providers';
@@ -180,7 +180,7 @@ export class App {
   /** The projects with an open session, by hash. */
   private projects = new Map<string, OpenProject>();
   /** Where agents' ask_agent calls go: set by the server once it listens. */
-  bridge?: { url: string; token: string; script: string };
+  bridge?: { url: string; token: (session: string, agentId: string) => string; script: string };
   private projectInsCache = new Map<string, { mtimeMs: number; text: string }>();
   private globalPlugins: LoadedPlugin[] = [];
   readonly pluginDir: string;
@@ -369,7 +369,9 @@ export class App {
   private listOf(p: OpenProject): SessionMeta[] {
     return sorted(p.data.sessions).map((x) => {
       const room = p.rooms.get(x.id);
-      return { ...x, now: room ? (room === this.room ? undefined : nowOf(room.snapshot())) : x.now };
+      if (!room) return x;
+      const more = { now: undefined, summarizing: this.summarizing.has(room) };
+      return room === this.room ? { ...x, ...more } : { ...x, ...more, now: nowOf(room.snapshot()), busy: room.turnRunning() ? 'turn' : room.isBusy() ? 'work' : undefined };
     });
   }
 
@@ -411,6 +413,8 @@ export class App {
   private tellSessions(): void {
     clearTimeout(this.telling);
     this.telling = undefined;
+    // Between two sessions: the windows get all of it once the next one is there.
+    if (!this.room) return;
     this.broadcast({ type: 'sessions', sessions: this.sessionsState() });
   }
 
@@ -476,24 +480,39 @@ export class App {
     if (!existsSync(abs) || !statSync(abs).isDirectory()) throw new Error(`폴더가 없어요: ${abs}`);
     await this.checkGitPrograms(abs, trustGit);
     const h = this.hash(abs);
+    // The same folder by another path (a junction): its sessions would not know of the changes made in these.
+    const real = realOrSelf(abs).toLowerCase();
+    const twin = [...this.projects.values()].find((p) => p.hash !== h && realOrSelf(p.dir).toLowerCase() === real);
+    if (twin && this.rooms(twin).some((r) => r.isBusy())) throw new Error(`이 폴더는 「${twin.dir}」로도 열려 있고, 거기서 AI가 일하는 중이에요. 끝난 뒤에 열어 주세요.`);
     const was = this.project;
+    const at = this.room?.id;
     this.leave();
-    if (was) {
-      // What runs there goes on. The rest lets go of the folder: the user may want to move or delete it.
-      for (const [id, r] of [...was.rooms]) if (!r.isBusy()) await this.closeRoom(was, id);
-      if (!was.rooms.size) await this.closeProject(was);
+    let running: OpenProject | undefined;
+    try {
+      // Opened once more, it is read from its files again, as after a start.
+      if (was?.hash === h) await this.closeDone(was);
+      running = this.projects.get(h);
+      this.project = running ?? this.loadProject(abs, h);
+      this.projects.set(h, this.project);
+      const { sessions, activeSession } = this.project.data;
+      const sid = [session, activeSession].find((id) => sessions.some((x) => x.id === id)) ?? sessions[0]?.id ?? this.addSession(this.project).id;
+      await this.enter(sid);
+    } catch (e) {
+      // The window stays where it was, if that is still open.
+      if (!running && this.project !== was) this.projects.delete(h);
+      this.room = at ? was?.rooms.get(at) : undefined;
+      this.project = this.room && was;
+      if (!this.room) this.broadcast({ type: 'state', state: this.state() });
+      throw e;
     }
-    const running = this.projects.get(h);
-    this.project = running ?? this.loadProject(abs, h);
-    this.projects.set(h, this.project);
+    // What runs in the one before goes on. The rest lets go of its folder: the user may want to move or delete it.
+    if (was && was.hash !== h) await this.closeDone(was);
     // Lets go of old checkpoints while nothing runs. Not right away: the user is about to begin.
     clearInterval(this.tidying);
     this.tidying = setInterval(() => {
       if (!this.busy()) void this.project?.checkpoints.clean().catch((e) => console.error('되돌리기 기록을 정리하지 못했어요:', e?.message ?? e));
     }, TIDY_MS).unref();
     const data = this.project.data;
-    const sid = [session, data.activeSession].find((id) => data.sessions.some((x) => x.id === id)) ?? data.sessions[0]?.id ?? this.addSession(this.project).id;
-    await this.enter(sid);
     this.config.lastProject = abs;
     this.config.recentProjects = [abs, ...this.config.recentProjects.filter((p) => p.toLowerCase() !== abs.toLowerCase())].slice(0, 10);
     this.saveConfig();
@@ -508,6 +527,18 @@ export class App {
     const folder = new ProjectFolder(data.tasks);
     data.tasks = folder.tasks;
     return { dir, hash, data, folder, checkpoints: new Checkpoints(dir, path.join(this.dataDir, 'checkpoints', `${hash}.git`)), plugins: this.pluginsFor({ dir, hash }), rooms: new Map() };
+  }
+
+  /** Closes the sessions of a project that have nothing to do, and the project with the last one. */
+  private async closeDone(p: OpenProject): Promise<void> {
+    for (const [id, room] of [...p.rooms]) if (room !== this.room && !room.isBusy() && this.isSaved(p, room)) await this.closeRoom(p, id);
+    if (!p.rooms.size) await this.closeProject(p);
+  }
+
+  /** Whether all of a session is on disk. While that can't be (disk full), it stays open, and it is tried again. */
+  private isSaved(p: OpenProject, room: Room): boolean {
+    room.flush();
+    return ![...this.unsaved].some((f) => within(this.projectDataDir(p.hash), f));
   }
 
   private async closeProject(p: OpenProject): Promise<void> {
@@ -566,7 +597,7 @@ export class App {
         }
       }
     idle.sort((a, b) => b.since - a.since);
-    const over = idle.filter((x, i) => i >= KEEP_IDLE || now - x.since > KEEP_IDLE_MS);
+    const over = idle.filter((x, i) => (i >= KEEP_IDLE || now - x.since > KEEP_IDLE_MS) && this.isSaved(x.p, x.p.rooms.get(x.id)!));
     for (const { p, id } of over) {
       await this.closeRoom(p, id);
       if (p !== this.project && !p.rooms.size) await this.closeProject(p);
@@ -1031,15 +1062,13 @@ export class App {
     const env = [
       ...Object.entries(rt.env).map(([name, value]) => ({ name, value })),
       { name: 'AI_DE_BRIDGE_URL', value: b.url },
-      { name: 'AI_DE_BRIDGE_TOKEN', value: b.token },
-      { name: 'AI_DE_AGENT', value: profile.id },
-      { name: 'AI_DE_SESSION', value: session },
+      { name: 'AI_DE_BRIDGE_TOKEN', value: b.token(session, profile.id) },
     ];
     return [{ name: BRIDGE_SERVER, command: rt.file, args: [b.script], env }];
   }
 
   /** A call from an agent's Ai-De MCP server. `session`: the one the agent is in, which need not be in the window. */
-  async bridgeCall(tool: string, agentId: string, args: any, signal: AbortSignal, session = ''): Promise<string> {
+  async bridgeCall(tool: string, agentId: string, args: any, signal: AbortSignal, session: string): Promise<string> {
     const [hash, id] = session.split('/');
     const room = this.projects.get(hash)?.rooms.get(id);
     if (!room) throw new Error('이 대화방은 닫혀 있어');
@@ -1074,15 +1103,23 @@ export class App {
 
   /** Another session of the open project goes into the window. What runs in the one before it goes on. */
   private async switchTo(sessionId: string): Promise<void> {
+    const room = this.room;
     this.leave();
-    await this.enter(sessionId);
+    try {
+      await this.enter(sessionId);
+    } catch (e) {
+      this.room = room;
+      throw e;
+    }
     this.broadcast({ type: 'state', state: this.state() });
   }
 
-  newSession(): Promise<void> {
+  newSession(): Promise<string> {
     return this.inTurn(async () => {
       if (!this.project) throw new Error('먼저 프로젝트 폴더를 열어 주세요');
-      await this.switchTo(this.addSession(this.project).id);
+      const { id } = this.addSession(this.project);
+      await this.switchTo(id);
+      return id;
     });
   }
 
@@ -1134,14 +1171,14 @@ export class App {
    * Starts a new conversation from a summary of this one: an agent writes it (one read-only question, which uses that
    * agent's usage), and the new conversation begins with it as a notice every agent reads. The old one stays as is.
    */
-  async summarizeToNew(agentId: string): Promise<void> {
-    const room = this.requireRoom();
-    const proj = this.project!;
+  async summarizeToNew(agentId: string, room = this.requireRoom()): Promise<void> {
+    const proj = [...this.projects.values()].find((p) => p.rooms.get(room.id) === room)!;
     if (this.summarizing.has(room)) throw new Error('이미 요약하는 중이에요');
     const oldTitle = room.title() || '이전 대화';
     if (!room.transcript(1000).trim()) throw new Error('요약할 대화가 없어요');
     // A message sent meanwhile would not be in the summary.
     this.summarizing.add(room);
+    this.tellSessions();
     try {
       for (let most = 120_000; ; most /= 2) {
         try {
@@ -1153,6 +1190,7 @@ export class App {
       }
     } finally {
       this.summarizing.delete(room);
+      this.tellSessions();
     }
   }
 
@@ -1477,8 +1515,7 @@ export class App {
   }
 
   /** Posts a user message, expanding a plugin command like "/review src" first. */
-  post(text: string, ids: string[] = [], replyTo?: string): void {
-    const room = this.requireRoom();
+  post(text: string, ids: string[] = [], replyTo?: string, room = this.requireRoom()): void {
     if (this.summarizing.has(room)) throw new Error('대화를 요약하는 중이에요. 끝나거나 ■ 중단한 뒤에 보내 주세요.');
     if (ids.length > MAX_ATTACHMENTS) throw new Error(`이미지는 한 번에 ${MAX_ATTACHMENTS}장까지 보낼 수 있어요. 몇 장을 빼고 다시 보내 주세요.`);
     const atts: Attachment[] = [];
@@ -1505,6 +1542,14 @@ export class App {
       if (patch.project.trim() || existsSync(file)) writeFileSync(file, patch.project, 'utf8');
     }
     this.broadcast({ type: 'state', state: this.state() });
+  }
+
+  /** The session a request is for: the one its window showed, which may have left the window since and goes on. */
+  roomOf(id?: string): Room {
+    if (!id) return this.requireRoom();
+    const room = this.rooms().find((r) => r.id === id);
+    if (!room) throw new Error('그 세션은 닫혔어요. 다시 연 뒤에 해 주세요.');
+    return room;
   }
 
   requireRoom(): Room {
@@ -1751,15 +1796,14 @@ export class App {
     this.broadcast({ type: 'state', state: this.state() });
   }
 
-  updateSettings(patch: Partial<RoomSettings>): RoomSettings {
+  updateSettings(patch: Partial<RoomSettings>, room = this.requireRoom()): RoomSettings {
     // Members come and go through setMembers, which also ends their processes.
     const { memberIds: _, ...rest } = patch;
-    return this.requireRoom().updateSettings(rest);
+    return room.updateSettings(rest);
   }
 
   /** Who takes part in the open conversation. One that was disconnected before is connected again, as it was. */
-  async setMembers(ids: string[], connect = ids): Promise<void> {
-    const room = this.requireRoom();
+  async setMembers(ids: string[], connect = ids, room = this.requireRoom()): Promise<void> {
     if (this.config.profiles.some((p) => !p.enabled && connect.includes(p.id))) {
       await this.saveProfiles(this.config.profiles.map((p) => (connect.includes(p.id) ? { ...p, enabled: true } : p)));
     }
@@ -1767,11 +1811,11 @@ export class App {
   }
 
   /** One agent joins or leaves: by itself, so that two quick clicks don't undo each other. */
-  async setMember(id: string, on: boolean): Promise<void> {
+  async setMember(id: string, on: boolean, room = this.requireRoom()): Promise<void> {
     if (!this.config.profiles.some((p) => p.id === id)) throw new Error('없는 에이전트예요');
-    const now = this.requireRoom().snapshot().settings.memberIds.filter((x) => x !== id);
+    const now = room.snapshot().settings.memberIds.filter((x) => x !== id);
     // One the user has disconnected may still be on the list: only the one that joins is connected.
-    await this.setMembers(on ? [...now, id] : now, on ? [id] : []);
+    await this.setMembers(on ? [...now, id] : now, on ? [id] : [], room);
   }
 
   /** What a problem report says about the settings and the open project: kinds and counts, no names or texts. */
@@ -1796,8 +1840,7 @@ export class App {
   // ---------------------------------------------------------------- files & git
 
   /** Who does something with a task: the session it is at work for, or else the one in the window, where it is then told. */
-  taskRoom(id: string): Room {
-    const room = this.requireRoom();
+  taskRoom(id: string, room = this.requireRoom()): Room {
     const t = room.taskInfo(id);
     const going = t.status === 'running' || t.status === 'queued' || !!t.stage;
     return (going && t.session && this.project?.rooms.get(t.session)) || room;
@@ -1846,13 +1889,12 @@ export class App {
     return startApart(programPath('explorer.exe'), [`/select,"${abs}"`], { windowsVerbatimArguments: true });
   }
 
-  private projectPath(rel: string | undefined): string {
-    const room = this.requireRoom();
-    const abs = path.resolve(room.projectDir, rel || '.');
-    const r = path.relative(room.projectDir, abs);
+  private projectPath(rel: string | undefined, root = this.requireRoom().projectDir): string {
+    const abs = path.resolve(root, rel || '.');
+    const r = path.relative(root, abs);
     if (leaves(r)) throw new Error('프로젝트 밖 경로예요');
     // On disk too: a link or junction in the project must not open, change or delete files elsewhere.
-    realInside(room.projectDir, abs);
+    realInside(root, abs);
     return abs;
   }
 
@@ -1933,9 +1975,8 @@ export class App {
   }
 
   /** A project path the user may change: not the project root, nothing inside .git. */
-  private editablePath(rel: string): string {
-    const abs = this.projectPath(rel);
-    const root = this.requireRoom().projectDir;
+  private editablePath(root: string, rel: string): string {
+    const abs = this.projectPath(rel, root);
     const r = path.relative(root, abs);
     if (!r) throw new Error('프로젝트 폴더 자체는 바꿀 수 없어요');
     // By its real name too: GIT~1 (the 8.3 name), ".git." and ".git::$INDEX_ALLOCATION" all open .git.
@@ -1949,16 +1990,17 @@ export class App {
     text: string,
     opts: { baseMtime?: number; eol?: 'crlf' | 'lf'; bom?: boolean },
   ): Promise<{ mtimeMs: number; size: number }> {
-    return this.changeFiles(() => this.writeFileNow(rel, text, opts));
+    return this.changeFiles((root) => this.writeFileNow(root, rel, text, opts));
   }
 
-  /** One at a time, and not while files are being put back. */
-  changeFiles<T>(fn: () => Promise<T>): Promise<T> {
-    return this.requireRoom().folder.changeFiles(fn);
+  /** One at a time, and not while files are being put back. `root`: the project open now; another may be once its turn comes. */
+  changeFiles<T>(fn: (root: string) => Promise<T>): Promise<T> {
+    const { folder, projectDir } = this.requireRoom();
+    return folder.changeFiles(() => fn(projectDir));
   }
 
-  private async writeFileNow(rel: string, text: string, opts: { baseMtime?: number; eol?: 'crlf' | 'lf'; bom?: boolean }): Promise<{ mtimeMs: number; size: number }> {
-    const abs = this.editablePath(rel);
+  private async writeFileNow(root: string, rel: string, text: string, opts: { baseMtime?: number; eol?: 'crlf' | 'lf'; bom?: boolean }): Promise<{ mtimeMs: number; size: number }> {
+    const abs = this.editablePath(root, rel);
     const st = await fsp.stat(abs).catch(() => null);
     if (!st) throw new Error('파일이 없어요. 다른 곳에서 지웠거나 이름이 바뀌었을 수 있어요.');
     if (!st.isFile()) throw new Error('파일이 아니에요');
@@ -1980,29 +2022,29 @@ export class App {
     return { mtimeMs: after.mtimeMs, size: after.size };
   }
 
-  async createEntry(rel: string, dir: boolean): Promise<{ rel: string }> {
-    const abs = this.editablePath(rel);
+  async createEntry(root: string, rel: string, dir: boolean): Promise<{ rel: string }> {
+    const abs = this.editablePath(root, rel);
     if (existsSync(abs)) throw new Error('같은 이름이 이미 있어요');
     await fsp.mkdir(path.dirname(abs), { recursive: true });
     if (dir) await fsp.mkdir(abs);
     else await fsp.writeFile(abs, '', { flag: 'wx' });
-    return { rel: path.relative(this.requireRoom().projectDir, abs).replace(/\\/g, '/') };
+    return { rel: path.relative(root, abs).replace(/\\/g, '/') };
   }
 
-  async renameEntry(from: string, to: string): Promise<{ rel: string }> {
-    const src = this.editablePath(from);
-    const dst = this.editablePath(to);
+  async renameEntry(root: string, from: string, to: string): Promise<{ rel: string }> {
+    const src = this.editablePath(root, from);
+    const dst = this.editablePath(root, to);
     if (!existsSync(src)) throw new Error('원래 파일이 없어요');
     // Windows paths are case-insensitive: allow a case-only rename of the same entry.
     if (existsSync(dst) && src.toLowerCase() !== dst.toLowerCase()) throw new Error('같은 이름이 이미 있어요');
     await fsp.mkdir(path.dirname(dst), { recursive: true });
     await fsp.rename(src, dst);
-    return { rel: path.relative(this.requireRoom().projectDir, dst).replace(/\\/g, '/') };
+    return { rel: path.relative(root, dst).replace(/\\/g, '/') };
   }
 
   /** Moves a file or folder to the Recycle Bin, so a mistaken delete can be undone from Windows. */
-  async deleteEntry(rel: string): Promise<void> {
-    const abs = this.editablePath(rel);
+  async deleteEntry(root: string, rel: string): Promise<void> {
+    const abs = this.editablePath(root, rel);
     if (!existsSync(abs)) throw new Error('이미 없어요');
     await this.recycle(abs);
   }
@@ -2105,7 +2147,7 @@ export class App {
   }
 
   async gitPr(opts: { title?: string; body?: string; draft?: boolean; branch?: string }) {
-    return createPr(this.requireRoom().projectDir, opts);
+    return createPr(this.gitIdle().projectDir, opts);
   }
 
   /** Pushes a finished task's branch to origin and opens a pull request for it; the task and its folder stay. */

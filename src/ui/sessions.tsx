@@ -18,6 +18,9 @@ export function castIn(state: UiState, x: SessionMeta): AgentProfile[] {
   return (state.config?.profiles ?? []).filter((p) => p.enabled && ids?.includes(p.id));
 }
 
+/** Another session of the open folder where an agent answers: what changes the project's files or its git waits for it. */
+export const answering = (state: UiState): SessionMeta | undefined => state.sessions?.list.find((x) => x.busy === 'turn');
+
 /** The folders with their sessions, the open one first. */
 export function sectorsOf(state: UiState): SectorState[] {
   const dir = state.room?.projectDir ?? '';

@@ -1,6 +1,7 @@
 // Desktop notifications while the window is in the background: agents finished, an approval is waiting, a task ended.
 import { useEffect, useRef, useState } from 'react';
 import { stuckParts } from '../core/jobs';
+import { nowOf, type SessionNow } from '../core/now';
 import { nowIn, sectorsOf, standing } from './sessions';
 import type { UiState } from './store';
 
@@ -20,6 +21,13 @@ function permission(): NotificationPermission | 'unsupported' {
   return typeof Notification === 'undefined' ? 'unsupported' : Notification.permission;
 }
 
+/** What a session waits for, and whether an AI is at work in it. */
+interface Seen {
+  wait?: string;
+  work: boolean;
+}
+const seenOf = (now: SessionNow | undefined): Seen => ({ wait: now?.wait && `${now.wait.kind}:${now.wait.text}`, work: Object.values(now?.agents ?? {}).some((a) => a.doing === 'work') });
+
 const BASE_TITLE = document.title || 'Ai-De';
 
 /** Notifications for the room's events; returns the bell's state and its click handler. */
@@ -28,8 +36,10 @@ export function useNotifications(state: UiState) {
   const [perm, setPerm] = useState(permission);
   const unseen = useRef(0);
   const prev = useRef<{ busy: boolean; perms: Set<string>; tasks: Map<string, string>; job?: string; session?: string } | null>(null);
-  /** The other sessions, as last seen: what each waits for, and whether an AI is at work in it. */
-  const elsewhere = useRef<Map<string, { wait?: string; work: boolean }> | null>(null);
+  /** The sessions as last seen, the one in the window too: it may ask something just as the user leaves it. */
+  const elsewhere = useRef(new Map<string, Seen>());
+  /** Sessions whose failed task was just told of: that it is over is no more news. */
+  const toldFailed = useRef(new Set<string>());
 
   // Back in front: clear the count in the title.
   useEffect(() => {
@@ -75,6 +85,7 @@ export function useNotifications(state: UiState) {
     const tasks = new Map(room.tasks.map((t) => [t.id, t.status]));
     const was = prev.current;
     prev.current = { busy, perms, tasks, job: jobAt, session };
+    if (session) elsewhere.current.set(session, seenOf(nowOf(room)));
     // First look at a room (connect, another session): what is already there is not news.
     if (!was || was.session !== session) return;
     const name = (id: string) => state.config?.profiles.find((p) => p.id === id)?.name ?? id;
@@ -93,7 +104,10 @@ export function useNotifications(state: UiState) {
       if (before === t.status) continue;
       // One of another session is told of below, when that session is done.
       if (t.status === 'done' && (!t.session || t.session === session)) show(`작업 #${t.id} 끝났어요 · ${name(t.agentId)}`, t.description, 'ai-de-task');
-      if (t.status === 'failed') show(`작업 #${t.id} 실패했어요 · ${name(t.agentId)}`, t.error ?? t.description, 'ai-de-task');
+      if (t.status === 'failed') {
+        show(`작업 #${t.id} 실패했어요 · ${name(t.agentId)}`, t.error ?? t.description, 'ai-de-task');
+        if (t.session && t.session !== session) toldFailed.current.add(t.session);
+      }
     }
     if (was.busy && !busy) {
       const last = [...room.messages].reverse().find((m) => m.author !== 'user' && m.author !== 'system' && !m.side);
@@ -104,23 +118,19 @@ export function useNotifications(state: UiState) {
   // The sessions that go on out of sight: one asks something, or is done.
   useEffect(() => {
     const was = elsewhere.current;
-    if (!state.sessions) {
-      elsewhere.current = null;
-      return;
-    }
-    const seen = new Map<string, { wait?: string; work: boolean }>();
-    for (const x of sectorsOf(state).flatMap((s) => s.list)) {
-      if (x.id === session) continue;
-      const now = nowIn(state, x);
-      const at = { wait: now?.wait && `${now.wait.kind}:${now.wait.text}`, work: Object.values(now?.agents ?? {}).some((a) => a.doing === 'work') };
-      seen.set(x.id, at);
-      const before = was?.get(x.id);
-      // One that was in the window until now is not news either.
-      if (!before) continue;
-      if (now?.wait && at.wait !== before.wait) show(`「${x.title}」 · ${standing(state, x, now).text}`, now.wait.text, `ai-de-${x.id}`);
-      else if (before.work && !at.work && !now?.wait) show(`「${x.title}」 ${Object.values(now?.agents ?? {}).some((a) => a.doing === 'error') ? '오류로 멈췄어요' : '하던 일이 끝났어요'}`, '', `ai-de-${x.id}`);
-    }
+    const seen = new Map<string, Seen>();
     elsewhere.current = seen;
+    if (!state.sessions) return;
+    for (const x of sectorsOf(state).flatMap((s) => s.list)) {
+      const now = nowIn(state, x);
+      const at = seenOf(now);
+      seen.set(x.id, at);
+      const before = was.get(x.id);
+      const told = toldFailed.current.delete(x.id);
+      if (x.id === session || !before) continue;
+      if (now?.wait && at.wait !== before.wait) show(`「${x.title}」 · ${standing(state, x, now).text}`, now.wait.text, `ai-de-${x.id}`);
+      else if (before.work && !at.work && !now?.wait && !told) show(`「${x.title}」 ${Object.values(now?.agents ?? {}).some((a) => a.doing === 'error') ? '오류로 멈췄어요' : '하던 일이 끝났어요'}`, '', `ai-de-${x.id}`);
+    }
   }, [state.sessions, session]);
 
   const click = async (): Promise<string | undefined> => {

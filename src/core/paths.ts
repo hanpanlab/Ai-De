@@ -16,7 +16,7 @@ export function isGitName(seg: string): boolean {
   return seg.split(':')[0].replace(/[. ]+$/, '').toLowerCase() === '.git';
 }
 
-function realOrSelf(p: string): string {
+export function realOrSelf(p: string): string {
   try {
     return realpathSync.native(p);
   } catch {

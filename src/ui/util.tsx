@@ -19,6 +19,8 @@ export interface Ctx {
   confirm: (o: DialogOpts) => Promise<boolean>;
   /** In-app one-line text prompt; null when cancelled. */
   promptText: (o: DialogOpts & { value?: string; placeholder?: string }) => Promise<string | null>;
+  /** Shows another session of the open folder. */
+  openSession: (id: string) => void;
   /** Starts a session with what an AI sums up of this one. */
   takeOver: (x: SessionMeta) => void;
   openPanel: (p: Panel) => void;

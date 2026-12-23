@@ -1,7 +1,7 @@
 // Several sessions at once (no AI calls): two of one project with scripted agents, which take turns only where they change
 // files, and the server with sessions of two projects, whose agents are scripts/fake-acp.mjs.
 // Usage: npx tsx scripts/sessions-test.ts [part/parts]   (needs git on PATH)
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { nowOf } from '../src/core/now';
 import type { AgentProfile, PermissionAsk, RoomEvent, RoomSettings } from '../src/core/types';
@@ -228,6 +228,192 @@ if (mine()) {
   await next.openProject(dirs[0], false, s2);
   check(!(next.state() as any).sessions.list.find((x: SessionMeta) => x.id === s2).now, 'and is read from its conversation once that is open');
   await next.shutdown();
+}
+
+// 5. What goes wrong while one waits: its agent ends, the new checkpoint fails, its role is taken away from elsewhere.
+if (mine()) {
+  const [first, asks] = [gate(), gate()];
+  const s1 = await makeRoom('wrong', one, {
+    a: async (_p, _r, n, { ev }) => {
+      if (n === 1) {
+        await ev.onPermission(ask('edit', { paths: ['one.txt'] }));
+        writeFileSync(file('wrong', 'one.txt'), 'x\n');
+        await first.wait;
+      }
+      return '끝';
+    },
+  }, { session: '첫째' });
+  let died = false;
+  const s2 = await makeRoom('wrong', one, {
+    a: async (_p, _r, n, { ev }) => {
+      const yes = ev.onPermission(ask('edit', { paths: ['two.txt'] }));
+      if (n === 1) {
+        void yes.catch(() => undefined);
+        await until(() => s2.room.snapshot().step === 'files', 'it waits');
+        died = true;
+        throw new Error('프로그램이 끝났어요');
+      }
+      if ((await yes) === 'yes') writeFileSync(file('wrong', 'two.txt'), 'x\n');
+      return '끝';
+    },
+  }, { session: '둘째', beside: s1.room });
+  const p1 = s1.post('하나 만들어 줘');
+  await until(() => existsSync(file('wrong', 'one.txt')), 'the first one writes');
+  await s2.post('둘 만들어 줘');
+  check(died && !s2.room.isBusy() && s2.room.snapshot().step === undefined, "one whose agent ended while it waited is over");
+  // Its checkpoint is from before the first one's changes, and no new one can be made.
+  const room2 = s2.room as any;
+  const snap = room2.snap.bind(room2);
+  room2.snap = async (label: string) => (label === '파일을 고치기 전' ? null : snap(label));
+  const p2 = s2.post('다시 만들어 줘');
+  await until(() => s2.room.snapshot().step === 'files', 'the second one waits again');
+  first.open();
+  await p1;
+  await p2;
+  check(existsSync(file('wrong', 'two.txt')) && !s1.room.folder.editing, 'and does not keep the files from the others', s2.systemMsgs().join('|'));
+  const user = s2.room.snapshot().messages.filter((m) => m.author === 'user').at(-1)!;
+  check(!user.checkpoint && !s2.agentMsgs().at(-1)!.files, 'without a new checkpoint there is none to go back to, rather than one that undoes what the others did', JSON.stringify([user.checkpoint, s2.agentMsgs().at(-1)!.files]));
+
+  // The leader of one is asked in it, and the way to talk is changed in the other.
+  let got: string | null | undefined;
+  const s3 = await makeRoom('wrong', { ...one, autoApproveEdits: false }, {
+    a: async (_p, _r, _n, { ev }) => {
+      got = await ev.onPermission(ask('edit', { paths: ['three.txt'] }));
+      await asks.wait;
+      return '끝';
+    },
+  }, { session: '셋째', beside: s1.room });
+  s1.room.updateSettings({ autoApproveEdits: false });
+  const p3 = s3.post('셋 만들어 줘');
+  await until(() => s3.room.snapshot().permissions.length === 1, 'its card');
+  s1.room.updateSettings({ mode: 'chat' });
+  await until(() => got !== undefined, 'an answer');
+  check(got === 'no' && !s3.room.snapshot().permissions.length && (s3.drivers.a as any).role === 'advisor', 'one that may only give its opinion from now on is told so in every session', `${got} ${(s3.drivers.a as any).role}`);
+  asks.open();
+  await p3;
+  for (const s of [s1, s2, s3]) await s.room.dispose();
+}
+
+// 6. A message two agents answer: undone, it leaves what another session changed while the first of them read.
+if (mine()) {
+  const [read, wrote, write] = [gate(), gate(), gate()];
+  const chat: Partial<RoomSettings> = { mode: 'chat', memberIds: ['a', 'b'], executorIds: ['b'], autoApproveEdits: true, autoApproveCommands: true };
+  const s1 = await makeRoom('both', chat, { a: async (_p, _r, _n, { cwd }) => (cwd === path.join(base, 'both', 'proj') ? await read.wait : writeFileSync(path.join(cwd, 'task.txt'), 'x\n'), '봤어요'), b: () => (writeFileSync(file('both', 'mine.txt'), 'x\n'), '고쳤어요') }, { git: true, session: '첫째' });
+  const s2 = await makeRoom('both', chat, {
+    b: async (_p, _r, n) => {
+      writeFileSync(file('both', `theirs${n}.txt`), 'x\n');
+      if (n === 2) wrote.open(), await write.wait;
+      return '고쳤어요';
+    },
+  }, { session: '둘째', beside: s1.room });
+  const p1 = s1.post('@a @b 봐 줘');
+  await until(() => !!s1.drivers.a?.isBusy(), 'the first one reads');
+  await s2.post('@b 만들어 줘');
+  read.open();
+  await p1;
+  const user = s1.room.snapshot().messages.find((m) => m.author === 'user')!;
+  await s1.room.checkpointRestore(user.checkpoint!);
+  check(!existsSync(file('both', 'mine.txt')) && existsSync(file('both', 'theirs1.txt')), 'undoing a message leaves what another session changed while it was read');
+
+  // What the app itself changes waits for no agent, so it is refused while one writes. A program that edits without asking (agy) has the files from the start.
+  const t = (await s1.room.createTask('a', '하나', 'user'))!;
+  await until(() => t.status === 'done' && !s1.room.isBusy(), 'the task');
+  const p2 = s2.post('@b 하나 더');
+  await wrote.wait;
+  check(s1.room.folder.editing === s2.room, 'an agent that edits without asking has the files from its start');
+  let why = '';
+  await s1.room.mergeTask(t.id).catch((e) => (why = e.message));
+  check(t.status === 'done' && !existsSync(file('both', 'task.txt')) && why.includes('「둘째」 세션이 파일을 고치는 중'), 'a task is not merged into files that another session changes', why);
+  write.open();
+  await p2;
+  await s1.room.mergeTask(t.id);
+  check(existsSync(file('both', 'task.txt')) && !s1.room.folder.editing, 'then it is, and the files are free');
+  for (const s of [s1, s2]) await s.room.dispose();
+}
+
+// 7. The server while the window goes elsewhere: what was asked for lands where it was asked.
+if (mine()) {
+  const root = path.join(base, 'where');
+  const dirs = ['p1', 'p2'].map((d) => path.join(root, d));
+  for (const d of dirs) mkdirSync(d, { recursive: true });
+  const data = path.join(root, 'data');
+  mkdirSync(data, { recursive: true });
+  const done = path.join(root, 'done.txt');
+  const fake = (id: string, mode: string): AgentProfile => ({ ...profiles[0], id, name: id, command: process.execPath, args: [path.resolve('scripts/fake-acp.mjs'), mode], modes: { leader: 'default', advisor: 'plan' }, env: { FAKE_ACP_GATE: done } });
+  writeFileSync(path.join(data, 'config.json'), JSON.stringify({ profiles: [fake('slow', 'waits'), fake('ok', 'ok')], recentProjects: [], upgrades: [] }));
+  const events: any[] = [];
+  const app = new App(data, (ev) => events.push(ev));
+  const inner = app as any;
+  await app.openProject(dirs[0]);
+  const s1 = inner.project.data.activeSession as string;
+  const s2 = await app.newSession();
+  check(s2 !== s1 && app.requireRoom().id === s2, 'a new session says which it is');
+  await app.setMember('slow', false, app.roomOf(s1));
+  app.post('첫째에게', [], undefined, app.roomOf(s1));
+  const r1 = app.roomOf(s1);
+  check(r1.snapshot().messages.some((m) => m.text === '첫째에게') && !app.requireRoom().snapshot().messages.length && app.requireRoom().snapshot().settings.memberIds.includes('slow'), 'a message and a change of members go to the session they were meant for');
+  let why = '';
+  try {
+    app.roomOf('nosuch');
+  } catch (e: any) {
+    why = e.message;
+  }
+  check(/닫혔어요/.test(why), 'and nowhere when that one is closed', why);
+  await until(() => !r1.isBusy(), 'it has answered');
+
+  // A change of a file that waits its turn, and the window opens another project meanwhile.
+  const turn = gate();
+  void app.requireRoom().folder.changeFiles(() => turn.wait);
+  const made = app.changeFiles((at) => app.createEntry(at, 'new.txt', false));
+  await app.openProject(dirs[1]);
+  turn.open();
+  await made;
+  check(existsSync(path.join(dirs[0], 'new.txt')) && !existsSync(path.join(dirs[1], 'new.txt')), 'a file is made in the project it was asked for in');
+
+  // The disk refuses what a session has to save: it stays open until that is written.
+  await app.openProject(dirs[0], false, s1);
+  const hash = inner.project.hash as string;
+  const saved = path.join(data, 'rooms', hash, 'sessions', `${s1}.json`);
+  renameSync(saved, `${saved}.was`);
+  mkdirSync(saved);
+  app.post('저장 안 되는 글');
+  await until(() => !app.requireRoom().isBusy(), 'it has answered');
+  await app.openProject(dirs[1]);
+  check(!!inner.projects.get(hash)?.rooms.has(s1), 'a session that could not be saved stays open');
+  rmdirSync(saved);
+  inner.idleSince.set(inner.projects.get(hash).rooms.get(s1), 0);
+  await inner.closeIdle();
+  check(!inner.projects.has(hash) && readFileSync(saved, 'utf8').includes('저장 안 되는 글'), 'and is saved and closed once that works');
+
+  // The same folder by another path has the same files.
+  const link = path.join(root, 'link');
+  symlinkSync(dirs[1], link, 'junction');
+  await app.setMembers(['slow']);
+  app.post('천천히 해 줘');
+  const r2 = app.requireRoom();
+  await until(() => r2.snapshot().messages.some((m) => m.streaming), 'it answers');
+  why = '';
+  await app.openProject(link).catch((e) => (why = e.message));
+  check(why.includes('로도 열려 있고') && app.projectDir === dirs[1] && app.requireRoom() === r2, 'a folder where an AI works is not opened by another path too', why);
+  // One that can't be opened leaves the window where it was.
+  const enter = inner.enter;
+  inner.enter = async () => {
+    throw new Error('못 열어요');
+  };
+  await app.openProject(dirs[0]).catch((e) => (why = e.message));
+  inner.enter = enter;
+  check(why === '못 열어요' && app.requireRoom() === r2 && r2.isBusy() && inner.projects.size === 1, 'a project that does not open leaves the one before as it was', why);
+  events.length = 0;
+  await app.newSession();
+  const list = (app.state() as any).sessions.list as SessionMeta[];
+  check((list.find((x) => x.id === r2.id) as any)?.busy === 'turn', 'the windows are told which session answers');
+  check(events.filter((e) => e.type === 'sessions').every((e) => e.sessions.list.some((x: SessionMeta) => x.id === r2.id)), 'and always get a list that goes with what they show');
+  writeFileSync(done, '');
+  await until(() => !r2.isBusy(), 'it is done');
+  await app.openProject(link);
+  check(app.projectDir === link, 'once nobody works there it opens');
+  await app.shutdown();
+  rmdirSync(link);
 }
 
 rmSync(base, { recursive: true, force: true });

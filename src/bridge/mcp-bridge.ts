@@ -1,13 +1,11 @@
 // Ai-De's own MCP server, run by each ACP agent over stdio. It lets the agent whose turn it is ask another agent in
 // the room a question mid-turn (ask_agent), see who is there (list_agents), and split a goal among them (plan_tasks).
-// Calls go to the Ai-De server over HTTP on 127.0.0.1 with a per-run token; the server does the work.
+// Calls go to the Ai-De server over HTTP on 127.0.0.1 with a token that says whose they are; the server does the work.
 import http from 'node:http';
 import { createInterface } from 'node:readline';
 
 const URL_BASE = process.env.AI_DE_BRIDGE_URL ?? '';
 const TOKEN = process.env.AI_DE_BRIDGE_TOKEN ?? '';
-const AGENT = process.env.AI_DE_AGENT ?? '';
-const SESSION = process.env.AI_DE_SESSION ?? '';
 
 const TOOLS = [
   {
@@ -75,7 +73,7 @@ const cancelled = new Set<string>();
 
 function post(tool: string, args: unknown, id: unknown): Promise<{ ok: boolean; text?: string; error?: string }> {
   return new Promise((resolve) => {
-    const body = JSON.stringify({ agent: AGENT, session: SESSION, args });
+    const body = JSON.stringify({ args });
     const req = http.request(
       `${URL_BASE}/bridge/${tool}`,
       { method: 'POST', agent: false, headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body), 'x-ai-de-bridge': TOKEN } },

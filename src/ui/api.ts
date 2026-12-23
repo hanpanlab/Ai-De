@@ -103,21 +103,25 @@ const askAgain = () => {
   for (const id of [...waiting.keys()]) void fetchAnswer(id);
 };
 
-/** The project this page shows. A request says it, so that one meant for a project never lands in another. */
-export const page: { project?: string } = {};
+/** The project and the session this page shows. A request says them, so that one meant for a session never lands in another. */
+export const page: { project?: string; session?: string } = {};
 
 export async function call<T = any>(action: string, body: Record<string, unknown> = {}): Promise<T> {
   // The server is a hidden program, so Windows would put that window behind this one. The app window has the
   // foreground now (the user just clicked), so it tells Windows to let the next window come up in front.
   if (OUTSIDE.has(action)) (window as any).chrome?.webview?.postMessage('outside');
-  let j = await send(action, { inProject: page.project, ...body });
+  let j = await send(action, { inProject: page.project, inSession: page.session, ...body });
   if (j.later) j = await answerOf(j.later);
   if (!j.ok) {
     const err: Error & { code?: string } = new Error(j.error ?? '알 수 없는 오류');
     err.code = j.code;
     throw err;
   }
-  if (action === 'project.open' && typeof j.result === 'string') page.project = j.result;
+  if (action === 'project.open' && typeof j.result === 'string' && j.result !== page.project) {
+    page.project = j.result;
+    // Not known yet: what is asked until the news of it comes is for the one the server has open.
+    page.session = undefined;
+  }
   return j.result as T;
 }
 
@@ -146,7 +150,10 @@ export function connectEvents(onEvent: (ev: any) => void, onStatus: (connected: 
     es.onmessage = (m) => {
       try {
         const ev = JSON.parse(m.data);
-        if (ev.type === 'state') page.project = ev.state?.room?.projectDir;
+        if (ev.type === 'state') {
+          page.project = ev.state?.room?.projectDir;
+          page.session = ev.state?.room?.sessionId;
+        }
         if (ev.type === 'answer') void fetchAnswer(ev.id);
         else onEvent(ev);
       } catch {

@@ -1347,11 +1347,11 @@ if (mine()) {
   check(!!task.diffStat?.includes('feature.ts') && !task.diffStat.includes('.env'), 'the first run commits its work, not the copied .env', task.diffStat);
 
   mode = 'follow';
-  await t.room.followUpTask(task.id, '값을 2로 바꾸고 extra.ts도 추가해 주세요', [{ path: 'feature.ts', line: 1, side: 'new', code: 'export const f = 1;', text: '여기 값이 틀렸어요' }, { path: 5, text: 'bad' }]);
+  await t.room.followUpTask(task.id, '값을 2로 바꾸고 extra.ts도 추가해 주세요', [{ path: 'feature.ts', line: 1, side: 'new', code: 'export const f = 1;', text: '여기 값이 틀렸어요' }, { path: 5, text: 'left out' }]);
   check(task.status === 'queued' || task.status === 'running', 'a follow-up puts the task back in line');
   await until(() => task.status === 'done' && !task.followUp, 'follow-up done', 60000);
   const p = prompts[prompts.length - 1];
-  check(p.includes('후속 시험') && p.includes('기능을 추가했어요') && p.includes('값을 2로 바꾸고') && p.includes('feature.ts:1') && p.includes('여기 값이 틀렸어요') && !p.includes('bad'), 'the follow-up prompt has the task, its last summary, the request and the comments (bad ones left out)', p.slice(-600));
+  check(p.includes('후속 시험') && p.includes('기능을 추가했어요') && p.includes('값을 2로 바꾸고') && p.includes('feature.ts:1') && p.includes('여기 값이 틀렸어요') && !p.includes('left out'), 'the follow-up prompt has the task, its last summary, the request and the comments (bad ones left out)', p.slice(-600));
   const log = git(t.dir, 'log', '--format=%s', `${first}..${task.branch}`).trim();
   const tree = git(t.dir, 'ls-tree', '-r', '--name-only', task.branch);
   check(log.split('\n').length === 1 && log.includes('후속') && task.runs === 2 && !!task.diffStat?.includes('extra.ts'), 'the follow-up is one more commit on the branch', `${log} runs=${task.runs}`);

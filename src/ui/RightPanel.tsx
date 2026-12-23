@@ -8,6 +8,7 @@ import { TasksPanel } from './Tasks';
 import { TerminalPanel } from './Terminal';
 import { Files } from './Sidebar';
 import type { GitStatus } from '../server/gitops';
+import { answering } from './sessions';
 import { bumpGit, DiffView, LoadFailed, membersOf, NoRepo, useApp, useDraft, useGitVersion, type RightTab } from './util';
 
 const TABS: { id: RightTab; label: string }[] = [
@@ -94,7 +95,8 @@ function GitFlow({ onReady, onDone, onReload }: { onReady: () => void; onDone: (
   }, [gv]);
   if (!st?.isRepo) return null;
   const picked = new Set(st.files.map((f) => f.path).filter((p) => !off.includes(p)));
-  const turnBusy = !!room.activeAgentId || room.queue.length > 0;
+  const other = answering(state);
+  const turnBusy = !!room.activeAgentId || room.queue.length > 0 || !!other;
   const run = async (label: string, f: () => Promise<unknown>) => {
     setBusy(label);
     try {
@@ -140,6 +142,7 @@ function GitFlow({ onReady, onDone, onReload }: { onReady: () => void; onDone: (
   const canPush = !busy && !turnBusy && st.hasRemote && !st.unborn;
   return (
     <div className="gitflow">
+      {other && <div className="hint">「{other.title}」 세션에서 AI가 답하는 중이에요. 끝나면 커밋할 수 있어요.</div>}
       <div className="git-head">
         {st.files.length > 0 ? (
           <label className="check all">
@@ -167,7 +170,7 @@ function GitFlow({ onReady, onDone, onReload }: { onReady: () => void; onDone: (
             { text: `브랜치 ${st.detached ? '(브랜치 아님)' : st.branch}${st.upstream ? ` · 원격 ${st.upstream}` : ''}` },
             { label: '새 브랜치', icon: 'branch', disabled: !!busy || turnBusy, title: '지금 상태 그대로 새 브랜치로 옮겨요', onClick: () => void branch() },
             { label: busy === 'push' ? '올리는 중…' : '푸시', icon: 'push', disabled: !canPush, title: st.hasRemote ? '지금 브랜치를 원격에 올려요 (강제 push는 안 해요)' : '원격 저장소가 없어요', onClick: () => void doPush() },
-            { label: busy === 'PR' ? '만드는 중…' : 'PR 만들기', icon: 'pr', disabled: !!busy || !st.upstream, title: st.upstream ? 'GitHub CLI(gh)로 이 브랜치의 PR을 만들어요' : '먼저 푸시해 주세요', onClick: () => void pr() },
+            { label: busy === 'PR' ? '만드는 중…' : 'PR 만들기', icon: 'pr', disabled: !!busy || turnBusy || !st.upstream, title: st.upstream ? 'GitHub CLI(gh)로 이 브랜치의 PR을 만들어요' : '먼저 푸시해 주세요', onClick: () => void pr() },
             'line',
             { label: '새로고침', icon: 'refresh', onClick: onReload },
           ]}

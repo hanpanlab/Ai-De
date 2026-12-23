@@ -296,7 +296,7 @@ export function App() {
   live.current = {
     state,
     busy: !!state.room?.activeAgentId || (state.room?.queue.length ?? 0) > 0,
-    working: sectorsOf(state).some((s) => s.list.some((x) => Object.values(nowIn(state, x)?.agents ?? {}).some((a) => a.doing === 'work'))) || !!state.room?.tasks.some((t) => t.status === 'running' || t.status === 'queued' || !!t.stage),
+    working: sectorsOf(state).some((s) => s.list.some((x) => x.busy || Object.values(nowIn(state, x)?.agents ?? {}).some((a) => a.doing === 'work'))) || !!state.room?.tasks.some((t) => t.status === 'running' || t.status === 'queued' || !!t.stage),
   };
 
   // Window-wide keys. In the Edge fallback window the browser may keep some of them for itself.
@@ -408,6 +408,7 @@ export function App() {
       ),
     openPanel: (p) => setPanel(p),
     pickFolder: (o) => new Promise<string | null>((resolve) => setPicker({ ...o, resolve })),
+    openSession: (id) => void openSession(projectDir!, id),
     takeOver: (x) => void newSession.current(x),
   };
 
@@ -465,7 +466,7 @@ export function App() {
       if (from.id !== activeId && (await act('session.switch', { id: from.id })) === undefined) return;
       setInSession(true);
       toast(`「${from.title}」을 요약하고 있어요. 끝나면 새 세션이 열려요`, 'info');
-      await act('session.summarize', { agentId });
+      await act('session.summarize', { agentId, inSession: from.id });
       return;
     }
     if ((await act('session.new')) !== undefined) inChat.current('focus-composer');
@@ -475,12 +476,14 @@ export function App() {
     // The open one was never used: it is the new one.
     const blank = dir === projectDir && !room?.messages.length;
     if (!(await goTo(dir))) return false;
-    if (!blank && (await act('session.new')) === undefined) return false;
+    // Said with each step: another window may open another session meanwhile.
+    const inSession = blank ? activeId : await act<string>('session.new');
+    if (!inSession) return false;
     inChat.current('focus-composer');
     // Those that join come first: a session is never without any.
     const all = (state.config?.profiles ?? []).filter((p) => p.enabled && !(blank && room!.settings.memberIds.includes(p.id) === ids.includes(p.id)));
-    for (const on of [true, false]) for (const p of all) if (ids.includes(p.id) === on && (await act('room.member', { id: p.id, on })) === undefined) return false;
-    return (await act('room.post', { text })) !== undefined;
+    for (const on of [true, false]) for (const p of all) if (ids.includes(p.id) === on && (await act('room.member', { id: p.id, on, inSession })) === undefined) return false;
+    return (await act('room.post', { text, inSession })) !== undefined;
   };
   /** For the conversation: opened first when only the map is there. */
   const inChat = useRef<(c: 'find' | 'focus-composer') => void>(() => undefined);

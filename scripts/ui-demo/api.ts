@@ -458,10 +458,10 @@ const actions: Record<string, (b: any) => unknown> = {
     s.meta.createdAt = s.meta.updatedAt = Date.now();
     active = s;
     tellAll();
-    return true;
+    return s.meta.id;
   },
   'session.summarize': async (b) => {
-    const from = active;
+    const from = found(b.inSession ?? active.meta.id);
     const text = `지금까지 「${from.meta.title}」에서 한 일을 이어받았어요.\n\n- 마지막으로 나눈 이야기와 바꾼 파일을 정리했어요\n- 이어서 할 일을 적어 주면 여기서 시작할게요`;
     if (!(await answer(from, b.agentId, [], '이 대화를 요약했어요. 새 세션에서 이어갈게요.'))) return null;
     const s = add(`${from.meta.title} (이어서)`, 0, { ...from.room.settings, mode: 'chat' }, [say(b.agentId, text)], { from: from.meta.id });

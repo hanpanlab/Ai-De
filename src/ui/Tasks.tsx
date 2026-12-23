@@ -8,6 +8,7 @@ import { Chevron, Icon } from './icons';
 import { EmptyState } from './Mascot';
 import { MenuButton, type MenuEntry } from './Menu';
 import { TaskFiles } from './TaskFiles';
+import { nowIn } from './sessions';
 import { DiffView, focusMessage, money, NoRepo, timeText, tokens, useApp, useDraft, useOneAtATime } from './util';
 
 const ST_LABEL: Record<string, string> = { queued: '대기', running: '진행 중', done: '완료', failed: '실패', cancelled: '중단', merged: '병합됨', discarded: '폐기됨' };
@@ -386,7 +387,11 @@ function SideWork({ t }: { t: TaskInfo }) {
 }
 
 function TaskCard({ t, diff, onDiff }: { t: TaskInfo; diff: string | null; onDiff: (t: TaskInfo) => void }) {
-  const { state, act, toast, confirm, showTab } = useApp();
+  const { state, act, toast, confirm, showTab, openSession } = useApp();
+  /** The session it belongs to, when that is another one: a job's parts say it once for all. */
+  const of = t.job || t.session === state.room!.sessionId ? undefined : state.sessions?.list.find((x) => x.id === t.session);
+  const wait = of && t.status === 'running' ? nowIn(state, of)?.wait : undefined;
+  const asks = !!wait && wait.agentId === t.agentId && (wait.kind === 'careful' || wait.kind === 'command');
   const [files, setFiles] = useState(false);
   const [adding, setAdding] = useState(false);
   // The follow-up and the comments on the diff that go with it: what was written waits while the box is folded.
@@ -508,6 +513,13 @@ function TaskCard({ t, diff, onDiff }: { t: TaskInfo; diff: string | null; onDif
         {t.spent && ` · ${spentText(t.spent, t.runs)}`}
         {(t.discarding || t.stage) && <span className="stage"> · {t.discarding ? '폐기 중' : t.waiting ? '병합 대기' : STAGE_LABEL[t.stage!]}</span>}
       </div>
+      {of && (
+        <div className="row hint">
+          <button className="btn small ghost" onClick={() => openSession(of.id)} title="이 작업을 맡긴 세션을 열어요. 승인 카드도 거기 있어요">
+            {asks ? `「${of.title}」에서 승인을 기다려요` : `「${of.title}」 세션`}
+          </button>
+        </div>
+      )}
       {t.waiting && !t.discarding && (
         <div className="row hint" style={{ gap: 8 }}>
           <span>{t.waiting}</span>
@@ -659,8 +671,9 @@ function TaskGroup({ tasks, diffOf, onDiff }: { tasks: TaskInfo[]; diffOf: { id:
 
 /** The parts of a goal the leader split. What becomes of them is decided on the card, in the conversation it was asked in. */
 function JobGroup({ tasks, diffOf, onDiff }: { tasks: TaskInfo[]; diffOf: { id: string; diff: string } | null; onDiff: (t: TaskInfo) => void }) {
-  const { state } = useApp();
+  const { state, openSession } = useApp();
   const m = state.room!.messages.find((x) => x.job?.id === tasks[0].job!.id);
+  const of = m ? undefined : state.sessions?.list.find((x) => x.id === tasks[0].session);
   const left = tasks.some((t) => t.status !== 'merged' && t.status !== 'discarded');
   const [open, setOpen] = useState<boolean | null>(null);
   // Over: one line, unless the reader opens it.
@@ -680,11 +693,16 @@ function JobGroup({ tasks, diffOf, onDiff }: { tasks: TaskInfo[]; diffOf: { id: 
             카드로 가기
           </button>
         )}
+        {of && (
+          <button type="button" className="btn small ghost" title={`「${of.title}」 세션의 카드에서 정해요`} onClick={() => openSession(of.id)}>
+            세션 열기
+          </button>
+        )}
       </div>
       {shown && (
         <>
           <div className="hint" style={{ marginBottom: 6 }}>
-            {!left ? '리더가 나눠 맡긴 일이에요.' : m ? '리더가 나눠 맡긴 일이에요. 합치거나 버리는 건 대화의 카드에서 정해요.' : '다른 대화에서 리더가 나눠 맡긴 일이에요. 그 대화의 카드에서 정해요.'}
+            {!left ? '리더가 나눠 맡긴 일이에요.' : m ? '리더가 나눠 맡긴 일이에요. 합치거나 버리는 건 대화의 카드에서 정해요.' : `${of ? `「${of.title}」` : '다른'} 세션에서 리더가 나눠 맡긴 일이에요. 그 세션의 카드에서 정해요.`}
           </div>
           {tasks.map((t) => (
             <TaskCard key={t.id} t={t} diff={diffOf?.id === t.id ? diffOf.diff : null} onDiff={onDiff} />

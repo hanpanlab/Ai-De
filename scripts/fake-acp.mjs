@@ -35,7 +35,8 @@
 //   promptauth opens a session logged out (as Claude Code's adapter does) and fails each prompt with -32000
 //             "Authentication required", unless the file FAKE_ACP_AUTH_FILE existed when the process started: it reads
 //             its login only once, at the start
-import { appendFileSync, existsSync, readFileSync } from 'node:fs';
+// With FAKE_ACP_MCP set, the MCP servers a session is given are written to that file.
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 
@@ -110,6 +111,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     if (mode === 'mcpauth' && m.params?.mcpServers?.length) return send({ jsonrpc: '2.0', id: m.id, error: { code: -32000, message: 'MCP server docs: authentication failed (401)' } });
     const modes = mode === 'nomode' ? [{ id: 'auto' }, { id: 'manual' }] : [{ id: 'auto' }, { id: 'plan' }, { id: 'default' }];
     if (typeof m.params?.cwd === 'string') cwd = m.params.cwd;
+    if (process.env.FAKE_ACP_MCP) writeFileSync(process.env.FAKE_ACP_MCP, JSON.stringify(m.params?.mcpServers ?? []));
     const result = { sessionId: 's1', modes: { currentModeId: 'auto', availableModes: modes } };
     if (mode === 'rich') result.models = { currentModelId: model, availableModels: [{ modelId: 'fast', name: 'Fast' }, { modelId: 'smart', name: 'Smart' }] };
     return send({ jsonrpc: '2.0', id: m.id, result });

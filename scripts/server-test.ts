@@ -515,6 +515,15 @@ try {
       'each conversation keeps its own members and roles',
       JSON.stringify([same.memberIds, there, first.memberIds, first.executorIds, first.listenerIds, second.memberIds, second.executorIds, second.listenerIds]),
     );
+    // The window that asks may still show the session before this one.
+    await api('room.member', { id: ids[1], on: false, inSession: one });
+    const kept2 = await members();
+    const lost = await api('room.stop', { inSession: 'nosuch' });
+    await api('session.switch', { id: one });
+    const meant = await members();
+    await api('room.member', { id: ids[1], on: true });
+    await api('session.switch', { id: two });
+    check(kept2 === ids[1] && meant === ids[0] && !lost.ok, 'what a window asks for goes to the session it shows, not to the one opened since', [kept2, meant, lost.error].join(' | '));
     const nobody = await api('room.member', { id: 'nobody', on: true });
     check(!nobody.ok && (await members()) === ids[1], 'an agent that is not there can not join', nobody.error);
     // A project from 0.9.2 or before: no members named. Every connected agent took part in every conversation.
@@ -647,7 +656,7 @@ try {
     const srv = async () => ((await api('state', {})).result.plugins as any[]).find((p) => p.scope === 'project' && p.key.endsWith(':srv'));
     await api('plugins.toggle', { key: (await srv())?.key, enabled: true });
     const realAgents = (await api('state', {})).result.config.profiles;
-    const fakeAgent = { ...DEFAULT_PROFILES.find((p) => p.id === 'claude')!, id: 'fake', name: 'Fake', enabled: true, command: '$node', args: [path.resolve(import.meta.dirname, 'fake-acp.mjs'), 'ok'], model: '' };
+    const fakeAgent = { ...DEFAULT_PROFILES.find((p) => p.id === 'claude')!, id: 'fake', name: 'Fake', enabled: true, command: '$node', args: [path.resolve(import.meta.dirname, 'fake-acp.mjs'), 'ok'], model: '', env: { FAKE_ACP_MCP: path.join(base, 'mcp.json') } };
     const saved = await api('agents.save', { profiles: [fakeAgent] });
     writeFileSync(path.join(sdir, 'server.js'), '// v2, after a pull\n');
     const stillOn = (await srv())?.enabled;
@@ -665,6 +674,18 @@ try {
       'a plugin changed while the project is open is turned off when an agent starts, and its MCP server is not given to it',
       JSON.stringify({ saved: saved.error, posted: posted.error, replied, stillOn, after: [after?.enabled, after?.changed], mcp: logs.includes('srvmcp') }),
     );
+    // The app's own tools: a call says whose it is by its token alone, and one made up for another agent is refused.
+    const env = JSON.parse(readFileSync(path.join(base, 'mcp.json'), 'utf8')).flatMap((s: any) => s.env ?? []);
+    const given = (name: string) => String(env.find((x: any) => x.name === name)?.value ?? '');
+    const tool = async (token: string) => {
+      const r = await fetch(`${given('AI_DE_BRIDGE_URL')}/bridge/list_agents`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-ai-de-bridge': token }, body: '{"agent":"other","args":{}}' });
+      return `${r.status} ${await r.text()}`;
+    };
+    const [who, sign] = given('AI_DE_BRIDGE_TOKEN').split('.');
+    const own = JSON.parse(Buffer.from(who, 'base64url').toString());
+    const other = Buffer.from(JSON.stringify([own[0], 'other'])).toString('base64url');
+    const [right, wrong, none] = [await tool(`${who}.${sign}`), await tool(`${other}.${sign}`), await tool('')];
+    check(own[1] === 'fake' && /^200 .*"ok":true/.test(right) && wrong.startsWith('401') && none.startsWith('401'), "an agent's tools answer to its own token only", [right, wrong, none].join(' | '));
     // A browser login the user gives up on ends at once, not after its four minutes.
     const waiting = { ...fakeAgent, args: [fakeAgent.args[0], 'slowlogin'] };
     const t0 = Date.now();
