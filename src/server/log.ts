@@ -152,6 +152,8 @@ export class AppLog {
   private printed: LogFile;
   /** Secret values the app has in use, asked for at each line. */
   known: () => string[] = () => [];
+  /** Takes out what the app knows to be the user's own words. */
+  private: (text: string) => string = (text) => text;
   private learned = new Set<string>(
     Object.entries(process.env).flatMap(([k, v]) => (v && v.length >= 8 && /key|token|secret|passw|credential/i.test(k) ? [v] : [])),
   );
@@ -171,7 +173,7 @@ export class AppLog {
   }
 
   hide(text: string): string {
-    return hideSecrets(text, [...this.learned, ...this.known()]);
+    return hideSecrets(this.private(text), [...this.learned, ...this.known()]);
   }
 
   /** The line as it is written. Text cut short may end in half a key, which looks like nothing: its last part goes too. */

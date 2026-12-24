@@ -219,6 +219,8 @@ export class AcpDriver implements AgentDriver {
     private mcpServers?: (httpOk: boolean) => any[],
   ) {}
 
+  onGone?: () => void;
+
   isBusy(): boolean {
     return this.prompting;
   }
@@ -438,6 +440,7 @@ export class AcpDriver implements AgentDriver {
       this.appliedMode = undefined;
       this.child = undefined;
       this.busy = false;
+      this.onGone?.();
     });
 
     const init: any = await Promise.race([
@@ -726,6 +729,7 @@ export class AcpDriver implements AgentDriver {
     this.starting = undefined;
     this.appliedMode = undefined;
     void this.kill();
+    this.onGone?.();
   }
 
   private async kill(): Promise<void> {

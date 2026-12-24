@@ -71,9 +71,12 @@ export class ProjectFolder {
     for (const t of tasks) this.taskSeen.set(t.id, t.status);
   }
 
-  /** A session of this folder other than `not` where an agent answers. */
+  /** Open folders that lie in this one, or that this one lies in (a repository and a package of it): they share files. */
+  kin: () => ProjectFolder[] = () => [];
+
+  /** A session with these files other than `not` where an agent answers. */
   turning(not?: FolderSession): FolderSession | undefined {
-    return [...this.sessions].find((s) => s !== not && s.turnRunning());
+    return [this, ...this.kin()].flatMap((f) => [...f.sessions]).find((s) => s !== not && s.turnRunning());
   }
 
   // ---------------------------------------------------------------- changing the project's files
@@ -92,7 +95,7 @@ export class ProjectFolder {
    * turn at a time changes files, from its first change until it ends, and the next one waits.
    */
   private editor?: { who: Editor; session: FolderSession };
-  private line: { who: Editor; session: FolderSession; go: () => void }[] = [];
+  private line: { who: Editor; session: FolderSession; since: number; go: () => void }[] = [];
   /** How many turns have changed files so far: a turn sees by it that others did since it began. */
   edits = 0;
   /** The checkpoint made after the last of them. */
@@ -100,7 +103,17 @@ export class ProjectFolder {
 
   /** The session that changes files now. */
   get editing(): FolderSession | undefined {
-    return this.editor?.session;
+    return [this, ...this.kin()].find((f) => f.editor)?.editor!.session;
+  }
+
+  /** Files were changed here; `checkpoint` was made after that. What another folder shares with this one may be among them. */
+  edited(checkpoint?: string): void {
+    this.edits++;
+    this.lastEdit = checkpoint;
+    for (const f of this.kin()) {
+      f.edits++;
+      f.lastEdit = undefined;
+    }
   }
 
   holds(who: Editor): boolean {
@@ -109,7 +122,7 @@ export class ProjectFolder {
 
   /** Takes the files for `who` if nobody has them. */
   tryHold(who: Editor, session: FolderSession): boolean {
-    if (!this.editor) this.editor = { who, session };
+    if (!this.editing) this.editor = { who, session };
     return this.holds(who);
   }
 
@@ -117,7 +130,7 @@ export class ProjectFolder {
   async hold(who: Editor, session: FolderSession, stop: Promise<void>): Promise<boolean> {
     if (this.tryHold(who, session)) return true;
     let go!: () => void;
-    const mine = { who, session, go: () => go() };
+    const mine = { who, session, since: performance.now(), go: () => go() };
     const came = new Promise<true>((r) => (go = () => r(true)));
     this.line.push(mine);
     if (await Promise.race([came, stop.then(() => false)])) return true;
@@ -130,7 +143,14 @@ export class ProjectFolder {
 
   release(who: Editor): void {
     if (!this.holds(who)) return;
-    this.editor = this.line.shift();
-    (this.editor as { go?: () => void } | undefined)?.go?.();
+    this.editor = undefined;
+    // Whoever has waited longest is next, in whichever of the folders that shared these files; two of those may share none.
+    const waiting = [this, ...this.kin()].flatMap((f) => f.line.map((x) => ({ f, x }))).sort((a, b) => a.x.since - b.x.since);
+    for (const { f, x } of waiting) {
+      if (f.editing) continue;
+      f.line.splice(f.line.indexOf(x), 1);
+      f.editor = x;
+      x.go();
+    }
   }
 }

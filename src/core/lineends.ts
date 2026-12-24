@@ -9,6 +9,9 @@ export const setsLineEnds = (files: string[]): boolean => files.some((f) => /(^|
 /** Whether a request speaks of line endings: then what became of them was asked for. */
 export const asksLineEnds = (text: string): boolean => /줄\s?바꿈|개행|줄\s?끝|\b(cr)?lf\b|\beol\b|line[ -]?(ending|break)|newline/i.test(text);
 
+/** Whether an agent says that it changed them on purpose: more narrowly, for "줄바꿈" may as well be about a screen. */
+export const saysLineEnds = (text: string): boolean => /\b(cr)?lf\b|\beol\b|line[ -]?ending|(줄\s?바꿈|개행)\s?(문자|형식|방식|코드)/i.test(text);
+
 /** Changed files with more changed than their line endings, and those too. `numstat`: git's `--numstat -z` of the change, with these options more; '' when it failed. */
 export async function turnedOver(numstat: (...more: string[]) => Promise<string>): Promise<string[]> {
   const counts = async (...more: string[]) =>

@@ -109,6 +109,8 @@ export interface TurnFiles {
   /** Lines added and removed across all the changed text files. */
   added?: number;
   removed?: number;
+  /** Files whose line endings were all turned over beside another change, and got them back (see lineends). */
+  ends?: string[];
 }
 
 /** How many images one message takes. */
@@ -703,8 +705,13 @@ export interface AgentDriver {
   setModel?(model: string | undefined): Promise<boolean>;
   /** Whether the running session has something the agent can shorten (see compact). */
   canCompact?(): boolean;
-  /** The agent sums up what its session remembers and goes on with that. False when it was stopped; throws when it didn't work. */
-  compact?(): Promise<boolean>;
+  /**
+   * The agent sums up what its session remembers and goes on with that. False when it was stopped; throws when it didn't work, with everything as
+   * it was. `onForgot`: the oldest part was too long to go into the summary as well.
+   */
+  compact?(onForgot?: () => void): Promise<boolean>;
+  /** Set by the room: called when the running session is gone with its program, and what it remembered with it. */
+  onGone?: () => void;
   /** What the started session offers (ACP agents). */
   describe?(): { agent: string; models: { id: string; name: string }[]; currentModel?: string; modes: string[]; images: boolean };
 }

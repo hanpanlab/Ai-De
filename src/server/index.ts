@@ -343,6 +343,7 @@ function broadcast(ev: Record<string, unknown>): void {
 log.learn(token);
 const app = new App(dataDir, broadcast, log);
 log.known = () => app.secrets.known();
+log.private = (text) => app.withoutTitles(text);
 app.lastCrash = lastRun.last;
 app.windowInfo = () => ({ host: !!windowHost(), opened: windowOpened });
 const updater = new Updater(appRoot, (update) => broadcast({ type: 'update', update }));
@@ -540,11 +541,11 @@ const actions: Record<string, Handler> = {
   'room.post': (b) => app.post(String(b.text ?? ''), Array.isArray(b.attachments) ? b.attachments : [], b.replyTo ? String(b.replyTo) : undefined, at(b)),
   'room.retry': (b) => app.retry(String(b.id ?? ''), at(b)),
   'msg.react': (b) => at(b).reactAsUser(String(b.id ?? ''), String(b.emoji ?? '')),
-  'attach.add': (b) => app.addAttachment(String(b.name ?? ''), String(b.data ?? '')),
+  'attach.add': (b) => app.addAttachment(String(b.name ?? ''), String(b.data ?? ''), typeof b.inProject === 'string' ? b.inProject : undefined),
   'attach.remove': (b) => app.removeAttachment(String(b.id ?? '')),
   'room.stop': (b) => at(b).stop(),
   'room.clear': (b) => at(b).clear(),
-  'session.new': () => app.newSession(),
+  'session.new': (b) => app.newSession(typeof b.inProject === 'string' ? b.inProject : undefined),
   'setups.list': () => app.setups(),
   'setups.save': (b) => app.saveSetup(b.setup),
   'setups.delete': (b) => app.deleteSetup(String(b.id ?? '')),
@@ -559,7 +560,7 @@ const actions: Record<string, Handler> = {
   'session.summarize': (b) => app.summarizeToNew(String(b.agentId ?? ''), at(b)),
   'session.compact': (b) => app.compact((Array.isArray(b.agentIds) ? b.agentIds : []).map(String), at(b)),
   'instructions.get': () => app.getInstructions(),
-  'instructions.save': (b) => app.saveInstructions({ global: b.global, project: b.project }),
+  'instructions.save': (b) => app.saveInstructions({ global: b.global, project: b.project, base: b.base }),
   'plugins.reload': () => app.refreshPlugins(),
   'plugins.toggle': (b) => app.togglePlugin(String(b.key ?? ''), !!b.enabled),
   'plugins.install': async (b) => {

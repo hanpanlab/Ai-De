@@ -44,13 +44,17 @@ export function InstructionsPanel({ onClose }: { onClose: () => void }) {
     setSaving(true);
     const body: Record<string, string | undefined> = {};
     if (global !== data.global) body.global = global;
-    if (project !== data.project && data.projectFile) Object.assign(body, { project, inProject: of.current });
+    if (project !== data.project && data.projectFile) Object.assign(body, { project, base: data.project, inProject: of.current });
     const r = await act('instructions.save', body);
     setSaving(false);
     if (r !== undefined) {
       toast('지침을 저장했어요. 다음 차례부터 AI에게 전달돼요.', 'info');
       onClose();
+      return;
     }
+    // The file may have changed since: what is in it now is what the next save goes by. The user's text stays.
+    const now = await act<InstructionsData>('instructions.get');
+    if (now && page.project === of.current) setData(now);
   };
 
   const profiles = state.config?.profiles ?? [];

@@ -419,8 +419,11 @@ export interface JobHost {
    * with the folder as it was, when the job was stopped, sent back or thrown away meanwhile.
    */
   latest(t: TaskInfo): Promise<boolean>;
-  /** `begin` is called right before git changes the project; when it throws, nothing is merged. */
-  merge(t: TaskInfo, opts: { dropUncommitted?: boolean }, begin: () => void): Promise<void>;
+  /**
+   * `begin` is called right before git changes the project; when it throws, nothing is merged. `head`: the project's commit
+   * that the task was checked with. False, and nothing merged, when the project has another one by the time it is its turn.
+   */
+  merge(t: TaskInfo, opts: { dropUncommitted?: boolean; head?: string }, begin: () => void): Promise<boolean>;
   /** The part is in the project with the whole: its folder goes, unless there is something in it no commit has. */
   settle(t: TaskInfo): Promise<void>;
   discard(t: TaskInfo): Promise<void>;
@@ -1140,7 +1143,12 @@ export class Jobs {
         const beside = !!command && !!opts.dropUncommitted && !p.checked?.alone && (await this.h.edited(t));
         still();
         const passed = !command || p.asIs || (p.checked?.command === command && !!commit && p.checked.commit === commit && !beside);
-        if (passed && !moved) break;
+        if (passed && !moved) {
+          // While it waits in line another merge may go in: what was checked is not what this would make then.
+          if (await this.h.merge(t, { ...opts, head }, () => (still(), (at.late = true)))) break;
+          still();
+          if (n < 5) continue;
+        }
         if (n >= 5) throw new Error('합치는 사이에 프로젝트가 계속 바뀌어서 합치지 않았어요. 잠시 뒤에 다시 해 주세요.');
         if (passed) continue;
         const r = await this.h.check(t, command);
@@ -1154,7 +1162,6 @@ export class Jobs {
         }
         p.checked = { command, commit, alone: r.alone };
       }
-      await this.h.merge(t, opts, () => (still(), (at.late = true)));
       j.state = 'merged';
       this.save(j);
       await this.tidy();

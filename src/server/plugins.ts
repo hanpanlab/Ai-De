@@ -4,7 +4,7 @@
 import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync, type Dirent } from 'node:fs';
 import path from 'node:path';
-import { leaves } from '../core/paths';
+import { leaves, within } from '../core/paths';
 import { expandVars, nodeRuntime, which } from '../core/proc';
 import type { AgentProfile, McpServerSpec } from '../core/types';
 
@@ -179,7 +179,7 @@ export function loadPlugins(opts: {
   if (opts.projectDir && opts.projectHash) {
     for (const p of scan(path.join(opts.projectDir, '.ai-de', 'plugins'), 'project', `project:${opts.projectHash}:`, isEnabled)) {
       // The project's files can change under it (a pull, a branch switch): what was turned on is what runs, or nothing.
-      if (p.manifest) p.fingerprint = pluginFingerprint(p.dir);
+      if (p.manifest) p.fingerprint = pluginFingerprint(p.dir, opts.projectDir);
       if (p.enabled && (!p.fingerprint || opts.approvals?.[p.key] !== p.fingerprint)) {
         p.enabled = false;
         p.changed = true;
@@ -193,14 +193,29 @@ export function loadPlugins(opts: {
 // More entries than this and the folder is not checked (nor turned on): a change past a cap would go unseen.
 const FINGERPRINT_MAX_ENTRIES = 20000;
 
+const SCRIPT = /\.([cm]?[jt]sx?|py|rb|pl|php|ps1|cmd|bat|sh|exe|jar|lua)$/i;
+/** Scripts and programs of the project, outside the plugin's folder, that its servers are started with. */
+function scriptsNamed(dir: string, projectDir: string): string[] {
+  let servers: unknown;
+  try {
+    servers = JSON.parse(readFileSync(path.join(dir, MANIFEST), 'utf8').replace(/^\uFEFF/, '')).mcpServers;
+  } catch {
+    return [];
+  }
+  const words = (Array.isArray(servers) ? servers : []).flatMap((s) => (s ? [s.command, ...(Array.isArray(s.args) ? s.args : [])] : [])).filter((w): w is string => typeof w === 'string' && SCRIPT.test(w));
+  const files = words.map((w) => path.resolve(projectDir, w.replace(/\$\{pluginDir\}/g, dir).replace(/\$\{projectDir\}/g, projectDir)));
+  return [...new Set(files)].filter((f) => within(projectDir, f) && !within(dir, f) && existsSync(f)).sort();
+}
+
 /**
  * What a plugin folder holds: every file's path and contents, and for a link where it points and what is there (the
  * program a plugin starts may be a link to a file elsewhere in the project); past 4 MB a file (or past
  * 64 MB in all) by its size and time, which a pull or checkout that rewrites it changes. Packages it installed count
- * too (they are code it runs). Only git's own folder is left out. Turning a project plugin on approves this; any change
- * to it turns it off again. Undefined: too many entries to check.
+ * too (they are code it runs), and so do scripts elsewhere in the project that its servers are started with. Only git's own
+ * folder is left out. Turning a project plugin on approves this; any change to it turns it off again. Undefined: too many
+ * entries to check.
  */
-export function pluginFingerprint(dir: string): string | undefined {
+export function pluginFingerprint(dir: string, projectDir?: string): string | undefined {
   const h = createHash('sha256');
   let entriesSeen = 0;
   let budget = 64 * 1024 * 1024;
@@ -267,6 +282,11 @@ export function pluginFingerprint(dir: string): string | undefined {
     }
   };
   walk(dir, '');
+  if (projectDir)
+    for (const file of scriptsNamed(dir, projectDir)) {
+      h.update(`script:${path.relative(projectDir, file)}\0`);
+      hashFile(file);
+    }
   return tooMany ? undefined : h.digest('hex').slice(0, 32);
 }
 

@@ -156,6 +156,12 @@ function FilesModal({ files, title, onClose }: { files: TurnFiles; title: string
     <div ref={back} className="modal-back" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div className="modal wide" role="dialog" aria-label={title}>
         <h2>{title}</h2>
+        {files.ends && (
+          <p className="hint">
+            줄바꿈이 통째로 바뀐 파일은 줄바꿈만 원래대로 돌려놨어요: {files.ends.slice(0, 5).join(', ')}
+            {files.ends.length > 5 && ` 외 ${files.ends.length - 5}개`}. 바꾸려면 「줄바꿈을 LF로 바꿔 줘」처럼 말해 주세요.
+          </p>
+        )}
         <div className="files-list">
           {files.changes.map((c) => (
             <div key={c.path} className={`fl ${c.status}`}>

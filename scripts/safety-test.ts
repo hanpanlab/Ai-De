@@ -384,6 +384,16 @@ async function pluginLinks(): Promise<void> {
   symlinkSync(dir, path.join(lib, 'back'), 'junction');
   const three = pluginFingerprint(dir);
   check(!!three && three !== two, 'a link that leads back is read once');
+  // A script of the project outside the plugin's folder that a server of it is started with.
+  const proj = path.join(base, 'links');
+  writeFileSync(path.join(proj, 'serve.js'), 'one');
+  writeFileSync(path.join(proj, 'data.db'), 'one');
+  writeFileSync(path.join(dir, 'ai-de-plugin.json'), '{"id":"x","mcpServers":[{"name":"s","command":"$node","args":["${projectDir}/serve.js","${projectDir}/data.db","${projectDir}"]}]}');
+  const four = pluginFingerprint(dir, proj);
+  writeFileSync(path.join(proj, 'data.db'), 'two');
+  const same = pluginFingerprint(dir, proj);
+  writeFileSync(path.join(proj, 'serve.js'), 'two');
+  check(!!four && same === four && pluginFingerprint(dir, proj) !== four, "a script outside the plugin's folder counts, what it only reads doesn't");
 }
 
 /** Keys encrypted at the same time all end up in the file. Made-up values. */

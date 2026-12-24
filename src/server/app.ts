@@ -141,6 +141,8 @@ function previewAddress(raw: string): string {
 }
 
 const PROJECT_INSTRUCTIONS_FILE = 'AI-DE.md';
+/** The most of it the agents get, and that is changed in the app. */
+const INSTRUCTIONS_MAX = 100_000;
 /** The file viewer reads this much; bigger files are read-only in the app. */
 const READ_LIMIT = 200_000;
 const NEW_SESSION_TITLE = '새 대화';
@@ -338,6 +340,22 @@ export class App {
   }
 
   /** A notice at the top of every window, until it is dismissed. */
+  /**
+   * A line for the log without the names of sessions and tasks, which are the beginning of what the user wrote. The log goes
+   * into problem reports, and those are public.
+   */
+  withoutTitles(text: string): string {
+    if (!text.includes('「')) return text;
+    const titles = new Set<string>();
+    for (const p of this.projects.values()) {
+      for (const s of p.data.sessions) titles.add(s.title);
+      for (const x of p.data.tasks ?? []) titles.add(x.title).add(x.job?.title ?? '');
+      for (const s of p.data.settings?.schedules ?? []) titles.add(s.name);
+    }
+    for (const list of this.closedLists.values()) for (const s of list) titles.add(s.title);
+    return text.replace(/「([^「」]+)」/g, (all, name: string) => (titles.has(name) || titles.has(name.replace(/( \(이어서\))+$/, '')) ? '「…」' : all));
+  }
+
   warn(text: string): void {
     if (this.warnings.includes(text)) return;
     this.log?.add('주의', text);
@@ -539,6 +557,14 @@ export class App {
     const data = this.loadProjectData(dir, hash);
     const folder = new ProjectFolder(data.tasks);
     data.tasks = folder.tasks;
+    const at = realOrSelf(dir).toLowerCase();
+    folder.kin = () => {
+      const near = (p: OpenProject): boolean => {
+        const other = realOrSelf(p.dir).toLowerCase();
+        return within(at, other) || within(other, at);
+      };
+      return this.projects.size > 1 ? [...this.projects.values()].filter((p) => p.folder !== folder && near(p)).map((p) => p.folder) : [];
+    };
     return { dir, hash, data, folder, checkpoints: new Checkpoints(dir, path.join(this.dataDir, 'checkpoints', `${hash}.git`)), plugins: this.pluginsFor({ dir, hash }), rooms: new Map() };
   }
 
@@ -778,10 +804,13 @@ export class App {
     return path.join(this.projectDataDir(hash), 'attachments');
   }
 
-  /** Saves an image the user is about to send. The server names the file; the type comes from the bytes. */
-  addAttachment(name: string, data: string): Attachment {
-    const proj = this.project;
-    if (!proj) throw new Error('먼저 프로젝트 폴더를 열어 주세요');
+  /**
+   * Saves an image the user is about to send. The server names the file; the type comes from the bytes. `shown`: the folder
+   * it was put into the message in, which may have left the window while a large one was on its way.
+   */
+  addAttachment(name: string, data: string, shown?: string): Attachment {
+    const proj = shown ? [...this.projects.values()].find((p) => p.dir === shown) : this.project;
+    if (!proj) throw new Error(shown ? '그사이 프로젝트를 바꿔서 이미지를 붙이지 못했어요. 다시 붙여 주세요.' : '먼저 프로젝트 폴더를 열어 주세요');
     const buf = Buffer.from(data, 'base64');
     if (!buf.length) throw new Error('이미지가 비어 있어요');
     if (buf.length > MAX_ATTACHMENT) throw new Error(`이미지가 너무 커요 (최대 ${Math.round(MAX_ATTACHMENT / 1e6)}MB)`);
@@ -1141,9 +1170,11 @@ export class App {
     this.tellSessions();
   }
 
-  newSession(): Promise<string> {
+  /** `shown`: the folder the window had when it was asked for; another one may be opening. */
+  newSession(shown?: string): Promise<string> {
     return this.inTurn(async () => {
       if (!this.project) throw new Error('먼저 프로젝트 폴더를 열어 주세요');
+      if (shown && shown !== this.project.dir) throw new Error('그사이 다른 프로젝트가 열려서 새 세션을 만들지 않았어요. 한 번 더 눌러 주세요.');
       const { id } = this.addSession(this.project);
       await this.switchTo(id);
       return id;
@@ -1355,10 +1386,12 @@ export class App {
     const file = this.projectInstructionsFile(p);
     if (!file) return '';
     try {
+      // A link that came with the project could hand any file of the user's to the agents.
+      realInside(p!.dir, file);
       const st = statSync(file);
       const had = this.projectInsCache.get(file);
       if (had?.mtimeMs === st.mtimeMs) return had.text;
-      const text = (st.size > 100_000 ? readFileSync(file, 'utf8').slice(0, 100_000) : readFileSync(file, 'utf8')).replace(/^\uFEFF/, '');
+      const text = readFileSync(file, 'utf8').slice(0, INSTRUCTIONS_MAX).replace(/^\uFEFF/, '');
       this.projectInsCache.set(file, { mtimeMs: st.mtimeMs, text });
       return text;
     } catch {
@@ -1434,7 +1467,7 @@ export class App {
    */
   private recheckProjectPlugins(project: OpenProject): void {
     const approvals = this.config.pluginApprovals ?? {};
-    if (project.plugins.some((p) => p.scope === 'project' && p.enabled && pluginFingerprint(p.dir) !== approvals[p.key])) this.refreshPlugins();
+    if (project.plugins.some((p) => p.scope === 'project' && p.enabled && pluginFingerprint(p.dir, project.dir) !== approvals[p.key])) this.refreshPlugins();
   }
 
   private findPlugin(key: string): LoadedPlugin {
@@ -1570,17 +1603,23 @@ export class App {
     room.postUser(ex ? `[/${ex.command}] ${ex.text}` : text, atts, replyTo);
   }
 
-  saveInstructions(patch: { global?: string; project?: string }): void {
+  /** `base`: the project's text as the window had it, to tell when someone else has changed the file since. */
+  saveInstructions(patch: { global?: string; project?: string; base?: string }): void {
+    const file = this.projectInstructionsFile();
+    if (typeof patch.project === 'string') {
+      if (!file) throw new Error('먼저 프로젝트 폴더를 열어 주세요');
+      realInside(this.project!.dir, file, `${PROJECT_INSTRUCTIONS_FILE}가 프로젝트 밖을 가리키는 링크라서 여기서 저장하지 않아요`);
+      if (existsSync(file) && statSync(file).size > INSTRUCTIONS_MAX) throw new Error(`${PROJECT_INSTRUCTIONS_FILE}가 100KB를 넘어서 여기서 저장할 수 없어요. 편집기에서 고쳐 주세요.`);
+      const now = this.projectInstructions();
+      if (typeof patch.base === 'string' && now !== patch.base && now !== patch.project)
+        throw new Error(`이 창을 연 뒤에 ${PROJECT_INSTRUCTIONS_FILE}가 바뀌었어요(AI나 다른 편집기). 저장하지 않았어요. 한 번 더 저장하면 여기 글로 바꿔요.`);
+    }
     if (typeof patch.global === 'string') {
       this.config.instructions = patch.global;
       this.saveConfig();
     }
-    if (typeof patch.project === 'string') {
-      const file = this.projectInstructionsFile();
-      if (!file) throw new Error('먼저 프로젝트 폴더를 열어 주세요');
-      // Don't create an empty file in the user's project.
-      if (patch.project.trim() || existsSync(file)) writeFileSync(file, patch.project, 'utf8');
-    }
+    // Don't create an empty file in the user's project.
+    if (typeof patch.project === 'string' && (patch.project.trim() || existsSync(file!))) writeFileSync(file!, patch.project, 'utf8');
     this.broadcast({ type: 'state', state: this.state() });
   }
 
@@ -2081,7 +2120,13 @@ export class App {
     if (!isUtf8(old.subarray(oldBom ? 3 : 0))) throw new Error('UTF-8이 아닌 파일(CP949 등)이라 앱에서 저장하면 글자가 깨져요. VS Code로 열어 주세요.');
     let out = text.replace(/\r\n/g, '\n');
     if (opts.eol === 'crlf') out = out.replace(/\n/g, '\r\n');
-    await fsp.writeFile(abs, (opts.bom ? '\uFEFF' : '') + out, 'utf8');
+    try {
+      await fsp.writeFile(abs, (opts.bom ? '\uFEFF' : '') + out, 'utf8');
+    } catch (e: any) {
+      // Cut short already when the disk turned out to be full: what was there goes back in, where it had room before.
+      const whole = await fsp.writeFile(abs, old).then(() => true, () => false);
+      throw shortError(`저장하지 못했어요. ${whole ? '파일은 그대로 있어요.' : '파일이 일부만 남았을 수 있으니, 여기 글을 다른 곳에 저장해 주세요.'}`, String(e?.message ?? e));
+    }
     const after = await fsp.stat(abs);
     return { mtimeMs: after.mtimeMs, size: after.size };
   }

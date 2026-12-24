@@ -57,6 +57,18 @@ const server = http.createServer(async (req, res) => {
     res.statusCode = 400;
     return void res.end(JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', message: '받지 않아요' } }));
   }
+  if (/^sum-/.test(body.model)) {
+    const claude = req.url?.startsWith('/v1/messages');
+    const long = JSON.stringify(body.messages).includes('파인애플 하나');
+    if (body.model === 'sum-long') {
+      res.statusCode = 400;
+      const message = long ? 'prompt is too long: 210000 tokens > 200000 maximum' : '받지 않아요';
+      return void res.end(JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', message } }));
+    }
+    const cut = body.model === 'sum-cut';
+    if (claude) return sse(res, { id: 'm', type: 'message', role: 'assistant', model: body.model, content: cut ? [{ type: 'text', text: '요약: 사용자는' }] : [], stop_reason: cut ? 'max_tokens' : 'refusal', usage: { input_tokens: 1, output_tokens: 1 } });
+    return void res.end(JSON.stringify({ choices: [{ finish_reason: cut ? 'length' : 'content_filter', message: { role: 'assistant', content: cut ? '요약: 사용자는' : '' } }] }));
+  }
   if (req.url?.startsWith('/v1/chat/completions')) {
     seen.openai.push(body);
     const last = body.messages[body.messages.length - 1];
@@ -180,6 +192,16 @@ for (const apiFormat of ['openai', 'anthropic'] as const) {
   const why = await d.compact().then(() => '', (e) => String(e?.message ?? e));
   d.profile = p;
   const kept = (d as any).history().length;
+  // Cut off, refused, or too long and then failing: not a summary, and the conversation is whole.
+  const bad: string[] = [];
+  const whole = JSON.stringify((d as any).history());
+  for (const model of ['sum-cut', 'sum-refused', 'sum-long']) {
+    d.profile = { ...p, model };
+    bad.push(await d.compact(() => bad.push('forgot')).then((x) => `ok ${x}`, (e) => String(e?.message ?? e)));
+    if (JSON.stringify((d as any).history()) !== whole) bad.push(`${model}: 대화가 바뀜`);
+  }
+  d.profile = p;
+  check(`${apiFormat}: 잘리거나 거절된 요약으로는 바꾸지 않음`, bad.length === 3 && bad[0].includes('잘렸어요') && bad[1].includes('거절') && !bad.some((x) => /^ok|forgot|바뀜/.test(x)), bad.join(' | '));
   const run = d.compact();
   const twice = await d.compact().then(() => '', (e) => String(e?.message ?? e));
   const ok = await run;
@@ -387,6 +409,45 @@ for (const apiFormat of ['openai', 'anthropic'] as const) {
   writeFileSync(file, Buffer.from([0xff, 0xfe, 0x61, 0, 0x62, 0]));
   const utf16 = await runTool('edit_file', { path: 'old.cs', old_text: 'a', new_text: 'b' }, ctx);
   check('다른 인코딩은 고치지 않고 알림', !utf16.ok && readFileSync(file).length === 6, utf16.output);
+  const over = await runTool('write_file', { path: 'old.cs', content: 'ab' }, ctx);
+  check('다른 인코딩은 통째로 쓰지도 않음', !over.ok && readFileSync(file).length === 6 && /UTF-16/.test(over.output), over.output);
+}
+
+// 8. What was changed since the model read a file is not written over.
+{
+  const file = path.join(dir, 'late.txt');
+  writeFileSync(file, '처음\n');
+  let meanwhile: (() => void) | undefined;
+  const ctx = { cwd: dir, canWrite: true, seen: new Map<string, string>(), ask: async () => (meanwhile?.(), true) };
+  const write = (content: string) => runTool('write_file', { path: 'late.txt', content }, ctx);
+  const is = (text: string) => readFileSync(file, 'utf8') === text;
+  await runTool('read_file', { path: 'late.txt' }, ctx);
+  check('읽은 그대로면 씀', (await write('둘째\n')).ok && is('둘째\n'));
+  check('자기가 쓴 것 위에는 또 씀', (await write('셋째\n')).ok && is('셋째\n'));
+  writeFileSync(file, '사용자가 고침\n');
+  const no = await write('넷째\n');
+  check('읽은 뒤에 바뀐 파일은 덮지 않고 알림', !no.ok && is('사용자가 고침\n') && no.output.includes('다시 읽고'), no.output);
+  await runTool('edit_file', { path: 'late.txt', old_text: '고침', new_text: '바꿈' }, ctx);
+  check('안 본 수정이 든 파일은 조금 고친 뒤에도 덮지 않음', !(await write('넷째\n')).ok && is('사용자가 바꿈\n'));
+  await runTool('read_file', { path: 'late.txt' }, ctx);
+  meanwhile = () => writeFileSync(file, '묻는 사이에 고침\n');
+  check('묻는 사이에 바뀐 파일도 덮지 않음', !(await write('다섯째\n')).ok && is('묻는 사이에 고침\n'));
+  ctx.seen.clear();
+  meanwhile = () => writeFileSync(file, '또 고침\n');
+  check('읽은 적 없는 파일도 묻는 사이에 바뀌면 덮지 않음', !(await write('여섯째\n')).ok && is('또 고침\n'));
+  meanwhile = undefined;
+  check('읽은 적 없는 파일은 그대로 씀', (await write('일곱째\n')).ok && is('일곱째\n'));
+  rmSync(file);
+  check('그사이 지워진 파일은 다시 만듦', (await write('여덟째\n')).ok && is('여덟째\n'));
+  await runTool('read_file', { path: 'late.txt' }, ctx);
+  writeFileSync(file, '다르게 적은 이름\n');
+  check('이름을 다르게 적어도 같은 파일로 앎', !(await runTool('write_file', { path: './LATE.txt', content: 'x' }, ctx)).ok && is('다르게 적은 이름\n'));
+  // One very long line is read in pieces.
+  writeFileSync(file, `첫 줄\n${'가'.repeat(150_000)}끝\n셋째 줄`);
+  const one = await runTool('read_file', { path: 'late.txt' }, ctx);
+  const go = /offset (\d+), column (\d+)/.exec(one.output);
+  const two = await runTool('read_file', { path: 'late.txt', offset: Number(go?.[1]), column: Number(go?.[2]) }, ctx);
+  check('아주 긴 한 줄도 나눠서 끝까지 읽음', !!go && !one.output.includes('끝') && two.output.includes('가끝\n3\t셋째 줄') && (one.output + two.output).split('가').length - 1 === 150_000, one.output.slice(-90));
 }
 
 server.close();

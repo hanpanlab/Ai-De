@@ -3241,12 +3241,22 @@ if (mine()) {
   check(got['lf.txt'] === more && got['crlf.txt'] === crlf(more) && got['untracked.txt'] === more, 'those of a file with another change are as they were, both ways, whether git knows it or not', JSON.stringify(got));
   check(got['only.txt'] === crlf(lines) && got['mixed.txt'] === lines + 'five\r\n' && got['new.txt'] === crlf(lines), 'not where nothing else changed, in some lines only, or in a new file');
   check(got['done.txt'] === crlf(more) && got['staged.txt'] === crlf(more) && !/done|staged/.test(git(t.dir, 'diff', '--name-only')), 'what the agent committed or staged stays as it is there', git(t.dir, 'status', '--short'));
+  const ends = t.agentMsgs().at(-1)!.files!.ends ?? [];
+  check([...ends].sort().join() === 'crlf.txt,lf.txt,untracked.txt', 'which ones is told on the answer', ends.join());
   await t.post('한 줄 더');
+  check(/\[줄바꿈\].*lf\.txt/.test(t.drivers.a!.prompts[1]), 'and to the agent with the next message');
   const files = t.agentMsgs().at(-1)!.files!;
   check(files.added === 1 && files.removed === 0 && at(t.dir, 'lf.txt') === more + 'six\n', 'its message counts the one line that is new', `+${files.added} -${files.removed}`);
   check(!(await t.room.checkpointPreview(files.after)).changes.length, 'and its checkpoint is what is on the disk');
   await t.post('lf.txt를 CRLF로 바꾸고 한 줄 더');
   check(at(t.dir, 'lf.txt') === crlf(more + 'six\nseven\n'), 'one the user asked for stays');
+  const said = await makeRoom('ends-said', { mode: 'chat', memberIds: ['a'], executorIds: ['a'] }, { a: (_p, _r, n, { cwd }) => (write(cwd, { 'crlf.txt': n === 1 ? more : more + 'six\n' }), n === 1 ? 'crlf.txt를 LF로 바꾸고 한 줄 넣었어요.' : '했어요.') });
+  write(said.dir, { 'crlf.txt': crlf(lines) });
+  await said.post('WSL에서 안 돌아. 고쳐 줘');
+  check(at(said.dir, 'crlf.txt') === more && !said.agentMsgs()[0].files!.ends, 'nor is one that the agent says it changed');
+  await said.post('한 줄 더');
+  check(!said.drivers.a!.prompts[1].includes('[줄바꿈]'), 'which it is not told about then');
+  await said.room.dispose();
   const asked = ['줄바꿈을 LF로', '줄 바꿈 통일해 줘', 'CRLF로 바꿔줘', 'fix the line endings', 'eol 맞춰'];
   const other = ['self 를 고쳐 줘', '한 줄 더 넣어 줘', '셸프 화면', 'golf.ts 고쳐 줘', 'half 값'];
   check(asked.every(asksLineEnds) && !other.some(asksLineEnds), 'what speaks of them, and what does not', JSON.stringify([asked.filter((x) => !asksLineEnds(x)), other.filter(asksLineEnds)]));
@@ -3272,6 +3282,124 @@ if (mine()) {
   await sub.post('한 줄 더 넣어 줘');
   check(at(sub.dir, 'lf.txt') === more && at(sub.dir, 'done.txt') === crlf(more), 'and in a folder inside a repository', JSON.stringify([at(sub.dir, 'lf.txt'), at(sub.dir, 'done.txt')]));
   await sub.room.dispose();
+}
+
+// What is in a task's folder and branch when it is merged.
+if (mine()) {
+  console.log('\nAround a merge');
+  const node = (s: string) => `node -e "${s}"`;
+  const reports = node("const f=require('fs');f.mkdirSync('reports',{recursive:true});f.writeFileSync('reports/result-'+Date.now()+'.txt','x')");
+  const hooks = (more: object) => ({ hooks: { copy: [], setup: '', check: '', postMerge: '', dev: '', ...more } }) as Partial<RoomSettings>;
+  let room: Room | undefined;
+  const flushed: string[] = [];
+  const t = await makeRoom('around-merge', { mode: 'lead', ...hooks({ check: reports }) }, {
+    a: (p, _r, _n, { cwd }) => {
+      const f = (/추가: (\w+\.txt)/.exec(p) ?? /(\w+\.txt)/.exec(own(p)))![1];
+      if (own(p).includes('자기 브랜치')) git(cwd, 'switch', '-q', '-c', 'mine');
+      writeFileSync(path.join(cwd, f), own(p).includes('LF') ? 'one\ntwo\nthree\n' : 'x\n');
+      if (own(p).includes('자기 브랜치')) git(cwd, 'add', '.'), git(cwd, 'commit', '-qm', 'mine');
+      return '했어요';
+    },
+  }, { git: true, persist: () => room && flushed.push(...room.snapshot().tasks.map((x) => `${x.id} ${x.status} ${git(t.dir, 'branch', '--list', x.branch).trim() ? 'branch' : 'gone'}`)) });
+  room = t.room;
+  const done = async (what: string) => {
+    const k = (await t.room.createTask('a', what, 'user'))!;
+    await until(() => k.status === 'done' && !(t.room as any).taskRuns.has(k.id), what, 60000);
+    return k;
+  };
+  const merge = (k: TaskInfo, drop = false): Promise<any> => t.room.mergeTask(k.id, { dropUncommitted: drop }).then(() => undefined, (e) => e);
+  const one = await done('one.txt 만들기');
+  const asked = await merge(one);
+  const went = await merge(one, true);
+  check(asked?.code === 'UNCOMMITTED' && !went && one.status === 'merged', 'what the check makes is asked about once', String(went?.message));
+  check(flushed.includes(`${one.id} merged branch`), 'a merge is written down before its branch goes', flushed.filter((x) => x.includes('merged')).join());
+  const two = await done('two.txt 만들기');
+  mkdirSync(path.join(two.worktree, 'reports'), { recursive: true });
+  writeFileSync(path.join(two.worktree, 'reports', '내 메모.md'), '중요');
+  const note = await merge(two);
+  check(note?.code === 'UNCOMMITTED' && note.message.includes('내 메모.md') && existsSync(path.join(two.worktree, 'reports', '내 메모.md')), "the user's own file in a folder the check makes is asked about", String(note?.message));
+  rmSync(path.join(two.worktree, 'reports', '내 메모.md'));
+  check(!(await merge(two)) && (two.status as string) === 'merged', 'without it the merge goes without a question');
+
+  // Two merges one behind the other: the first one's command sees the project before the second goes in.
+  const log = path.join(base, 'around-merge', 'order.txt').replace(/\\/g, '/');
+  const [a, b] = [await done('a1.txt 만들기'), await done('b1.txt 만들기')];
+  t.room.updateSettings(hooks({ postMerge: node(`require('fs').appendFileSync('${log}',require('fs').readdirSync('.').filter(x=>/^[ab]1/.test(x)).join('+')+' ')`) }));
+  await Promise.all([merge(a), merge(b)]);
+  await until(() => !a.stage && !b.stage && !t.room.isBusy(), 'both commands end', 30000);
+  const order = readFileSync(log, 'utf8').trim();
+  check(a.status === 'merged' && b.status === 'merged' && /^([ab]1\.txt) a1\.txt\+b1\.txt$/.test(order), "a merge's own command runs before the next merge", order);
+  t.room.updateSettings(hooks({}));
+
+  // Another branch in the task's folder: the agent's own is taken in, one the user switched to stops what would be lost.
+  const own1 = await done('자기 브랜치에서 own.txt 만들기');
+  check(!!own1.diffStat?.includes('own.txt') && git(own1.worktree, 'branch', '--show-current').trim() === own1.branch, "what an agent commits to a branch it made there is the task's", own1.diffStat);
+  git(own1.worktree, 'switch', '-q', '-c', 'experiment');
+  const stop = await t.room.followUpTask(own1.id, '추가: more.txt').then(() => '', (e) => String(e.message));
+  check(stop.includes(`git switch ${own1.branch}`) && own1.status === 'done', 'a follow-up does not begin on a branch the merge would leave out', stop);
+  git(own1.worktree, 'switch', '-q', own1.branch);
+  // Committed by hand: the card has it once it is looked at, or within half a minute.
+  writeFileSync(path.join(own1.worktree, 'hand.txt'), 'x\n');
+  git(own1.worktree, 'add', '.');
+  git(own1.worktree, 'commit', '-qm', 'by hand');
+  for (let i = 0; i < 40 && !own1.diffStat?.includes('hand.txt'); i++) await (t.room as any).watchProjectHead(), await sleep(250);
+  check(!!own1.diffStat?.includes('hand.txt'), "a commit made by hand in the task's folder is on its card", own1.diffStat);
+  // Asked to change the line endings: they stay changed.
+  writeFileSync(path.join(t.dir, 'ends.txt'), 'one\r\ntwo\r\n');
+  git(t.dir, 'add', 'ends.txt');
+  git(t.dir, 'commit', '-qm', 'crlf');
+  const lf = await done('ends.txt를 LF로 바꾸고 한 줄 넣기');
+  check(git(t.dir, 'show', `${lf.branch}:ends.txt`) === 'one\ntwo\nthree\n', 'line endings a task was asked to change stay so', JSON.stringify(git(t.dir, 'show', `${lf.branch}:ends.txt`)));
+  await t.room.dispose();
+}
+
+// Small things around a turn.
+if (mine()) {
+  console.log('\nAround a turn');
+  const three = [...profiles, { ...profiles[1], id: 'c', name: 'b' }];
+  const t = await makeRoom('around', { mode: 'chat', memberIds: ['a', 'b', 'c'], executorIds: ['a'] }, { a: () => '응', b: () => 'b의 답', c: () => 'c의 답' }, { profiles: three });
+  // Sent while its program starts: one turn answers both, and both can be gone back to.
+  const slow = gate();
+  (t.room as any).mainDriver(three[0]).startGate = slow.wait;
+  t.room.postUser('@a 하나');
+  await until(() => t.room.snapshot().step === 'starting', 'it starts');
+  t.room.postUser('@a 둘');
+  t.room.postUser('@b 셋');
+  slow.open();
+  await t.settled();
+  const a = t.drivers.a!.prompts;
+  const users = t.room.snapshot().messages.filter((m) => m.author === 'user');
+  check(a.length === 1 && a[0].includes('하나') && a[0].includes('둘') && t.drivers.b!.prompts.length === 1, 'a message sent while the agent gets ready is answered once', `${a.length} ${t.drivers.b!.prompts.length}`);
+  check(!!users[0].checkpoint && users[1].checkpoint === users[0].checkpoint, 'and has a point to go back to');
+  // Refused before it reached the agent: what was sent meanwhile is still to be answered.
+  const again = gate();
+  t.drivers.a!.startGate = again.wait;
+  t.drivers.a!.refuseNext = '아직이에요';
+  t.room.postUser('@a 넷');
+  await until(() => t.room.snapshot().step === 'starting', 'it starts');
+  t.room.postUser('@a 다섯');
+  again.open();
+  await t.settled();
+  check(a.length === 2 && a[1].includes('넷') && a[1].includes('다섯'), 'one whose prompt did not go out is answered after all', String(a.length));
+
+  // The shown name of one is the call name of another.
+  t.drivers.a!.startGate = undefined;
+  let who = '';
+  (t.drivers.a as any).script = async () => (who = await t.room.askAgent('a', 'b', '누구야?'));
+  await t.post('@a 물어봐');
+  check(who.includes('b의 답'), 'a question goes to the agent with that call name', who);
+
+  // Its program ends between two turns: how full its context was says nothing any more.
+  (t.drivers.a as any).script = (_p: string, _r: string, _n: number, { ev }: any) => (ev.onUsage({ used: 10, size: 100 }), '넣을까요?\n/next 넣을까요? | 응 | 아니');
+  await t.post('@a 넣어');
+  const had = !!t.room.snapshot().context.a;
+  (t.drivers.a as any).onGone();
+  check(had && !t.room.snapshot().context.a, 'the context of a program that has ended is not shown');
+
+  check(proposing(t.room.snapshot())?.author === 'a', 'its question waits for the user');
+  await t.room.setMembers(['b', 'c']);
+  check(!proposing(t.room.snapshot()), 'and goes when it leaves: another one would get the reply');
+  await t.room.dispose();
 }
 
 // A git that has just ended can still hold a task's folder for a moment. rmSync gives up at once, whatever maxRetries says.

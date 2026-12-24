@@ -1,16 +1,37 @@
 // Several sessions at once (no AI calls): two of one project with scripted agents, which take turns only where they change
 // files, and the server with sessions of two projects, whose agents are scripts/fake-acp.mjs.
 // Usage: npx tsx scripts/sessions-test.ts [part/parts]   (needs git on PATH)
-import { existsSync, mkdirSync, readFileSync, renameSync, rmdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, promises as fsPromises, readFileSync, renameSync, rmdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { nowOf } from '../src/core/now';
 import type { AgentProfile, PermissionAsk, RoomEvent, RoomSettings } from '../src/core/types';
 import { App, type SessionMeta } from '../src/server/app';
+import { AppLog } from '../src/server/log';
 import { base, check, failed, gate, git, makeRoom, mine, profiles, sleep, until, type Script } from './fake-room';
 
 const ask = (kind: string, more: Partial<PermissionAsk> = {}): PermissionAsk => ({ title: kind, kind, options: [{ optionId: 'yes', name: 'Yes', kind: 'allow_once' }, { optionId: 'no', name: 'No', kind: 'reject_once' }], ...more });
 const file = (name: string, f: string) => path.join(base, name, 'proj', f);
 const one: Partial<RoomSettings> = { mode: 'lead', leaderId: 'a', memberIds: ['a'], autoApproveEdits: true, autoApproveCommands: true };
+
+// 0. Which agents ask before they change files, and so need not wait to begin: also the app's own copy of one.
+if (mine()) {
+  const claude = profiles[0];
+  const hold = gate();
+  const s1 = await makeRoom('asks', one, { a: async (_p, _r, _n, { ev }) => (await ev.onPermission(ask('edit', { paths: ['x.txt'] })), await hold.wait, '끝') }, { session: '첫째' });
+  const p1 = s1.post('고쳐 줘');
+  await until(() => !!s1.room.folder.editing, 'the first one has the files');
+  for (const command of ['$claude', '$claude-app']) {
+    const s = await makeRoom('asks', one, { a: () => '설명' }, { session: command, beside: s1.room, profiles: [{ ...claude, command }] });
+    await Promise.race([s.post('설명만 해 줘'), sleep(4000)]);
+    check(s.agentMsgs().at(-1)?.text === '설명', `${command} answers while another session has the files`, s.room.snapshot().step);
+    s.room.stop();
+    await s.settled();
+    await s.room.dispose();
+  }
+  hold.open();
+  await p1;
+  await s1.room.dispose();
+}
 
 // 1. Both answer at the same time; the one that wants to change files second waits for the first one's turn to end.
 if (mine()) {
@@ -426,6 +447,105 @@ if (mine()) {
   check(app.projectDir === link, 'once nobody works there it opens');
   await app.shutdown();
   rmdirSync(link);
+}
+
+// 8. A repository and folders of it opened as projects of their own have files in common; and what else the server must not mix up.
+if (mine()) {
+  const root = path.join(base, 'nested');
+  const data = path.join(root, 'data');
+  const dirs = ['repo', 'repo/web', 'repo/api', 'far'].map((n) => path.join(root, n));
+  for (const d of [data, ...dirs]) mkdirSync(d, { recursive: true });
+  const fake = (id: string, mode: string): AgentProfile => ({ ...profiles[0], id, name: id, command: process.execPath, args: [path.resolve('scripts/fake-acp.mjs'), mode], modes: { leader: 'default', advisor: 'plan' } });
+  writeFileSync(path.join(data, 'config.json'), JSON.stringify({ profiles: [fake('slow', 'waits')], recentProjects: [], upgrades: [] }));
+  const app = new App(data, () => undefined);
+  const inner = app as any;
+  const folders: any[] = [];
+  const held = new Set<string>();
+  for (const d of dirs) {
+    await app.openProject(d);
+    const room = app.requireRoom();
+    // Stays open though nothing runs in it.
+    held.add(inner.project.hash);
+    const busy = room.isBusy.bind(room);
+    room.isBusy = () => held.has(inner.hash(d)) || busy();
+    folders.push(room.folder);
+  }
+  const [repo, web, api, far] = folders;
+  const who = [{}, {}, {}, {}, {}];
+  const named = (n: string) => ({ title: () => n, turnRunning: () => false }) as any;
+  const never = new Promise<void>(() => undefined);
+  check(web.tryHold(who[0], named('웹')) && !repo.tryHold(who[1], named('전체')) && repo.editing?.title() === '웹', 'while a session changes files in a folder, one of the folder around it waits, and knows for whom');
+  check(api.tryHold(who[2], named('서버')) && far.tryHold(who[3], named('먼 곳')), 'those that share no files go on');
+  const got: string[] = [];
+  void repo.hold(who[1], named('전체'), never).then(() => got.push('repo'));
+  const n = [repo.edits, api.edits, far.edits];
+  web.edited('x');
+  check(repo.edits === n[0] + 1 && api.edits === n[1] && far.edits === n[2] && repo.lastEdit === undefined && web.lastEdit === 'x', 'what changed in one has changed in the other');
+  web.release(who[0]);
+  await sleep(20);
+  check(!got.length, 'it goes on waiting while another folder in it is held');
+  api.release(who[2]);
+  await sleep(20);
+  check(got.join() === 'repo' && !web.tryHold(who[0], named('웹')), 'and has them all once both are done');
+  void web.hold(who[0], named('웹'), never).then(() => got.push('web'));
+  void api.hold(who[2], named('서버'), never).then(() => got.push('api'));
+  repo.release(who[1]);
+  await sleep(20);
+  check(got.join() === 'repo,web,api', 'then those in it go on at once', got.join());
+  web.release(who[0]);
+  api.release(who[2]);
+
+  // Asked for in one project, with another one open by the time it is its turn.
+  let why = '';
+  const opening = app.openProject(dirs[0]);
+  await app.newSession(dirs[3]).catch((e) => (why = e.message));
+  await opening;
+  check(why.includes('다른 프로젝트가 열려서') && inner.project.data.sessions.length === 1, 'a new session is not made in another project than the one it was asked for in', why);
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
+  const pic = app.addAttachment('a.png', png.toString('base64'), dirs[3]);
+  check(existsSync(path.join(inner.attachmentsDir(inner.hash(dirs[3])), pic.id)), 'a picture goes to the project it was put in');
+
+  // The log has no names of sessions and tasks: they are the user's words.
+  inner.project.data.sessions[0].title = '비밀 프로젝트 이름';
+  const log = new AppLog(data);
+  log.private = (x) => app.withoutTitles(x);
+  log.add('주의', '「비밀 프로젝트 이름」 세션이 파일을 고치는 중이에요. 「변경」 탭을 봐 주세요.');
+  log.flush();
+  const written = readFileSync(path.join(log.dir, 'app.log'), 'utf8');
+  check(!written.includes('비밀') && written.includes('「…」 세션이') && written.includes('「변경」 탭'), 'the log names no session, but the buttons', written.trim());
+
+  // The project's instructions: changed by someone else since the window read them, and a link out of the project.
+  const ins = path.join(dirs[0], 'AI-DE.md');
+  app.saveInstructions({ project: '하나', base: '' });
+  writeFileSync(ins, '팀이 고침');
+  utimesSync(ins, new Date(), new Date(Date.now() + 5000));
+  why = '';
+  try {
+    app.saveInstructions({ project: '둘', base: '하나' });
+  } catch (e: any) {
+    why = e.message;
+  }
+  check(why.includes('바뀌었어요') && readFileSync(ins, 'utf8') === '팀이 고침', 'instructions changed elsewhere are not written over', why);
+  app.saveInstructions({ project: '둘', base: '팀이 고침' });
+  check(readFileSync(ins, 'utf8') === '둘', 'until the user has been told');
+
+  // The disk is full: the file in the editor is not left cut short.
+  writeFileSync(path.join(dirs[0], 'a.txt'), '처음 내용\n');
+  const real = fsPromises.writeFile;
+  let left = 1;
+  (fsPromises as any).writeFile = async (f: string, d: any, ...rest: any[]) => {
+    if (String(f).endsWith('a.txt') && left-- > 0) {
+      await (real as any)(f, '처');
+      throw Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' });
+    }
+    return (real as any)(f, d, ...rest);
+  };
+  why = '';
+  await app.writeFile('a.txt', '새 내용\n', {}).catch((e) => (why = e.brief ?? e.message));
+  (fsPromises as any).writeFile = real;
+  check(why.includes('파일은 그대로') && readFileSync(path.join(dirs[0], 'a.txt'), 'utf8') === '처음 내용\n', 'a save that fails half-way leaves the file as it was', why);
+  held.clear();
+  await app.shutdown();
 }
 
 rmSync(base, { recursive: true, force: true });

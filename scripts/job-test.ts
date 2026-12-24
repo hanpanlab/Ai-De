@@ -1,7 +1,7 @@
 // 「리더에게 맡기기」 with scripted fake agents (no AI calls): the leader's plan, the parts' way through check, review and
 // send-backs, what the user decides on the card, putting the parts together and the merge.
 // Usage: npx tsx scripts/job-test.ts [part/parts]   (needs git on PATH)
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import * as G from '../src/core/git';
 import { isFine, lineOf, planFromLines, readPlan, sizeOf, testsPassed } from '../src/core/jobs';
@@ -830,6 +830,18 @@ if (mine()) {
   put(path.join(top, '.git', 'hooks'), 'pre-commit', '#!/bin/sh\nexit 0\n');
   await host.commitProject();
   check(git(top, 'show', '--name-only', '--format=', 'HEAD').trim().split('\n').length === 3 && git(top, 'status', '--porcelain', '-uall').trim().split('\n').sort().join() === '?? .env,M .gitignore', "then the project's files are in, and the rest of the repository is as it was", git(top, 'status', '--porcelain', '-uall'));
+  // A key saved while the commit waits for a merge: looked at again when its turn has come.
+  put(dir, 'main.ts', '3 and more\n');
+  const line = gate();
+  const first = (room as any).inMergeOrder('다른 병합', () => line.wait);
+  const waits = refusal(() => host.commitProject());
+  await sleep(1000);
+  put(dir, 'late.pem', 'raw\n');
+  line.open();
+  await first;
+  const late = await waits;
+  check(late.includes('late.pem') && !git(top, 'diff', '--cached', '--name-only').trim() && git(top, 'status', '--porcelain', '-uall').includes('main.ts'), 'one that comes up while the commit waits its turn is not committed either', `${late} | ${git(top, 'status', '--porcelain', '-uall')}`);
+  rmSync(path.join(dir, 'late.pem'));
   // Something staged in a terminal while the app's commit was under way is not taken back with the app's own.
   put(dir, 'main.ts', '4\n');
   put(dir, 'other.ts', '1\n');
@@ -1051,6 +1063,29 @@ if (mine()) {
   const got = Object.fromEntries(await Promise.all(['lf.txt', 'crlf.txt', 'only.txt', 'mixed.txt', 'new.txt', 'rules.txt'].map(async (f) => [f, await at(f)] as const)));
   check(got['lf.txt'] === lines + 'five\n' && got['crlf.txt'] === crlf(lines + 'five\n'), 'line endings turned over beside a change are as they were, both ways', JSON.stringify(got));
   check(got['only.txt'] === crlf(lines) && got['new.txt'] === crlf(lines) && got['mixed.txt'] === lines + 'five\r\n' && got['rules.txt'] === crlf(lines + 'five\n'), 'not where nothing else changed, in a new file, in some lines only, or with new rules for them', JSON.stringify(got));
+  await t.room.dispose();
+}
+
+// 24. Another merge goes in while the job's own waits its turn: the check runs on the two together before it does.
+if (mine()) {
+  const log = path.join(base, 'behind.txt').replace(/\\/g, '/');
+  mkdirSync(base, { recursive: true });
+  const check24 = `node -e "const f=require('fs');f.appendFileSync('${log}',f.existsSync('other.ts')?'both ':'alone ');process.exit(f.existsSync('other.ts')&&f.existsSync('due.ts')&&!f.existsSync('fixed.ts')?1:0)"`;
+  const t = await open('behind', {}, { hooks: { copy: [], setup: '', check: check24, postMerge: '', dev: '' } } as Partial<RoomSettings>);
+  await t.post('마감일과 검색을 나눠 줘');
+  await t.room.jobs.start(t.job().id);
+  await until(() => t.job().state === 'ready', 'ready', 90000);
+  await t.idle('idle');
+  const from = readFileSync(log, 'utf8').length;
+  const other = (t.room as any).inMergeOrder('다른 병합', async () => {
+    await sleep(3000);
+    put(t.dir, 'other.ts', 'x\n');
+    git(t.dir, 'add', '.');
+    git(t.dir, 'commit', '-qm', 'other');
+  });
+  const went = await t.room.jobs.merge(t.job().id);
+  await other;
+  check(went === false && readFileSync(log, 'utf8').slice(from).startsWith('both') && !existsSync(path.join(t.dir, 'due.ts')) && t.job().state !== 'merged', 'a merge that waited behind another one is checked with it, and goes back when that fails', `${went} ${readFileSync(log, 'utf8').slice(from)} ${t.job().state}`);
   await t.room.dispose();
 }
 

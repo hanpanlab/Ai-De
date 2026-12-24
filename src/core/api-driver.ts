@@ -82,6 +82,8 @@ export class ApiDriver implements AgentDriver {
   private turnAt = 0;
   /** Aborted when the role becomes advisor, which ends a command still running; a new one for the next leader. */
   private writes = new AbortController();
+  /** See ToolCtx. */
+  private seen = new Map<string, string>();
 
   constructor(
     public profile: AgentProfile,
@@ -116,6 +118,7 @@ export class ApiDriver implements AgentDriver {
     const writes = () => this.writes.signal;
     return {
       cwd: this.cwd,
+      seen: this.seen,
       // Asked at each tool: the user may change the role while the agent answers.
       get canWrite() {
         return !advisor();
@@ -185,26 +188,33 @@ export class ApiDriver implements AgentDriver {
     return this.history().length > 0;
   }
 
-  /** The model sums up the conversation so far, and only that is kept of it. */
-  async compact(): Promise<boolean> {
+  /** The model sums up the conversation so far, and only that is kept of it: not half of it, nor a refusal. */
+  async compact(onForgot?: () => void): Promise<boolean> {
     if (this.busy || !this.canCompact()) throw new Error('지금은 줄일 수 없어요');
     const history = this.history();
     const role = this.role;
+    // Copied: a request that is too long takes the oldest part out of the history itself.
+    const was = structuredClone(history);
     let said = '';
     let done = false;
+    let forgot = false;
     // At once, not awaited: from here to the prompt nothing else may begin on this history.
     void this.setRole('advisor');
     try {
-      const r = await this.prompt(SUM_UP, { onText: (c) => (said += c), onTool: () => undefined, onPermission: async () => null });
+      const r = await this.prompt(SUM_UP, { onText: (c) => (said += c), onTool: () => undefined, onForgot: () => (forgot = true), onPermission: async () => null });
       if (r.stopReason === 'cancelled') return false;
+      if (r.stopReason === 'max_tokens') throw new Error('요약이 출력 한도에 닿아 잘렸어요. AI 설정에서 최대 출력 토큰을 늘려 주세요.');
+      if (r.stopReason === 'refusal') throw new Error('모델이 요약을 거절했어요.');
+      if (r.stopReason === 'max_steps') throw new Error('모델이 요약 대신 도구만 불렀어요.');
       if (!said.trim()) throw new Error('요약이 비어 있어요');
       done = true;
     } finally {
       // Not done: the request goes, and what was there stays.
-      if (!done) history.splice(this.turnAt);
+      if (!done) history.splice(0, history.length, ...was);
       await this.setRole(role);
     }
     history.splice(0, history.length, { role: 'user', content: `[지금까지의 대화를 네가 요약한 것. 길어서 이것만 남겼어]\n\n${said.trim()}` }, { role: 'assistant', content: '알겠어. 이 요약에 이어서 할게.' });
+    if (forgot) onForgot?.();
     return true;
   }
 

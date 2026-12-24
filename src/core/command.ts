@@ -21,11 +21,12 @@ export interface CommandReading {
   /** What it runs that the app doesn't know: asked once, then not again until the answer ends. */
   unknown: string[];
 }
-export type Careful = 'wider' | 'delete' | 'discard' | 'send' | 'install' | 'network' | 'system' | 'secret' | 'outside' | 'hidden';
+export type Careful = 'wider' | 'delete' | 'data' | 'discard' | 'send' | 'install' | 'network' | 'system' | 'secret' | 'outside' | 'hidden';
 
 const WANTS: Record<Careful, string> = {
   wider: '평소보다 넓은 권한으로 명령을 실행하려고 해요',
   delete: '파일을 지우려고 해요',
+  data: '저장된 데이터를 지우려고 해요',
   discard: 'git에서 되돌리기 어려운 일을 하려고 해요',
   send: '밖으로 내보내려고 해요',
   install: '프로그램이나 패키지를 설치하거나 지우려고 해요',
@@ -43,7 +44,7 @@ const cmd = (names: string) => new RegExp(String.raw`(?:^|[\s;&|({\x60"'=@/\\])(
  * A git command, told by its name and by what comes after it up to the command's end. Each command is read once: looking
  * for that end again from every word took seconds with a long text, and the whole app stood still meanwhile.
  */
-function git(name: string, how: RegExp): { test(text: string): boolean } {
+function git(name: string, how: { test(text: string): boolean }): { test(text: string): boolean } {
   const at = new RegExp(String.raw`\s${name}\b`, 'i');
   return {
     test(text) {
@@ -55,6 +56,11 @@ function git(name: string, how: RegExp): { test(text: string): boolean } {
     },
   };
 }
+
+/** `git config` that only shows what is set. */
+const READS_CONFIG = /^\s+config(\s+(--(global|system|local|worktree|show-origin|show-scope|name-only|null|includes|bool|int|path|type=\S+)|-z))*\s+(--get(-all|-regexp|-urlmatch)?|--list|-l|get|list)(\s|$)/i;
+/** `git config` that sets something this is about. */
+const setsConfig = (how: RegExp) => git('config', { test: (t) => how.test(t) && !READS_CONFIG.test(t) });
 
 /** `git checkout a.txt`, `git checkout HEAD~1 src`: files put back over the changes in them, where one name alone is a branch. */
 function checksOutFiles(text: string, cwd: string): boolean {
@@ -73,9 +79,28 @@ const DEPLOYS = new Set(
 /** A script or target that says so by its name; "build:release" is only a build. */
 const DEPLOY_NAME = /^(?!build|compile)(.*[:._/-])?(deploy|release|publish|ship)([:._-].*)?$/i;
 
+/**
+ * Whether a program throws away what others keep in it: databases, volumes, whole machines. None of that is in the
+ * project's files, so going back to a checkpoint doesn't bring it back.
+ */
+function wipes(name: string, args: string[]): boolean {
+  const said = args.filter((a) => !a.startsWith('-')).join(' ').toLowerCase();
+  const has = (...options: string[]) => args.some((a) => options.includes(a));
+  if (/^(docker|podman|docker-compose|podman-compose)$/.test(name))
+    return /(^|\s)(volume|container|system|network|pod)s?\s+(rm|remove|prune)\b|(^|\s)rm(\s|$)/.test(said) || (/(^|\s)down(\s|$)/.test(said) && has('-v', '--volumes'));
+  if (name === 'prisma') return /\bmigrate reset\b/.test(said) || has('--force-reset', '--accept-data-loss');
+  if (name === 'dropdb' || name === 'dropuser') return true;
+  if (name === 'mysqladmin' || name === 'mariadb-admin') return /(^|\s)drop(\s|$)/.test(said);
+  if (name === 'wsl') return has('--unregister');
+  if (/^(vagrant|minikube|kind|k3d|multipass)$/.test(name)) return /(^|\s)(destroy|delete)(\s|$)/.test(said);
+  if (/^(supabase|dotnet|dotnet-ef|drizzle-kit|flyway|liquibase|alembic|neonctl|turso)$/.test(name)) return /\b(db reset|database drop|db destroy)\b|(^|\s)(drop|clean|dropall|downgrade)(\s|$)/.test(name === 'dotnet' ? said.replace(/\bclean\b/g, '') : said);
+  return /^(python3?|py)$/.test(name) && /\bmanage\.py (flush|reset_db|sqlflush)\b/.test(said);
+}
+
 /** What about a program, by its name and what it is given, deserves a look. */
 function careOf({ name, args }: Program): Careful | undefined {
   const plain = args.filter((a) => !a.startsWith('-'));
+  if (wipes(name, args)) return 'data';
   if (DEPLOYS.has(name)) return args.length === 1 && /^(--?version|--?help|-[vh])$/i.test(args[0]) ? undefined : 'send';
   if (/^(npm|pnpm|yarn|bun)$/.test(name)) return plain.slice(0, 4).some((a) => DEPLOY_NAME.test(a)) ? 'send' : undefined;
   if (name === 'make') return plain.some((a) => DEPLOY_NAME.test(a)) ? 'send' : plain.some((a) => /^(un)?install$/.test(a)) ? 'install' : undefined;
@@ -104,6 +129,20 @@ const RULES: { is: Careful; text: string; on: { test(text: string): boolean }[] 
       // cmd takes its options without a space; `: > file` empties one.
       /(^|[\s;&|("'])(del|erase|rd|rmdir)\/[a-z](?=[\/\s]|$)/im,
       /(^|[;&|(\n])[^\S\n]*:[^\S\n]*>[^&]|(^\s*|;[^\S\n]*|&&[^\S\n]*)>(?![>&=(])[^\S\n]*[\w."'$~\/\\]/,
+    ],
+  },
+  {
+    is: 'data',
+    text: '저장된 데이터를 지워요. 되돌리기로 못 살려요',
+    on: [
+      // What a database is told, in the command or in what goes into it.
+      {
+        test: (t) =>
+          cmd('psql|mysql|mariadb|sqlite3|sqlcmd|mongosh?|redis-cli|valkey-cli|cqlsh|duckdb|clickhouse-client|clickhouse').test(t) &&
+          /\b(drop|truncate)\s+(table|database|schema|index|view|collection|user|role|if|\w)|\bdelete\s+from\b|\bflush(all|db)\b|\b(dropDatabase|deleteMany|remove|drop)\(/i.test(t),
+      },
+      // Tasks of the frameworks, whatever starts them.
+      /(^|[\s"'])(db:(drop|reset|purge|wipe|truncate_all)|migrate:(fresh|reset|refresh)|schema:drop|ecto\.(drop|reset))(?=$|[\s:;&|)"'])/im,
     ],
   },
   {
@@ -164,9 +203,9 @@ const RULES: { is: Careful; text: string; on: { test(text: string): boolean }[] 
       /-verb\s+["']?runas/i,
       /\bHK(LM|CU|CR|U|EY_\w+)[:\\]/i,
       /\[(system\.)?environment\]::setenvironmentvariable/i,
-      /\bgit\s+config\b[^\n;&|]{0,400}--(global|system)/i,
+      setsConfig(/\s--(global|system)\b/i),
       // Settings by which git runs something else from then on.
-      git('config', /\s(alias|filter|include\w*)\.\S|\score\.(hookspath|fsmonitor|sshcommand|pager|editor|askpass|gitproxy)\b|\scredential\./i),
+      setsConfig(/\s(alias|filter|include\w*)\.\S|\score\.(hookspath|fsmonitor|sshcommand|pager|editor|askpass|gitproxy)\b|\scredential\./i),
       /\bnpm\s+config\s+(set|delete)\b/i,
     ],
   },

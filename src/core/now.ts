@@ -50,11 +50,11 @@ export function canRetry(messages: readonly ChatMessage[], m: ChatMessage): bool
 
 /**
  * The answer whose proposal the user is to see now: the last one, with nobody at work any more. Not while a card waits: a
- * command to allow, or a job, asks for something else.
+ * command to allow, or a job, asks for something else. Nor that of an agent that has left: the reply would go to another.
  */
 export function proposing(room: RoomSnapshot): ChatMessage | undefined {
   const last = room.messages.findLast((m) => !m.side && m.kind !== 'system');
-  if (!last?.next || last.streaming || room.activeAgentId || room.queue.length || room.asking || room.permissions.length) return undefined;
+  if (!last?.next || last.streaming || !room.settings.memberIds.includes(last.author) || room.activeAgentId || room.queue.length || room.asking || room.permissions.length) return undefined;
   return last.job || room.messages.some((m) => m.job && jobLive(m.job)) ? undefined : last;
 }
 

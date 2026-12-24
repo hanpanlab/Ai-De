@@ -1,5 +1,6 @@
 // Tools for API-connected agents (they have no built-in tools). Paths are confined to the working folder.
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
@@ -25,6 +26,8 @@ export interface ToolCtx {
   signal?: AbortSignal;
   /** Aborted when the agent becomes an advisor: a command still running ends then, the turn goes on. */
   writes?: AbortSignal;
+  /** Files as the model last saw them whole, by path: its write_file must not put an older one back over newer changes. */
+  seen?: Map<string, string>;
   /** For tests: a shorter search_text limit. */
   searchTimeoutMs?: number;
 }
@@ -48,7 +51,12 @@ export const TOOL_DEFS: ToolDef[] = [
     kind: 'read',
     description: 'Read a text file with line numbers.',
     parameters: obj(
-      { path: { type: 'string' }, offset: { type: 'integer', description: 'First line (1-based)' }, limit: { type: 'integer', description: 'Max lines, default 400' } },
+      {
+        path: { type: 'string' },
+        offset: { type: 'integer', description: 'First line (1-based)' },
+        limit: { type: 'integer', description: 'Max lines, default 400' },
+        column: { type: 'integer', description: 'First character of the first line (1-based), to go on in a very long line' },
+      },
       ['path'],
     ),
   },
@@ -263,6 +271,12 @@ function runPowerShell(command: string, cwd: string, timeoutMs: number, signal?:
   });
 }
 
+/** A file's bytes in short, to tell whether they changed. */
+const printOf = (bytes: Buffer): string => createHash('sha1').update(bytes).digest('base64');
+
+/** One name for a file, however its path was written. */
+const nameOf = async (file: string): Promise<string> => (await fs.realpath(file).catch(() => file)).toLowerCase();
+
 const cp949Refusal = 'CP949로 저장된 파일인데 새 내용에 CP949에 없는 글자(이모지 등)가 있어서 쓰지 않았어. 그 글자를 빼고 다시 해 줘';
 
 export function describeCall(name: string, args: any): string {
@@ -310,15 +324,28 @@ export async function runTool(name: string, args: any, ctx: ToolCtx): Promise<To
       case 'read_file': {
         const file = await readablePath(ctx.cwd, args?.path);
         const bytes = await fs.readFile(file);
+        ctx.seen?.set(await nameOf(file), printOf(bytes));
         const text = decodeText(bytes)?.text ?? bytes.toString('utf8');
         const lines = text.split(/\r?\n/);
         const start = Math.max(1, Number(args?.offset) || 1);
         const limit = Math.min(2000, Math.max(1, Number(args?.limit) || 400));
-        const slice = lines.slice(start - 1, start - 1 + limit).map((l, i) => `${start + i}\t${l}`);
-        let out = slice.join('\n');
-        if (out.length > 100_000) out = out.slice(0, 100_000) + '\n…(100KB에서 자름)';
-        if (start - 1 + limit < lines.length) out += `\n…(전체 ${lines.length}줄 중 ${start}-${start - 1 + limit}줄)`;
-        return { ok: true, output: out };
+        const skip = Math.max(1, Math.floor(Number(args?.column) || 1)) - 1;
+        const end = Math.min(lines.length, start - 1 + limit);
+        const out: string[] = [];
+        let room = 100_000;
+        for (let i = start - 1; i < end; i++) {
+          const from = i === start - 1 ? skip : 0;
+          const line = lines[i].slice(from, from + room);
+          out.push(`${i + 1}\t${line}`);
+          room -= line.length + 1;
+          const at = from + line.length;
+          if (at < lines[i].length || (room <= 0 && i + 1 < end)) {
+            const next = at < lines[i].length ? `offset ${i + 1}, column ${at + 1}` : `offset ${i + 2}`;
+            return { ok: true, output: `${out.join('\n')}\n…(길어서 여기서 자름. 이어서 읽으려면 ${next}. 전체 ${lines.length}줄)` };
+          }
+        }
+        if (end < lines.length) out.push(`…(전체 ${lines.length}줄 중 ${start}-${end}줄)`);
+        return { ok: true, output: out.join('\n') };
       }
       case 'search_text': {
         const dir = await readablePath(ctx.cwd, args?.path);
@@ -328,14 +355,27 @@ export async function runTool(name: string, args: any, ctx: ToolCtx): Promise<To
       case 'write_file': {
         const file = await writablePath(ctx.cwd, args?.path);
         const content = String(args?.content ?? '');
+        const now = () => fs.readFile(file).catch(() => undefined);
+        /** Why the file there must not be written over, looked at before the question and once more after it. */
+        const inTheWay = (bytes: Buffer | undefined, was: string | undefined): string | undefined => {
+          if (bytes && !decodeText(bytes)) return 'UTF-8도 CP949도 아닌 파일(UTF-16이나 바이너리)이라 통째로 쓰면 형식이 바뀌어. 쓰지 않았어';
+          return bytes && was !== undefined && was !== printOf(bytes) ? '네가 읽은 뒤에 파일이 바뀌었어(사용자나 다른 AI, 또는 명령). 그대로 쓰면 그 수정이 사라져서 쓰지 않았어. 다시 읽고, 바뀐 내용을 살려서 써 줘' : undefined;
+        };
+        const first = await now();
+        const early = inTheWay(first, ctx.seen?.get(await nameOf(file)));
+        if (early) return { ok: false, output: early };
         const no = await refusal('edit', `쓰기 ${path.relative(ctx.cwd, file)}`, content.slice(0, 4000));
         if (no) return no;
-        // A file already there keeps its encoding.
-        const had = await fs.readFile(file).then(decodeText, () => undefined);
-        const bytes = encodeText(content, had?.encoding ?? 'utf8');
-        if (!bytes) return { ok: false, output: cp949Refusal };
         await fs.mkdir(path.dirname(file), { recursive: true });
+        // The question may have been up for long, or another session's AI was changing files until now.
+        const last = await now();
+        const late = inTheWay(last, first ? printOf(first) : '');
+        if (late) return { ok: false, output: late };
+        // A file already there keeps its encoding.
+        const bytes = encodeText(content, (last && decodeText(last)?.encoding) ?? 'utf8');
+        if (!bytes) return { ok: false, output: cp949Refusal };
         await fs.writeFile(file, bytes);
+        ctx.seen?.set(await nameOf(file), printOf(bytes));
         return { ok: true, output: `썼어: ${path.relative(ctx.cwd, file)} (${content.length}자)` };
       }
       case 'edit_file': {
@@ -355,22 +395,26 @@ export async function runTool(name: string, args: any, ctx: ToolCtx): Promise<To
           return { find, put: asFile(newText), count };
         };
         const read = async () => {
-          const f = decodeText(await fs.readFile(file));
+          const bytes = await fs.readFile(file);
+          const f = decodeText(bytes);
           if (!f) throw new Error('UTF-8도 CP949도 아닌 파일이라 고치면 내용이 깨져. 고치지 않았어');
-          return f;
+          return { ...f, print: printOf(bytes) };
         };
         const before = locate((await read()).text);
         if (before.count !== 1) return { ok: false, output: `old_text가 정확히 한 번 나와야 해 (지금 ${before.count}번)` };
         const no = await refusal('edit', `수정 ${path.relative(ctx.cwd, file)}`, `- ${oldText.slice(0, 1500)}\n+ ${newText.slice(0, 1500)}`);
         if (no) return no;
         // Read again: the file may have changed while the user was deciding.
-        const { text, encoding } = await read();
+        const { text, encoding, print } = await read();
         const at = locate(text);
         if (at.count !== 1) return { ok: false, output: `기다리는 사이에 파일이 바뀌어서 old_text가 이제 ${at.count}번 나와. 다시 읽고 고쳐 줘.` };
         // Written in the encoding it has: as UTF-8, every Korean letter of a CP949 file would be lost.
         const bytes = encodeText(text.replace(at.find, () => at.put), encoding);
         if (!bytes) return { ok: false, output: cp949Refusal };
         await fs.writeFile(file, bytes);
+        // Known as it is now only when it was before: what others changed elsewhere in it the model hasn't seen.
+        const name = await nameOf(file);
+        if (ctx.seen?.get(name) === print) ctx.seen.set(name, printOf(bytes));
         return { ok: true, output: `수정했어: ${path.relative(ctx.cwd, file)}` };
       }
       case 'run_command': {

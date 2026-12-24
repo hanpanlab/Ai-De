@@ -120,12 +120,13 @@ async function gitLong(dir: string, args: string[], what: string): Promise<void>
  * Stage and commit everything in a worktree. Returns false when there was nothing to commit.
  * `keep`: files the task's setup made or copied (see fingerprints); those still as setup left them stay out of the commit.
  * They are never added at all: adding thousands of setup files only to take them out again could take minutes.
+ * `ends`: line endings were changed on purpose, and stay so.
  */
-export async function commitAll(wt: string, message: string, agentName: string, keep?: Map<string, string>): Promise<{ committed: boolean; held: number }> {
+export async function commitAll(wt: string, message: string, agentName: string, { keep, ends }: { keep?: Map<string, string>; ends?: boolean } = {}): Promise<{ committed: boolean; held: number }> {
   // A failed add (a nested repository without a commit, a file held open) would commit nothing, as if the agent changed
   // nothing: the task fails instead, its folder kept.
   let held = 0;
-  await sameLineEnds(wt, keep);
+  if (!ends) await sameLineEnds(wt, keep);
   if (keep?.size) {
     const entries = await statusEntries(wt);
     const kept = entries.filter((e) => keep.has(e.path));
@@ -191,7 +192,7 @@ export async function heldAsTheyAre(dir: string, files: string[]): Promise<Set<s
  * Commits everything a folder holds that git doesn't have yet, and nothing outside it (a project may be a folder inside a
  * larger repository). The user's own hooks run, as with any commit of theirs.
  */
-export async function commitFolder(dir: string, message: string): Promise<void> {
+export async function commitFolder(dir: string, message: string, vet?: (files: string[]) => void): Promise<void> {
   const busy = await operationInProgress(dir);
   if (busy) throw new Error(`진행 중인 git 작업(${busy})이 있어요. 그걸 끝내거나 취소한 뒤에 커밋해 주세요.`);
   // On Windows a folder's name may have other capitals than git knows it by; "." then leaves out all that git has of it.
@@ -200,6 +201,12 @@ export async function commitFolder(dir: string, message: string): Promise<void> 
   await orStagedAsBefore(dir, async (staged) => {
     await gitLong(dir, ['add', '-A', '--', here], '커밋하지 못했어요');
     await staged();
+    // Just what goes in, whatever was saved since anyone looked.
+    if (vet) {
+      const r = await git(dir, ['diff', '--cached', '--name-only', '--relative', '--no-renames', '-z', '--', here], LONG_MS);
+      if (r.code !== 0) throw shortError('커밋할 파일을 읽지 못해서 커밋하지 않았어요.', gitError(r, LONG_MS).slice(0, 1500));
+      vet(r.stdout.split('\0').filter(Boolean));
+    }
     await gitLong(dir, [...(await identityArgs(dir, 'Ai-De')), 'commit', '-m', message, '--', here], '커밋하지 못했어요');
   });
 }
@@ -711,6 +718,22 @@ export async function mergeBranch(
     return { ok: false, aborted: false, output: out, ...(r.killed ? { half: true } : {}) };
   const stuck = await abortMerge(repo);
   return { ok: false, aborted: !stuck, output: out, ...(stuck ? { stuck } : {}) };
+}
+
+/** The last commit of each of these branches that is there, by its name. */
+export async function branchTips(repo: string, branches: string[]): Promise<Map<string, string>> {
+  const r = await git(repo, ['for-each-ref', '--format=%(objectname) %(refname:lstrip=2)', ...branches.map((b) => `refs/heads/${b}`)]);
+  return new Map(r.stdout.split(/\r?\n/).flatMap((l) => (l.includes(' ') ? [[l.slice(l.indexOf(' ') + 1), l.slice(0, l.indexOf(' '))] as const] : [])));
+}
+
+/**
+ * Has `branch` checked out in a folder where its agent made and took another one from it: with what that has, which begins
+ * where `branch` ended. False, and nothing done, when it doesn't.
+ */
+export async function takeBranchBack(wt: string, branch: string): Promise<boolean> {
+  if ((await currentBranch(wt)) === branch) return true;
+  if ((await operationInProgress(wt)) || !(await isAncestor(wt, branch, 'HEAD'))) return false;
+  return (await git(wt, ['checkout', '-q', '-B', branch])).code === 0;
 }
 
 /** Takes back a merge under way in a folder. Returns git's reason when the merge is still there (a program holds one of its files). */

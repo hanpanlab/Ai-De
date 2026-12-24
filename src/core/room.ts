@@ -8,7 +8,7 @@ import { onlyReads, readCommand, type CommandReading } from './command';
 import * as G from './git';
 import { cleanHooks, copyIntoTask, failText, runHook, type HookResult } from './hooks';
 import { ProjectFolder, type FolderSession } from './folder';
-import { asksLineEnds } from './lineends';
+import { asksLineEnds, saysLineEnds } from './lineends';
 import { callAt, callsIn, type Call } from './mention';
 import { againBrief, decides, jobLive, Jobs, leaderRules, liveNote, partText, planFromLines, readPlan, REDO_LIMITS, wholeBrief, wholeText, workBrief, type JobHost, type Plan } from './jobs';
 import { canRetry } from './now';
@@ -262,7 +262,7 @@ function keptNote(kept: KeptFile[]): string {
 }
 
 /** Programs that ask the app before each change in their default mode. Antigravity edits without a word in its, Codex in every one. */
-const ASKING = new Set(['$claude', '$grok', '$kimi', '$qwen']);
+const ASKING = new Set(['$claude', '$claude-app', '$grok', '$kimi', '$qwen']);
 /** Whether an agent asks before it changes files when it leads: one that calls an API can't do otherwise. */
 const asksFirst = (p: AgentProfile): boolean => p.driver === 'api' || (p.modes?.leader === 'default' && ASKING.has(p.command ?? ''));
 
@@ -282,6 +282,8 @@ interface Turn {
   after?: string | null;
   /** The user's message it answers. */
   round?: ChatMessage;
+  /** More of the user's messages, sent while it began and answered with it. */
+  also?: ChatMessage[];
   /** The project's files are asked for, for this turn to change; false when it was stopped first. */
   files?: Promise<boolean>;
   /** It changed files while another session had them, and the user was told. */
@@ -332,6 +334,8 @@ function processKey(p: AgentProfile): string {
 
 /** A check stopped before its command ran. */
 const STOPPED: HookResult = { ok: false, code: null, output: '', timedOut: false, stopped: true, ms: 0 };
+/** The code of an error: the project has another commit now than the one a merge was checked with. */
+const MOVED = 'MOVED';
 const STAGE_LABEL: Record<TaskStage, string> = { setup: '작업 준비', check: '병합 전 확인', merge: '병합', postMerge: '병합 후 명령', pr: 'PR 만들기', sync: '최신 반영' };
 
 /** What stands above a plan's card when the leader said nothing itself. */
@@ -373,7 +377,6 @@ const agreedTo = (known: G.Uncommitted[], x: G.Uncommitted): boolean => known.so
 /** Where a task's agent, commands and terminals work: the project's own folder in the task's copy of the repository. */
 export const taskDir = (t: TaskInfo): string => (t.sub ? path.join(t.worktree, t.sub) : t.worktree);
 
-/** Why an agent's run ended before its work did, or undefined when it ended by itself. */
 /** Why an answer to another agent's question stopped early, or undefined. */
 function answerCut(reason: string): string | undefined {
   switch (reason) {
@@ -392,19 +395,20 @@ function answerCut(reason: string): string | undefined {
   return undefined;
 }
 
-function cutShort(reason: string): string | undefined {
+/** Why an agent's run ended before its work did, or undefined when it ended by itself. */
+function cutShort(reason: string, so = '작업을 끝내지 못했어요.'): string | undefined {
   switch (reason) {
     case 'max_tokens':
     case 'length':
-      return '답이 출력 한도에 닿아 잘려서 작업을 끝내지 못했어요.';
+      return `답이 출력 한도에 닿아 잘려서 ${so}`;
     case 'max_steps':
     case 'max_turn_requests':
-      return '한 번에 할 수 있는 단계를 다 써서 작업을 끝내지 못했어요.';
+      return `한 번에 할 수 있는 단계를 다 써서 ${so}`;
     case 'refusal':
     case 'content_filter':
-      return '모델이 요청을 거절해서 작업을 끝내지 못했어요.';
+      return `모델이 요청을 거절해서 ${so}`;
     case 'cancelled':
-      return 'AI가 중간에 멈춰서 작업을 끝내지 못했어요.';
+      return `AI가 중간에 멈춰서 ${so}`;
   }
   return undefined;
 }
@@ -527,6 +531,8 @@ export class Room implements FolderSession {
   /** The number of the newest message. */
   private lastN = 0;
   /** Reactions each agent hasn't heard of yet: the ones to its own messages, and the user's to anybody's. */
+  /** Files an agent's last turn left with their line endings given back, which it doesn't know yet. */
+  private endsNews = new Map<string, string[]>();
   private reactNews = new Map<string, { m: ChatMessage; by: string; emoji: string }[]>();
   // The project's, whichever of its sessions they came from (see ProjectFolder).
   private readonly tasks: ProjectFolder['tasks'];
@@ -665,8 +671,26 @@ export class Room implements FolderSession {
   private async watchProjectHead(): Promise<void> {
     if (!this.gitRepo || this.disposed || this.overlapTimer || this.overlapRun || this.opts.open?.() === false) return;
     if (!this.tasks.some((t) => t.status === 'running' || t.status === 'done' || t.status === 'failed' || t.status === 'cancelled')) return;
+    const done = this.tasks.filter((t) => t.status === 'done' && !t.stage);
+    const tips = done.length ? await G.branchTips(this.projectDir, done.map((t) => t.branch)) : undefined;
+    for (const t of done) if (this.tipSeen.get(t.id) !== tips!.get(t.branch)) await this.seeCommits(t);
     const head = await G.headCommit(this.projectDir);
     if (head && head !== this.overlapHead) this.scheduleOverlaps(0);
+  }
+
+  private tipSeen = new Map<string, string | undefined>();
+
+  /** What a finished task has changed, once more: the user may have committed in its folder by hand. */
+  private async seeCommits(t: TaskInfo): Promise<void> {
+    const tip = (await G.branchTips(this.projectDir, [t.branch])).get(t.branch);
+    const stat = tip && (await G.diffStat(this.projectDir, t.baseCommit, tip).catch(() => undefined));
+    if (stat === undefined || t.status !== 'done' || t.stage) return;
+    this.tipSeen.set(t.id, tip);
+    if (stat === (t.diffStat ?? '')) return;
+    t.diffStat = stat;
+    t.check = undefined;
+    this.emitTasks();
+    this.scheduleOverlaps(0);
   }
 
   // ---------------------------------------------------------------- snapshot / events
@@ -1313,10 +1337,13 @@ export class Room implements FolderSession {
         {
           onText: (c) => (out += c),
           onTool: () => undefined,
+          onForgot: () => this.toldForgot(profile.name),
           onPermission: (ask) => this.decidePermission(profile, 'advisor', ask),
         },
       );
       if (turn.stopped || r.stopReason === 'cancelled') throw new Error('중단했어요');
+      const cut = cutShort(r.stopReason, '끝까지 답하지 못했어요.');
+      if (cut) throw new Error(`${profile.name}: ${cut}`);
       return directives(out).text.trim();
     });
   }
@@ -1338,7 +1365,7 @@ export class Room implements FolderSession {
       for (const { profile, driver } of who) {
         if (turn.stopped) return;
         this.at(profile.id, driver, 'shortening');
-        const done = await driver.compact!().catch((e) => {
+        const done = await driver.compact!(() => this.toldForgot(profile.name)).catch((e) => {
           throw new Error(`${profile.name}의 컨텍스트를 줄이지 못했어요. ${String(e?.message ?? e).slice(0, 300)}`);
         });
         if (!done) return;
@@ -1449,12 +1476,16 @@ export class Room implements FolderSession {
     if (!this.messages.some((m) => m.kind === 'system' && m.text === text)) this.system(text);
   }
 
+  private toldForgot(name: string): void {
+    this.system(`${name}이(가) 받을 수 있는 길이를 대화가 넘어서, 오래된 앞부분을 빼고 이어서 해요. 앞의 내용이 필요하면 다시 알려 주세요.`);
+  }
+
   /** Plan and usage reports of a streaming agent message. */
   private progressEvents(msg: ChatMessage): Pick<DriverEvents, 'onPlan' | 'onUsage' | 'onImage' | 'onForgot'> {
     let forgot = false;
     return {
       onForgot: () => {
-        if (!forgot) this.system(`${this.profile(msg.author)?.name ?? msg.author}이(가) 받을 수 있는 길이를 대화가 넘어서, 오래된 앞부분을 빼고 이어서 해요. 앞의 내용이 필요하면 다시 알려 주세요.`);
+        if (!forgot) this.toldForgot(this.profile(msg.author)?.name ?? msg.author);
         forgot = true;
       },
       onImage: (data) => {
@@ -1508,6 +1539,7 @@ export class Room implements FolderSession {
     this.drivers.clear();
     this.messages = [];
     this.reactNews.clear();
+    this.endsNews.clear();
     this.sent.clear();
     for (const p of this.profiles) {
       this.forgetAllowed(p.id, '');
@@ -1555,6 +1587,11 @@ export class Room implements FolderSession {
     if (!d) {
       d = this.opts.createDriver(profile, this.projectDir, (line) => this.emit({ type: 'agent-log', agentId: profile.id, line }));
       this.drivers.set(profile.id, d);
+      const made = d;
+      // How full its context was, and the button to shorten it, went with its session.
+      made.onGone = () => {
+        if (this.drivers.get(profile.id) === made && this.context.delete(profile.id)) this.emitContext();
+      };
     }
     return d;
   }
@@ -1779,6 +1816,9 @@ export class Room implements FolderSession {
       if (!extra && listens(this.settings, profile.id))
         out += '(너는 듣기 중이라 부를 때만 차례가 돼. 위 대화에서 너를 부른 말에만 답하고, 이미 답이 끝난 내용에는 다시 답하지 마.)\n';
       out += this.reactionNews(profile.id, [...history, ...delta]);
+      const ends = this.endsNews.get(profile.id);
+      if (ends)
+        out += `[줄바꿈] 네가 지난 차례에 고친 파일의 줄바꿈이 통째로 바뀌어 있어서 Ai-De가 원래대로 돌려놨어: ${ends.slice(0, 10).join(', ')}${ends.length > 10 ? ` 외 ${ends.length - 10}개` : ''}. 일부러 바꾸는 거면 답에 LF나 CRLF로 바꾼다고 적어. 그러면 그대로 둬.\n`;
     }
     if (extra) out += extra;
     out += `(지금 네 역할: ${role === 'leader' ? '리더/실행 담당' : role === 'advisor' ? '자문 - 수정 금지' : '작업자'})`;
@@ -1835,12 +1875,22 @@ export class Room implements FolderSession {
       : (item.note ?? (job && roleNow() === 'leader' ? liveNote(job) : ''));
     if (turn.stopped) return;
     const delta = this.collectDelta(profile.id);
+    // Called again by what is in this prompt already, sent while the program started or the files were waited for: that
+    // needs no turn of its own.
+    const within = item.review ? [] : this.queue.filter((q) => q.agentId === profile.id && !q.review && !q.note && !!q.about && delta.fresh.includes(q.about));
+    if (within.length) {
+      this.queue = this.queue.filter((q) => !within.includes(q));
+      this.emitStatus();
+      turn.also = within.map((q) => q.about!).filter((m) => m.author === 'user' && !m.checkpoint);
+      if (turn.before) for (const m of turn.also) (m.checkpoint = turn.before), this.emitMessage(m, true);
+    }
     const intro = { was: this.introduced.has(profile.id), ins: this.insSeen.get(profile.id), role: this.roleSeen.get(profile.id) };
     // A review is an extra turn: the room's new messages are context only and stay unread for the reviewer's own turn.
     const prompt = item.review
       ? this.buildPrompt(profile, role, { history: [], fresh: delta.fresh.slice(-8) }, extra, true)
       : this.buildPrompt(profile, roleNow(), delta, extra, false, item.about);
     const told = item.review ? [] : (this.reactNews.get(profile.id) ?? []);
+    const endsTold = item.review ? undefined : this.endsNews.get(profile.id);
     // Images go with the messages they came in; history and reference-only messages carry just the file path.
     const images = item.review ? [] : this.imagesOf(delta.fresh);
     const msg = this.addMessage({
@@ -1896,7 +1946,9 @@ export class Room implements FolderSession {
         else this.insSeen.set(profile.id, intro.ins);
         if (intro.role === undefined) this.roleSeen.delete(profile.id);
         else this.roleSeen.set(profile.id, intro.role);
+        if (!turn.stopped) this.queue.unshift(...within);
       } else if (!item.review) {
+        if (this.endsNews.get(profile.id) === endsTold) this.endsNews.delete(profile.id);
         // Where the message is now: the transcript may have been trimmed or cleared during the turn.
         const at = this.messages.indexOf(msg);
         if (at >= 0) this.cursor.set(profile.id, at + 1);
@@ -1912,14 +1964,18 @@ export class Room implements FolderSession {
     const before = this.folder.tryHold(turn, this) && turn.edits === this.folder.edits ? turn.before : null;
     if (before) this.setStep('saving');
     let after = before ? await this.snap(`@${profile.id} 차례 뒤`) : null;
-    if (before && after && before !== after) after = await this.sameLineEnds(turn, before, after, `@${profile.id} 차례 뒤`);
+    let ends: string[] = [];
+    if (before && after && before !== after) {
+      ends = await this.sameLineEnds(turn, before, after, msg.text);
+      if (ends.length) after = (await this.snap(`@${profile.id} 차례 뒤`)) ?? after;
+    }
     turn.after = after;
     if (before && after && before !== after) {
       try {
         const changes = await this.opts.checkpoints!.changes(before, after);
         if (changes.length) {
           const lines = await this.opts.checkpoints!.lineStat(before, after).catch(() => undefined);
-          msg.files = { before, after, changes: changes.slice(0, MAX_LISTED), total: changes.length, ...lines };
+          msg.files = { before, after, changes: changes.slice(0, MAX_LISTED), total: changes.length, ...lines, ...(ends.length ? { ends: ends.slice(0, MAX_LISTED) } : {}) };
           this.emitMessage(msg, true);
         }
       } catch {
@@ -1963,6 +2019,7 @@ export class Room implements FolderSession {
   private beginAt(turn: Turn, checkpoint: string | null | undefined): void {
     turn.edits = this.folder.edits;
     turn.before = checkpoint;
+    for (const m of turn.also ?? []) (m.checkpoint = checkpoint ?? undefined), this.emitMessage(m, true);
     if (!turn.round || this.fresh?.m !== turn.round) return;
     this.fresh.edits = turn.edits;
     turn.round.checkpoint = checkpoint ?? undefined;
@@ -1992,8 +2049,7 @@ export class Room implements FolderSession {
     if (turn.loose || (turn.after ? turn.after !== turn.before : !!turn.files)) this.fresh = undefined;
     if (!this.folder.holds(turn)) return;
     if (turn.files || (turn.after && turn.after !== turn.before)) {
-      this.folder.edits++;
-      this.folder.lastEdit = turn.after ?? undefined;
+      this.folder.edited(turn.after ?? undefined);
     }
     this.folder.release(turn);
   }
@@ -2010,8 +2066,7 @@ export class Room implements FolderSession {
     try {
       return await fn();
     } finally {
-      this.folder.edits++;
-      this.folder.lastEdit = undefined;
+      this.folder.edited();
       this.folder.release(me);
     }
   }
@@ -2046,14 +2101,18 @@ export class Room implements FolderSession {
     return r.id;
   }
 
-  /** Files whose line endings a turn turned over get them back (see lineends): the checkpoint after it is then a new one. */
-  private async sameLineEnds(turn: Turn, before: string, after: string, label: string): Promise<string> {
-    if (asksLineEnds(turn.round?.text ?? '')) return after;
+  /**
+   * Files whose line endings a turn turned over get them back (see lineends), unless they were asked for or the agent says it
+   * meant to. Which ones is told on the answer, and to the agent with its next message: it takes them for changed.
+   */
+  private async sameLineEnds(turn: Turn, before: string, after: string, answer: string): Promise<string[]> {
+    if ([turn.round, ...(turn.also ?? [])].some((m) => asksLineEnds(m?.text ?? '')) || saysLineEnds(answer)) return [];
     const held = async (files: string[]) => (this.gitRepo ? G.heldAsTheyAre(this.projectDir, files) : new Set<string>());
     const files = await this.opts.checkpoints!.sameLineEnds(before, after, held).catch(() => []);
-    if (!files.length) return after;
+    if (!files.length) return [];
     this.opts.note?.('차례', `줄바꿈을 원래대로 되돌림: ${files.length}개`);
-    return (await this.snap(label)) ?? after;
+    if (this.active) this.endsNews.set(this.active, files);
+    return files;
   }
 
   private requireCheckpoints(): Checkpoints {
@@ -2179,7 +2238,10 @@ export class Room implements FolderSession {
     if (this.asking) throw new Error('이미 다른 에이전트에게 묻는 중이야. 답을 받은 뒤에 다시 물어봐.');
     const key = targetRaw.trim().replace(/^@/, '').toLowerCase();
     const others = this.members().filter((p) => p.id !== callerId);
-    const target = others.find((p) => p.id.toLowerCase() === key || p.name.toLowerCase() === key);
+    // Its call name is its own; a shown name may be another one's call name, or that of several.
+    const named = others.filter((p) => p.name.toLowerCase() === key);
+    const target = others.find((p) => p.id.toLowerCase() === key) ?? (named.length === 1 ? named[0] : undefined);
+    if (!target && named.length > 1) throw new Error(`"${targetRaw}"이라는 이름을 쓰는 에이전트가 여럿이야. 호출 이름으로 물어봐: ${named.map((p) => p.id).join(', ')}`);
     if (!target) throw new Error(`"${targetRaw}" 에이전트가 없거나 이 대화에 참가하지 않아. 물어볼 수 있는 에이전트: ${others.map((p) => p.id).join(', ') || '(없음)'}`);
     if (this.hopsLeft <= 0) throw new Error(`이번 메시지에서 에이전트끼리 주고받는 횟수 한도(${this.settings.maxHops}회)를 다 썼어.`);
     const driver = this.mainDriver(target);
@@ -2534,14 +2596,20 @@ export class Room implements FolderSession {
       dirty: () => G.changedPaths(this.projectDir),
       uncommitted: () => G.changedInside(this.projectDir),
       commitProject: async () => {
-        const other = this.folder.editing;
-        if (other && other !== this) throw new Error(`「${other.title()}」 세션이 파일을 고치는 중이라 지금 커밋하면 고치다 만 것이 들어가요. 끝난 뒤에 시작해 주세요.`);
-        const files = await G.changedInside(this.projectDir);
-        const out = this.opts.leadsOut?.(files) ?? [];
-        if (out.length) throw new Error(`다른 곳으로 이어지는 폴더가 있어서 커밋하지 않았어요: ${out.slice(0, 5).join(', ')}. .gitignore에 넣거나 「변경」 탭에서 골라 커밋해 주세요.`);
-        const risky = this.opts.risky?.(files) ?? [];
-        if (risky.length) throw new Error(`비밀값이 들어 있을 수 있는 파일이 있어서 커밋하지 않았어요: ${risky.slice(0, 5).join(', ')}. .gitignore에 넣거나 「변경」 탭에서 골라 커밋해 주세요.`);
-        await this.inMergeOrder('커밋', () => G.commitFolder(this.projectDir, 'Ai-De: 나눠서 작업하기 전 상태'));
+        const alone = () => {
+          const other = this.folder.editing;
+          if (other && other !== this) throw new Error(`「${other.title()}」 세션이 파일을 고치는 중이라 지금 커밋하면 고치다 만 것이 들어가요. 끝난 뒤에 시작해 주세요.`);
+        };
+        const vet = (files: string[]) => {
+          const out = this.opts.leadsOut?.(files) ?? [];
+          if (out.length) throw new Error(`다른 곳으로 이어지는 폴더가 있어서 커밋하지 않았어요: ${out.slice(0, 5).join(', ')}. .gitignore에 넣거나 「변경」 탭에서 골라 커밋해 주세요.`);
+          const risky = this.opts.risky?.(files) ?? [];
+          if (risky.length) throw new Error(`비밀값이 들어 있을 수 있는 파일이 있어서 커밋하지 않았어요: ${risky.slice(0, 5).join(', ')}. .gitignore에 넣거나 「변경」 탭에서 골라 커밋해 주세요.`);
+        };
+        // Said at once, and looked at again when its turn has come: a merge or its command may take minutes.
+        alone();
+        vet(await G.changedInside(this.projectDir));
+        await this.inMergeOrder('커밋', async () => (alone(), G.commitFolder(this.projectDir, 'Ai-De: 나눠서 작업하기 전 상태', vet)));
       },
       head: () => G.headCommit(this.projectDir),
       start: (j, p) => this.startPart(j, p),
@@ -2615,7 +2683,14 @@ export class Room implements FolderSession {
         if (r.conflicts) this.queueFollowUp(t, { text: '', from: 'done', sync: { head: r.head, files: r.conflicts } });
         return !r.conflicts;
       },
-      merge: (t, opts, begin) => this.mergeTask(t.id, { ...opts, skipCheck: true, begin }, true),
+      merge: (t, opts, begin) =>
+        this.mergeTask(t.id, { ...opts, skipCheck: true, begin }, true).then(
+          () => true,
+          (e) => {
+            if (e?.code === MOVED) return false;
+            throw e;
+          },
+        ),
       settle: async (t) => {
         await this.runEnded(t);
         // Undefined when git can't tell: then it may hold something.
@@ -2747,7 +2822,7 @@ export class Room implements FolderSession {
       if (cut) throw new Error(cut);
       const left = await G.conflictMarkers(t.worktree, r.conflicts);
       if (left.length) throw new Error(`합치다가 난 충돌이 남아 있어요: ${left.join(', ')}`);
-      await G.commitAll(t.worktree, `Ai-De: ${x.title} (@${x.agentId}), 충돌 해결`, profile.name, this.keepOf(t));
+      await G.commitAll(t.worktree, `Ai-De: ${x.title} (@${x.agentId}), 충돌 해결`, profile.name, { keep: this.keepOf(t) });
       for (const f of r.conflicts) clashed.add(f);
     }
     if (clashed.size) t.clashed = [...clashed];
@@ -3072,8 +3147,13 @@ export class Room implements FolderSession {
         const left = await G.conflictMarkers(task.worktree, f.sync.files);
         if (left.length) throw new Error(`충돌 표시가 남아 있는 파일이 있어서 커밋하지 않았어요: ${left.join(', ')}`);
       }
+      // An agent may have made a branch of its own there: committed to that, the work would be in no merge.
+      if (!(await G.takeBranchBack(task.worktree, task.branch)))
+        throw new Error(`작업 폴더에 작업 브랜치(${task.branch})가 아닌 다른 것이 꺼내져 있어서 커밋하지 않았어요. 바꾼 내용은 작업 폴더에 있어요. 거기 터미널에서 git switch ${task.branch} 를 실행한 뒤 후속 지시로 이어 가 주세요.`);
       const what = f?.sync ? `최신 반영: ${task.title}` : f ? `후속: ${firstLine(f.text) || task.title}` : task.title;
-      await G.commitAll(task.worktree, `Ai-De #${task.id} (${profile.name}): ${what}`, profile.name, this.keepOf(task));
+      // Asked for, or meant: the line endings stay as the agent left them.
+      const ends = asksLineEnds(`${task.description}\n${f?.text ?? ''}`) || saysLineEnds(summary);
+      await G.commitAll(task.worktree, `Ai-De #${task.id} (${profile.name}): ${what}`, profile.name, { keep: this.keepOf(task), ends });
       // The merge commit is in: from here the task's own changes are those since the commit it took in.
       if (f?.sync) {
         task.baseCommit = f.sync.head;
@@ -3257,6 +3337,9 @@ export class Room implements FolderSession {
     }
     if (t.prUrl) throw new Error('PR을 만든 작업이라 후속 지시를 할 수 없어요. PR에서 이어 가거나 새 작업으로 맡겨 주세요.');
     if (!existsSync(t.worktree)) throw new Error(`작업 폴더가 없어요: ${t.worktree}`);
+    if ((await G.currentBranch(t.worktree).catch(() => undefined)) !== t.branch)
+      throw new Error(`작업 폴더에 작업 브랜치(${t.branch})가 아닌 다른 것이 꺼내져 있어서 이어서 할 수 없어요. 작업 폴더의 터미널에서 git switch ${t.branch} 를 실행한 뒤 다시 해 주세요.`);
+    ready();
     const profile = this.profile(t.agentId);
     if (!profile || !profile.enabled) throw new Error(`@${t.agentId} AI가 연결돼 있지 않아요`);
     const list = cleanComments(comments);
@@ -3457,6 +3540,7 @@ export class Room implements FolderSession {
     this.lock(t, 'postMerge');
     this.emitTasks();
     try {
+      if (this.disposed) return;
       const r = await this.runTaskHook(t, 'postMerge', command, this.projectDir);
       if (r.ok) this.system(`작업 #${t.id} 병합 후 명령을 마쳤어요 (${secs(r.ms)})`, true, t.id);
       else this.system(`작업 #${t.id} 병합 후 명령이 실패했어요 (${failText(r)}). 병합은 그대로예요.`, true, t.id, r.output.slice(-1500));
@@ -3491,8 +3575,9 @@ export class Room implements FolderSession {
   /**
    * Runs after the merges (and after-merge commands) already waiting. A task's merge that has to wait shows what it
    * waits for, and a cancel or discard takes it out of the line at once. Nothing more runs once the room is disposed.
+   * `next`: what comes right after it, before all that waits; asked once it has gone well, and not waited for here.
    */
-  private inMergeOrder<T>(label: string, fn: () => Promise<T>, t?: TaskInfo): Promise<T> {
+  private inMergeOrder<T>(label: string, fn: () => Promise<T>, t?: TaskInfo, next?: () => { label: string; run: () => Promise<void> } | undefined): Promise<T> {
     let gaveUp = false;
     let mine: (() => void) | undefined;
     const step = async (): Promise<T> => {
@@ -3504,25 +3589,22 @@ export class Room implements FolderSession {
         this.emitTasks();
       }
       if (this.disposed) throw new Error('프로젝트를 닫아서 하지 않았어요');
-      this.folder.mergeNow = label;
-      // Merges still waiting now wait for this one.
-      for (const id of this.mergeWaits.keys()) {
-        const w = this.tasks.find((x) => x.id === id);
-        if (w) w.waiting = `${label}이 끝나기를 기다려요`;
-      }
-      if (this.mergeWaits.size) this.emitTasks();
-      try {
-        return await fn();
-      } finally {
-        this.folder.mergeNow = undefined;
-      }
+      return this.nowMerging(label, fn);
     };
     const waits = this.folder.mergeDepth > 0;
     this.folder.mergeDepth++;
     // An after-merge command still waiting its turn has no stage on its (merged) task yet.
     this.accepting++;
-    const run = this.folder.mergeChain.then(step, step).finally(() => (this.folder.mergeDepth--, this.accepting--));
-    this.folder.mergeChain = run.catch(() => undefined);
+    const over = () => (this.folder.mergeDepth--, this.accepting--);
+    let then: ReturnType<NonNullable<typeof next>>;
+    const run = this.folder.mergeChain.then(step, step).then(
+      (r) => ((then = next?.()), then || over(), r),
+      (e) => {
+        over();
+        throw e;
+      },
+    );
+    this.folder.mergeChain = run.then(() => then && this.nowMerging(then.label, then.run).finally(over)).catch(() => undefined);
     if (!t || !waits) return run;
     let cancel!: () => void;
     const cancelled = new Promise<never>((_, reject) => (cancel = () => reject(new Error('병합 대기를 취소했어요'))));
@@ -3535,6 +3617,21 @@ export class Room implements FolderSession {
     this.mergeWaits.set(t.id, mine);
     this.emitTasks();
     return Promise.race([run, cancelled]);
+  }
+
+  /** Merges still waiting now wait for this one. */
+  private async nowMerging<T>(label: string, fn: () => Promise<T>): Promise<T> {
+    this.folder.mergeNow = label;
+    for (const id of this.mergeWaits.keys()) {
+      const w = this.tasks.find((x) => x.id === id);
+      if (w) w.waiting = `${label}이 끝나기를 기다려요`;
+    }
+    if (this.mergeWaits.size) this.emitTasks();
+    try {
+      return await fn();
+    } finally {
+      this.folder.mergeNow = undefined;
+    }
   }
 
   /** Takes a waiting merge out of the line; false when the task has none waiting. */
@@ -3587,7 +3684,7 @@ export class Room implements FolderSession {
     if (!this.taskRuns.has(id)) this.jobs.ended(t, { stopped: true });
   }
 
-  async mergeTask(id: string, opts: { skipCheck?: boolean; dropUncommitted?: boolean; begin?: () => void } = {}, byJob = false): Promise<void> {
+  async mergeTask(id: string, opts: { skipCheck?: boolean; dropUncommitted?: boolean; head?: string; begin?: () => void } = {}, byJob = false): Promise<void> {
     const t = this.findTask(id);
     if (!byJob) this.notInJob(t);
     const ready = () => {
@@ -3633,14 +3730,16 @@ export class Room implements FolderSession {
 
   /**
    * What is in a task's folder and in no commit, with what the user put where .gitignore covers it: a merge would lose it
-   * with the folder. What the check command is known to make is left out. Throws when git can't tell.
+   * with the folder. What the check command is known to make is left out: of a folder it makes, only what came up while it
+   * ran here, for the user may have put something beside that. Throws when git can't tell.
    */
   private async uncommitted(t: TaskInfo): Promise<G.Uncommitted[]> {
     if (!existsSync(t.worktree)) return [];
     const top = path.resolve(this.projectDir, ...(t.sub ? t.sub.split('/').map(() => '..') : []));
     const [edits, ignored] = await Promise.all([G.uncommitted(t.worktree, this.keepOf(t)), notMade(t.worktree, top)]);
     const known = this.checkMakes();
-    const made = (p: string) => known.some((n) => (n.endsWith('/') ? nameAgain(p).startsWith(n) : nameAgain(p) === n));
+    const came = this.cameInCheck.get(t.id);
+    const made = (p: string) => known.some((n) => (n.endsWith('/') ? !!came?.has(p) && nameAgain(p).startsWith(n) : nameAgain(p) === n));
     return [...edits.filter((x) => !(x.isNew && made(x.path))), ...ignored.map((x) => ({ ...x, isNew: true, ignored: true as const }))];
   }
 
@@ -3683,7 +3782,7 @@ export class Room implements FolderSession {
    * read and the user merges anyway. Whatever else turns up before the folder goes is asked about again. What is merged is
    * the commit there was when the user asked, or that the check passed on: one made since stops the merge.
    */
-  private async mergeNowOrLater(t: TaskInfo, opts: { skipCheck?: boolean; begin?: () => void }, known: G.Uncommitted[] | undefined): Promise<void> {
+  private async mergeNowOrLater(t: TaskInfo, opts: { skipCheck?: boolean; head?: string; begin?: () => void }, known: G.Uncommitted[] | undefined): Promise<void> {
     const hooks = this.settings.hooks;
     let after = '';
     const stopFor = (now: G.Uncommitted[], lost: G.Uncommitted[], when: string) => {
@@ -3740,7 +3839,11 @@ export class Room implements FolderSession {
             throw new Error('작업 브랜치에 새 커밋이 생겨서 병합하지 않았어요. 변경을 본 뒤에 다시 병합해 주세요.');
           }
           // Another task merged while this one's check ran: what was checked is not what would be merged.
-          if (checked && (await G.headCommit(this.projectDir)) !== checked) return true;
+          const head = checked ?? opts.head;
+          if (head && (await G.headCommit(this.projectDir)) !== head) {
+            if (checked) return true;
+            throw Object.assign(new Error('그사이 프로젝트에 새 커밋이 생겨서 병합하지 않았어요'), { code: MOVED });
+          }
           const r = await this.whileNobodyEdits(() => {
             opts.begin?.();
             return G.mergeBranch(this.projectDir, tip, `Ai-De: 작업 #${t.id} 병합 (${t.agentId}): ${t.title}`);
@@ -3763,12 +3866,12 @@ export class Room implements FolderSession {
           const committed = await G.hasUnmerged(this.projectDir, t.worktree, t.branch);
           const late = known ? await this.uncommitted(t).then((now) => now.filter((x) => !agreedTo(known!, x)), () => undefined) : [];
           const keep = committed || late?.length !== 0;
-          const left = keep ? undefined : await this.removeTaskFolder(t);
           t.status = 'merged';
           this.toldLost.delete(t.id);
           this.cameInCheck.delete(t.id);
-          // Written now, not in a second: after a crash the card would offer to merge a branch that is gone.
+          // Written now, not in a second, and before the branch goes: after a crash the card would offer to merge one that isn't there.
           this.flush();
+          const left = keep ? undefined : await this.removeTaskFolder(t);
           this.say(t, `작업 #${t.id}을 병합했어요 (@${t.agentId}): ${t.title}`, true);
           this.noteLeftover(t, left);
           if (committed) {
@@ -3777,20 +3880,20 @@ export class Room implements FolderSession {
             const what = late ? `병합하는 사이에 작업 폴더에 새 수정이 생겨서 (${namesOf(late)})` : '작업 폴더에 새 수정이 있는지 확인하지 못해서';
             this.system(`작업 #${t.id}: ${what} 폴더를 지우지 않고 남겨 뒀어요. 필요한 파일을 옮긴 뒤 직접 지워 주세요: ${t.worktree}`, false, t.id);
           }
+          after = hooks?.postMerge ?? '';
           return false;
-        }, t);
+          // Right after it: the next merge would change the project under the command (an npm install) as it runs.
+        }, t, () => (after ? { label: `작업 #${t.id}의 병합 후 명령`, run: () => this.runPostMerge(t, after) } : undefined));
         if (!moved) break;
         if (tries >= 3) throw new Error('확인하는 사이에 프로젝트가 계속 바뀌어서 병합하지 않았어요. 잠시 뒤에 다시 병합해 주세요.');
         this.system(`작업 #${t.id}: 확인하는 사이에 다른 병합이 들어와서, 최신 상태로 다시 확인해요.`, false, t.id);
       }
-      after = hooks?.postMerge ?? '';
     } finally {
-      t.stage = undefined;
+      // The command that comes after it has the task by now.
+      if (!after) t.stage = undefined;
       this.emitTasks();
       this.scheduleOverlaps();
     }
-    // Next merges wait for it: one would change the project under the command (an npm install) as it runs.
-    if (after) void this.inMergeOrder(`작업 #${t.id}의 병합 후 명령`, () => this.runPostMerge(t, after)).catch(() => undefined);
   }
 
   /**
@@ -4072,6 +4175,7 @@ export class Room implements FolderSession {
     if (t.status === 'merged' || t.status === 'discarded') return '';
     // Stopped or failed before its commit (a commit that failed, a restart): the work is only in the folder.
     if ((t.status === 'failed' || t.status === 'cancelled') && existsSync(t.worktree)) return G.folderDiff(t.worktree, t.baseCommit, this.keepOf(t));
+    await this.seeCommits(t);
     return G.diffRange(this.projectDir, t.baseCommit, t.branch);
   }
 
