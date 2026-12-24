@@ -3,7 +3,7 @@
 import { useSyncExternalStore } from 'react';
 import { closed, isUnder, moved, opened, restored, type OpenFiles } from './filetabs';
 import type { Place } from './place';
-import { drafts } from './unsaved';
+import { drafts, inEditors } from './unsaved';
 
 export interface KeptEdit {
   rel: string;
@@ -109,6 +109,15 @@ export function keepEdits(project: string, e: KeptEdit): void {
   if (!edited.delete(editKey(project, e.rel))) return;
   drafts.set(editKey(project, e.rel), e);
   tell();
+}
+/** For as long as an editor is there: what is not saved in it is kept when the page is loaded again. */
+export function watchEdits(project: string, now: () => KeptEdit | undefined): () => void {
+  const entry = (): [string, unknown] | undefined => {
+    const e = now();
+    return e && [editKey(project, e.rel), e];
+  };
+  inEditors.add(entry);
+  return () => void inEditors.delete(entry);
 }
 export const keptEdits = (project: string, rel: string): KeptEdit | undefined => kept(project).find(([, e]) => e.rel === rel)?.[1];
 export function dropKept(project: string, rel: string): void {

@@ -437,12 +437,12 @@ export class Checkpoints {
     if (log.code !== 0) return;
     const list = log.stdout.split('\n').filter(Boolean);
     let cut = keep - 1;
-    for (let i = cut + 1; i < list.length; i++) if (now - Number(list[i].slice(41)) * 1000 <= KEEP_DAYS * DAY_MS) cut = i;
+    for (let i = cut + 1; i < list.length; i++) if (now - Number(list[i].split(' ')[1]) * 1000 <= KEEP_DAYS * DAY_MS) cut = i;
     const drop = cut < list.length - 1;
     if (drop) {
       // git's list of commits to take for the first ones: what came before them is no longer part of the history.
       const file = path.join(this.store, 'shallow');
-      writeFileSync(file + '.new', list[cut].slice(0, 40) + '\n', 'utf8');
+      writeFileSync(file + '.new', list[cut].split(' ')[0] + '\n', 'utf8');
       renameSync(file + '.new', file);
       // Kept by stores made before that was turned off.
       rmSync(path.join(this.store, 'logs'), { recursive: true, force: true });

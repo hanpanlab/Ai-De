@@ -7,7 +7,7 @@ import { callAt } from '../core/mention';
 import { QUICK_EMOJI, shownSoFar, withoutAsk } from '../core/reactions';
 import { canRetry, cardAsks, proposing } from '../core/now';
 import { listens, MAX_ATTACHMENTS, type AgentProfile, type Attachment, type ChatMessage, type PermissionRequestInfo, type PlanEntry, type ReplyTo, type ToolDetail, type ToolEvent, type TurnStep } from '../core/types';
-import { token } from './api';
+import { page, token } from './api';
 import { Boundary } from './Boundary';
 import { FilesChip, UserRestore } from './Checkpoints';
 import { Chevron, Icon, type IconName } from './icons';
@@ -961,6 +961,8 @@ function Composer({ profiles, next, onFree }: { profiles: AgentProfile[]; /** Th
   const attach = async (files: File[]) => {
     const images = files.filter((f) => f.type.startsWith('image/'));
     if (files.length && !images.length) toast('이미지 파일만 첨부할 수 있어요');
+    // Making a large one smaller takes a while, and another folder may be open by then.
+    const inProject = page.project;
     // As many as one message takes. What is in the box is counted for each: another paste may be on its way too.
     for (const [i, f] of images.entries()) {
       const tmp = `pending-${Math.random()}`;
@@ -972,7 +974,7 @@ function Composer({ profiles, next, onFree }: { profiles: AgentProfile[]; /** Th
       }
       try {
         const img = await prepareImage(f);
-        const saved = await act<Attachment>('attach.add', img);
+        const saved = await act<Attachment>('attach.add', { ...img, inProject });
         setAtts((a) => (saved ? a.map((x) => (x.id === tmp ? saved : x)) : a.filter((x) => x.id !== tmp)));
       } catch (e: any) {
         setAtts((a) => a.filter((x) => x.id !== tmp));

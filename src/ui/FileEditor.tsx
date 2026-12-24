@@ -5,7 +5,7 @@ import { createEditor, type EditorHandle } from './codemirror';
 import { EmptyState } from './Mascot';
 import { Icon } from './icons';
 import { tabNames } from './filetabs';
-import { closeFiles, dropKept, hasEdits, keepEdits, keptEdits, renameFiles, setEdited, showFile, takePlace, useOpenFiles } from './openfiles';
+import { closeFiles, dropKept, hasEdits, keepEdits, keptEdits, renameFiles, setEdited, showFile, takePlace, useOpenFiles, watchEdits } from './openfiles';
 import { placeIn, type Place } from './place';
 import { findAgain } from './FindText';
 import { bumpFs, useApp, useFsVersion } from './util';
@@ -182,10 +182,14 @@ function FileEditor({ project, rel, hidden }: { project: string; rel: string; hi
 
   useEffect(() => {
     void load(rel);
+    const edits = () => (dirtyRef.current && dataRef.current ? { rel, text: ed.current?.getText() ?? startText.current, mtimeMs: dataRef.current.mtimeMs } : undefined);
+    const unwatch = watchEdits(project, edits);
     return () => {
       turn.current++;
+      unwatch();
       // The panel was closed or another project is open. (A file that is closed has let go of its edits before this.)
-      if (dirtyRef.current && dataRef.current) keepEdits(project, { rel, text: ed.current?.getText() ?? startText.current, mtimeMs: dataRef.current.mtimeMs });
+      const e = edits();
+      if (e) keepEdits(project, e);
     };
   }, []);
 
@@ -320,7 +324,7 @@ function FileEditor({ project, rel, hidden }: { project: string; rel: string; hi
   };
 
   const remove = async () => {
-    const ok = await confirm({ title: '파일 삭제', body: `${rel}\n휴지통으로 옮길까요? 휴지통에서 되살릴 수 있어요.`, ok: '휴지통으로', danger: true });
+    const ok = await confirm({ title: '파일 삭제', body: `${rel}\n휴지통으로 옮길까요? 휴지통에서 되살릴 수 있어요.${dirtyRef.current || hasEdits(project, rel) ? '\n\n저장하지 않은 편집은 사라져요.' : ''}`, ok: '휴지통으로', danger: true });
     if (!ok) return;
     const r = await act('fs.delete', { rel });
     if (r !== undefined) {
@@ -335,6 +339,8 @@ function FileEditor({ project, rel, hidden }: { project: string; rel: string; hi
     await load(rel);
   };
 
+  /** Edits kept for a file that isn't there any more, by this name. */
+  const left = loadErr ? keptEdits(project, rel) : undefined;
   return (
     <div className="file-editor" hidden={hidden}>
       <div className="tab-tools">
@@ -372,7 +378,20 @@ function FileEditor({ project, rel, hidden }: { project: string; rel: string; hi
         </div>
       )}
       {loadErr ? (
-        <div className="hint">열지 못했어요: {loadErr}</div>
+        <>
+          <div className="hint">열지 못했어요: {loadErr}</div>
+          {left && (
+            <>
+              <div className="note warn-note" style={{ margin: '6px 0' }}>
+                저장하지 않은 글은 남아 있어요. 파일 이름이 바뀌었거나 지워졌다면 글을 복사해서 새 자리에 붙여 넣어 주세요.{' '}
+                <button className="btn small" onClick={() => void navigator.clipboard.writeText(left.text).then(() => toast('글을 복사했어요', 'info'), () => toast('복사하지 못했어요. 아래 글을 직접 골라서 복사해 주세요.'))}>
+                  글 복사
+                </button>
+              </div>
+              <PlainText text={left.text} />
+            </>
+          )}
+        </>
       ) : !data ? (
         <div className="hint">불러오는 중…</div>
       ) : data.binary ? (

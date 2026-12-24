@@ -27,7 +27,8 @@ type Phase =
   | { at: 'methods'; methods: LoginMethod[]; note?: string }
   | { at: 'pick'; models: string[]; model: string }
   | { at: 'done'; id: string; models?: string[] }
-  | { at: 'error'; text: string };
+  /** `methods`: the ways to log in there are, when it was a login that failed. */
+  | { at: 'error'; text: string; methods?: LoginMethod[] };
 
 const MANUAL_NOTE = '로그인을 마쳤으면 「확인」을 눌러 주세요.';
 
@@ -155,12 +156,14 @@ function Connect({ v, hidden, onAway, onBack, onEnd }: { v: Provider; hidden: bo
   };
   useEffect(() => stop, []);
 
-  const fail = (id: string, e: any) => {
-    if (turn.current === id) setPhase({ at: 'error', text: String(e?.message ?? e) });
+  const fail = (id: string, e: any, methods?: LoginMethod[]) => {
+    if (turn.current === id) setPhase({ at: 'error', text: String(e?.message ?? e), methods });
   };
 
   /** Puts the agent in the list, switched on. */
   const save = async (id: string, profile: AgentProfile, models?: string[], key?: { name: string; value: string }) => {
+    // Stopped while the check was on its way back.
+    if (turn.current !== id) return;
     await call('agents.save', { profiles: withProfile(now.current, profile), key });
     if (turn.current === id) setPhase({ at: 'done', id: profile.id, models });
   };
@@ -210,7 +213,7 @@ function Connect({ v, hidden, onAway, onBack, onEnd }: { v: Provider; hidden: bo
       if (r.notYet) return setPhase({ at: 'methods', methods, note: `로그인했지만 아직 쓸 수 없어요 (${m.name}).\n${r.notYet}` });
       await save(id, profile);
     } catch (e) {
-      fail(id, e);
+      fail(id, e, methods);
     }
   };
 
@@ -248,7 +251,7 @@ function Connect({ v, hidden, onAway, onBack, onEnd }: { v: Provider; hidden: bo
 
   const [key, setKey] = useState('');
   // An agent that is there already may keep its key under a name of its own.
-  const ref = connectedProfile(profiles, v, w).apiKeyRef;
+  const ref = connectedProfile(profiles, v, w, { newKey: !!key.trim() }).apiKeyRef;
   const keySaved = !!ref && state.secretNames.includes(ref);
   const keyToSave = () => (key.trim() && ref ? { name: ref, value: key.trim() } : undefined);
 
@@ -256,7 +259,7 @@ function Connect({ v, hidden, onAway, onBack, onEnd }: { v: Provider; hidden: bo
     const id = begin();
     setPhase({ at: 'check' });
     try {
-      const profile = connectedProfile(now.current, v, w);
+      const profile = connectedProfile(now.current, v, w, { newKey: !!key.trim() });
       const r = await call<{ models: { id: string }[] }>('agents.check', { profile, apiKey: key.trim(), checkId: id });
       if (turn.current !== id) return;
       const all = r.models.map((m) => m.id);
@@ -292,7 +295,7 @@ function Connect({ v, hidden, onAway, onBack, onEnd }: { v: Provider; hidden: bo
     const models = phase.at === 'pick' ? phase.models : undefined;
     try {
       const baseUrl = w.kind === 'local' ? servers?.find((x) => x.id === server)?.baseUrl : undefined;
-      const profile = connectedProfile(now.current, v, w, { model, baseUrl });
+      const profile = connectedProfile(now.current, v, w, { model, baseUrl, newKey: !!key.trim() });
       await save(id, profile, models, keyToSave());
       setKey('');
       // The sidebar's model list comes from a check.
@@ -562,9 +565,16 @@ function Connect({ v, hidden, onAway, onBack, onEnd }: { v: Provider; hidden: bo
             <>
               <div className="guide-note bad">{phase.text}</div>
               {(account || w.kind === 'local') && (
-                <button className="btn" onClick={account ? startAccount : () => void find()}>
-                  {account ? '다시 하기' : '다시 찾기'}
-                </button>
+                <div className="ai-row">
+                  <button className="btn" onClick={account ? startAccount : () => void find()}>
+                    {account ? '다시 하기' : '다시 찾기'}
+                  </button>
+                  {(phase.methods?.length ?? 0) > 1 && (
+                    <button className="btn ghost" onClick={() => setPhase({ at: 'methods', methods: phase.methods! })}>
+                      다른 방법으로 로그인
+                    </button>
+                  )}
+                </div>
               )}
             </>
           )}

@@ -101,8 +101,11 @@ export function summarizer(profiles: AgentProfile[], settings: RoomSettings): st
 export type Hit = { sessionId: string; title: string; messageId: string; author: string; ts: number; snippet: string };
 /** What is found in the sessions of the open folder; null while nothing is looked for, or not known yet. */
 export function useSessionHits(query: string): Hit[] | null {
-  const { act } = useApp();
+  const { state, act } = useApp();
   const [hits, setHits] = useState<Hit[] | null>(null);
+  const dir = state.room?.projectDir;
+  // They are the open folder's.
+  useEffect(() => setHits(null), [dir]);
   useEffect(() => {
     const q = query.trim();
     setHits((was) => (q ? was : null));
@@ -113,7 +116,7 @@ export function useSessionHits(query: string): Hit[] | null {
       gone = true;
       window.clearTimeout(t);
     };
-  }, [query]);
+  }, [query, dir]);
   return hits;
 }
 

@@ -16,10 +16,14 @@ function restore(): [string, unknown][] {
   }
 }
 
+/** What editors that are there now hold, as the drafts they would leave: a reload of the page takes them away without a word. */
+export const inEditors = new Set<() => [string, unknown] | undefined>();
+
 window.addEventListener('pagehide', () => {
   try {
+    const open = [...inEditors].map((e) => e()).filter((x) => x !== undefined);
     // A picture still on its way to the server has nobody waiting for it after the reload.
-    const list = [...drafts].map(([k, v]) => [k, k.endsWith(':atts') ? (v as { pending?: boolean }[]).filter((a) => !a.pending) : v]);
+    const list = [...new Map([...drafts, ...open])].map(([k, v]) => [k, k.endsWith(':atts') ? (v as { pending?: boolean }[]).filter((a) => !a.pending) : v]);
     if (list.length) sessionStorage.setItem(KEPT, JSON.stringify(list));
   } catch {
     /* too much for the browser to keep */

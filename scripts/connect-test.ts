@@ -99,6 +99,12 @@ const way = (id: string, kind: string) => of(id).ways.find((w) => w.kind === kin
   check(beside.id === 'gpt-2' && beside.name === 'GPT' && !beside.instructions && both.length === 2 && both[0] === own, "connecting an AI never takes the place of the user's own agent that has its name", JSON.stringify(beside));
   check(agentOf([own], of('gpt')) === undefined && agentOf(both, of('gpt')) === beside && connectedProfile(both, of('gpt'), way('gpt', 'api')).id === 'gpt-2', 'the one beside it is the AI\'s from then on', agentOf(both, of('gpt'))?.id);
   check(agentOf([{ ...own, baseUrl: way('gpt', 'api').connection.baseUrl! }, { ...beside, enabled: true }], of('gpt'))?.id === 'gpt', 'with the AI\'s own agent there, another numbered one is not taken for it');
+  // A program of the user's own under the name; one the app put in, or found on PATH, is the AI's.
+  const prog: AgentProfile = { ...gpt, id: 'gpt', name: '우리 회사 봇', command: 'C:\\tools\\bot.exe', args: ['--acp'], instructions: '짧게' };
+  check(connectedProfile([prog], of('gpt'), way('gpt', 'cli')).id === 'gpt-2' && connectedProfile([{ ...prog, command: '$claude-acp' }], of('gpt'), way('gpt', 'cli')).id === 'gpt', "nor of a program of the user's own that has its name");
+  const env = { ...apiGpt, apiKeyRef: 'env:OPENAI_API_KEY' };
+  const [typed, untyped] = [true, false].map((newKey) => connectedProfile([env], of('gpt'), way('gpt', 'api'), { newKey }).apiKeyRef);
+  check(!!typed && typed === way('gpt', 'api').connection.apiKeyRef && untyped === env.apiKeyRef, 'a new key is the one that is used from then on, where one from the environment was', `${typed} ${untyped}`);
   const keyed = connectedProfile([{ ...apiGpt, apiKeyRef: 'my-openai' }], of('gpt'), way('gpt', 'api'));
   const unkeyed = connectedProfile([{ ...apiGpt, apiKeyRef: undefined }], of('gpt'), way('gpt', 'api'));
   check(keyed.apiKeyRef === 'my-openai' && unkeyed.apiKeyRef === way('gpt', 'api').connection.apiKeyRef, 'a key is kept under the name its agent reads', `${keyed.apiKeyRef}, ${unkeyed.apiKeyRef}`);

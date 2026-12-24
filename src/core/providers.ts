@@ -313,8 +313,12 @@ export function usesWay(p: AgentProfile, w: Way): boolean {
 /** Which AI an agent is, by what it connects through; undefined for one of the user's own making. */
 export const providerOf = (p: AgentProfile): Provider | undefined => PROVIDERS.find((v) => v.ways.some((w) => usesWay(p, w)));
 
-/** One of the user's own making that only has this AI's name: it talks to an address that isn't this AI's. */
-const another = (p: AgentProfile, v: Provider): boolean => p.driver === 'api' && !!trimUrl(p.baseUrl) && !v.ways.some((w) => usesWay(p, w));
+/**
+ * One of the user's own making that only has this AI's name: it talks to an address that isn't this AI's, or starts a
+ * program that is neither this AI's nor one the app has put in itself ($…).
+ */
+const another = (p: AgentProfile, v: Provider): boolean =>
+  (p.driver === 'api' ? !!trimUrl(p.baseUrl) : p.driver === 'acp' && !!p.command?.trim() && !p.command.startsWith('$')) && !v.ways.some((w) => usesWay(p, w));
 
 /** The user's agent for this AI: one that is on, else the one under its name. */
 export function agentOf(profiles: AgentProfile[], v: Provider): AgentProfile | undefined {
@@ -337,13 +341,15 @@ function freeId(profiles: AgentProfile[], id: string): string {
  * the same agent (name, colour, instructions) connected the new way; or a new one, which never takes the place of one of
  * the user's own that has the AI's name.
  */
-export function connectedProfile(profiles: AgentProfile[], v: Provider, w: Way, pick: { model?: string; baseUrl?: string } = {}): AgentProfile {
+export function connectedProfile(profiles: AgentProfile[], v: Provider, w: Way, pick: { model?: string; baseUrl?: string; newKey?: boolean } = {}): AgentProfile {
   const old = agentOf(profiles, v);
   const same = !!old && usesWay(old, w);
   const c = structuredClone(w.connection);
   const base: AgentProfile = same
     ? { ...old, enabled: true, ...(c.apiKeyRef && !old.apiKeyRef ? { apiKeyRef: c.apiKeyRef } : {}) }
     : { id: old?.id ?? freeId(profiles, v.id), name: old?.name ?? v.name, color: old?.color ?? v.color, enabled: true, ...(old?.instructions ? { instructions: old.instructions } : {}), ...c };
+  // A key that was typed in can't be kept in the PC's environment, where this one's was read from until now.
+  if (pick.newKey && c.apiKeyRef && base.apiKeyRef?.startsWith('env:')) base.apiKeyRef = c.apiKeyRef;
   if (pick.baseUrl) base.baseUrl = pick.baseUrl;
   if (pick.model !== undefined) base.model = pick.model;
   return withoutApiName(base);

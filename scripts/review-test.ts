@@ -352,8 +352,19 @@ if (mine()) {
   const id = await cp.snapshot('one');
   writeFileSync(path.join(dir, 'a.txt'), 'two');
   const n = await cp.preview(id!).then((x) => String(x.changes.length), (e) => e.message);
+  // The old ones go, and what is left can still be gone back to.
+  const ids: string[] = [];
+  for (let i = 0; i < 6; i++) {
+    writeFileSync(path.join(dir, 'a.txt'), `v${i}`);
+    ids.push((await cp.snapshot(`v${i}`))!);
+  }
+  await cp.clean({ keep: 3, now: Date.now() + 90 * 24 * 60 * 60 * 1000 });
+  const left = await cp.preview(ids[4]).then((x) => String(x.changes.length), (e) => e.message);
+  writeFileSync(path.join(dir, 'a.txt'), 'later');
+  const later = await cp.snapshot('later');
   delete process.env.GIT_CONFIG_GLOBAL;
   check(n === '1', 'a point to go back to works where git uses SHA-256', `${id?.length} ${n}`);
+  check(left === '1' && later?.length === 64, 'and still does once the old ones were cleaned up', `${left} ${later?.length}`);
 }
 
 // A change of more than is taken from a program, and one git can't tell.

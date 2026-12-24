@@ -105,17 +105,22 @@ const askAgain = () => {
 
 /** The project and the session this page shows. A request says them, so that one meant for a session never lands in another. */
 export const page: { project?: string; session?: string } = {};
+/** How often the server has told what it has open, and at which of them each project was. */
+let news = 0;
+const toldAt = new Map<string, number>();
 
 export async function call<T = any>(action: string, body: Record<string, unknown> = {}): Promise<T> {
   // The server is a hidden program, so Windows would put that window behind this one. The app window has the
   // foreground now (the user just clicked), so it tells Windows to let the next window come up in front.
   if (OUTSIDE.has(action)) (window as any).chrome?.webview?.postMessage('outside');
+  const before = news;
   let j = await send(action, { inProject: page.project, inSession: page.session, ...body });
   if (j.later) j = await answerOf(j.later);
   if (!j.ok) {
     throw Object.assign(new Error(j.error ?? '알 수 없는 오류'), { code: j.code as string | undefined, detail: j.detail as string | undefined });
   }
-  if (action === 'project.open' && typeof j.result === 'string' && j.result !== page.project) {
+  // Told of already, and another one since: another window has opened that.
+  if (action === 'project.open' && typeof j.result === 'string' && j.result !== page.project && (toldAt.get(j.result) ?? 0) <= before) {
     page.project = j.result;
     // Not known yet: what is asked until the news of it comes is for the one the server has open.
     page.session = undefined;
@@ -151,6 +156,8 @@ export function connectEvents(onEvent: (ev: any) => void, onStatus: (connected: 
         if (ev.type === 'state') {
           page.project = ev.state?.room?.projectDir;
           page.session = ev.state?.room?.sessionId;
+          news++;
+          if (page.project) toldAt.set(page.project, news);
         }
         if (ev.type === 'answer') void fetchAnswer(ev.id);
         else onEvent(ev);

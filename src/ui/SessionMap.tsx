@@ -384,8 +384,9 @@ export function SessionMap({ open, onOpen, onStart, onFolder }: MapProps) {
       <section
         ref={box}
         className="map"
-        aria-label="세션 지도"
-        tabIndex={-1}
+        role="group"
+        aria-label="세션 지도 (화살표로 옮기고 +와 -로 크기를 바꿔요)"
+        tabIndex={0}
         onKeyDown={byHand}
         onPointerDown={down}
         onPointerMove={move}
@@ -421,7 +422,7 @@ export function SessionMap({ open, onOpen, onStart, onFolder }: MapProps) {
               const top = Math.min(...cells.map((c) => c[1]));
               const left = Math.min(...cells.filter((c) => c[1] === top).map((c) => c[0]));
               const mine = rooms.filter((r) => r.dir === s.dir);
-              const [works, waits] = [mine.filter((r) => r.look.seats.some((x) => x.doing === 'work')).length, mine.filter((r) => urgency(state, r.x, r.now) !== undefined).length];
+              const [works, waits] = [mine.filter((r) => Object.values(r.now?.agents ?? {}).some((a) => a.doing === 'work')).length, mine.filter((r) => urgency(state, r.x, r.now) !== undefined).length];
               const fresh = mine.filter((r) => r.says.tone === 'new').length;
               const past = list.find((o) => o.dir === s.dir)!.past;
               return (
