@@ -86,7 +86,7 @@
 
 **Claude · GPT · Gemini · Grok · DeepSeek · Kimi · Qwen · Mistral · OpenRouter · 내 컴퓨터의 AI**(Ollama, LM Studio)
 
-쓰던 계정으로 로그인하거나 API 키를 넣어요. AI마다 되는 방법은 [설명서의 표](docs/GUIDE.md#ai-연결)에 있어요.
+쓰던 계정으로 로그인하거나 API 키를 넣어요. AI마다 되는 방법은 [설명서의 표](docs/GUIDE.md#추가할-수-있는-ai)에 있어요.
 
 ## 더 알아보기
 

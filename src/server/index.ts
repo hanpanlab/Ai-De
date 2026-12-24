@@ -325,6 +325,8 @@ function bridgeCaller(token: string): [session: string, agentId: string] | undef
   return given.length === want.length && timingSafeEqual(given, want) ? JSON.parse(Buffer.from(who, 'base64url').toString()) : undefined;
 }
 const clients = new Set<http.ServerResponse>();
+/** What each of them calls itself. */
+const windows = new Map<http.ServerResponse, string>();
 let everConnected = false;
 /** Windows that were told another one stays, and when: on their way out, they don't count as that other one. */
 const leaving = new Map<string, number>();
@@ -355,11 +357,31 @@ let restarting = false;
 /** The commands of their own the user was told an update would end. */
 let told = new Set<string>();
 
-/** `stopCommands`: the user was shown those, and lets the restart end them. One started since is asked about too. */
-async function applyUpdate(stopCommands: boolean): Promise<{ restarting: boolean }> {
+/** Asked of the other windows: what they hold that is saved nowhere. One that says nothing for two seconds has nothing. */
+let unsavedAsk: { id: string; left: Set<string>; lost: Set<string>; done: () => void } | undefined;
+async function unsavedElsewhere(win: string): Promise<string[]> {
+  const left = new Set([...windows.values()].filter((w) => w && w !== win));
+  if (!left.size) return [];
+  const ask = { id: randomUUID(), left, lost: new Set<string>(), done: (): void => undefined };
+  const all = new Promise<void>((r) => (ask.done = r));
+  unsavedAsk = ask;
+  broadcast({ type: 'unsaved', ask: ask.id });
+  await Promise.race([all, new Promise((r) => setTimeout(r, 2000))]);
+  return [...ask.lost];
+}
+
+/**
+ * `stopCommands`: the user was shown those, and lets the restart end them. One started since is asked about too.
+ * `win`: the window that asks; what the others hold unsaved is told of unless `loseOthers`.
+ */
+async function applyUpdate(stopCommands: boolean, win: string, loseOthers: boolean): Promise<{ restarting: boolean }> {
   // Stopping the project mid-merge or mid-command would leave it half done (a merge with its folder gone, a command
   // nobody can stop).
   if (app.busy()) throw new Error('AI가 응답 중이거나 병렬 작업·명령이 돌고 있어요. 끝나거나 중단한 뒤에 업데이트해 주세요.');
+  if (win && !loseOthers) {
+    const lost = await unsavedElsewhere(win);
+    if (lost.length) throw Object.assign(new Error(`다른 창에 저장하지 않은 것이 있어요: ${lost.join(', ')}\n업데이트하면 앱이 다시 시작되면서 사라질 수 있어요.`), { code: 'UNSAVED' });
+  }
   const agreed = stopCommands ? told : new Set<string>();
   const others = async () => {
     const now = await app.userCommands();
@@ -531,7 +553,13 @@ const actions: Record<string, Handler> = {
   state: () => fullState(),
   answer: (b) => fetchAnswer(String(b.id ?? '')),
   'update.check': () => updater.check(),
-  'update.apply': (b) => applyUpdate(b.stopCommands === true),
+  'update.apply': (b) => applyUpdate(b.stopCommands === true, String(b.win ?? ''), b.loseOthers === true),
+  'window.unsaved': (b) => {
+    // Every window hears the question, also the one that asks: its own it has shown the user itself.
+    if (unsavedAsk?.id !== b.ask || !unsavedAsk?.left.delete(String(b.win ?? ''))) return;
+    for (const x of Array.isArray(b.lost) ? b.lost : []) unsavedAsk.lost.add(String(x).slice(0, 200));
+    if (!unsavedAsk.left.size) unsavedAsk.done();
+  },
   'project.open': async (b) => {
     await app.openProject(String(b.dir ?? ''), b.trustGit === true, typeof b.session === 'string' ? b.session : undefined);
     return app.projectDir;
@@ -749,6 +777,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
     unsentSetup = undefined;
     clients.add(res);
     const win = String(url.searchParams.get('w') ?? '');
+    windows.set(res, win);
     everConnected = true;
     if (windowOpened === 'edge') loadingDone();
     if (idleTimer) clearTimeout(idleTimer);
@@ -757,6 +786,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
     req.on('close', () => {
       clearInterval(ping);
       clients.delete(res);
+      windows.delete(res);
       leaving.delete(win);
       scheduleIdleExit();
     });

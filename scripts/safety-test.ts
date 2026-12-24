@@ -887,12 +887,13 @@ async function gitUpdate(): Promise<void> {
   const seed = path.join(base, 'update', 'seed');
   const copy = path.join(base, 'update', 'app');
   mkdirSync(path.join(seed, 'scripts'), { recursive: true });
-  repo(seed, { 'version.txt': '1\n', 'package.json': '{"name":"x","version":"1.0.0"}\n', 'scripts/build.mjs': "import { appendFileSync } from 'node:fs';\nappendFileSync('builds.txt', 'built\\n');\n", '.gitignore': 'builds.txt\n' });
+  repo(seed, { 'version.txt': '1\n', 'package.json': '{"name":"x","version":"1.0.0"}\n', 'scripts/build.mjs': "import { appendFileSync, copyFileSync, mkdirSync } from 'node:fs';\nappendFileSync('builds.txt', 'built\\n');\nconst d = process.env.AI_DE_DIST;\nmkdirSync(d + '/ui', { recursive: true });\ncopyFileSync('version.txt', d + '/ui/v.txt');\n", '.gitignore': 'builds.txt\ndist/\n' });
   git(seed, 'clone', '-q', '--bare', seed, remote);
   git(seed, 'remote', 'add', 'origin', remote);
   git(seed, 'clone', '-q', remote, copy);
   const release = (v: string) => (writeFileSync(path.join(seed, 'version.txt'), v), git(seed, 'commit', '-qam', `v${v.trim()}`), git(seed, 'push', '-q', 'origin', 'main'));
   const builds = () => (existsSync(path.join(copy, 'builds.txt')) ? readFileSync(path.join(copy, 'builds.txt'), 'utf8').split('\n').filter(Boolean).length : 0);
+  const page = () => (existsSync(path.join(copy, 'dist', 'ui', 'v.txt')) ? readFileSync(path.join(copy, 'dist', 'ui', 'v.txt'), 'utf8').trim() : '');
   const up = new Updater(copy, () => undefined);
   let stopped = 0;
   const stop = async () => void stopped++;
@@ -911,10 +912,12 @@ async function gitUpdate(): Promise<void> {
   calls = 0;
   const e2 = await up.apply(stop, busyAfter(1)).then(() => '', (e) => String(e.message));
   check(/작업이 돌기/.test(e2) && builds() === 2 && up.info.unfinished === true && up.info.error === e2, 'work that began during the build holds the restart back', `${e2} builds=${builds()}`);
+  check(page() === '2', 'and the page stays the one that belongs to the server that goes on', page());
   await up.check();
   check(up.info.behind === 0 && up.info.unfinished === true, 'the panel still offers to finish it');
   const r2 = await up.apply(stop, () => undefined);
   check(r2.kind === 'restart' && !up.info.unfinished && readFileSync(path.join(copy, 'version.txt'), 'utf8').trim() === '3', 'applying again finishes and restarts', JSON.stringify(r2));
+  check(page() === '3' && !existsSync(path.join(copy, 'dist', 'next')), 'with the new page in place', page());
   check((await up.apply(stop, () => undefined)).kind === 'none', 'and then there is nothing left to do');
 }
 
@@ -1198,9 +1201,27 @@ async function terminals(): Promise<void> {
     await sleep(500);
     busy = await names();
   }
+  // What PowerShell runs by itself is no other program. Once it is over, the prompt is back.
+  const ps = await t.open(dir, 'powershell', 80, 24);
+  const inShell = async () => (await t.running()).some((x) => x.id === ps.id);
+  const till = async (on: boolean) => {
+    for (let i = 0, same = 0; i < 80 && same < 3; i++) {
+      await sleep(300);
+      same = (await inShell()) === on ? same + 1 : 0;
+      if (same === 3) return true;
+    }
+    return false;
+  };
+  const ready = await till(false);
+  const first = t.commandId(ps.id);
+  t.input(ps.id, 'Start-Sleep 8\r');
+  const during = await till(true);
+  const second = t.commandId(ps.id);
+  const after = await till(false);
+  check(ready && during && after && first !== second, 'and so does one the shell runs by itself, until its prompt is back', [ready, during, after, first, second].join());
   check(open.length >= 2 && idle === '' && busy === all, 'a terminal counts as busy while a command runs in it, not at its prompt', `prompt: ${idle || 'none'}, command: ${busy} of ${all}`);
   // A window that missed some output gets it from the copy: each piece says where it starts, the copy where it ends.
-  const joined = t.list().map((c) => {
+  const joined = t.list().filter((c) => c.info.id !== ps.id).map((c) => {
     const mine = pieces.filter((p) => p.id === c.info.id);
     const whole = mine.map((p) => p.data).join('');
     let at = 0;

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { call } from './api';
+import { call, windowId } from './api';
 import { editedFiles } from './openfiles';
 import { Mascot } from './Mascot';
 import { longDraft, unsavedForms } from './unsaved';
@@ -34,13 +34,18 @@ export function UpdatePanel({ onClose }: { onClose: () => void }) {
     setFailed(false);
     gone.current = undefined;
     from.current = state.buildId;
-    for (let stopCommands = false; ; stopCommands = true) {
+    for (let stopCommands = false, loseOthers = false; ; ) {
       try {
-        const r = await call<{ restarting: boolean }>('update.apply', { stopCommands });
+        const r = await call<{ restarting: boolean }>('update.apply', { stopCommands, loseOthers, win: windowId });
         return void (r?.restarting && setRestarting(true));
       } catch (e: any) {
-        if (e?.code !== 'COMMANDS') return toast(e);
-        if (!(await confirm({ title: '돌고 있는 명령', body: e.message, ok: '멈추고 업데이트', danger: true }))) return;
+        if (e?.code === 'UNSAVED') {
+          if (!(await confirm({ title: '저장 안 한 내용', body: e.message, ok: '그래도 업데이트', danger: true }))) return;
+          loseOthers = true;
+        } else if (e?.code === 'COMMANDS') {
+          if (!(await confirm({ title: '돌고 있는 명령', body: e.message, ok: '멈추고 업데이트', danger: true }))) return;
+          stopCommands = true;
+        } else return toast(e);
       }
     }
   };

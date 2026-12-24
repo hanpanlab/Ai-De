@@ -1,6 +1,8 @@
 @echo off
 rem Ai-De launcher: installs and builds when needed, then starts the local server hidden. The server opens an Edge app window.
-cd /d "%~dp0"
+set "AI_DE_HERE=%~dp0"
+rem A folder on the network can't be the current one: it gets a drive letter for as long as this runs.
+if "%AI_DE_HERE:~0,2%"=="\\" (pushd "%~dp0" || exit /b 1) else cd /d "%~dp0"
 rem npm writes this file last: without it an install was cut short.
 if not exist "node_modules\.package-lock.json" (
   echo Installing dependencies...
@@ -18,5 +20,5 @@ echo Building...
 call npm run build || exit /b 1
 :run
 rem The folder goes in a variable: written into the command, a ' in its name would end the text there.
-set "AI_DE_HERE=%~dp0"
-powershell -NoProfile -WindowStyle Hidden -Command "$s = '\"' + $env:AI_DE_HERE + 'dist\server.js\"'; $env:AI_DE_HERE = $null; Start-Process -FilePath node -ArgumentList $s -WindowStyle Hidden"
+powershell -NoProfile -WindowStyle Hidden -Command "$s = '\"' + $env:AI_DE_HERE + 'dist\server.js\"'; $a = @{}; if ($env:AI_DE_HERE.StartsWith('\\')) { $a.WorkingDirectory = $env:AI_DE_HERE }; $env:AI_DE_HERE = $null; Start-Process -FilePath node -ArgumentList $s -WindowStyle Hidden @a"
+if "%AI_DE_HERE:~0,2%"=="\\" popd

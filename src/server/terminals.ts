@@ -49,6 +49,16 @@ interface Term {
   tail?: string;
   /** A control code cut off at the end of the last output, read together with the next. */
   carry?: string;
+  /**
+   * What the shell runs by itself (Copy-Item, copy) is no program of its own to count: something runs from the user's
+   * Enter until the prompt is back. `prompts`: its prompt was known for one before the first Enter.
+   */
+  last: string;
+  lastCut?: string;
+  prompts?: boolean;
+  entered?: boolean;
+  /** How many lines were entered: another command in the same terminal is another one to ask about. */
+  enters: number;
 }
 
 /**
@@ -140,7 +150,7 @@ export class Terminals {
     }) as ChildProcessWithoutNullStreams;
     const info: TermInfo = { id, shell: shell.id, title: `${shell.name} ${++this.count}${opts.label ? ` · ${opts.label}` : ''}`, cwd, alive: true, taskId: opts.taskId, command: opts.command?.trim() || undefined };
     const lines = (opts.command ?? '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-    const t: Term = { info, proc, decoder: new StringDecoder('utf8'), chunks: [], size: 0, pending: '', sent: 0, typeLater: lines.length ? lines.map((l) => l + '\r').join('') : undefined };
+    const t: Term = { info, proc, decoder: new StringDecoder('utf8'), chunks: [], size: 0, pending: '', sent: 0, last: '', enters: 0, typeLater: lines.length ? lines.map((l) => l + '\r').join('') : undefined };
     this.terms.set(id, t);
     if (t.typeLater) t.typeMax = setTimeout(() => this.typeNow(t), TYPE_MAX);
     proc.stdout.on('data', (d: Buffer) => this.out(t, t.decoder.write(d)));
@@ -172,7 +182,25 @@ export class Terminals {
   async running(): Promise<TermInfo[]> {
     const open = [...this.terms.values()].filter((t) => t.info.alive);
     const busy = await Promise.all(open.map((t) => this.programs(t).then((n) => n === undefined || n > (t.info.shell === 'bash' ? 2 : 1))));
-    return open.filter((_, i) => busy[i]).map((t) => t.info);
+    return open.filter((t, i) => busy[i] || (t.prompts && t.entered)).map((t) => t.info);
+  }
+
+  /** Which command that is, for one told of before: another one entered since is not the same. */
+  commandId(id: string): string {
+    return `${id}#${this.terms.get(id)?.enters ?? 0}`;
+  }
+
+  /** Follows the last line of a terminal, to know whether its shell waits at the prompt. */
+  private follow(t: Term, s: string): void {
+    // The end says it all, and there can be a lot of output.
+    const raw = (t.lastCut ?? '') + s.slice(-2000);
+    const cut = raw.match(CUT_CONTROL);
+    t.lastCut = cut && cut[0].length < 1024 ? cut[0] : undefined;
+    const text = (cut ? raw.slice(0, raw.length - cut[0].length) : raw).replace(CONTROL, '');
+    t.last = (t.last + text).slice(-300).split(/[\r\n]/).pop()!;
+    if (!PROMPT_END.test(t.last.trimEnd())) return;
+    if (!t.enters) t.prompts = true;
+    t.entered = false;
   }
 
   /** How many programs run in a terminal, its shell included (Git Bash is two). Undefined without an answer. */
@@ -190,6 +218,7 @@ export class Terminals {
 
   private out(t: Term, s: string): void {
     if (!s) return;
+    this.follow(t, s);
     if (t.typeLater) {
       // Control codes don't count: the prompt is text. One cut in two by the pipe waits for its other half.
       const raw = (t.carry ?? '') + s;
@@ -234,6 +263,11 @@ export class Terminals {
   input(id: string, data: string): void {
     const t = this.terms.get(id);
     if (!t?.info.alive || !data) return;
+    if (/[\r\n]/.test(data)) {
+      t.enters++;
+      t.entered = true;
+      t.last = '';
+    }
     // In parts: the terminal host takes a part over 1MB for a broken pipe and ends, shell and all.
     for (let at = 0; at < data.length; ) {
       let end = Math.min(at + INPUT_PART, data.length);

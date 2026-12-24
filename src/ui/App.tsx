@@ -255,6 +255,8 @@ export function App() {
       connectEvents(
         (ev) => {
           if (/^(pty|term)/.test(ev.type)) lookAtCommands();
+          // Another window is about to update the app, which may close this one.
+          if (ev.type === 'unsaved') return void call('window.unsaved', { ask: ev.ask, win: windowId, lost: [...unsavedNow(), ...(longDraft() ? ['쓰고 있던 글'] : [])] }).catch(() => undefined);
           return ptyEvent(ev) || setupEvent(ev) || dispatch({ type: 'event', ev });
         },
         (c) => {

@@ -2342,7 +2342,7 @@ export class App {
   async userCommands(): Promise<{ ids: string[]; names: string[] }> {
     const open = await this.ptys.running();
     const names = open.map((t) => t.title);
-    return { ids: [...open.map((t) => t.id), ...this.terms.keys()], names: this.terms.size ? [...names, `명령 탭 (${this.terms.size}개)`] : names };
+    return { ids: [...open.map((t) => this.ptys.commandId(t.id)), ...this.terms.keys()], names: this.terms.size ? [...names, `명령 탭 (${this.terms.size}개)`] : names };
   }
 
   /** What stops when the app ends, for the question before it does. */

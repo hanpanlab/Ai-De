@@ -5,14 +5,16 @@ import { cpSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 
 const watch = process.argv.includes('--watch');
 const version = process.env.AI_DE_VERSION || JSON.parse(readFileSync('package.json', 'utf8')).version;
-mkdirSync('dist/ui', { recursive: true });
-cpSync('src/ui/index.html', 'dist/ui/index.html');
-cpSync('installer/ai-de.ico', 'dist/ui/favicon.ico');
+// An update builds beside the version that runs (server/updater.ts).
+const dist = process.env.AI_DE_DIST || 'dist';
+mkdirSync(`${dist}/ui`, { recursive: true });
+cpSync('src/ui/index.html', `${dist}/ui/index.html`);
+cpSync('installer/ai-de.ico', `${dist}/ui/favicon.ico`);
 // Pictures (the mascot), served from /assets/.
-cpSync('src/ui/assets', 'dist/ui/assets', { recursive: true });
+cpSync('src/ui/assets', `${dist}/ui/assets`, { recursive: true });
 
 // The settings the app starts Qwen Code with (core/providers.ts).
-cpSync('src/core/qwen-settings.json', 'dist/qwen-settings.json');
+cpSync('src/core/qwen-settings.json', `${dist}/qwen-settings.json`);
 
 // The commit this build came from: Ai-De.cmd rebuilds when it differs from HEAD, and open windows reload when it changes.
 let buildId;
@@ -28,7 +30,7 @@ const server = {
   platform: 'node',
   format: 'esm',
   target: 'node22',
-  outfile: 'dist/server.js',
+  outfile: `${dist}/server.js`,
   packages: 'external',
   sourcemap: true,
   define: { __APP_VERSION__: JSON.stringify(version) },
@@ -42,7 +44,7 @@ const bridge = {
   platform: 'node',
   format: 'esm',
   target: 'node22',
-  outfile: 'dist/mcp-bridge.js',
+  outfile: `${dist}/mcp-bridge.js`,
   logLevel: 'info',
 };
 
@@ -52,7 +54,7 @@ const ui = {
   platform: 'browser',
   format: 'esm',
   target: 'es2022',
-  outdir: 'dist/ui',
+  outdir: `${dist}/ui`,
   jsx: 'automatic',
   minify: !watch,
   sourcemap: true,
@@ -68,5 +70,5 @@ if (watch) {
   console.log('watching…');
 } else {
   await Promise.all([esbuild.build(server), esbuild.build(ui), esbuild.build(bridge)]);
-  writeFileSync('dist/BUILD_ID', buildId + '\n');
+  writeFileSync(`${dist}/BUILD_ID`, buildId + '\n');
 }

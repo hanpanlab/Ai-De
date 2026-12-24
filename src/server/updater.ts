@@ -10,7 +10,7 @@ import { createReadStream, createWriteStream, existsSync, mkdirSync, readdirSync
 import os from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
-import { rm, rmdir } from 'node:fs/promises';
+import { cp, rm, rmdir } from 'node:fs/promises';
 import { pipeline } from 'node:stream/promises';
 import { endAt, programPath } from '../core/proc';
 
@@ -437,10 +437,17 @@ export class Updater {
       }
 
       this.say('빌드하는 중…');
-      const b = await exec(process.execPath, ['scripts/build.mjs'], this.appRoot, 300000);
+      // Beside the version that runs: held back below, a page loaded anew must not be one this server doesn't know.
+      const next = path.join(this.appRoot, 'dist', 'next');
+      await rm(next, { recursive: true, force: true, maxRetries: 3 });
+      const b = await exec(process.execPath, ['scripts/build.mjs'], this.appRoot, 300000, { ...process.env, AI_DE_DIST: 'dist/next' });
       if (b.code !== 0) throw new Error(`빌드 실패:\n${firstLines(b.out, 12)}`);
       // Before pendingFile goes: held back here, applying again builds once more and restarts.
       await stillFree();
+      if (existsSync(next)) {
+        await cp(next, path.join(this.appRoot, 'dist'), { recursive: true, force: true });
+        await rm(next, { recursive: true, force: true, maxRetries: 3 }).catch(() => undefined);
+      }
       try {
         unlinkSync(this.pendingFile);
       } catch {

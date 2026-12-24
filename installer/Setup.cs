@@ -115,6 +115,12 @@ static class Setup
             string p = Path.Combine(Dir, name);
             if (Directory.Exists(p) || File.Exists(p)) return name;
         }
+        // Uninstalling takes this one along. Left over from an install, it holds the AI programs' folders and nothing else.
+        string tools = Path.Combine(Dir, "tools");
+        if (File.Exists(tools)) return "tools";
+        if (Directory.Exists(tools))
+            foreach (string p in Directory.GetFileSystemEntries(tools))
+                if (Array.IndexOf(new string[] { "claude", "codex", "agy", "grok", "kimi", "qwen" }, Path.GetFileName(p)) < 0 || !Directory.Exists(p)) return "tools";
         return null;
     }
 
