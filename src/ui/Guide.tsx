@@ -15,7 +15,7 @@ type StepId = 'hello' | 'folder' | 'ai' | 'git' | 'done';
 const STEPS: { id: StepId; label: string }[] = [
   { id: 'hello', label: '시작' },
   { id: 'folder', label: '폴더' },
-  { id: 'ai', label: 'AI 연결' },
+  { id: 'ai', label: 'AI 추가' },
   { id: 'git', label: 'git·GitHub' },
   { id: 'done', label: '대화' },
 ];
@@ -99,7 +99,7 @@ export function Guide({ hidden, onClose, onAway }: { hidden: boolean; onClose: (
                 <b>폴더</b> AI가 함께 작업할 곳
               </li>
               <li>
-                <b>AI 연결</b> Claude, GPT, Gemini, Grok, 내 컴퓨터의 AI까지
+                <b>AI 추가</b> Claude, GPT, Gemini, Grok, 내 컴퓨터의 AI까지
               </li>
               <li>
                 <b>git·GitHub</b> 바뀐 기록 남기기 (건너뛰어도 돼요)
@@ -131,8 +131,8 @@ export function Guide({ hidden, onClose, onAway }: { hidden: boolean; onClose: (
 
         {/* Kept while another step shows, so an install or a login going on here is not lost. */}
         <div className="guide-body" hidden={step !== 'ai'}>
-          <h2>쓸 AI를 연결해 주세요</h2>
-          <p>하나만 연결해도 되고, 나중에 더 넣어도 돼요. 로그인은 각 회사의 페이지에서 하고, 앱은 비밀번호를 보지 않아요.</p>
+          <h2>함께할 AI를 추가해 주세요</h2>
+          <p>하나만 추가해도 되고, 나중에 더 넣어도 돼요. 로그인은 각 회사의 페이지에서 하고, 앱은 비밀번호를 보지 않아요.</p>
           <AiConnect hidden={hidden || step !== 'ai'} onAway={onAway} onManual={() => openAgent('new')} />
         </div>
 
@@ -224,7 +224,7 @@ export function Guide({ hidden, onClose, onAway }: { hidden: boolean; onClose: (
                 나중에 하기
               </button>
               <button className="btn primary" onClick={() => setStep(missing[0])}>
-                {missing[0] === 'folder' ? '폴더 고르기' : 'AI 연결하기'}
+                {missing[0] === 'folder' ? '폴더 고르기' : 'AI 추가하기'}
               </button>
             </>
           ) : step === 'done' ? (

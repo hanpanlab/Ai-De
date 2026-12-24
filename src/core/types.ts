@@ -557,13 +557,25 @@ export interface RoomSnapshot {
   asking?: { from: string; to: string };
   /** Why turn checkpoints are off for this project, if they are. */
   checkpointsOff?: string;
+  /** How full the context of each agent is that has answered in its present session here. */
+  context: Record<string, ContextInfo>;
+}
+
+export interface ContextInfo {
+  used?: number;
+  size?: number;
+  cost?: UsageInfo['cost'];
+  /** The agent can shorten it. */
+  can?: boolean;
+  /** Shortened since its last answer: how much is left is known with the next one. */
+  short?: boolean;
 }
 
 /**
  * saving: the state of the files is being kept, before the turn or after it. starting: the agent's program is. files:
- * another session is changing the project's files, and this turn wants to.
+ * another session is changing the project's files, and this turn wants to. shortening: no turn, the agent shortens its context.
  */
-export type TurnStep = 'saving' | 'starting' | 'files';
+export type TurnStep = 'saving' | 'starting' | 'files' | 'shortening';
 
 export type RoomEvent =
   | { type: 'message'; message: ChatMessage }
@@ -577,6 +589,7 @@ export type RoomEvent =
   | { type: 'permissions'; permissions: PermissionRequestInfo[] }
   | { type: 'status'; activeAgentId?: string; step?: TurnStep; waitsFor?: string; queue: string[]; asking?: { from: string; to: string } }
   | { type: 'settings'; settings: RoomSettings }
+  | { type: 'context'; context: Record<string, ContextInfo> }
   | { type: 'agent-log'; agentId: string; line: string };
 
 export interface PermissionAsk {
@@ -688,6 +701,10 @@ export interface AgentDriver {
    * (the agent doesn't offer that model live, or going back to its default), and the driver has to start over.
    */
   setModel?(model: string | undefined): Promise<boolean>;
+  /** Whether the running session has something the agent can shorten (see compact). */
+  canCompact?(): boolean;
+  /** The agent sums up what its session remembers and goes on with that. False when it was stopped; throws when it didn't work. */
+  compact?(): Promise<boolean>;
   /** What the started session offers (ACP agents). */
   describe?(): { agent: string; models: { id: string; name: string }[]; currentModel?: string; modes: string[]; images: boolean };
 }

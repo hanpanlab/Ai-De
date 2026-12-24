@@ -2716,6 +2716,76 @@ if (mine()) {
 }
 
 if (mine()) {
+  console.log('\nHow full a context is, and making room in it');
+  let shorten: () => Promise<boolean> = async () => true;
+  let halt!: () => void;
+  const steps: string[] = [];
+  const told: unknown[] = [];
+  const t = await makeRoom(
+    'context',
+    { mode: 'chat', memberIds: ['a', 'b'], executorIds: ['a'] },
+    {
+      a: (_p, _r, n, { ev }) => (ev.onUsage?.({ used: 164_000, size: 200_000 }), ev.onUsage?.({ cost: { amount: n / 10, currency: 'USD' } }), 'A야'),
+      b: (_p, _r, _n, { ev }) => (ev.onUsage?.({ used: 20_000, size: 200_000 }), 'B야'),
+    },
+    {
+      onDriver: (d) => Object.assign(d, { canCompact: () => d.profile.id === 'a', compact: () => shorten(), cancel: async () => halt?.() }),
+      onEvent: (ev) => {
+        if (ev.type === 'status' && ev.step) steps.push(`${ev.activeAgentId}:${ev.step}`);
+        if (ev.type === 'context') told.push(ev.context);
+      },
+    },
+  );
+  const now = () => t.room.snapshot().context;
+  const err = (ids: string[]) => t.room.compact(ids).then(() => '', (e) => e.message as string);
+  check(!Object.keys(now()).length && /줄일 수 없어요/.test(await err(['a'])), 'nothing is known, and there is nothing to shorten, before the first answer');
+  await t.post('파인애플');
+  check(now().a.used === 164_000 && now().a.size === 200_000 && now().a.cost?.amount === 0.1 && now().a.can === true && now().b.used === 20_000 && now().b.can === false && told.length > 0, 'each one says how full its context is, and who can shorten it', JSON.stringify(now()));
+
+  const said = t.agentMsgs().length;
+  steps.length = 0;
+  await t.room.compact(['a']);
+  check(now().a.short === true && now().a.used === undefined && now().a.can === false && steps.includes('a:shortening') && t.agentMsgs().length === said && t.systemMsgs().at(-1)!.startsWith('A의 컨텍스트를 줄였어요.') && !t.room.isBusy(), 'shortened: a line says so, the conversation stays, and how full it is comes with the next answer', JSON.stringify(now().a));
+  const first = t.drivers.a.prompts[0];
+  await t.post('이어서');
+  const p = t.drivers.a.prompts.at(-1)!;
+  check(p.slice(0, 80) === first.slice(0, 80) && !p.includes('파인애플') && !p.includes('[이전 대화 기록]') && p.includes('이어서') && now().a.used === 164_000 && !now().a.short, 'the app tells it again how to work here, and nothing of the conversation twice', p.slice(0, 80));
+  check(t.drivers.b.prompts.at(-1)!.slice(0, 80) !== t.drivers.b.prompts[0].slice(0, 80), 'the other one is told nothing again');
+
+  check(/B은\(는\) 여기서 줄일 수 없어요/.test(await err(['a', 'b'])) && now().a.used === 164_000, 'with one that cannot, none is shortened');
+  shorten = async () => {
+    throw new Error('아직 짧아요');
+  };
+  const why = await err(['a']);
+  check(why === 'A의 컨텍스트를 줄이지 못했어요. 아직 짧아요' && now().a.used === 164_000 && !t.room.isBusy(), 'one that fails says why and changes nothing', why);
+
+  // Stopped, with a message waiting: that is answered after it, and no line says it was shortened.
+  const lines = () => t.systemMsgs().filter((x) => x.includes('줄였어요')).length;
+  const before = lines();
+  shorten = () => new Promise((r) => (halt = () => r(false)));
+  const run = err(['a']);
+  await until(() => t.room.snapshot().step === 'shortening', 'it starts');
+  check(/답하는 중이에요/.test(await err(['a'])), 'not twice at once');
+  t.room.stop();
+  check((await run) === '' && lines() === before && now().a.used === 164_000, 'a stopped one changes nothing');
+  shorten = () => new Promise((r) => (halt = () => r(true)));
+  const again = err(['a']);
+  await until(() => t.room.snapshot().step === 'shortening', 'it starts again');
+  const count = t.drivers.a.prompts.length;
+  t.room.postUser('기다린 말');
+  await sleep(60);
+  check(t.drivers.a.prompts.length === count, 'a message sent meanwhile waits');
+  halt();
+  await again;
+  await until(() => t.drivers.a.prompts.length > count, 'then it is answered');
+  await t.settled();
+  check(t.drivers.a.prompts.at(-1)!.includes('기다린 말'), 'and is answered after it');
+  await t.room.restartAgents();
+  check(!Object.keys(now()).length, 'with its session, what is known about its context ends');
+  await t.room.dispose();
+}
+
+if (mine()) {
   console.log('\nA long answer drawn in parts');
   const draw = (t: string) => renderToStaticMarkup(createElement(Markdown, { remarkPlugins: [remarkGfm] }, t));
   const words = '긴 글을 채우는 말이야. '.repeat(20);
@@ -2925,7 +2995,7 @@ if (mine()) {
 if (mine()) {
   const m = (author: string, text: string, more: Partial<ChatMessage> = {}): ChatMessage => ({ id: `${author}${text}`, ts: 1, author, kind: 'text', text, ...more });
   const room = (messages: ChatMessage[], more: Record<string, unknown> = {}) =>
-    nowOf({ projectDir: '', settings: { mode: 'chat', memberIds: ['a', 'b'], executorIds: ['a'], listenerIds: ['b'] } as unknown as RoomSettings, messages, tasks: [], permissions: [], queue: [], isGitRepo: false, ...more });
+    nowOf({ projectDir: '', settings: { mode: 'chat', memberIds: ['a', 'b'], executorIds: ['a'], listenerIds: ['b'] } as unknown as RoomSettings, messages, tasks: [], permissions: [], queue: [], isGitRepo: false, context: {}, ...more });
   const idle = room([m('user', '해 줘'), m('a', '다 했어요.')]);
   check(!idle.wait && !Object.keys(idle.agents).length && idle.quiet?.join() === 'b', 'a session at rest waits for nothing', JSON.stringify(idle));
   const asks = [m('user', '해 줘'), m('a', '둘 중에 골라 주세요.\n\n**어느 쪽으로 할까요?**')];

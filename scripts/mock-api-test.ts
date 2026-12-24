@@ -53,6 +53,10 @@ const seen: { openai: any[]; anthropic: { headers: http.IncomingHttpHeaders; bod
 const server = http.createServer(async (req, res) => {
   const body = await readBody(req);
   res.setHeader('Content-Type', 'application/json');
+  if (body.model === 'refuse') {
+    res.statusCode = 400;
+    return void res.end(JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', message: '받지 않아요' } }));
+  }
   if (req.url?.startsWith('/v1/chat/completions')) {
     seen.openai.push(body);
     const last = body.messages[body.messages.length - 1];
@@ -159,6 +163,29 @@ const noop = () => undefined;
   check('anthropic: fallbacks=default, effort=high', first?.body.fallbacks === 'default' && first?.body.output_config?.effort === 'high');
   const second = seen.anthropic[1]?.body;
   check('anthropic: 두 번째 요청에 assistant 블록 원본 + tool_result', second?.messages?.[1]?.content?.[1]?.type === 'tool_use' && second?.messages?.[2]?.content?.[0]?.type === 'tool_result');
+}
+
+// 4a. Its summary takes the place of the conversation; one that fails leaves everything as it was.
+for (const apiFormat of ['openai', 'anthropic'] as const) {
+  const p: AgentProfile = { id: 'x', name: 'X', color: '#000', enabled: true, driver: 'api', apiFormat, baseUrl: `http://127.0.0.1:${port}${apiFormat === 'openai' ? '/v1' : ''}`, model: 'mock-model', apiKeyRef: 'x' };
+  const d = new ApiDriver(p, dir, getSecret, noop);
+  await d.setRole('leader');
+  const empty = d.canCompact();
+  await d.prompt('파인애플 하나', events([]));
+  await d.prompt('파인애플 둘', events([]));
+  const last = (): any[] => (apiFormat === 'openai' ? seen.openai.at(-1).messages.filter((m: any) => m.role !== 'system') : seen.anthropic.at(-1)!.body.messages);
+  d.profile = { ...p, model: 'refuse' };
+  const why = await d.compact().then(() => '', (e) => String(e?.message ?? e));
+  d.profile = p;
+  const kept = (d as any).history().length;
+  const run = d.compact();
+  const twice = await d.compact().then(() => '', (e) => String(e?.message ?? e));
+  const ok = await run;
+  await d.prompt('그다음', events([]));
+  const text = JSON.stringify(last());
+  check(`${apiFormat}: 줄이면 앞의 대화 대신 요약만 보냄`, !empty && ok && !text.includes('파인애플') && text.includes('네가 요약한 것') && last()[1].role === 'assistant' && JSON.stringify(last()[2]).includes('그다음'), text.slice(0, 200));
+  check(`${apiFormat}: 줄이지 못하면 대화가 그대로 남음`, !!why && kept === 8, `${why} ${kept}`);
+  check(`${apiFormat}: 줄이는 동안 또 줄이지 않음`, /지금은 줄일 수 없어요/.test(twice), twice);
 }
 
 // 4b. The conversation so far is kept at Anthropic's own address only: elsewhere the field may be refused. (Nothing leaves

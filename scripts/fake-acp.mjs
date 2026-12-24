@@ -31,6 +31,8 @@
 //             is chosen; with FAKE_ACP_LOGGED_OUT set, choosing it fails too
 //   slowlogin lists one login that never ends (a browser login the user doesn't finish)
 //   mcpauth   session/new with MCP servers fails with -32000 and an MCP server's auth error; without them it works
+//   compact   lists a command that shortens its context, as Claude Code and Codex do; the second time there is nothing to
+//             shorten, and the third is held until it is stopped
 //   quota     each prompt fails with -32000 "Quota exceeded" (not a login), and there is no auth/status
 //   promptauth opens a session logged out (as Claude Code's adapter does) and fails each prompt with -32000
 //             "Authentication required", unless the file FAKE_ACP_AUTH_FILE existed when the process started: it reads
@@ -53,6 +55,7 @@ const update = (text) => send({ jsonrpc: '2.0', method: 'session/update', params
 let pending = null;
 let timer = null;
 let prompts = 0;
+let compacted = 0;
 let cwd = process.cwd();
 let model = 'fast';
 let current = 'auto';
@@ -115,7 +118,16 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     if (process.env.FAKE_ACP_MCP) writeFileSync(process.env.FAKE_ACP_MCP, JSON.stringify(m.params?.mcpServers ?? []));
     const result = { sessionId: 's1', modes: { currentModeId: 'auto', availableModes: modes } };
     if (mode === 'rich') result.models = { currentModelId: model, availableModels: [{ modelId: 'fast', name: 'Fast' }, { modelId: 'smart', name: 'Smart' }] };
+    if (mode === 'compact') raw({ sessionUpdate: 'available_commands_update', availableCommands: [{ name: 'review', description: 'x' }, { name: 'compact', description: 'x' }] });
     return send({ jsonrpc: '2.0', id: m.id, result });
+  }
+  if (m.method === 'session/prompt' && mode === 'compact' && m.params.prompt[0].text === '/compact') {
+    const n = ++compacted;
+    raw({ sessionUpdate: 'tool_call', toolCallId: `k${n}`, title: 'Compact conversation', kind: 'think', status: 'in_progress' });
+    if (n === 3) return void (pending = m.id);
+    if (n === 2) update('Not enough messages to compact.');
+    raw({ sessionUpdate: 'tool_call_update', toolCallId: `k${n}`, status: n === 2 ? 'failed' : 'completed' });
+    return send({ jsonrpc: '2.0', id: m.id, result: { stopReason: 'end_turn' } });
   }
   // Claude Code's adapter after Claude Code itself ended ("lost" in its second answer, "lostidle" after its first).
   if (gone && String(m.method).startsWith('session/') && m.id !== undefined)

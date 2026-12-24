@@ -1,10 +1,9 @@
 // Who takes part in this conversation, and as what: the first button under the message box. Its panel also holds what
-// belongs to one AI (model, how full its context is, its settings) and the way to connect another.
-import { useMemo } from 'react';
-import { listens, type AgentProfile, type UsageInfo } from '../core/types';
+// belongs to one AI (its model, its settings) and the way to add another.
+import { listens, type AgentProfile } from '../core/types';
 import { Icon } from './icons';
 import { PopButton } from './Menu';
-import { agentIcon, Avatar, membersOf, money, ROLE_LABEL, roleOf, tokens, usageText, useApp } from './util';
+import { agentIcon, Avatar, membersOf, ROLE_LABEL, roleOf, useApp } from './util';
 
 /** Pictures on the button; more members than this are only counted. */
 const STACK = 4;
@@ -17,7 +16,7 @@ export function MembersControl() {
     return (
       <button type="button" className="ctl cta" onClick={openConnect}>
         <Icon name="plus" />
-        AI 연결하기
+        AI 추가하기
       </button>
     );
   const settings = state.room.settings;
@@ -56,18 +55,12 @@ export function MembersControl() {
 function Members({ members, close }: { members: AgentProfile[]; close: () => void }) {
   const { state, openConnect } = useApp();
   const profiles = state.config?.profiles ?? [];
-  // Each agent's latest context report in this conversation.
-  const usage = useMemo(() => {
-    const out = new Map<string, UsageInfo>();
-    for (const m of state.room?.messages ?? []) if (!m.side && m.usage && (m.usage.used || m.usage.cost || m.usage.output)) out.set(m.author, m.usage);
-    return out;
-  }, [state.room?.messages]);
   return (
     <>
       <div className="pop-title">이 세션에 참가하는 AI</div>
       {/* In the order they answer in, which joining and leaving doesn't change: a row never jumps from under the mouse. */}
       {profiles.map((p) => (
-        <Member key={p.id} p={p} on={members.includes(p)} usage={usage.get(p.id)} close={close} />
+        <Member key={p.id} p={p} on={members.includes(p)} close={close} />
       ))}
       {members.some((p) => listens(state.room!.settings, p.id)) && <div className="hint quiet-note">듣기인 AI는 대화를 듣고 있다가 @이름으로 부르면 답해요.</div>}
       <hr />
@@ -80,14 +73,14 @@ function Members({ members, close }: { members: AgentProfile[]; close: () => voi
         }}
       >
         <Icon name="plus" size={14} />
-        AI 연결하기
+        AI 추가하기
       </button>
     </>
   );
 }
 
-function Member({ p, on, usage, close }: { p: AgentProfile; on: boolean; usage?: UsageInfo; close: () => void }) {
-  const { state, act, openAgent } = useApp();
+function Member({ p, on, close }: { p: AgentProfile; on: boolean; close: () => void }) {
+  const { state, openAgent } = useApp();
   const room = state.room!;
   const busy = room.activeAgentId === p.id;
   const waiting = !busy && room.queue.includes(p.id);
@@ -105,7 +98,6 @@ function Member({ p, on, usage, close }: { p: AgentProfile; on: boolean; usage?:
         {on && (
           <span className="m-sub">
             {models.length ? <ModelPick p={p} models={models} busy={busy} /> : <span className="m-model">{p.model || (p.driver === 'acp' ? 'CLI' : 'API')}</span>}
-            {usage && <ContextMeter u={usage} />}
           </span>
         )}
       </div>
@@ -122,17 +114,25 @@ function Member({ p, on, usage, close }: { p: AgentProfile; on: boolean; usage?:
         <Icon name="sliders" size={14} />
       </button>
       {on && <RoleChip p={p} />}
-      <button
-        type="button"
-        className={`toggle ${on ? 'on' : ''}`}
-        role="switch"
-        aria-checked={on}
-        aria-label={`${p.name} 참가`}
-        title={busy ? '답하는 중에는 내보낼 수 없어요' : on ? '이 세션에서 내보내기' : '이 세션에 참가시키기'}
-        disabled={busy}
-        onClick={() => void act('room.member', { id: p.id, on: !on })}
-      />
+      <JoinSwitch p={p} on={on} />
     </div>
+  );
+}
+
+export function JoinSwitch({ p, on }: { p: AgentProfile; on: boolean }) {
+  const { state, act } = useApp();
+  const busy = state.room!.activeAgentId === p.id;
+  return (
+    <button
+      type="button"
+      className={`toggle ${on ? 'on' : ''}`}
+      role="switch"
+      aria-checked={on}
+      aria-label={`${p.name} 참가`}
+      title={busy ? '답하는 중에는 내보낼 수 없어요' : on ? '이 세션에서 내보내기' : '이 세션에 참가시키기'}
+      disabled={busy}
+      onClick={() => void act('room.member', { id: p.id, on: !on })}
+    />
   );
 }
 
@@ -144,7 +144,7 @@ const PARTS = {
 } as const;
 
 /** What the agent may do here, and how to change it: a choice in group chat, who leads in the other modes. */
-function RoleChip({ p }: { p: AgentProfile }) {
+export function RoleChip({ p }: { p: AgentProfile }) {
   const { state, act } = useApp();
   const s = state.room!.settings;
   const role = roleOf(state.config?.profiles ?? [], s, p.id);
@@ -201,22 +201,5 @@ function ModelPick({ p, models, busy }: { p: AgentProfile; models: { id: string;
         </option>
       ))}
     </select>
-  );
-}
-
-function ContextMeter({ u }: { u: UsageInfo }) {
-  const pct = u.used && u.size ? Math.min(100, (u.used / u.size) * 100) : undefined;
-  return (
-    <span className="ctx-meter" title={usageText(u)}>
-      {pct !== undefined && (
-        <span className="bar">
-          <span style={{ width: `${pct}%`, background: pct > 85 ? 'var(--err)' : pct > 60 ? 'var(--warn)' : 'var(--accent)' }} />
-        </span>
-      )}
-      <span className="t">
-        {pct !== undefined ? `${Math.round(pct)}%` : u.used ? tokens(u.used) : ''}
-        {u.cost ? ` · ${money(u.cost)}` : ''}
-      </span>
-    </span>
   );
 }

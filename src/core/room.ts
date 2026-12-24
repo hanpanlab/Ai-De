@@ -49,6 +49,7 @@ import {
   type ToolDetail,
   type ToolEvent,
   type TurnStep,
+  type ContextInfo,
   shortError,
   toldError,
 } from './types';
@@ -547,6 +548,8 @@ export class Room implements FolderSession {
   private schedulesStarting = new Map<string, Promise<TaskInfo[]>>();
   private cursor = new Map<string, number>();
   private introduced = new Set<string>();
+  /** How full each agent's context is in the session it has here; gone when that ends. */
+  private context = new Map<string, ContextInfo>();
   /** Instructions each agent's session last received, to re-send them after an edit. */
   private insSeen = new Map<string, string>();
   /** Likewise what it was told of its role, which changes with the way of working and who takes part. */
@@ -681,6 +684,7 @@ export class Room implements FolderSession {
       queue: this.queue.map((q) => q.agentId),
       isGitRepo: this.gitRepo,
       asking: this.asking,
+      context: this.contexts(),
       checkpointsOff: this.opts.checkpoints ? this.opts.checkpoints.disabled : '이 방에는 되돌리기 저장소가 없어요',
     };
   }
@@ -751,6 +755,14 @@ export class Room implements FolderSession {
   /** The session whose turn changes files, while a turn here waits for that. */
   private get waitsFor(): string | undefined {
     return this.step === 'files' ? this.folder.editing?.title() : undefined;
+  }
+
+  private contexts(): Record<string, ContextInfo> {
+    return Object.fromEntries([...this.context].map(([id, c]) => [id, { ...c, can: !c.short && !!this.drivers.get(id)?.canCompact?.() }]));
+  }
+
+  private emitContext(): void {
+    this.emit({ type: 'context', context: this.contexts() });
   }
 
   private emitStatus(): void {
@@ -1199,7 +1211,7 @@ export class Room implements FolderSession {
       this.system(
         this.profiles.some((p) => p.enabled)
           ? '이 대화에 참가하는 AI가 없어요. 입력창 아래의 「참가자 고르기」에서 골라 주세요.'
-          : '연결된 AI가 없어요. 입력창 아래의 「AI 연결하기」에서 쓸 AI를 연결해 주세요.',
+          : '연결된 AI가 없어요. 입력창 아래의 「AI 추가하기」에서 쓸 AI를 추가해 주세요.',
       );
       return;
     }
@@ -1284,17 +1296,11 @@ export class Room implements FolderSession {
   async oneOff(agentId: string, text: string): Promise<string> {
     const profile = this.profile(agentId);
     if (!profile || !this.isMember(agentId)) throw new Error('이 대화에 참가하는 AI를 골라 주세요');
-    if (this.turnRunning() || this.pumping) throw new Error('AI가 답하는 중이에요. 끝나거나 ■ 중단한 뒤에 해 주세요.');
+    this.idle();
     const driver = this.mainDriver(profile);
-    const turn = newTurn();
-    this.turn = turn;
-    this.pumping = true;
-    this.active = profile.id;
-    this.activeDriver = driver;
-    this.step = 'starting';
-    this.emitStatus();
-    let out = '';
-    try {
+    return this.apart(async (turn) => {
+      this.at(profile.id, driver, 'starting');
+      let out = '';
       await Promise.race([driver.start(), turn.wake]);
       if (turn.stopped) throw new Error('중단했어요');
       await Promise.race([driver.setRole('advisor'), turn.wake]);
@@ -1311,6 +1317,61 @@ export class Room implements FolderSession {
       );
       if (turn.stopped || r.stopReason === 'cancelled') throw new Error('중단했어요');
       return directives(out).text.trim();
+    });
+  }
+
+  /**
+   * These agents shorten what they remember of this conversation, one after the other; the conversation itself stays as
+   * it is. Only when the room is idle, like oneOff.
+   */
+  async compact(agentIds: string[]): Promise<void> {
+    this.idle();
+    const who = agentIds.map((id) => {
+      const [profile, driver] = [this.profile(id), this.drivers.get(id)];
+      if (!profile || !this.isMember(id)) throw new Error('이 대화에 참가하는 AI를 골라 주세요');
+      if (!driver?.canCompact?.()) throw new Error(`${profile.name}은(는) 여기서 줄일 수 없어요. 요약해서 새 세션으로 이어가 주세요.`);
+      return { profile, driver };
+    });
+    if (!who.length) throw new Error('줄일 AI를 골라 주세요');
+    await this.apart(async (turn) => {
+      for (const { profile, driver } of who) {
+        if (turn.stopped) return;
+        this.at(profile.id, driver, 'shortening');
+        const done = await driver.compact!().catch((e) => {
+          throw new Error(`${profile.name}의 컨텍스트를 줄이지 못했어요. ${String(e?.message ?? e).slice(0, 300)}`);
+        });
+        if (!done) return;
+        // The app's own words to it went with the rest: they come again with its next turn, the conversation doesn't.
+        this.introduced.delete(profile.id);
+        this.insSeen.delete(profile.id);
+        this.roleSeen.delete(profile.id);
+        const was = this.context.get(profile.id);
+        this.context.set(profile.id, { size: was?.size, cost: was?.cost, short: true });
+        this.emitContext();
+        this.system(`${profile.name}의 컨텍스트를 줄였어요. 앞의 대화는 요약해서 기억하고 있어요.`);
+      }
+    });
+  }
+
+  /** Throws while a turn runs or waits. */
+  private idle(): void {
+    if (this.turnRunning() || this.pumping) throw new Error('AI가 답하는 중이에요. 끝나거나 ■ 중단한 뒤에 해 주세요.');
+  }
+
+  private at(id: string, driver: AgentDriver, step: TurnStep): void {
+    this.active = id;
+    this.activeDriver = driver;
+    this.step = step;
+    this.emitStatus();
+  }
+
+  /** Something the agents do that is no turn of the conversation: messages posted meanwhile wait, and ■ 중단 stops it. */
+  private async apart<T>(work: (turn: Turn) => Promise<T>): Promise<T> {
+    const turn = newTurn();
+    this.turn = turn;
+    this.pumping = true;
+    try {
+      return await work(turn);
     } finally {
       this.active = undefined;
       this.activeDriver = undefined;
@@ -1361,6 +1422,7 @@ export class Room implements FolderSession {
     this.insSeen.delete(id);
     this.roleSeen.delete(id);
     this.sessionMark.delete(id);
+    if (this.context.delete(id)) this.emitContext();
     this.historyEnd.set(id, seen);
     this.cursor.set(id, Math.max(0, seen - RECENT_CONTEXT));
   }
@@ -1408,6 +1470,11 @@ export class Room implements FolderSession {
       onUsage: (u) => {
         msg.usage = { ...msg.usage, ...u };
         this.emitMessage(msg);
+        // A task and what a job asks beside the conversation have sessions of their own.
+        if (msg.taskId || msg.side || !(msg.usage.used || msg.usage.cost)) return;
+        const { used, size, cost } = { ...this.context.get(msg.author), ...msg.usage };
+        this.context.set(msg.author, { used, size, cost });
+        this.emitContext();
       },
     };
   }

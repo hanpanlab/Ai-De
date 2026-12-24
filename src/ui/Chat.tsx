@@ -14,6 +14,7 @@ import { Chevron, Icon, type IconName } from './icons';
 import { JobCard } from './JobCard';
 import { Mascot, MascotFace } from './Mascot';
 import { PopButton } from './Menu';
+import { ContextControl, LongHint } from './Context';
 import { MembersControl } from './Members';
 import { ApprovalControl, ModeControl } from './RoomControls';
 import { summarizer, WAITS_FILES } from './sessions';
@@ -259,35 +260,6 @@ function PlanView({ plan, live }: { plan: PlanEntry[]; live: boolean }) {
   );
 }
 
-/** A long conversation: offers to carry on in a new one from a summary (never does it by itself). */
-function LongHint({ onSummarize }: { onSummarize: () => void }) {
-  const { state } = useApp();
-  const room = state.room!;
-  const [hidden, setHidden] = useState<string | null>(null);
-  const sid = state.sessions?.activeId ?? '';
-  // A job's parts have sessions of their own, which end with them.
-  const own = room.messages.filter((m) => !m.side);
-  // Each agent's latest: one that shortened its context by itself has room again. A task has a session of its own.
-  const full = new Map<string, number>();
-  for (const m of own) if (!m.taskId && m.usage?.used && m.usage.size) full.set(m.author, m.usage.used / m.usage.size);
-  const pct = Math.max(0, ...full.values());
-  const long = own.length >= 200 || pct >= 0.7;
-  if (!long || hidden === sid || room.activeAgentId) return null;
-  return (
-    <div className="long-hint">
-      <span>
-        대화가 길어졌어요{pct >= 0.7 ? ` (컨텍스트 ${Math.round(pct * 100)}%)` : ''}. 요약해서 새 세션으로 이어가면 AI가 더 정확하고 빨라져요.
-      </span>
-      <button className="btn small" onClick={onSummarize}>
-        요약해서 새 세션으로
-      </button>
-      <button className="icon-btn" title="닫기" aria-label="닫기" onClick={() => setHidden(sid)}>
-        <Icon name="close" />
-      </button>
-    </div>
-  );
-}
-
 /** Find in the conversation (Ctrl+F): highlights every match in the shown messages and steps through them. */
 function FindBar({ listRef, onClose }: { listRef: React.RefObject<HTMLDivElement | null>; onClose: () => void }) {
   const { state } = useApp();
@@ -401,7 +373,7 @@ function EmptyHint() {
         <b>함께할 AI를 먼저 연결해 주세요</b>
         <p>Claude, GPT, Gemini, Grok이나 내 컴퓨터의 AI를 쓸 수 있어요.</p>
         <button className="btn primary" onClick={openConnect}>
-          AI 연결하기
+          AI 추가하기
         </button>
       </div>
     );
@@ -931,7 +903,7 @@ function BusyNote() {
   const room = state.room!;
   const step = useLastingStep(room.step);
   const nameOf = (id: string) => profileOf(state, id)?.name ?? id;
-  const answering = (id: string) => (step === 'files' ? WAITS_FILES : step === 'saving' ? '파일 상태 저장 중' : `${nameOf(id)} ${step ? '켜는' : '응답'} 중`);
+  const answering = (id: string) => (step === 'files' ? WAITS_FILES : step === 'shortening' ? `${nameOf(id)} 컨텍스트 줄이는 중` : step === 'saving' ? '파일 상태 저장 중' : `${nameOf(id)} ${step ? '켜는' : '응답'} 중`);
   const text = room.asking ? `${nameOf(room.asking.from)} → ${nameOf(room.asking.to)}에게 묻는 중` : room.activeAgentId ? answering(room.activeAgentId) : '준비 중';
   return (
     <span className="busy-note" role="status" title={step === 'files' ? `「${room.waitsFor ?? '다른'}」 세션이 파일을 다 고치면 이어서 해요` : undefined}>
@@ -1087,7 +1059,7 @@ function Composer({ profiles, next, onFree }: { profiles: AgentProfile[]; /** Th
     }
     const ok = await confirm({
       title: '요약해서 새 세션으로',
-      body: `${p.name}이(가) 지금 대화를 요약하고, 그 요약으로 새 세션을 시작해요. AI가 한 번 답하는 만큼 사용량이 들어요. 지금 세션은 그대로 남아요.`,
+      body: `${subject(p.name)} 지금 대화를 요약하고, 그 요약으로 새 세션을 시작해요. AI가 한 번 답하는 만큼 사용량이 들어요. 지금 세션은 그대로 남아요.`,
       ok: '요약하기',
     });
     if (!ok) return false;
@@ -1292,6 +1264,7 @@ function Composer({ profiles, next, onFree }: { profiles: AgentProfile[]; /** Th
           <ModeControl profiles={profiles} />
           <ApprovalControl />
           <div className="spacer" />
+          <ContextControl onSummarize={() => void summarize()} />
           {busy && <BusyNote />}
           {busy && (
             <button className="btn danger" onClick={() => act('room.stop')} title="진행 중인 답과 대기열을 모두 멈춰요 (Esc)">

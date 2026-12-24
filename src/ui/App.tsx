@@ -121,7 +121,7 @@ export function App() {
   const [panel, setPanel] = useState<Panel | null>(null);
   /** The first-run guide: open, out of the way while a terminal login runs, or closed. */
   const [guide, setGuide] = useState<'open' | 'away' | null>(null);
-  /** The AI 연결 window, the same way. */
+  /** The AI 추가하기 window, the same way. */
   const [connect, setConnect] = useState<'open' | 'away' | null>(null);
   const guideChecked = useRef(false);
   const [dialog, setDialog] = useState<DialogState | null>(null);
@@ -656,7 +656,7 @@ export function App() {
             items={[
               room && { label: '이 대화에서 찾기', icon: 'search', hint: 'Ctrl+F', onClick: () => inChat.current('find') },
               'line',
-              { label: 'AI 연결', icon: 'users', title: 'Claude, GPT, Gemini 같은 AI를 연결하거나 연결을 끊어요', onClick: () => setConnect('open') },
+              { label: 'AI 추가하기', icon: 'users', title: 'Claude, GPT, Gemini 같은 AI를 추가하거나 연결을 끊어요', onClick: () => setConnect('open') },
               { label: '지침', icon: 'book', title: 'AI가 따를 지침 (전체, 프로젝트, AI별)', onClick: () => setPanel('instructions') },
               { label: '플러그인', icon: 'puzzle', title: '명령, 지침, AI, MCP 서버를 더해요', onClick: () => setPanel('plugins') },
               room && { label: '시작 구성', icon: 'layers', title: '참가할 AI, 모드, 터미널과 명령, 미리보기를 저장해 두고 한 번에 적용해요', onClick: () => setPanel('setups') },
@@ -667,7 +667,7 @@ export function App() {
               { label: 'AI 로그', icon: 'list', title: 'AI 프로세스의 로그 (문제 진단용)', onClick: () => ctx.showTab('logs') },
               { label: '문제 알리기', icon: 'flag', title: '무슨 일이 있었는지 적고, 버전과 최근 로그를 모아 복사하거나 저장해요', onClick: () => setPanel('report') },
               'line',
-              { label: '처음 설정 안내', icon: 'help', title: '폴더 열기, AI 연결, git과 GitHub, 대화 방식', onClick: () => setGuide('open') },
+              { label: '처음 설정 안내', icon: 'help', title: '폴더 열기, AI 추가, git과 GitHub, 대화 방식', onClick: () => setGuide('open') },
               { label: '단축키', icon: 'keyboard', hint: 'Ctrl+/', onClick: () => setKeysHelp(true) },
               { label: '앱 정보와 업데이트', icon: 'update', onClick: () => setPanel('update') },
               'line',
@@ -742,7 +742,7 @@ export function App() {
           {connect && <AiConnectWindow hidden={connect === 'away'} onClose={() => setConnect(null)} onAway={() => setConnect('away')} />}
           {connect === 'away' && (
             <button className="guide-pill" onClick={() => setConnect('open')}>
-              AI 연결로 돌아가기
+              AI 추가하기로 돌아가기
             </button>
           )}
           {editing && <AgentEditor id={editing} onClose={() => setEditing(null)} />}

@@ -1,6 +1,6 @@
 // The AIs the app offers to connect, and how each connects. First its maker's own agent program on this PC, logged in with
 // the user's account; else a copy of that program of the app's own, an API key, or a server on this computer. The guide
-// and the AI 연결 window show this list. It is in the UI bundle too, so it reads no files.
+// and the AI 추가하기 window show this list. It is in the UI bundle too, so it reads no files.
 import { AGY_COMMAND, DEFAULT_PROFILES, EXTRA_PRESETS, withoutApiName } from './presets';
 import type { AgentProfile } from './types';
 
@@ -124,12 +124,10 @@ export interface Provider {
   id: string;
   name: string;
   color: string;
-  /** One line under the name. */
-  hint: string;
+  /** Under the name, where the first of its ways doesn't say enough. */
+  hint?: string;
   /** Agents saved by earlier versions that are this AI too. */
   also?: string[];
-  /** Behind 더 보기. */
-  more?: boolean;
   ways: Way[];
 }
 
@@ -158,7 +156,6 @@ export const PROVIDERS: Provider[] = [
     id: 'claude',
     name: 'Claude',
     color: '#d97757',
-    hint: 'Anthropic · Claude 계정이나 API 키',
     also: ['claude-api'],
     ways: [
       ...program({
@@ -183,7 +180,6 @@ export const PROVIDERS: Provider[] = [
     id: 'gpt',
     name: 'GPT',
     color: '#10a37f',
-    hint: 'OpenAI · ChatGPT 계정이나 API 키',
     also: ['codex'],
     ways: [
       ...program({ label: 'ChatGPT 계정으로 연결', about: 'OpenAI의 Codex로 연결돼요. ChatGPT 계정으로 로그인해요.', tool: 'codex', connection: connectionOf(codex) }),
@@ -194,7 +190,6 @@ export const PROVIDERS: Provider[] = [
     id: 'gemini',
     name: 'Gemini',
     color: '#4285f4',
-    hint: 'Google · Google 계정이나 API 키',
     also: ['gemini-api', 'antigravity'],
     ways: [
       ...program({ label: 'Google 계정으로 연결', about: 'Google의 Antigravity CLI(agy)로 연결돼요. Google 계정으로 로그인해요.', tool: 'agy', connection: connectionOf(gemini) }),
@@ -211,7 +206,6 @@ export const PROVIDERS: Provider[] = [
     id: 'grok',
     name: 'Grok',
     color: '#b8bcc8',
-    hint: 'xAI · Grok 계정이나 API 키',
     ways: [
       ...program({
         label: 'Grok 계정으로 연결',
@@ -228,7 +222,6 @@ export const PROVIDERS: Provider[] = [
     id: 'deepseek',
     name: 'DeepSeek',
     color: '#4d6bfe',
-    hint: 'DeepSeek · API 키',
     ways: [
       api({
         about: 'DeepSeek API에 바로 연결돼요.',
@@ -243,7 +236,6 @@ export const PROVIDERS: Provider[] = [
     id: 'kimi',
     name: 'Kimi',
     color: '#8f7bff',
-    hint: 'Moonshot AI · Kimi 계정이나 API 키',
     ways: [
       ...program({
         label: 'Kimi 계정으로 연결',
@@ -259,7 +251,6 @@ export const PROVIDERS: Provider[] = [
     id: 'local',
     name: '로컬 AI',
     color: '#e0a93b',
-    hint: '내 컴퓨터의 Ollama나 LM Studio',
     ways: [
       {
         kind: 'local',
@@ -274,16 +265,12 @@ export const PROVIDERS: Provider[] = [
     id: 'mistral',
     name: 'Mistral',
     color: '#fa520f',
-    hint: 'Mistral AI · API 키',
-    more: true,
     ways: [api({ about: 'Mistral API에 바로 연결돼요.', keyUrl: 'https://console.mistral.ai/api-keys', ref: 'mistral', prefer: [/^mistral-large-latest$/, /^mistral-medium-latest$/, /-latest$/], baseUrl: 'https://api.mistral.ai/v1' })],
   },
   {
     id: 'qwen',
     name: 'Qwen',
     color: '#7a5cff',
-    hint: 'Alibaba · Qwen 계정이나 API 키',
-    more: true,
     ways: [
       ...program({
         label: 'Qwen 계정으로 연결',
@@ -305,8 +292,7 @@ export const PROVIDERS: Provider[] = [
     id: 'openrouter',
     name: 'OpenRouter',
     color: '#94a3b8',
-    hint: '키 하나로 여러 회사의 모델',
-    more: true,
+    hint: '키 하나로 여러 AI',
     ways: [api({ about: 'OpenRouter를 거쳐 여러 회사의 모델을 써요.', keyUrl: 'https://openrouter.ai/settings/keys', ref: 'openrouter', prefer: [/^openrouter\/auto$/], baseUrl: 'https://openrouter.ai/api/v1' })],
   },
 ];

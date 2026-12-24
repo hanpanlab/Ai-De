@@ -1,8 +1,10 @@
 // Stands in for src/ui/api.ts: a server that runs in the page, with made-up sessions whose AIs work at the same time.
 import { nowOf } from '../../src/core/now';
 import { DEFAULT_PROFILES, EXTRA_PRESETS } from '../../src/core/presets';
+import { connectedProfile, PROVIDERS } from '../../src/core/providers';
 import { directives, withAsk } from '../../src/core/reactions';
 import { castOf, DEFAULT_SETTINGS, type AgentProfile, type ChatMessage, type Job, type JobPart, type PermissionRequestInfo, type RoomSettings, type RoomSnapshot, type TaskInfo, type ToolEvent } from '../../src/core/types';
+import type { InstallInfo, ToolState } from '../../src/server/tools';
 import type { SessionMeta } from '../../src/ui/store';
 
 // Who has looked at an earlier example has its sessions' places stored: this one starts from its own.
@@ -27,8 +29,10 @@ const DAY = 24 * HOUR;
 const T0 = Date.now();
 
 const gpt: AgentProfile = { ...EXTRA_PRESETS.find((p) => p.id === 'codex')!, id: 'gpt', name: 'GPT', enabled: true };
-const grok: AgentProfile = { ...gpt, id: 'grok', name: 'Grok', color: '#8c96ab' };
+const grok: AgentProfile = { ...connectedProfile([], PROVIDERS.find((v) => v.id === 'grok')!, PROVIDERS.find((v) => v.id === 'grok')!.ways[0]), enabled: true };
 const profiles: AgentProfile[] = [...DEFAULT_PROFILES.map((p) => ({ ...p, enabled: true })), gpt, grok];
+/** The programs on this made-up PC: Claude Code and Codex. */
+const tools = Object.fromEntries((['claude', 'codex', 'agy', 'grok', 'kimi', 'qwen'] as const).map((id) => [id, { cli: id !== 'kimi' && id !== 'qwen' }])) as ToolState;
 const nameOf = (id: string) => profiles.find((p) => p.id === id)?.name ?? id;
 
 interface Session {
@@ -72,12 +76,13 @@ const fullState = () => ({
   sessions: sessionsState(),
   plugins: [],
   warnings: [],
+  tools,
   installs: [],
   buildId: 'demo',
 });
 const tellAll = () => onEvent({ type: 'state', state: fullState() });
 
-const status = (s: Session) => tell(s, { type: 'status', activeAgentId: s.room.activeAgentId, step: undefined, queue: s.room.queue, asking: s.room.asking });
+const status = (s: Session) => tell(s, { type: 'status', activeAgentId: s.room.activeAgentId, step: s.room.step, queue: s.room.queue, asking: s.room.asking });
 const touch = (s: Session) => (s.meta.updatedAt = Date.now());
 function put(s: Session, m: ChatMessage): ChatMessage {
   const i = s.room.messages.findIndex((x) => x.id === m.id);
@@ -273,7 +278,7 @@ function add(title: string, age: number, settings: Partial<RoomSettings>, messag
   const at = T0 - age;
   const s: Session = {
     meta: { id: id('s'), title, createdAt: at - HOUR * (12 - sessions.length), updatedAt: at, count: 0, ...more },
-    room: { projectDir: dir, settings: { ...DEFAULT_SETTINGS, memberIds: ['claude'], executorIds: ['claude'], leaderId: 'claude', ...settings }, messages, tasks: [], permissions: [], queue: [], isGitRepo: true },
+    room: { projectDir: dir, settings: { ...DEFAULT_SETTINGS, memberIds: ['claude'], executorIds: ['claude'], leaderId: 'claude', ...settings }, messages, tasks: [], permissions: [], queue: [], isGitRepo: true, context: {} },
     run: 0,
     answers: new Map(),
   };
@@ -287,6 +292,8 @@ const done = add('완료 표시와 삭제', 3 * HOUR, { memberIds: ['claude', 'g
   say('claude', '넣었어요. 할 일을 누르면 줄이 그어지고, 마우스를 올리면 오른쪽에 지우기 버튼이 보여요. 지운 뒤 5초 동안은 되돌릴 수 있어요.', { ...old(3 * HOUR + 2 * MIN), tools: [read('src/TodoItem.tsx'), edit('src/TodoItem.tsx', 38, 6), edit('src/store.ts', 21, 2), run('npm test')] }),
   say('gemini', '되돌리기까지 확인했어요. 여러 개를 빠르게 지워도 순서가 그대로예요. LGTM', { ...old(3 * HOUR), next: { say: ['이제 마감일이 가까운 순서로 정렬해 줘'] } }),
 ]);
+
+done.room.context = { claude: { used: 84_000, size: 200_000, cost: { amount: 0.42, currency: 'USD' }, can: true }, gemini: { used: 180_000, size: 1_000_000 } };
 
 const job = add('마감일, 검색, 다크 모드', MIN, { mode: 'parallel', memberIds: ['claude', 'gemini', 'gpt'], maxConcurrentTasks: 3 }, [say('user', '할 일 앱에 마감일, 검색, 다크 모드를 넣어 줘.', { ts: T0 - 9 * MIN })]);
 {
@@ -362,7 +369,8 @@ void answer(theme, 'gemini', [read('theme.css'), edit('theme.css', 64, 40), read
 add('글 목록 정리', 40 * MIN, { memberIds: ['claude', 'gemini', 'gpt'], executorIds: ['claude'] }, TALK('claude', '글 목록을 날짜순으로 정리해 줘.', 40 * MIN), {}, BLOG);
 add('사진 줄이기', 5 * DAY, { memberIds: ['claude', 'gpt'], executorIds: ['claude'] }, TALK('gpt', '사진 용량을 줄여 줘.', 5 * DAY), {}, BLOG);
 
-add('상품 문서 쓰기', 25 * MIN, { memberIds: ['claude', 'gemini', 'gpt', 'grok'], executorIds: ['claude'] }, TALK('gemini', '상품 API 문서를 써 줘.', 25 * MIN), { answered: Date.now() - 25 * MIN }, SHOP);
+const papers = add('상품 문서 쓰기', 25 * MIN, { memberIds: ['claude', 'gemini', 'gpt', 'grok'], executorIds: ['claude'] }, TALK('gemini', '상품 API 문서를 써 줘.', 25 * MIN), { answered: Date.now() - 25 * MIN }, SHOP);
+papers.room.context = { claude: { used: 164_000, size: 200_000, can: true }, gemini: { used: 210_000, size: 1_000_000 }, gpt: { used: 61_000, size: 258_000, can: true } };
 const order = add('주문 조회 빠르게', 1000, { memberIds: ['claude', 'grok', 'gemini'], executorIds: ['claude'] }, [say('user', '주문 조회가 느려. 빠르게 해 줘.', { ts: T0 - 4 * MIN })], {}, SHOP);
 void answer(order, 'claude', [read('orders.sql'), run('npm run bench'), edit('orders.sql', 9, 4), edit('src/orders.ts', 31, 22), run('npm run bench')], '조회가 1.8초에서 0.2초로 줄었어요.', { pace: 30_000 });
 void (async () => {
@@ -474,6 +482,24 @@ const actions: Record<string, (b: any) => unknown> = {
     tellAll();
     return true;
   },
+  'session.compact': async (b) => {
+    const s = found(b.inSession ?? active.meta.id);
+    const mine = s.run;
+    for (const a of b.agentIds as string[]) {
+      s.room.activeAgentId = a;
+      s.room.step = 'shortening';
+      status(s);
+      await sleep(2500);
+      const ok = mine === s.run;
+      s.room.activeAgentId = s.room.step = undefined;
+      status(s);
+      if (!ok) return true;
+      s.room.context = { ...s.room.context, [a]: { size: s.room.context[a].size, short: true } };
+      tell(s, { type: 'context', context: s.room.context });
+      put(s, say('system', `${nameOf(a)}의 컨텍스트를 줄였어요. 앞의 대화는 요약해서 기억하고 있어요.`, { kind: 'system' }));
+    }
+    return true;
+  },
   'session.seen': (b) => {
     found(b.id).meta.seen = Date.now();
     tellSessions();
@@ -578,6 +604,39 @@ const actions: Record<string, (b: any) => unknown> = {
     void work(active, m, 0.6);
   },
   'agents.setModel': () => null,
+  'tools.look': () => null,
+  'tools.install': (b) => {
+    const info: InstallInfo = { tool: b.tool, app: !!b.app, state: 'running', startedAt: Date.now() };
+    onEvent({ type: 'install', info, tools });
+    setTimeout(() => {
+      Object.assign(tools[info.tool], b.app ? { app: '1.0.0' } : { cli: true });
+      onEvent({ type: 'install', info: { ...info, state: 'done' }, tools });
+    }, 3000);
+  },
+  'agents.loginInfo': async () => {
+    await sleep(900);
+    return { agent: '', status: 'unauthenticated', methods: [{ id: 'web', name: '브라우저', kind: 'agent' }] };
+  },
+  'agents.login': async () => {
+    await sleep(3000);
+    return {};
+  },
+  'agents.check': async (b) => {
+    await sleep(900);
+    return { models: ['large', 'small'].map((x) => ({ id: `${b.profile.id}-${x}-latest` })) };
+  },
+  'agents.checkCancel': () => null,
+  'local.find': async () => {
+    await sleep(700);
+    return [];
+  },
+  'agents.save': (b) => {
+    const came = (b.profiles as AgentProfile[]).filter((p) => p.enabled && !profiles.some((x) => x.id === p.id && x.enabled)).map((p) => p.id);
+    profiles.splice(0, profiles.length, ...b.profiles);
+    active.room.settings = { ...active.room.settings, memberIds: [...active.room.settings.memberIds, ...came] };
+    tellAll();
+    return null;
+  },
   'agents.logs': () => ['예시 화면이라 로그가 없어요'],
   'agents.registry': () => ({ agents: [] }),
   'tool.detail': () => null,

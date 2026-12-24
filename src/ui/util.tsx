@@ -25,7 +25,7 @@ export interface Ctx {
   toast: (text: unknown, kind?: 'error' | 'info') => void;
   openFile: (rel: string, at?: Place) => void;
   openAgent: (id: string | 'new') => void;
-  /** The AI 연결 window. */
+  /** The AI 추가하기 window. */
   openConnect: () => void;
   showTab: (tab: RightTab) => void;
   /** In-app confirm dialog (window.confirm can't be clicked by automation and looks out of place). */

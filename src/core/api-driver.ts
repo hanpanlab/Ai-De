@@ -57,6 +57,10 @@ function supportsServerFallback(model: string): boolean {
   return /^claude-(fable-5|opus-5|sonnet-5-[56])/.test(model);
 }
 
+const SUM_UP =
+  '[Ai-De의 요청] 대화가 길어져서, 지금까지의 대화를 네 요약으로 바꾸려고 해. 이어서 일하는 데 필요한 것을 빠짐없이 적어: 사용자의 목표와 요구, 정한 것과 이유, 한 일과 바뀐 파일, 남은 일과 주의할 점. ' +
+  '도구는 쓰지 말고 요약만 답해. 추측은 추측이라고 밝혀.';
+
 /**
  * Anthropic's own address, where one field keeps the conversation so far for a few minutes: the next step of a turn then
  * reads it at a fraction of the price. Elsewhere it may be refused (Amazon Bedrock does), so it isn't sent there.
@@ -147,7 +151,7 @@ export class ApiDriver implements AgentDriver {
     this.abort = new AbortController();
     const images = this.imagesOn() ? (extra?.images ?? []) : [];
     const claude = this.profile.apiFormat === 'anthropic';
-    const history: any[] = claude ? this.anthropicHistory : this.openaiHistory;
+    const history = this.history();
     this.turnAt = history.length;
     const did: string[] = [];
     const told: DriverEvents = {
@@ -176,12 +180,43 @@ export class ApiDriver implements AgentDriver {
     }
   }
 
+  canCompact(): boolean {
+    return !this.busy && this.history().length > 0;
+  }
+
+  /** The model sums up the conversation so far, and only that is kept of it. */
+  async compact(): Promise<boolean> {
+    if (!this.canCompact()) throw new Error('지금은 줄일 수 없어요');
+    const history = this.history();
+    const role = this.role;
+    let said = '';
+    let done = false;
+    // At once, not awaited: from here to the prompt nothing else may begin on this history.
+    void this.setRole('advisor');
+    try {
+      const r = await this.prompt(SUM_UP, { onText: (c) => (said += c), onTool: () => undefined, onPermission: async () => null });
+      if (r.stopReason === 'cancelled') return false;
+      if (!said.trim()) throw new Error('요약이 비어 있어요');
+      done = true;
+    } finally {
+      // Not done: the request goes, and what was there stays.
+      if (!done) history.splice(this.turnAt);
+      await this.setRole(role);
+    }
+    history.splice(0, history.length, { role: 'user', content: `[지금까지의 대화를 네가 요약한 것. 길어서 이것만 남겼어]\n\n${said.trim()}` }, { role: 'assistant', content: '알겠어. 이 요약에 이어서 할게.' });
+    return true;
+  }
+
+  private history(): any[] {
+    return this.profile.apiFormat === 'anthropic' ? this.anthropicHistory : this.openaiHistory;
+  }
+
   /**
    * Makes room in a conversation that has outgrown the model: the older half of the earlier turns goes, then, when this
    * turn alone is too long, what its tools gave back is cut. False when nothing is left to take out.
    */
   private shorten(ev: DriverEvents): boolean {
-    const history: any[] = this.profile.apiFormat === 'anthropic' ? this.anthropicHistory : this.openaiHistory;
+    const history = this.history();
     const size = (m: any) => JSON.stringify(m).length;
     if (this.turnAt > 0) {
       const all = history.slice(0, this.turnAt).reduce((n, m) => n + size(m), 0);

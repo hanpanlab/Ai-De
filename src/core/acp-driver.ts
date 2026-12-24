@@ -208,6 +208,8 @@ export class AcpDriver implements AgentDriver {
   private epoch = 0;
   /** The agent takes image blocks in prompts (promptCapabilities.image). */
   private imageOk = false;
+  /** The agent's own command that shortens its context, as it told with its others. */
+  private shortener?: string;
 
   constructor(
     public profile: AgentProfile,
@@ -431,6 +433,7 @@ export class AcpDriver implements AgentDriver {
       if (this.rpc !== rpc) return; // an old process; a new one may already run
       this.connected = undefined;
       this.sessionId = undefined;
+      this.shortener = undefined;
       this.starting = undefined;
       this.appliedMode = undefined;
       this.child = undefined;
@@ -664,6 +667,28 @@ export class AcpDriver implements AgentDriver {
     this.killTimer = undefined;
   }
 
+  canCompact(): boolean {
+    return !!this.sessionId && !!this.shortener;
+  }
+
+  async compact(): Promise<boolean> {
+    if (!this.canCompact()) throw new Error('이 AI는 여기서 줄일 수 없어요');
+    let said = '';
+    let failed: string | undefined;
+    const r = await this.prompt(`/${this.shortener}`, {
+      onText: (c) => (said += c),
+      // Claude Code and Codex show it as a tool call.
+      onTool: (t, d) => {
+        if (t.status === 'failed') failed = d?.output ?? '';
+        else if (t.status === 'completed') failed = undefined;
+      },
+      onPermission: async () => null,
+    });
+    if (r.stopReason === 'cancelled') return false;
+    if (failed !== undefined || r.stopReason === 'refusal') throw new Error(said.trim() || failed || 'AI가 이유를 알려 주지 않았어요');
+    return true;
+  }
+
   async cancel(): Promise<void> {
     if (!this.prompting) return;
     this.cancelled = true;
@@ -697,6 +722,7 @@ export class AcpDriver implements AgentDriver {
   private restart(): void {
     this.rpc = undefined;
     this.sessionId = undefined;
+    this.shortener = undefined;
     this.starting = undefined;
     this.appliedMode = undefined;
     void this.kill();
@@ -830,6 +856,11 @@ export class AcpDriver implements AgentDriver {
       case 'plan_removed':
         ev?.onPlan?.([]);
         break;
+      case 'available_commands_update': {
+        const names = new Set(Array.isArray(u.availableCommands) ? u.availableCommands.map((c: any) => String(c?.name ?? '').replace(/^\//, '')) : []);
+        this.shortener = ['compact', 'compress'].find((n) => names.has(n));
+        break;
+      }
       case 'usage_update': {
         const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : undefined);
         const cost = u.cost && num(u.cost.amount) !== undefined ? { amount: Number(u.cost.amount), currency: String(u.cost.currency ?? 'USD') } : undefined;

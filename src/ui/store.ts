@@ -133,6 +133,8 @@ function roomEvent(room: RoomSnapshot, ev: any): RoomSnapshot {
       return { ...room, activeAgentId: ev.activeAgentId, step: ev.step, waitsFor: ev.waitsFor, queue: ev.queue, asking: ev.asking };
     case 'settings':
       return { ...room, settings: ev.settings as RoomSettings };
+    case 'context':
+      return { ...room, context: ev.context as RoomSnapshot['context'] };
     default:
       return room;
   }

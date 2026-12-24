@@ -32,6 +32,26 @@ function make(mode: string, role: Role = 'leader', mcp?: any[], env?: Record<str
   return { d, logs, ev, text: () => text, ready };
 }
 
+// The agent's own command shortens its context: offered once a session runs that lists it.
+{
+  const t = make('compact');
+  const before = t.d.canCompact();
+  await t.d.prompt('hi', t.ev);
+  check(!before && t.d.canCompact(), 'an agent that lists the command can shorten its context, once its session runs');
+  check((await t.d.compact()) === true && !t.d.isBusy(), 'it does');
+  const why = await t.d.compact().then(() => '', (e) => e.message);
+  check(why === 'Not enough messages to compact.', "when it can't, its own words say why", why);
+  const held = t.d.compact();
+  await new Promise((r) => setTimeout(r, 200));
+  await t.d.cancel();
+  check((await held) === false, 'a stop ends it');
+  await t.d.dispose();
+  const u = make('ok');
+  await u.d.prompt('hi', u.ev);
+  check(!u.d.canCompact() && (await u.d.compact().then(() => false, () => true)), 'one that lists no such command is not asked to');
+  await u.d.dispose();
+}
+
 // Logins: the methods the agent lists (it lists the terminal one only to a client that says it can run it), its
 // status, a terminal login's command (the agent's own command plus the method's arguments), authenticate, and the
 // "log in first" error that session/new's -32000 turns into.

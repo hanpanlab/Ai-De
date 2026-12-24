@@ -329,7 +329,7 @@ export class App {
       if (up.changed) writeFileAtomic(this.configFile, JSON.stringify(next, null, 2));
       return next;
     }
-    // No agents yet: the guide or the AI 연결 window adds each one as it is connected.
+    // No agents yet: the guide or the AI 추가하기 window adds each one as it is connected.
     return { profiles: [], recentProjects: [], trustedRepos: {}, upgrades: [...PROFILE_UPGRADES] };
   }
 
@@ -1244,6 +1244,12 @@ export class App {
       // The user has gone to another session meanwhile, and stays there.
       this.warn(`「${oldTitle}」을 이어받은 새 세션을 만들었어요: 「${meta.title}」`);
     });
+  }
+
+  /** These agents shorten what they remember of the conversation, which stays as it is. */
+  async compact(agentIds: string[], room = this.requireRoom()): Promise<void> {
+    if (this.summarizing.has(room)) throw new Error('대화를 요약하는 중이에요. 끝나거나 ■ 중단한 뒤에 다시 시도해 주세요.');
+    await room.compact([...new Set(agentIds)]);
   }
 
   /** Messages of this project's conversations that contain the words, newest conversation first. */

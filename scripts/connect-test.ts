@@ -53,7 +53,7 @@ for (const k of ['GH_TOKEN', 'GITHUB_TOKEN']) delete process.env[k];
 const of = (id: string) => PROVIDERS.find((p) => p.id === id)!;
 const way = (id: string, kind: string) => of(id).ways.find((w) => w.kind === kind)!;
 {
-  check(PROVIDERS.filter((p) => !p.more).map((p) => p.id).join() === 'claude,gpt,gemini,grok,deepseek,kimi,local', 'the first list has Claude, GPT, Gemini, Grok, DeepSeek, Kimi and a local AI');
+  check(PROVIDERS.slice(0, 7).map((p) => p.id).join() === 'claude,gpt,gemini,grok,deepseek,kimi,local', 'Claude, GPT, Gemini, Grok, DeepSeek, Kimi and a local AI come first');
   const account = PROVIDERS.filter((p) => p.ways.some((w) => w.kind === 'cli'));
   check(account.map((p) => p.id).join() === 'claude,gpt,gemini,grok,kimi,qwen' && account.every((p) => p.ways[0].kind === 'cli' && p.ways.at(-1)!.kind === 'api'), "where the maker has a program, that is the first way and the API the last", account.map((p) => `${p.id}: ${p.ways.map((w) => w.kind)}`).join(' / '));
   check(account.every((p) => p.ways.some((w) => w.kind === 'app') === (p.id !== 'gemini')), "between them, the app's own copy, where npm has one");
@@ -128,7 +128,7 @@ const ended = (id: ToolId, n = 1) => until(() => seen.filter((i) => i.tool === i
 const last = () => seen.at(-1)!;
 {
   const not = ['$codex', '$codex-app'].map((c) => thrown(() => resolveCommand(c)));
-  check(!tools.list().codex.cli && !tools.list().codex.app && not.every((t) => /Codex.*AI 연결/.test(t)) && not[0] !== not[1], 'before it is installed, running Codex says where to install it', not.join(' / '));
+  check(!tools.list().codex.cli && !tools.list().codex.app && not.every((t) => /Codex.*AI 추가하기/.test(t)) && not[0] !== not[1], 'before it is installed, running Codex says where to install it', not.join(' / '));
   tools.install('codex', true);
   tools.install('codex', true);
   const other = thrown(() => tools.install('codex'));
@@ -211,7 +211,7 @@ if (process.platform === 'win32') {
   copyFileSync(older, at);
   const old = (await tools.look()).claude;
   const said = await tooOld('$claude');
-  check(old.cli && old.version === '2.1.304' && old.old === true && !!said?.includes('2.1.304') && said.includes(min) && /AI 연결/.test(said), 'a Claude Code too old for the app is told, with the version it needs', `${JSON.stringify(old)} ${said}`);
+  check(old.cli && old.version === '2.1.304' && old.old === true && !!said?.includes('2.1.304') && said.includes(min) && /AI 추가하기/.test(said), 'a Claude Code too old for the app is told, with the version it needs', `${JSON.stringify(old)} ${said}`);
   const driver = new AcpDriver({ ...DEFAULT_PROFILES[0] }, base, () => undefined);
   const start = await driver.start().then(() => '', (e) => e.message);
   await driver.dispose();
@@ -302,7 +302,7 @@ if (process.platform === 'win32') {
   check(resolveCommand('$grok', ['agent', 'stdio']).file === grok && resolveCommand('$grok', ['agent', 'stdio']).args.join(' ') === 'agent stdio', "Grok Build is run as it is where xAI's installer puts it");
 
   const gone = missingProgram('Gemini', resolveCommand(DEFAULT_PROFILES[1].command!, ['acp']));
-  check(/AI 연결.*Gemini/.test(gone ?? ''), 'without agy, Gemini says where to install it', gone);
+  check(/AI 추가하기.*Gemini/.test(gone ?? ''), 'without agy, Gemini says where to install it', gone);
   tools.install('agy');
   await ended('agy');
   check(last().state === 'done' && existsSync(agyLog) && cliProgram('agy')?.toLowerCase() === path.join(home, 'AppData', 'Local', 'agy', 'bin', 'agy.exe').toLowerCase(), "agy's installer runs, and agy is found where it puts it", JSON.stringify(last()));

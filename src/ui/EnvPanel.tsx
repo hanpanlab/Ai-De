@@ -70,7 +70,7 @@ export function EnvPanel({ onClose }: { onClose: () => void }) {
               id: 'agents',
               label: '연결된 AI',
               status: 'warn',
-              detail: '연결된 AI가 없어요. 쓸 AI를 연결해 주세요.',
+              detail: '연결된 AI가 없어요. 쓸 AI를 추가해 주세요.',
               fix: 'connect',
             },
           ],
@@ -156,7 +156,7 @@ export function EnvPanel({ onClose }: { onClose: () => void }) {
                             openConnect();
                           }}
                         >
-                          AI 연결
+                          AI 추가하기
                         </button>
                       )}
                       {x.fix === 'git-init' && room && (

@@ -1,16 +1,17 @@
 // Connecting an AI: pick one, and the app does the rest in one go. An account way uses the maker's agent program on this
 // PC: it is installed or updated when needed (told before, done on the button), then the login and the agent switched on.
-// Behind it are the app's own copy of that program and an API key, which picks a model; a local AI is found by what runs
-// on this computer. The guide's AI step and the AI 연결 window show this.
+// Beside it is an API key, which picks a model, and behind it the app's own copy of that program; a local AI is found by
+// what runs on this computer. The guide's AI step and the AI 추가하기 window show this.
 import { useEffect, useRef, useState } from 'react';
 import type { LoginMethod } from '../core/acp-driver';
 import { agentOf, chatModels, connectedProfile, LOCAL_SERVERS, PROVIDERS, recommendModel, TOOLS, usesWay, withProfile, type Provider, type Way } from '../core/providers';
 import type { AgentProfile } from '../core/types';
 import type { InstallInfo, LocalServer, ToolState } from '../server/tools';
 import { call } from './api';
-import { Chevron, Icon } from './icons';
+import { Icon } from './icons';
 import { LoginChoices, splitLogin } from './login';
-import { aiIcon, Avatar, useApp, useModalKeys } from './util';
+import { JoinSwitch, RoleChip } from './Members';
+import { aiIcon, Avatar, membersOf, object, useApp, useModalKeys } from './util';
 
 type LoginInfo = { agent: string; methods: LoginMethod[]; status?: 'authenticated' | 'unauthenticated'; account?: string };
 
@@ -46,55 +47,81 @@ function failedInstall(w: Way, state: { tools?: ToolState; installs: InstallInfo
   return i && i.state === 'failed' ? i : undefined;
 }
 
-/** `hidden`: out of the way while a terminal login runs; shown again, it checks that login. */
-export function AiConnect({ hidden, onAway, onManual }: { hidden: boolean; onAway: () => void; onManual: () => void }) {
+/** What it takes, under the name. */
+const TAKES: Record<Way['kind'], string> = { cli: '계정으로 로그인', app: '계정으로 로그인', api: 'API 키', local: '내 컴퓨터에서 실행' };
+
+/**
+ * `hidden`: out of the way while a terminal login runs; shown again, it checks that login. `onEnd` closes what this is in;
+ * the guide goes on by itself.
+ */
+export function AiConnect({ hidden, onAway, onManual, onEnd }: { hidden: boolean; onAway: () => void; onManual: () => void; onEnd?: () => void }) {
   const { state } = useApp();
   const [open, setOpen] = useState<string | null>(null);
-  const [more, setMore] = useState(false);
   const profiles = state.config?.profiles ?? [];
   // One may have been installed or updated outside the app since the last look.
   useEffect(() => void call('tools.look').catch(() => undefined), []);
   const v = PROVIDERS.find((x) => x.id === open);
-  if (v) return <Connect key={v.id} v={v} hidden={hidden} onAway={onAway} onBack={() => setOpen(null)} />;
+  if (v) return <Connect key={v.id} v={v} hidden={hidden} onAway={onAway} onBack={() => setOpen(null)} onEnd={onEnd} />;
 
-  const card = (x: Provider) => {
+  const added = (x: Provider) => !!agentOf(profiles, x)?.enabled;
+  /** What is going on with it, or what it lacks. */
+  const news = (x: Provider): string => {
     const p = agentOf(profiles, x);
-    const on = !!p?.enabled;
-    const way = p && x.ways.find((w) => usesWay(p, w));
-    const lacks = on ? needs(way, state.tools) : undefined;
-    const installing = x.ways.some((w) => w.tool && state.installs.some((i) => i.tool === w.tool && i.state === 'running'));
-    const failed = (!on || lacks) && x.ways.some((w) => failedInstall(w, state));
-    const says = installing ? '설치하는 중…' : failed ? '설치 실패' : lacks ? (lacks === 'update' ? '업데이트 필요' : '설치 필요') : on ? '✓ 연결됨' : '';
-    return (
-      <button key={x.id} className={`ai-card${on && !lacks ? ' on' : ''}`} onClick={() => setOpen(x.id)}>
-        <Avatar name={x.name} color={x.color} icon={aiIcon(x.id)} size={28} />
-        <span className="ai-text">
-          <b>{x.name}</b>
-          <span>{x.hint}</span>
-        </span>
-        {says && <span className="ai-state">{says}</span>}
-      </button>
-    );
+    const lacks = added(x) ? needs(x.ways.find((w) => usesWay(p!, w)), state.tools) : undefined;
+    if (x.ways.some((w) => w.tool && state.installs.some((i) => i.tool === w.tool && i.state === 'running'))) return '설치하는 중…';
+    if ((!added(x) || lacks) && x.ways.some((w) => failedInstall(w, state))) return '설치 실패';
+    return lacks ? (lacks === 'update' ? '업데이트 필요' : '설치 필요') : '';
   };
+  const [here, rest] = [PROVIDERS.filter(added), PROVIDERS.filter((x) => !added(x))];
   return (
     <div className="ai-list">
-      <div className="ai-grid">
-        {PROVIDERS.filter((x) => !x.more || more || agentOf(profiles, x)?.enabled).map(card)}
-        <button className="ai-card plain" aria-expanded={more} onClick={() => setMore((m) => !m)}>
-          <Chevron open={more} />
-          {more ? '접기' : '다른 AI 더 보기'}
-        </button>
-      </div>
-      {more && (
-        <button className="btn small ghost" onClick={onManual} title="목록에 없는 CLI나 API를 직접 적어서 추가해요">
-          직접 설정해서 추가하기
-        </button>
+      {rest.length > 0 && (
+        <>
+          <h3>추가할 AI를 골라 주세요</h3>
+          <div className="ai-grid">
+            {rest.map((x) => {
+              const says = news(x);
+              return (
+                <button key={x.id} className="ai-card" onClick={() => setOpen(x.id)}>
+                  <Avatar name={x.name} color={x.color} icon={aiIcon(x.id)} size={28} />
+                  <span className="ai-text">
+                    <b>{x.name}</b>
+                    <span className={says ? 'warn' : undefined}>{says || (x.hint ?? TAKES[x.ways[0].kind])}</span>
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </>
       )}
+      {here.length > 0 && (
+        <>
+          <h3>이미 추가한 AI</h3>
+          <div className="ai-here">
+            {here.map((x) => {
+              const says = news(x);
+              return (
+                <button key={x.id} className="ai-chip" title={`${x.name} 연결 보기`} onClick={() => setOpen(x.id)}>
+                  <Avatar name={x.name} color={x.color} icon={aiIcon(x.id)} size={20} />
+                  {x.name}
+                  {says ? <span className="warn">{says}</span> : <span className="ok">✓</span>}
+                </button>
+              );
+            })}
+          </div>
+        </>
+      )}
+      <p className="ai-other">
+        찾는 AI가 없나요?{' '}
+        <button className="link" onClick={onManual} title="목록에 없는 CLI나 API를 직접 적어서 추가해요">
+          직접 설정하기
+        </button>
+      </p>
     </div>
   );
 }
 
-function Connect({ v, hidden, onAway, onBack }: { v: Provider; hidden: boolean; onAway: () => void; onBack: () => void }) {
+function Connect({ v, hidden, onAway, onBack, onEnd }: { v: Provider; hidden: boolean; onAway: () => void; onBack: () => void; onEnd?: () => void }) {
   const { state, act, toast, showTab } = useApp();
   const profiles = state.config?.profiles ?? [];
   const now = useRef(profiles);
@@ -190,9 +217,12 @@ function Connect({ v, hidden, onAway, onBack }: { v: Provider; hidden: boolean; 
   /** The install before the one asked for here: how that ended is not this one's answer. */
   const last = useRef<number | undefined>(undefined);
   const updating = useRef(false);
+  /** The program was put in on this way: that is the first of the steps shown. */
+  const [installed, setInstalled] = useState(install?.state === 'running');
   const startInstall = (update = false) => {
     last.current = install?.startedAt;
     updating.current = update;
+    setInstalled(true);
     setPhase({ at: 'install' });
     void call('tools.install', { tool, app: w.kind === 'app' }).catch((e) => setPhase({ at: 'error', text: String(e?.message ?? e) }));
   };
@@ -289,24 +319,28 @@ function Connect({ v, hidden, onAway, onBack }: { v: Provider; hidden: boolean; 
       {label} <Icon name="external" size={13} />
     </button>
   );
+  const ownCopy = v.ways.findIndex((x) => x.kind === 'app');
+  const halt = () => (phase.at === 'install' ? void act('tools.cancel', { tool }) : leave());
 
   return (
     <div className="ai-one">
       <div className="ai-head">
-        <button className="btn small ghost" onClick={onBack} disabled={phase.at === 'login' || phase.at === 'check'}>
-          ‹ 목록
+        <button className="icon-btn" title="목록으로" aria-label="목록으로" onClick={onBack} disabled={phase.at === 'login' || phase.at === 'check'}>
+          <Icon name="back" />
         </button>
-        <Avatar name={v.name} color={v.color} icon={aiIcon(v.id)} size={24} />
+        <Avatar name={v.name} color={v.color} icon={aiIcon(v.id)} size={28} />
         <b>{v.name}</b>
         {connected && !lacks && phase.at !== 'done' && <span className="ai-state">✓ 연결됨</span>}
       </div>
 
       {phase.at === 'done' ? (
-        <div className="ai-done">
-          <b>✓ {v.name} 연결 완료</b>
+        <>
+          <p className="ai-done">
+            <span className="ok">✓</span> {object(v.name)} 추가했어요
+          </p>
           {phase.models && phase.models.length > 0 && chosen && (
-            <label className="ai-model">
-              모델
+            <label className="ai-join">
+              <span>모델</span>
               <select className="sel" value={chosen.model ?? ''} onChange={(e) => void act('agents.setModel', { id: chosen.id, model: e.target.value })}>
                 {phase.models.map((m) => (
                   <option key={m}>{m}</option>
@@ -314,60 +348,97 @@ function Connect({ v, hidden, onAway, onBack }: { v: Provider; hidden: boolean; 
               </select>
             </label>
           )}
-          <button className="btn small" onClick={onBack}>
-            다른 AI도 연결하기
+          {/* The guide has its own next step, and says who takes part later. */}
+          {onEnd && state.room && chosen && <Joins p={chosen} />}
+          {onEnd && (
+            <button className="btn primary ai-go" onClick={onEnd}>
+              완료
+            </button>
+          )}
+          <button className="btn ghost ai-more" onClick={onBack}>
+            AI 더 추가하기
           </button>
-        </div>
+        </>
       ) : (
         <>
-          <p>{w.about}</p>
+          {v.ways.filter((x) => x.kind !== 'app').length > 1 && phase.at !== 'terminal' && (
+            <div className="ai-ways" role="group" aria-label="추가하는 방법">
+              {v.ways.map((x, n) =>
+                x.kind === 'app' ? null : (
+                  <button key={x.kind} type="button" aria-pressed={account ? x.kind === 'cli' : n === wayAt} disabled={busy} onClick={() => pickWay(n)}>
+                    {TAKES[x.kind]}
+                  </button>
+                ),
+              )}
+            </div>
+          )}
 
           {account && program && (
             <>
-              {phase.at === 'idle' && lacks && (
-                <div className="guide-note">
-                  {w.kind === 'app' ? (
-                    <>
-                      버튼을 누르면 앱이 npm의 공식 패키지(<b>{program.npm!.pkg}</b>)로 받아요. 관리자 권한은 쓰지 않아요. 크기는 {program.npm!.size}예요.
-                    </>
-                  ) : lacks === 'update' ? (
-                    <>
-                      이 PC의 <b>{program.name}</b>는 버전이 낮아요 (지금 {state.tools![tool].version}, 필요한 버전 {program.min} 이상). 버튼을 누르면 {program.from}의 공식 설치 프로그램으로 업데이트해요.{program.updateNote && ` ${program.updateNote}`}
-                    </>
-                  ) : (
-                    <>
-                      이 PC에 <b>{program.name}</b>가 없어요. 버튼을 누르면 {program.from}의 공식 설치 프로그램({new URL(program.installer).host})으로 설치해요. 관리자 권한은 쓰지 않고, 앱 밖에서도 쓸 수 있어요.
-                    </>
-                  )}
-                </div>
-              )}
               {phase.at === 'idle' && (
-                <button className="btn primary" disabled={!state.tools} onClick={startAccount}>
-                  {lacks ? (lacks === 'update' ? '업데이트하고 연결하기' : '설치하고 연결하기') : connected ? '연결 다시 확인하기' : w.kind === 'app' ? '연결' : w.label}
-                </button>
+                <>
+                  <p>
+                    {w.about}
+                    {!lacks && !connected && ' 이미 로그인돼 있으면 바로 추가돼요.'}
+                  </p>
+                  {lacks && (
+                    <p className="ai-first">
+                      {w.kind === 'app'
+                        ? `버튼을 누르면 npm의 공식 패키지(${program.npm!.pkg}, ${program.npm!.size})로 먼저 설치해요.`
+                        : lacks === 'update'
+                          ? `이 PC의 ${program.name}는 버전이 낮아요. 버튼을 누르면 ${program.from}의 공식 설치 프로그램으로 먼저 업데이트해요.${program.updateNote ? ` ${program.updateNote}` : ''}`
+                          : `이 PC에 ${program.name}가 없어요. 버튼을 누르면 ${program.from}의 공식 설치 프로그램으로 먼저 설치해요.`}
+                    </p>
+                  )}
+                  <button className={`btn ai-go${connected && !lacks ? '' : ' primary'}`} disabled={!state.tools} onClick={startAccount}>
+                    {lacks ? (lacks === 'update' ? '업데이트하고 추가하기' : '설치하고 추가하기') : connected ? '연결 다시 확인하기' : `${v.name} 추가하기`}
+                  </button>
+                  {(lacks || ownCopy >= 0) && (
+                    <details className="ai-detail">
+                      <summary>자세히</summary>
+                      {lacks && w.kind !== 'app' && (
+                        <p>
+                          설치 프로그램은 {new URL(program.installer).host}에서 받아요. 관리자 권한은 쓰지 않고, 앱 밖에서도 쓸 수 있어요.
+                          {lacks === 'update' && ` 지금 버전은 ${state.tools![tool].version}이고, ${program.min} 이상이 필요해요.`}
+                        </p>
+                      )}
+                      {ownCopy >= 0 &&
+                        (w.kind === 'app' ? (
+                          <p>
+                            관리자 권한은 쓰지 않아요.{' '}
+                            <button className="link" onClick={() => pickWay(v.ways.findIndex((x) => x.kind === 'cli'))}>
+                              이 PC의 {program.name}로 쓰기
+                            </button>
+                          </p>
+                        ) : (
+                          <p>
+                            PC에 깔린 것과 섞이지 않게 이 앱에만 따로 둘 수도 있어요.{' '}
+                            <button className="link" onClick={() => pickWay(ownCopy)}>
+                              앱 전용으로 설치
+                            </button>
+                          </p>
+                        ))}
+                    </details>
+                  )}
+                </>
               )}
-              {phase.at === 'install' && (
-                <div className="ai-wait">
-                  <span className="spin" />
-                  <span>
-                    {program.name} 설치하는 중… <Elapsed from={install?.startedAt} />
-                    <span className="hint"> 인터넷 속도에 따라 몇 분 걸려요. 창을 닫아도 계속돼요.</span>
-                  </span>
-                  <button className="btn small ghost" onClick={() => void act('tools.cancel', { tool })}>
+              {busy && (
+                <>
+                  <Steps
+                    list={[...(installed ? [`${program.name} ${updating.current ? '업데이트' : '설치'}`] : []), ...(updating.current ? [] : [phase.at === 'login' ? '브라우저에서 로그인해 주세요' : '로그인 확인']), '완료']}
+                    now={phase.at === 'install' || !installed ? 0 : 1}
+                  />
+                  {phase.at === 'install' && (
+                    <p>
+                      <Elapsed from={install?.startedAt} /> 지났어요. 인터넷 속도에 따라 몇 분 걸려요. 창을 닫아도 계속돼요.
+                    </p>
+                  )}
+                  {phase.at === 'login' && <p>로그인하면 저절로 넘어가요.</p>}
+                  <button className="btn ai-stop" onClick={halt}>
                     멈추기
                   </button>
-                </div>
+                </>
               )}
-              {phase.at === 'login' && (
-                <div className="ai-wait">
-                  <span className="spin" />
-                  <span>브라우저가 열리면 로그인해 주세요. 끝나면 자동으로 넘어가요.</span>
-                  <button className="btn small ghost" onClick={leave}>
-                    멈추기
-                  </button>
-                </div>
-              )}
-              {phase.at === 'login' && <img className="guide-pic" src="/assets/guide/login.png" alt="" draggable={false} />}
               {phase.at === 'terminal' && (
                 <div className="ai-row">
                   <span className="hint">{MANUAL_NOTE}</span>
@@ -394,6 +465,7 @@ function Connect({ v, hidden, onAway, onBack }: { v: Provider; hidden: boolean; 
 
           {w.kind === 'api' && phase.at !== 'pick' && (
             <>
+              <p>{w.about}</p>
               <div className="ai-key">
                 <input
                   className="inp"
@@ -407,7 +479,7 @@ function Connect({ v, hidden, onAway, onBack }: { v: Provider; hidden: boolean; 
                   onKeyDown={(e) => e.key === 'Enter' && !e.nativeEvent.isComposing && (key.trim() || keySaved) && void withKey()}
                 />
                 <button className="btn primary" disabled={busy || (!key.trim() && !keySaved)} onClick={() => void withKey()}>
-                  연결
+                  추가하기
                 </button>
               </div>
               <div className="ai-row">
@@ -417,6 +489,7 @@ function Connect({ v, hidden, onAway, onBack }: { v: Provider; hidden: boolean; 
             </>
           )}
 
+          {w.kind === 'local' && <p>{w.about}</p>}
           {w.kind === 'local' && phase.at !== 'error' && !servers && <div className="hint">내 컴퓨터에서 찾는 중…</div>}
           {w.kind === 'local' && servers && !servers.length && (
             <>
@@ -461,7 +534,7 @@ function Connect({ v, hidden, onAway, onBack }: { v: Provider; hidden: boolean; 
                   ))}
                 </select>
                 <button className="btn primary" disabled={!phase.model} onClick={() => void withModel(phase.model)}>
-                  연결
+                  추가하기
                 </button>
               </div>
               {w.kind === 'local' && (
@@ -476,10 +549,10 @@ function Connect({ v, hidden, onAway, onBack }: { v: Provider; hidden: boolean; 
             </>
           )}
 
-          {phase.at === 'check' && (
+          {phase.at === 'check' && !account && (
             <div className="ai-wait">
               <span className="spin" />
-              {account ? '로그인돼 있는지 확인하는 중…' : '키를 확인하는 중…'}
+              {'키를 확인하는 중…'}
               <button className="btn small ghost" onClick={leave}>
                 멈추기
               </button>
@@ -496,15 +569,8 @@ function Connect({ v, hidden, onAway, onBack }: { v: Provider; hidden: boolean; 
             </>
           )}
 
-          {!busy && phase.at !== 'terminal' && (
+          {!busy && phase.at !== 'terminal' && connected && (
             <div className="ai-foot">
-              {v.ways.map((x, n) =>
-                n === wayAt ? null : (
-                  <button key={x.kind} className="btn small ghost" title={x.about} onClick={() => pickWay(n)}>
-                    {x.label}
-                  </button>
-                ),
-              )}
               {connected && w.kind === 'app' && state.tools?.[tool!].app && (
                 <button className="btn small ghost" title={`지금 ${state.tools[tool!].app}`} onClick={() => startInstall(true)}>
                   {program!.name} 업데이트
@@ -523,6 +589,33 @@ function Connect({ v, hidden, onAway, onBack }: { v: Provider; hidden: boolean; 
   );
 }
 
+/** Whether it takes part in the conversation that is open, and as what: it joined when it was added. */
+function Joins({ p }: { p: AgentProfile }) {
+  const { state } = useApp();
+  const on = membersOf(state.config?.profiles ?? [], state.room!.settings).some((x) => x.id === p.id);
+  return (
+    <div className="ai-join">
+      <span>「{state.sessions?.list.find((x) => x.id === state.room!.sessionId)?.title || '새 세션'}」에 참가</span>
+      {on && <RoleChip p={p} />}
+      <JoinSwitch p={p} on={on} />
+    </div>
+  );
+}
+
+/** What happens by itself, one after the other: done, under way, still to come. */
+function Steps({ list, now }: { list: string[]; now: number }) {
+  return (
+    <ol className="ai-steps">
+      {list.map((t, i) => (
+        <li key={i} className={i < now ? 'ok' : i === now ? 'now' : undefined} aria-current={i === now ? 'step' : undefined}>
+          {i === now ? <span className="spin" /> : <span className="ai-num">{i < now ? '✓' : i + 1}</span>}
+          {t}
+        </li>
+      ))}
+    </ol>
+  );
+}
+
 function Elapsed({ from }: { from?: number }) {
   const [, tick] = useState(0);
   useEffect(() => {
@@ -534,21 +627,22 @@ function Elapsed({ from }: { from?: number }) {
   return <>{s < 60 ? `${s}초` : `${Math.floor(s / 60)}분 ${s % 60}초`}</>;
 }
 
-/** The AI 연결 window, from the sidebar. */
+/** The AI 추가하기 window. */
 export function AiConnectWindow({ hidden, onClose, onAway }: { hidden: boolean; onClose: () => void; onAway: () => void }) {
   const { openAgent } = useApp();
   const back = useRef<HTMLDivElement>(null);
   useModalKeys(back, hidden ? () => undefined : onClose);
   return (
     <div ref={back} className={hidden ? 'guide-hidden' : 'modal-back'} onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="modal guide connect" role="dialog" aria-label="AI 연결">
+      <div className="modal guide connect" role="dialog" aria-label="AI 추가하기">
         <button className="icon-btn guide-x" title="닫기 (Esc)" aria-label="닫기" onClick={onClose}>
           <Icon name="close" />
         </button>
-        <h2>AI 연결</h2>
+        <h2>AI 추가하기</h2>
         <AiConnect
           hidden={hidden}
           onAway={onAway}
+          onEnd={onClose}
           onManual={() => {
             onClose();
             openAgent('new');

@@ -557,6 +557,7 @@ const actions: Record<string, Handler> = {
   'session.search': (b) => app.searchSessions(String(b.query ?? '')),
   'session.export': (b) => app.exportSession(String(b.id ?? '')),
   'session.summarize': (b) => app.summarizeToNew(String(b.agentId ?? ''), at(b)),
+  'session.compact': (b) => app.compact((Array.isArray(b.agentIds) ? b.agentIds : []).map(String), at(b)),
   'instructions.get': () => app.getInstructions(),
   'instructions.save': (b) => app.saveInstructions({ global: b.global, project: b.project }),
   'plugins.reload': () => app.refreshPlugins(),

@@ -207,7 +207,7 @@ export function StartBox({ sectors, colors, first, onStart, onFolder, ref }: { s
                   }}
                 >
                   <Icon name="plus" size={14} />
-                  AI 연결하기
+                  AI 추가하기
                 </button>
               </>
             )}
@@ -215,7 +215,7 @@ export function StartBox({ sectors, colors, first, onStart, onFolder, ref }: { s
         ) : (
           <button type="button" className="ctl cta" onClick={openConnect}>
             <Icon name="plus" />
-            AI 연결하기
+            AI 추가하기
           </button>
         )}
         <div className="spacer" />

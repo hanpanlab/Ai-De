@@ -138,7 +138,7 @@ export async function tooOld(command: string): Promise<string | undefined> {
   const file = min && cliProgram(t.id);
   const v = file && (await programVersion(file));
   if (!v || !olderThan(v, min as string)) return undefined;
-  return `이 PC의 ${TOOLS[t!.id].name}는 버전이 낮아서 이 앱과 쓸 수 없어요 (지금 ${v}, 필요한 버전 ${min} 이상). 「AI 연결」에서 이 AI를 누르면 업데이트할 수 있어요.`;
+  return `이 PC의 ${TOOLS[t!.id].name}는 버전이 낮아서 이 앱과 쓸 수 없어요 (지금 ${v}, 필요한 버전 ${min} 이상). 「AI 추가하기」에서 이 AI를 누르면 업데이트할 수 있어요.`;
 }
 
 /** The installed app's runtime\ folder (beside app\): node.exe, npm and npx, MinGit in git\ and GitHub CLI in gh\. */
@@ -268,7 +268,7 @@ export function missingProgram(name: string, rc: ResolvedCommand): string | unde
   const bare = !/[\\/]/.test(file);
   if (path.isAbsolute(file) ? existsSync(file) : !bare || process.platform !== 'win32') return undefined;
   if (isAgy(file)) {
-    return `${name}: Antigravity CLI(agy)가 이 PC에 설치돼 있지 않아요. 「AI 연결」에서 Gemini를 누르면 앱이 설치해 줘요. (직접 설치: ${AGY_INSTALL_URL})`;
+    return `${name}: Antigravity CLI(agy)가 이 PC에 설치돼 있지 않아요. 「AI 추가하기」에서 Gemini를 누르면 앱이 설치해 줘요. (직접 설치: ${AGY_INSTALL_URL})`;
   }
   return `${name}: 실행 파일을 찾지 못했어요 (${file}). AI 설정의 실행 명령을 확인해 주세요.`;
 }
@@ -333,7 +333,7 @@ export function resolveCommand(command: string, args: string[] = [], extraEnv?: 
     return { file: rt.file, args: expandedArgs, env: cleanEnv({ ...rt.env, ...extraEnv }), shell: false };
   }
   // The Gemini CLI that came with the app was removed in 0.6.3; saved profiles were moved to agy then.
-  if (command === '$gemini-cli') throw new Error(`앱에 들어 있던 Gemini CLI는 0.6.3부터 빠졌어요. 실행 명령을 ${AGY_COMMAND}(인자 acp)로 바꾸거나 「AI 연결」에서 Gemini를 다시 연결해 주세요.`);
+  if (command === '$gemini-cli') throw new Error(`앱에 들어 있던 Gemini CLI는 0.6.3부터 빠졌어요. 실행 명령을 ${AGY_COMMAND}(인자 acp)로 바꾸거나 「AI 추가하기」에서 Gemini를 다시 연결해 주세요.`);
   if (Object.hasOwn(TOOL_COMMANDS, command)) {
     const { id, app } = TOOL_COMMANDS[command];
     const adapter = ADAPTERS[id];
@@ -345,14 +345,14 @@ export function resolveCommand(command: string, args: string[] = [], extraEnv?: 
     };
     if (app) {
       const copy = appCopy(id);
-      if (!copy) throw new Error(`앱 전용 ${TOOLS[id].name}가 설치돼 있지 않아요. 「AI 연결」에서 이 AI를 누르면 앱이 설치해 줘요.`);
+      if (!copy) throw new Error(`앱 전용 ${TOOLS[id].name}가 설치돼 있지 않아요. 「AI 추가하기」에서 이 AI를 누르면 앱이 설치해 줘요.`);
       const c = script(copy.file);
       // It brings its own program, whatever the PC's variable names.
       if (adapter && !extraEnv?.[adapter.variable]) for (const k of Object.keys(c.env)) if (k.toUpperCase() === adapter.variable) delete c.env[k];
       return c;
     }
     const file = cliProgram(id);
-    if (!file) throw new Error(`이 PC에 ${TOOLS[id].name}가 설치돼 있지 않아요. 「AI 연결」에서 이 AI를 누르면 앱이 설치해 줘요.`);
+    if (!file) throw new Error(`이 PC에 ${TOOLS[id].name}가 설치돼 있지 않아요. 「AI 추가하기」에서 이 AI를 누르면 앱이 설치해 줘요.`);
     if (!adapter) {
       const c = resolveCommand(file, args, { ...extraEnv, ...own });
       return TOOLS[id].bash ? { ...c, env: withBashTools(c.env) } : c;
