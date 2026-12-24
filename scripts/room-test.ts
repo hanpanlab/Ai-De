@@ -3,6 +3,7 @@
 // Usage: npx tsx scripts/room-test.ts [part/parts]   (needs git on PATH; Windows for the locked-file case)
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createElement } from 'react';
@@ -3207,6 +3208,7 @@ if (mine()) {
   await t.room.dispose();
 }
 
-rmSync(base, { recursive: true, force: true });
+// A git that has just ended can still hold a task's folder for a moment. rmSync gives up at once, whatever maxRetries says.
+await rm(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 console.log(failed() ? `\n${failed()}개 실패` : '\n모두 통과');
 process.exit(failed() ? 1 : 0);
