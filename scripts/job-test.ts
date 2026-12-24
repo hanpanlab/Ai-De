@@ -947,8 +947,8 @@ if (mine()) {
   await t.room.dispose();
 }
 
-// The leader's own work, reviewed: what was found goes back once without a word, and after that the leader decides, or it would
-// go round until the limit. What it lets be is on the card.
+// The leader's own work, reviewed: it decides about each finding as it mends them, and what it lets be is on the card. A second
+// look gets only what is new. Where it may not go back again, the leader is asked first whether that is the end of it.
 if (mine()) {
   const t = await open(
     'enough',
@@ -958,8 +958,8 @@ if (mine()) {
         if (n === 3) put(cwd, 'main.ts', 'tried\n'), put(cwd, 'try.mjs', '1\n');
         return n === 1 ? '버튼이 안 눌려요.\nmain.ts를 고쳐.' : n === 2 ? '저장이 안 돼요.' : '이상한 파일을 넣으면 멈춰요.\n검사를 더 넣어.';
       },
-      judge: (_p, { n }) => (n === 1 ? '저장되게 해 주세요.' : 'LGTM'),
-      whole: (_p, { cwd, n }) => (put(cwd, 'main.ts', `export const x = 1; // ${n}\n`), '다 됐어요.'),
+      judge: () => 'LGTM',
+      whole: (_p, { cwd, n }) => (put(cwd, `more${n}.ts`, `${n}\n`), `다 됐어요.${n === 2 ? '\n- **넘어간 지적:** 글자가 조금 작아요.' : n === 3 ? '\n넘어간 지적: 없음' : ''}`),
     },
     { redoLimit: 2 },
   );
@@ -970,10 +970,13 @@ if (mine()) {
   const j = t.job();
   const looks = t.kinds('review').filter((x) => x.prompt.includes('합치면서 고친'));
   const judged = t.kinds('judge');
-  check(j.state === 'ready' && j.whole!.tries === 2 && looks.length === 3 && t.kinds('whole').length === 3 && !j.whole!.asIs, 'the leader ends the review of its own work', JSON.stringify([j.state, j.whole]));
-  check(judged.length === 2 && judged.every((x) => x.id === 'a' && x.prompt.includes('봐주지 마') && x.prompt.includes('합치면서 하기로 한 일')) && judged[0].prompt.includes('저장이 안 돼요'), 'but only from the second look on, and it knows whose work it is', judged[0]?.prompt.slice(0, 400));
-  check(t.kinds('whole')[1].prompt.includes('버튼이 안 눌려요') && t.kinds('whole')[2].prompt.includes('저장되게 해 주세요'), 'what still has to be mended goes back in its words');
-  check(j.whole!.left === '이상한 파일을 넣으면 멈춰요.' && j.parts.every((p) => !p.left), 'the user is told what was let be', JSON.stringify(j.whole!.left));
+  const whole = t.kinds('whole');
+  check(j.state === 'ready' && j.whole!.tries === 2 && looks.length === 3 && whole.length === 3 && !j.whole!.asIs, 'the leader ends the review of its own work', JSON.stringify([j.state, j.whole]));
+  check(judged.length === 1 && judged[0].id === 'a' && judged[0].prompt.includes('봐주지 마') && judged[0].prompt.includes('합치면서 하기로 한 일') && judged[0].prompt.includes('이상한 파일'), 'it is asked apart only where it may not go back again', `${judged.length}`);
+  check(!whole[0].prompt.includes('넘어간 지적') && whole.slice(1).every((x) => x.prompt.includes('`넘어간 지적: `')) && whole[1].prompt.includes('버튼이 안 눌려요') && whole[2].prompt.includes('저장이 안 돼요'), 'else it decides as it mends', whole[1].prompt.slice(-600));
+  check(looks[0].prompt.includes('more1.ts') && !looks[1].prompt.includes('more1.ts') && looks[1].prompt.includes('more2.ts') && looks[2].prompt.includes('more3.ts') && !looks[2].prompt.includes('more2.ts') && looks[1].prompt.includes('지난번 리뷰 뒤에 고친 것만'), 'a second look gets what is new since the first', looks[1].prompt.slice(-500));
+  check(looks[1].prompt.includes('다시 적지 마:\n글자가 조금 작아요.') && !looks[0].prompt.includes('다시 적지 마:'), 'and hears what was let be');
+  check(j.whole!.left === '글자가 조금 작아요.\n이상한 파일을 넣으면 멈춰요.' && j.parts.every((p) => !p.left) && t.card()!.text === '다 됐어요.', 'the user is told of all that was let be, on the card and not in the words', JSON.stringify([j.whole!.left, t.card()!.text]));
   const told = t.room.snapshot().messages.filter((m) => m.kind === 'system' && m.text.startsWith('⚠'));
   check(told.length === 1 && told[0].text.endsWith('이(가) 리뷰하는 동안 작업 폴더의 파일이 바뀌었어요.') && told[0].detail?.split('\n').sort().join() === 'main.ts,try.mjs', 'a review that changed files in its folder is told of, with their names', JSON.stringify(told.map((m) => [m.text, m.detail])));
   check([...looks, ...judged].every((x) => x.prompt.includes('일부러 이상하게 만든')), 'both know what is not worth another round');
@@ -981,7 +984,42 @@ if (mine()) {
   check(t.job().whole!.left === undefined, 'a change the user asks for starts afresh');
   await until(() => t.job().state === 'ready', 'ready again', 60000);
   await t.idle('idle after the change');
+  const next = t.kinds('review').filter((x) => x.prompt.includes('합치면서 고친'))[3];
+  check(next.prompt.includes('more1.ts') && next.prompt.includes('more4.ts') && !next.prompt.includes('다시 보는 거야') && !t.kinds('whole')[3].prompt.includes('넘어간 지적'), 'and is looked at as a whole', next.prompt.slice(-400));
   await t.room.dispose();
+
+  // It lets all of it be: nothing has changed, so nobody looks again.
+  const all = await open('let-be', { review: (p) => (p.includes('합치면서 고친') ? '이름이 별로예요.' : 'LGTM'), whole: (_p, { cwd, n }) => (n === 1 && put(cwd, 'main.ts', 'export const x = 2;\n'), '다 됐어요.') }, { redoLimit: 2 });
+  await all.post('나눠 줘');
+  await all.room.jobs.start(all.job().id);
+  await until(() => all.job().state === 'ready' || all.job().whole?.state === 'stuck', 'ready with what was let be', 60000);
+  await all.idle('idle with what was let be');
+  check(all.job().state === 'ready' && all.job().whole!.left === '이름이 별로예요.' && all.kinds('review').filter((x) => x.prompt.includes('합치면서 고친')).length === 1 && !all.kinds('judge').length && all.kinds('whole').length === 2, 'where the leader lets all of it be, that is the end, and the card says what', JSON.stringify(all.job().whole));
+  await all.room.dispose();
+}
+
+// The parts of a job run at the same time, more of them than other tasks do; one who wants fewer on purpose keeps that.
+if (mine()) {
+  const three = { ...PLAN, tasks: [...PLAN.tasks, { title: '통계 넣기', agent: 'a', work: 'stats.ts에 통계를 만들어', done: '보인다', files: ['stats.ts'] }] };
+  for (const [name, most, want] of [['at-once', 2, 3], ['by-one', 1, 1]] as const) {
+    let now = 0;
+    let top = 0;
+    const work: Say = async (_p, { cwd, id }) => {
+      top = Math.max(top, ++now);
+      await until(() => top >= want, 'as many as may run', 15000);
+      await sleep(300);
+      now--;
+      put(cwd, `${id}.ts`, '1\n');
+      return '했어요.';
+    };
+    const t = await open(name, { lead: async (p, _c, room) => (p.includes('나눠 줘') ? (await room.planTasks('a', three), '셋으로 나눴어요.') : '네'), work: { '마감일 넣기': work, '검색 넣기': work, '통계 넣기': work } }, { maxConcurrentTasks: most });
+    await t.post('나눠 줘');
+    await t.room.jobs.start(t.job().id);
+    await until(() => t.job().state === 'ready', 'the three are done', 60000);
+    await t.idle('idle after the three');
+    check(top === want, `${want} of three parts at once where the limit is ${most}`, `${top}`);
+    await t.room.dispose();
+  }
 }
 
 // A script an agent wrote turns all line endings of a file over: the commit has them as they were. Meant to be so, it stays.

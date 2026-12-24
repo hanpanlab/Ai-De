@@ -9,7 +9,7 @@ import * as G from './git';
 import { cleanHooks, copyIntoTask, failText, runHook, type HookResult } from './hooks';
 import { ProjectFolder, type FolderSession } from './folder';
 import { callAt, callsIn, type Call } from './mention';
-import { againBrief, jobLive, Jobs, leaderRules, liveNote, partText, planFromLines, readPlan, REDO_LIMITS, wholeBrief, wholeText, workBrief, type JobHost, type Plan } from './jobs';
+import { againBrief, decides, jobLive, Jobs, leaderRules, liveNote, partText, planFromLines, readPlan, REDO_LIMITS, wholeBrief, wholeText, workBrief, type JobHost, type Plan } from './jobs';
 import { canRetry } from './now';
 import { newFolder, notMade, workBegins, workEnds } from './ignored';
 import { realInside, within } from './paths';
@@ -508,6 +508,9 @@ function isPlanFile(t: ToolEvent, cwd: string): boolean {
 
 /** What a notice keeps folded, at most: it is saved with the conversation. */
 const clip = (s: string): string => (s.length > 4000 ? `${s.slice(0, 4000)}…` : s);
+
+/** Parts of a job that run at once. Each is a program of its own, and a review of one that is done runs beside them. */
+const PARTS_AT_ONCE = 4;
 
 function stripCode(text: string): string {
   return text.replace(/\r\n/g, '\n').replace(FENCED, ' ').replace(/```[\s\S]*?```/g, ' ').replace(/`[^`\n]*`/g, ' ');
@@ -2497,6 +2500,7 @@ export class Room implements FolderSession {
         const from = (t.takes && !t.clashed && t.joined) || t.baseCommit;
         return { diff: await G.diffRange(this.projectDir, from, t.branch), files: inProject(t, await G.namesBetween(this.projectDir, from, t.branch)) };
       },
+      since: (t, commit) => G.diffRange(this.projectDir, commit, t.branch),
       files: (t) => G.namesBetween(this.projectDir, t.baseCommit, t.branch),
       latest: async (t) => {
         if (!this.profile(t.agentId)?.enabled) throw new Error(`@${t.agentId} 연결이 끊겨 있어요. 다시 연결한 뒤에 합쳐 주세요.`);
@@ -2834,15 +2838,16 @@ export class Room implements FolderSession {
     // A review or a check of a job's part takes an agent or the machine as a task does.
     let running = this.tasks.filter((t) => t.status === 'running').length;
     for (const s of this.folder.sessions) running += s.taskSlots();
-    let slots = this.settings.maxConcurrentTasks - running;
+    const most = this.settings.maxConcurrentTasks;
     for (const t of this.tasks) {
       if (t.status !== 'queued' || !this.mine(t)) continue;
       if (!this.profile(t.agentId)?.enabled) {
         void this.endWithoutAgent(t);
         continue;
       }
-      if (slots <= 0) continue;
-      slots--;
+      // The user said yes to so many at once: a job's parts don't wait for each other, unless fewer are wanted on purpose.
+      if (running >= (t.job && most >= DEFAULT_SETTINGS.maxConcurrentTasks ? Math.max(most, PARTS_AT_ONCE) : most)) continue;
+      running++;
       const run: Promise<void> = this.runTask(t).finally(() => {
         if (this.taskRuns.get(t.id) === run) this.taskRuns.delete(t.id);
       });
@@ -3071,7 +3076,8 @@ export class Room implements FolderSession {
       );
     const others = this.otherTasksNote(t).trim();
     if (others) parts.push(others);
-    parts.push(t.job ? againBrief(!!t.job.whole) : '이 작업 폴더에서만 작업해. 끝나면 이번에 바꾼 내용을 3줄 이내로 요약해. git 커밋은 Ai-De가 대신 하니 하지 않아도 돼.');
+    const at = this.jobs.of(t);
+    parts.push(at ? againBrief(at.part === at.job.whole, decides(at.job, at.part)) : '이 작업 폴더에서만 작업해. 끝나면 이번에 바꾼 내용을 3줄 이내로 요약해. git 커밋은 Ai-De가 대신 하니 하지 않아도 돼.');
     return parts.join('\n\n');
   }
 

@@ -265,6 +265,8 @@ export function wholeText(j: Job): string {
   ].join('\n');
 }
 
+const LET_ALL_BE = '리뷰에서 나온 말은 있었지만 리더가 이대로 두기로 했어요';
+
 /** What the leader gets to put the parts together, in a folder that already has them all. */
 export function wholeBrief(check: string | undefined): string {
   return [
@@ -278,19 +280,43 @@ export function wholeBrief(check: string | undefined): string {
 const WHOLE_REPORT =
   '- 끝나면 사용자에게 할 말만 3문장 이내로, 사용자가 쓰는 언어의 존댓말(해요체)로 적어: 무엇이 됐는지, 확인한 것과 못 한 것. 이 글이 대화에 그대로 올라가. 아직 프로젝트에는 넣지 않았다고 알려 줘. git 커밋은 Ai-De가 대신 해.';
 
-/** The end of a prompt that sends a part back. */
-export const againBrief = (whole: boolean): string =>
-  whole ? `이 폴더에서만 작업해.\n${WHOLE_REPORT}\n이번에 고친 것만이 아니라 전체 결과를 말해 줘.` : `이 작업 폴더에서만 작업해. 지적이 틀렸다고 보면 고치지 말고 이유를 적어.\n${REPORT}`;
+/** Of the leader's own work: it decides about each finding in the turn that mends them, not in one of its own before. */
+const DECIDE =
+  '- 지적마다 파일을 보고, 맞는지와 사람이 평소처럼 쓸 때 문제가 되는지부터 정해. 그런 것만 고치고 나머지는 넘어가. 데이터가 사라지거나 보안이 뚫리는 것은 드물어도 고쳐. 네가 한 일이라고 봐주지 마.\n' +
+  '- 넘어간 것이 있으면 답의 맨 끝에 하나마다 한 줄씩, `넘어간 지적: `으로 시작하는 존댓말(해요체) 한 문장으로 적어. 사용자가 보는 카드에 그대로 나와. 모두 넘어가면 아무 파일도 고치지 마.';
+
+/** The end of a prompt that sends a part back. `decides`: see below. */
+export const againBrief = (whole: boolean, decides: boolean): string =>
+  (whole ? `이 폴더에서만 작업해.\n${WHOLE_REPORT}\n사용자는 지적을 보지 못했어. 무엇을 고쳤는지가 아니라 전체 결과를 말해 줘.` : `이 작업 폴더에서만 작업해. 지적이 틀렸다고 보면 고치지 말고 이유를 적어.\n${REPORT}`) + (decides ? `\n${DECIDE}` : '');
+
+/** Whether the leader works on what another agent's review found in its own work. */
+export const decides = (j: Job, p: JobPart): boolean => p.agentId === j.leaderId && reviewed(p);
+
+const LET_BE = /^[\s>*_\-•]*넘어간 지적[*_`]*\s*[:：][*_`]*\s*(.+)$/;
+/** An answer without its lines on what was let be, and those by themselves. */
+export function splitLetBe(text: string): { rest: string; left: string[] } {
+  const left: string[] = [];
+  const rest = text.split(/\r?\n/).filter((l) => {
+    const m = LET_BE.exec(l);
+    if (m && !/^(없음|없어요?|없습니다)[.!]?$/.test(m[1].trim())) left.push(lineOf(m[1]));
+    return !m;
+  });
+  return { rest: rest.join('\n').trim(), left };
+}
+const letBe = (p: JobPart, more: string[]): void => {
+  if (more.length) p.left = [...new Set([...(p.left?.split('\n') ?? []), ...more])].join('\n');
+};
 
 const cut = (diff: string): string => (diff.length > DIFF_MAX ? `${diff.slice(0, DIFF_MAX)}\n(길어서 앞부분만 보여 줘. 나머지는 폴더의 파일을 직접 읽어.)` : diff || '(바뀐 파일이 없어)');
 
 /** Whether what it was last sent back for came from a review. */
-const reviewed = (p: JobPart): boolean => !!p.last && p.tries > 0 && p.by !== 'check' && p.by !== 'user';
+const reviewed = (p: JobPart): boolean => !!p.last && p.tries > 0 && !!p.by && p.by !== 'check' && p.by !== 'user';
 
 /** Without it a review goes on to files nobody would make, one stranger than the other. */
 const ORDINARY = '- 사람이 평소처럼 쓸 때 생기는 문제가 중요해. 일부러 이상하게 만든 파일이나 값을 넣어야만 생기는 문제는, 데이터가 사라지거나 보안이 뚫리는 게 아니면 넘어가.';
 
-function reviewPrompt(j: Job, p: JobPart, diff: string, outside: string[], clashed: string[] = []): string {
+/** `since`: what has changed since the last review, when that is all there is to look at. */
+function reviewPrompt(j: Job, p: JobPart, diff: string, outside: string[], clashed: string[] = [], since = ''): string {
   const whole = p === j.whole;
   return [
     `[리뷰 요청] @${p.agentId}가 ${whole ? '나눠서 한 작업들을 합치면서 고친' : '맡은 작업에서 고친'} 내용이야. 지금 폴더에 그 결과가 있어.`,
@@ -304,10 +330,12 @@ function reviewPrompt(j: Job, p: JobPart, diff: string, outside: string[], clash
     ORDINARY,
     // Read afresh each time, an agent finds something smaller every time: it would go round until the limit.
     ...(reviewed(p) ? ['- 다시 보는 거야. 지난번에 고쳐 달라고 한 것이 고쳐졌는지와, 고치면서 새로 생긴 큰 문제만 봐. 지난번에 적지 않은 것을 이제 와서 적지 마.'] : []),
+    ...(since ? ['- 아래에는 지난번 리뷰 뒤에 고친 것만 있어. 그 전 것은 이미 봤으니 다시 보지 않아도 돼. 필요하면 폴더에서 읽어.'] : []),
+    ...(p.left ? [`- 리더가 넘어가기로 한 지적이야. 다시 적지 마:\n${p.left}`] : []),
     '- 고칠 게 없으면 "LGTM" 한 단어로만 답해.',
     '- 고칠 게 있으면 첫 줄에 사용자도 볼 한 문장을 존댓말(해요체)로 쓰고, 다음 줄부터 무엇을 어떻게 고칠지 짧게 적어. 이 글이 그대로 전달돼.',
     '- 파일을 고치거나 무언가를 바꾸는 명령을 실행하지 마. 필요하면 읽기만 해. @이름은 쓰지 마.',
-    `\`\`\`diff\n${cut(diff)}\n\`\`\``,
+    `\`\`\`diff\n${cut(since || diff)}\n\`\`\``,
   ].join('\n');
 }
 
@@ -382,6 +410,8 @@ export interface JobHost {
   ask(agentId: string, t: TaskInfo, prompt: string): Promise<string>;
   /** What the task changed; for the whole, only what the leader did after the parts were together. */
   diff(t: TaskInfo): Promise<{ diff: string; files: string[] }>;
+  /** What its branch has that this commit of it had not. */
+  since(t: TaskInfo, commit: string): Promise<string>;
   /** Files the task changes, all of them. */
   files(t: TaskInfo): Promise<string[]>;
   /**
@@ -715,9 +745,16 @@ export class Jobs {
     if (j.state !== 'work' || p.state !== 'work') return this.save(j);
     if (end.stopped) return this.stuck(j, p, '작업을 중단했어요.');
     if (end.error !== undefined) return this.stuck(j, p, lineOf(end.error, 200) || '작업을 끝내지 못했어요.');
+    let told = false;
+    if (decides(j, p)) {
+      const { rest, left } = splitLetBe(t.summary ?? '');
+      t.summary = rest;
+      letBe(p, left);
+      told = left.length > 0;
+    }
     p.result = lineOf(t.summary ?? '') || p.result;
     p.unfit = undefined;
-    this.step(j, p, (live) => this.examine(j, p, t, live));
+    this.step(j, p, (live) => this.examine(j, p, t, live, told));
   }
 
   /** What agents reported spending outside a task's run (reviews) or in it. */
@@ -745,7 +782,14 @@ export class Jobs {
       });
   }
 
-  private async examine(j: Job, p: JobPart, t: TaskInfo, live: () => boolean): Promise<void> {
+  /** `told`: the leader said what it let be of the last review. */
+  private async examine(j: Job, p: JobPart, t: TaskInfo, live: () => boolean, told = false): Promise<void> {
+    const leader = this.leader(j);
+    // The leader let all of it be: what passed the check before the review is what there is.
+    if (decides(j, p) && p.seen && (await this.h.tip(t)) === p.seen && !(await this.h.edited(t))) {
+      if (!live()) return;
+      return this.pass(j, p, p.by, LET_ALL_BE, told ? undefined : lineOf(p.last ?? ''));
+    }
     const command = this.h.settings().hooks?.check;
     if (command) {
       p.state = 'check';
@@ -767,7 +811,9 @@ export class Jobs {
     // The leader had nothing to add to the parts, and those have been reviewed.
     if (p === j.whole && !diff.trim()) return this.pass(j, p, undefined);
     const outside = p === j.whole || !p.files.length ? [] : files.filter((f) => !p.files.some((x) => within(place(x), place(f))));
-    const leader = this.leader(j);
+    const since = reviewed(p) && p.seen ? await this.h.since(t, p.seen).catch(() => '') : '';
+    p.seen = await this.h.tip(t);
+    if (!live()) return;
     // Not the leader where there is somebody else: it decides about what they find.
     const others = this.h.members().filter((x) => x.id !== p.agentId);
     const chosen = this.h.settings().reviewerId;
@@ -779,7 +825,7 @@ export class Jobs {
       p.reviewer = r.id;
       this.save(j);
       try {
-        const answer = await this.h.ask(r.id, t, reviewPrompt(j, p, diff, outside, t.clashed));
+        const answer = await this.h.ask(r.id, t, reviewPrompt(j, p, diff, outside, t.clashed, since.trim() && since));
         if (!live()) return;
         if (isFine(answer)) return this.pass(j, p, r.id);
         found = { by: r.id, text: answer };
@@ -790,16 +836,16 @@ export class Jobs {
       }
     }
     if (!found) return this.pass(j, p, undefined, why);
-    // The leader's own work goes back once without a word. After that it decides too, or it would go round until the limit.
+    // About its own work the leader decides as it mends it (DECIDE). Only where it may not go back again is it asked first.
     const own = p.agentId === leader;
-    if (found.by !== leader && (!own || reviewed(p)) && this.h.agent(leader)) {
+    if (found.by !== leader && (!own || (reviewed(p) && p.tries >= this.limit())) && this.h.agent(leader)) {
       p.state = 'judge';
       this.save(j);
       try {
         const answer = await this.h.ask(leader, t, judgePrompt(j, p, own, found.by, found.text, diff));
         if (!live()) return;
         if (isFine(answer)) {
-          this.pass(j, p, found.by, '리뷰에서 나온 말은 있었지만 리더가 이대로 두기로 했어요', own ? lineOf(found.text) : undefined);
+          this.pass(j, p, found.by, LET_ALL_BE, own ? lineOf(found.text) : undefined);
           return;
         }
         found = { by: leader, text: answer };
@@ -814,7 +860,7 @@ export class Jobs {
   private pass(j: Job, p: JobPart, reviewer: string | undefined, say?: string, left?: string): void {
     p.state = 'passed';
     p.reviewer = reviewer;
-    p.left = left;
+    if (left) letBe(p, [left]);
     this.over(p);
     p.say = say;
     p.by = undefined;
@@ -828,7 +874,7 @@ export class Jobs {
   }
 
   private redo(j: Job, p: JobPart, t: TaskInfo, by: string, say: string, all: string): void {
-    Object.assign(p, { state: 'work', by, say, last: all, reviewer: undefined, asIs: undefined, left: undefined });
+    Object.assign(p, { state: 'work', by, say, last: all, reviewer: undefined, asIs: undefined, ...(by === 'user' && { left: undefined }) });
     this.clock(j, true);
     this.save(j);
     // In line, not run here: a failure to put it there leaves the part waiting for the user.

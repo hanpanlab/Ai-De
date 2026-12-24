@@ -265,8 +265,10 @@ export interface JobPart {
   last?: string;
   /** Who reviews it now, or has passed it; none when there was nobody to do so. */
   reviewer?: string;
-  /** What the last review found in the leader's own work and the leader let be, in one line: the user is told. */
+  /** What reviews found in the leader's own work and the leader let be, a line each: the user is told. */
   left?: string;
+  /** The commit the last review looked at. */
+  seen?: string;
   /** What came of it, in its agent's words. */
   result?: string;
   /** The check command it has passed, and at which commit; `alone`: without the uncommitted changes of its folder. */
