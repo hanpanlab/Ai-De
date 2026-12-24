@@ -500,6 +500,12 @@ function sayError(msg: ChatMessage, e: any): void {
 /** What a tool did: its command or its file. The title may be no more than the tool's name, and `command` is there only when `brief` cuts it. */
 const didWhat = (t: ToolEvent, d?: ToolDetail): string => d?.command?.trim() || t.brief || t.title;
 
+/** Claude Code's plan mode writes its plan to a file of its own (~/.claude/plans/name.md): nothing of the project changes. */
+function isPlanFile(t: ToolEvent, cwd: string): boolean {
+  const files = t.edits?.length ? t.edits.map((e) => e.path) : t.brief ? [t.brief] : [];
+  return !!files.length && files.every((f) => /[\\/]\.claude[\\/]plans[\\/][^\\/]+\.md$/i.test(f) && path.isAbsolute(f) && !within(cwd, f));
+}
+
 /** What a notice keeps folded, at most: it is saved with the conversation. */
 const clip = (s: string): string => (s.length > 4000 ? `${s.slice(0, 4000)}…` : s);
 
@@ -1286,9 +1292,9 @@ export class Room implements FolderSession {
     try {
       await Promise.race([driver.start(), turn.wake]);
       if (turn.stopped) throw new Error('중단했어요');
-      this.syncSession(profile.id, driver);
       await Promise.race([driver.setRole('advisor'), turn.wake]);
       if (turn.stopped) throw new Error('중단했어요');
+      this.syncSession(profile.id, driver);
       this.setStep();
       const r = await driver.prompt(
         `[Ai-De의 따로 묻는 요청] 대화방과 상관없는 일회성 요청이야. 파일을 고치거나 명령을 실행하지 말고, 요청한 결과만 답해. 이 답은 대화방에 올라가지 않아.\n\n${text}`,
@@ -1363,13 +1369,16 @@ export class Room implements FolderSession {
     this.resetSession(id, writing < 0 ? this.messages.length : writing);
   }
 
-  /** Call after the driver started: a new session (crash, kill after a stop, new process) gets introduced again. */
+  /** Call after the driver started and took its role: a new session (crash, kill after a stop, new process) gets introduced again. */
   private syncSession(id: string, driver: AgentDriver): void {
     this.opts.onDriverStarted?.(id, driver);
     const key = driver.sessionKey?.() ?? '';
     const mark = this.sessionMark.get(id);
     if (mark && (mark.driver !== driver || mark.key !== key)) this.resetSession(id);
     this.sessionMark.set(id, { driver, key });
+    if (!driver.missingModel) return;
+    const text = `${driver.profile.name}에 「${driver.missingModel}」 모델이 없어서 기본 모델로 답해요. AI 설정에서 모델을 바꿀 수 있어요.`;
+    if (!this.messages.some((m) => m.kind === 'system' && m.text === text)) this.system(text);
   }
 
   /** Plan and usage reports of a streaming agent message. */
@@ -1736,10 +1745,8 @@ export class Room implements FolderSession {
     this.setStep('starting');
     try {
       await Promise.race([driver.start(), turn.wake]);
-      if (!turn.stopped) {
-        this.syncSession(profile.id, driver);
-        await Promise.race([driver.setRole(roleNow()), turn.wake]);
-      }
+      if (!turn.stopped) await Promise.race([driver.setRole(roleNow()), turn.wake]);
+      if (!turn.stopped) this.syncSession(profile.id, driver);
     } catch (e) {
       startError = e;
     }
@@ -2112,10 +2119,8 @@ export class Room implements FolderSession {
     let intro: { was: boolean; ins?: string } | undefined;
     try {
       await raceAbort(driver.start(), ac.signal);
-      if (!ac.signal.aborted) {
-        this.syncSession(target.id, driver);
-        await raceAbort(driver.setRole('advisor'), ac.signal);
-      }
+      if (!ac.signal.aborted) await raceAbort(driver.setRole('advisor'), ac.signal);
+      if (!ac.signal.aborted) this.syncSession(target.id, driver);
       if (!ac.signal.aborted) {
         intro = { was: this.introduced.has(target.id), ins: this.insSeen.get(target.id) };
         // Recent room messages as context only: the target's cursor stays, so its own turn still gets them.
@@ -2257,6 +2262,7 @@ export class Room implements FolderSession {
     if (t.mcpServer === BRIDGE_SERVER) return false; // asking another agent is not an edit
     if (!t.kind || !['edit', 'delete', 'move', 'execute'].includes(t.kind)) return false;
     if (t.status === 'failed' || t.status === 'pending') return false;
+    if (t.kind === 'edit' && isPlanFile(t, cwd)) return false;
     return !(t.kind === 'execute' && this.looks(t, cwd, d?.command));
   }
 

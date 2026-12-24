@@ -666,6 +666,8 @@ export interface AgentDriver {
   dispose(): Promise<void>;
   /** True from the moment prompt() is called until it returns. */
   isBusy(): boolean;
+  /** After start(): the model asked for, when the agent doesn't have it and answers with its default one. */
+  readonly missingModel?: string;
   /** Changes when the agent's conversation memory starts over (a new session or process). */
   sessionKey?(): string;
   /**

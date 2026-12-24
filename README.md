@@ -49,7 +49,7 @@
     <td align="center" valign="top" width="50%">
       <img src="docs/images/feature-approve.png" height="130" alt=""><br>
       <b>먼저 묻고, 되돌릴 수 있어요</b><br><br>
-      조심할 명령은 무엇을 하는지 알려 주고 물어요. AI가 바꾼 파일은 답하기 전으로 되돌릴 수 있어요.
+      AI가 허락을 구하면 무엇을 하려는지 알려 주고 물어요. AI가 바꾼 파일은 답하기 전으로 되돌릴 수 있어요.
     </td>
     <td align="center" valign="top" width="50%">
       <img src="docs/images/feature-tools.png" height="130" alt=""><br>

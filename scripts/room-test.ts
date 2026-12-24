@@ -505,6 +505,8 @@ if (mine()) {
       // What GPT ran when it was asked to read a project (2026-12-23).
       tool(ev, `l${n}`, "rg -n '^(export |function )|FIXED' src/a.ts; rg -n '^#|확인' docs/deploy.md | Select-Object -Last 35; git ls-tree --name-only HEAD docs/");
       tool(ev, `s${n}`, 'rg walnut src');
+      // Claude Code's plan mode keeps its plan in a file of its own.
+      ev.onTool({ id: `p${n}`, title: 'Write', kind: 'edit', status: 'completed', brief: 'C:\\Users\\me\\.claude\\plans\\a-b-willow.md' });
       tool(ev, `m${n}`, 'ai-de: ask_agent', { mcpServer: 'ai-de' });
       if (n === 3) {
         tool(ev, 'w', 'git push');
@@ -683,6 +685,29 @@ if (mine()) {
   await t.post('@a 다음 부탁');
   check(!t.drivers.a.prompts[2].includes('첫 부탁') && t.drivers.a.prompts[2].includes('다음 부탁'), 'what comes after it goes on from there');
   await t.room.dispose();
+
+  // Its program ended in the answer: the driver has a new session by the next try, which knows nothing yet.
+  const v = await makeRoom('retry3', { mode: 'lead', leaderId: 'a' }, {
+    a: (_p, _r, n) => {
+      if (n !== 2) return `답 ${n}`;
+      v.drivers.a.key++;
+      throw new Error('꺼졌어요');
+    },
+  });
+  await v.post('앞의 부탁');
+  await v.post('끊긴 부탁');
+  v.room.retry(v.agentMsgs()[1].id);
+  await v.settled();
+  const again = v.drivers.a.prompts[2] ?? '';
+  check(v.agentMsgs().at(-1)?.text === '답 3' && again.includes('[Ai-De 안내]') && again.includes('앞의 부탁') && again.split('끊긴 부탁').length === 2, 'after its program ended it is told again what the conversation is about', fmt(v.agentMsgs()));
+  await v.room.dispose();
+
+  const m = await makeRoom('nomodel', { mode: 'lead', leaderId: 'a' }, { a: () => '답' }, { onDriver: (d) => void (d.missingModel = 'old-1') });
+  await m.post('하나');
+  m.drivers.a.key++;
+  await m.post('둘');
+  check(m.systemMsgs().filter((x) => /「old-1」 모델이 없어서 기본 모델로/.test(x)).length === 1, 'a model that is not there is told once', m.systemMsgs().join(' | '));
+  await m.room.dispose();
 
   const u = await makeRoom('retry2', { mode: 'lead', leaderId: 'a' }, { a: (_p, _r, n) => `답 ${n}` }, {
     onDriver: (d) => {

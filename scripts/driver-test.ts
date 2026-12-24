@@ -114,6 +114,7 @@ function make(mode: string, role: Role = 'leader', mcp?: any[], env?: Record<str
     qe = e;
   }
   check(/Quota exceeded/.test(String(qe?.message)) && !/로그인/.test(String(qe?.message)), 'a -32000 quota error is not a login error', String(qe?.message));
+  check(qe?.brief === 'Fake의 사용 한도에 걸렸어요.' && qe?.detail === 'Quota exceeded for today', 'it is told in a line, with its own words apart', JSON.stringify([qe?.brief, qe?.detail]));
   await q.d.dispose();
 
   // Logged out, the session opens and the prompt fails (Claude Code's adapter): the prompt counts as not sent, so the
@@ -296,6 +297,47 @@ for (const mode of ['nomode', 'modefail']) {
   await s.d.prompt('look', s.ev);
   check(s.text().endsWith('in plan'), "an advisor's prompt waits for a change of mode still on its way, and undoes it", `${s.text()} | ${s.logs.filter((l) => l.startsWith('모드')).join(' | ')}`);
   await s.d.dispose();
+}
+
+// The program under the adapter ended (Claude Code's own), in an answer or between two: the next one gets a new session.
+{
+  const say = (t: ReturnType<typeof make>, text: string) => t.d.prompt(text, t.ev).then((x) => x.stopReason, (e) => e);
+  const [l, i, s] = [make('lost'), make('lostidle'), make('lostidle')];
+  const [lost, idle, same] = await Promise.all([
+    (async () => {
+      await say(l, 'one');
+      const key = l.d.sessionKey();
+      const e = await say(l, 'two');
+      return { key, brief: e?.brief, detail: e?.detail, again: [await say(l, 'three'), l.d.sessionKey()] };
+    })(),
+    (async () => {
+      await i.ready;
+      await say(i, 'one');
+      const key = i.d.sessionKey();
+      await i.d.setRole('advisor');
+      return { moved: i.d.sessionKey() !== key, how: await say(i, 'two') };
+    })(),
+    (async () => {
+      await say(s, 'one');
+      const e = await say(s, 'two');
+      return { brief: e?.brief, how: await say(s, 'three') };
+    })(),
+  ]);
+  check(lost.brief === 'Fake의 프로그램이 꺼져서 답을 끝내지 못했어요.' && /exited unexpectedly/.test(lost.detail) && !/session\/prompt/.test(lost.detail), 'its end is told in words, with its own apart', JSON.stringify(lost));
+  check(lost.again[0] === 'end_turn' && lost.again[1] !== lost.key && l.text() === 'prompt 1 received doneprompt 2 receivedprompt 1 received done', 'asked again, it answers in a new session', JSON.stringify([lost.again, l.text()]));
+  check(idle.moved && idle.how === 'end_turn' && i.logs.some((x) => x.startsWith('모드: plan')), 'lost between two answers, a change of role starts it anew', JSON.stringify([idle, i.logs.filter((x) => x.startsWith('모드'))]));
+  check(/꺼져서/.test(same.brief) && same.how === 'end_turn', 'without one, only the first answer after it fails', JSON.stringify(same));
+  await Promise.all([l, i, s].map((t) => t.d.dispose()));
+}
+
+// A model the agent doesn't have: it answers with its default one, and says which is missing.
+{
+  const t = make('rich', 'leader', undefined, undefined, { model: 'old' });
+  await t.d.start();
+  const was = t.d.missingModel;
+  await t.d.setModel('fast');
+  check(was === 'old' && t.d.missingModel === undefined, 'a model it does not have is known, until it gets one it has', `${was} / ${t.d.missingModel}`);
+  await t.d.dispose();
 }
 
 // Made an advisor while it answers: it stops there, and goes on only once it is in the advisor's mode.

@@ -77,7 +77,7 @@ const edge = read('T=$(mktemp -d)\n"/c/Program Files/Microsoft/Edge/Application/
 check(edge.wants === '명령을 실행하려고 해요' && edge.facts.map((f) => `${f.level}:${f.text}`).join() === 'note:임시 폴더를 써요,note:프로그램 실행: Edge 브라우저, Node', 'programs and the temporary folder are named', JSON.stringify(edge));
 check(facts('cat ~/.ssh/config').endsWith('작업 폴더 밖에 접근해요: ~/.ssh/config'), 'the place outside is named whole', facts('cat ~/.ssh/config'));
 
-check(read('git -c a=b --no-pager log').summary === 'git 기록과 바뀐 내용을 봐요' && read('git -C sub push').summary === '커밋을 원격 저장소에 올려요', 'options before a git command do not hide what it does');
+check(read('git -c a=b --no-pager log').summary === 'git 기록과 바뀐 내용을 봐요' && read('git -C sub push').summary === '커밋을 원격 저장소에 올려요' && read('git -C sub add a.md').summary === '커밋할 파일을 골라요', 'options before a git command do not hide what it does');
 
 const says: [string, string][] = [
   ['npm test', '시험을 돌려요'],

@@ -46,6 +46,7 @@ if (process.argv.includes('--print-login')) {
   process.exit(0);
 }
 let authed = false;
+let gone = false;
 const authedAtStart = mode === 'promptauth' && !!process.env.FAKE_ACP_AUTH_FILE && existsSync(process.env.FAKE_ACP_AUTH_FILE);
 const send = (o) => process.stdout.write(JSON.stringify(o) + '\n');
 const update = (text) => send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 's1', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } } } });
@@ -116,6 +117,9 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     if (mode === 'rich') result.models = { currentModelId: model, availableModels: [{ modelId: 'fast', name: 'Fast' }, { modelId: 'smart', name: 'Smart' }] };
     return send({ jsonrpc: '2.0', id: m.id, result });
   }
+  // Claude Code's adapter after Claude Code itself ended ("lost" in its second answer, "lostidle" after its first).
+  if (gone && String(m.method).startsWith('session/') && m.id !== undefined)
+    return send({ jsonrpc: '2.0', id: m.id, error: { code: -32002, message: 'Resource not found', data: { sessionId: 's1' } } });
   if (m.method === 'session/set_model') {
     model = String(m.params?.modelId ?? model);
     return send({ jsonrpc: '2.0', id: m.id, result: {} });
@@ -129,6 +133,12 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     prompts++;
     pending = m.id;
     update(`prompt ${prompts} received`);
+    if (mode === 'lostidle') gone = true;
+    if (mode === 'lost' && prompts === 2) {
+      gone = true;
+      pending = null;
+      return send({ jsonrpc: '2.0', id: m.id, error: { code: -32603, message: 'Internal error: The Claude Agent process exited unexpectedly. Please start a new session.' } });
+    }
     if (mode === 'hang' || mode === 'asklate') return;
     if (mode === 'asksever' || (mode === 'asks' && prompts === 1) || (mode === 'asks2' && prompts <= 2))
       return send({ jsonrpc: '2.0', id: 'ask', method: 'session/request_permission', params: { sessionId: 's1', toolCall: { toolCallId: 'c1', title: 'npm test', kind: 'execute' }, options: [{ optionId: 'yes', name: 'Yes', kind: 'allow_once' }, { optionId: 'no', name: 'No', kind: 'reject_once' }] } });

@@ -25,6 +25,7 @@ export class FakeDriver implements AgentDriver {
   startGate?: Promise<void>;
   /** The next prompt is refused before it reaches the agent (e.g. the advisor mode could not be set). */
   refuseNext?: string;
+  missingModel?: string;
   constructor(
     readonly profile: AgentProfile,
     readonly cwd: string,

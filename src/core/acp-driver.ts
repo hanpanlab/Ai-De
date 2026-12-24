@@ -53,6 +53,25 @@ function loginNeeded(name: string, e: any): Error {
   return err;
 }
 
+/**
+ * The agent answers, but the session is gone: the program under its adapter ended (Claude Code's adapter then drops the
+ * session, or keeps one that has ended). Every later request to it would fail alike.
+ */
+const sessionLost = (e: any): boolean => e?.code === -32002 || /start a new session/i.test(String(e?.message ?? ''));
+
+/** An agent's own error, in English and with the name of the request, told in a line: its words are kept apart. */
+function inWords(name: string, e: any): any {
+  if (typeof e?.code !== 'number') return e;
+  const said = String(e.message ?? e);
+  const brief =
+    sessionLost(e) || /\bexited\b/i.test(said)
+      ? `${name}의 프로그램이 꺼져서 답을 끝내지 못했어요.`
+      : /\blimit\b|quota|\b429\b|too many requests/i.test(said)
+        ? `${name}의 사용 한도에 걸렸어요.`
+        : `${name}이(가) 답을 끝내지 못했어요.`;
+  return inShort(e, brief, said.replace(/^session\/prompt: /, ''));
+}
+
 /** What a tool call said when it began, for a request that leaves some of it out: its files, and what it sent as it came. */
 interface CallInfo {
   paths: string[];
@@ -459,13 +478,18 @@ export class AcpDriver implements AgentDriver {
       return false;
     }
     this.profile = { ...this.profile, model: want };
+    this.missingModel = undefined;
     this.liveModel = want;
     this.log(`모델: ${want}`);
     return true;
   }
 
+  /** The model that was asked for but isn't used: the agent doesn't have it, or didn't take it. */
+  missingModel?: string;
+
   private async applyModel(): Promise<void> {
     const want = this.profile.model?.trim();
+    this.missingModel = undefined;
     if (!want || !this.rpc || !this.sessionId) return;
     try {
       const models: any[] = this.session?.models?.availableModels ?? [];
@@ -486,6 +510,7 @@ export class AcpDriver implements AgentDriver {
     } catch (e: any) {
       this.log(`모델 설정 실패: ${e.message}`);
     }
+    this.missingModel = want;
   }
 
   /**
@@ -524,12 +549,14 @@ export class AcpDriver implements AgentDriver {
       // The agent said no: it is in the mode it was in. Without an answer, that is not known.
       if (typeof e?.code === 'number' && this.sessionId === session) this.appliedMode ??= was;
       this.log(`모드 설정 실패: ${e.message}`);
+      if (sessionLost(e) && this.sessionId === session) this.restart();
     }
   }
 
   /**
    * An agent made an advisor while it answers stops at once and goes on as one: in the leader's mode it may edit without
-   * asking, and one that only takes the new mode at its next prompt would do so to the end of this one.
+   * asking, and one that only takes the new mode at its next prompt would do so to the end of this one. A session that
+   * turns out to be lost between two answers starts anew, in the new role's mode.
    */
   async setRole(role: Role): Promise<void> {
     const stop = this.busy && !this.cancelled && role === 'advisor' && this.role !== 'advisor';
@@ -538,7 +565,9 @@ export class AcpDriver implements AgentDriver {
       this.demoted = true;
       this.interrupt();
     }
-    if (this.sessionId) await this.applyMode();
+    if (!this.sessionId) return;
+    await this.applyMode();
+    if (!this.sessionId && !this.busy && !this.disposed) await this.start();
   }
 
   /**
@@ -619,7 +648,8 @@ export class AcpDriver implements AgentDriver {
           this.restart();
           throw loginNeeded(this.profile.name, e);
         }
-        throw e;
+        if (sessionLost(e)) this.restart();
+        throw inWords(this.profile.name, e);
       }
     } finally {
       this.prompting = false;
@@ -665,6 +695,7 @@ export class AcpDriver implements AgentDriver {
 
   /** Forgets the session now and ends the process: the next start spawns a new one, even before this one has exited. */
   private restart(): void {
+    this.rpc = undefined;
     this.sessionId = undefined;
     this.starting = undefined;
     this.appliedMode = undefined;
