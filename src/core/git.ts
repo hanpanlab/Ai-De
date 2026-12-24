@@ -124,6 +124,7 @@ export async function commitAll(wt: string, message: string, agentName: string, 
   // A failed add (a nested repository without a commit, a file held open) would commit nothing, as if the agent changed
   // nothing: the task fails instead, its folder kept.
   let held = 0;
+  await sameLineEnds(wt, keep);
   if (keep?.size) {
     const entries = await statusEntries(wt);
     const kept = entries.filter((e) => keep.has(e.path));
@@ -151,6 +152,42 @@ export async function commitAll(wt: string, message: string, agentName: string, 
   if (staged.code === 0 && !(await merging(wt))) return { committed: false, held };
   await gitLong(wt, [...(await identityArgs(wt, agentName)), 'commit', '-m', message, '--no-verify'], '커밋 실패');
   return { committed: true, held };
+}
+
+/**
+ * Gives a file its line endings back when all of them were turned over beside another change: a script an agent wrote does
+ * that on Windows (Python's open() writes CRLF), and every line of the file would count as changed. A file with nothing else
+ * changed was meant to be so, and with the project's rules for it (.gitattributes, .editorconfig) so may all of them.
+ * Git compares what it would store, so what core.autocrlf does in the folder alone is no change. A failure leaves all as it is.
+ */
+async function sameLineEnds(wt: string, keep?: Map<string, string>): Promise<void> {
+  const counts = async (...more: string[]) => {
+    const r = await git(wt, ['--no-optional-locks', 'diff', '--numstat', '-z', '--no-renames', '--no-ext-diff', '--diff-filter=M', ...more, 'HEAD'], LONG_MS);
+    return new Map(r.code === 0 ? zList(r.stdout).flatMap((l) => { const m = /^(\d+)\t(\d+)\t([^]+)$/.exec(l); return m ? [[m[3], Number(m[1]) + Number(m[2])] as const] : []; }) : []);
+  };
+  if (await merging(wt)) return;
+  const all = await counts();
+  if (!all.size) return;
+  const real = await counts('--ignore-cr-at-eol');
+  const turned = [...all].filter(([p, n]) => (real.get(p) ?? 0) > 0 && real.get(p)! < n && !keep?.has(p)).map(([p]) => p);
+  if (!turned.length || (await statusEntries(wt)).some((e) => /(^|\/)\.(gitattributes|editorconfig)$/.test(e.path))) return;
+  for (const p of turned) {
+    const was = await git(wt, ['cat-file', 'blob', `HEAD:${p}`], LONG_MS);
+    const file = path.join(wt, p);
+    if (was.code !== 0 || !(await fsp.lstat(file).catch(() => undefined))?.isFile()) continue;
+    const now = await fsp.readFile(file).catch(() => undefined);
+    // Byte for byte, whatever the encoding.
+    const text = now?.toString('latin1');
+    const from = lineEnds(was.stdout);
+    if (!text || !from || lineEnds(text) === from || !lineEnds(text)) continue;
+    await fsp.writeFile(file, Buffer.from(from === 'lf' ? text.replace(/\r\n/g, '\n') : text.replace(/\n/g, '\r\n'), 'latin1')).catch(() => undefined);
+  }
+}
+/** The one way all lines of a text end; undefined when they differ, or there are none. */
+function lineEnds(text: string): 'lf' | 'crlf' | undefined {
+  const lf = text.split('\n').length - 1;
+  const crlf = text.split('\r\n').length - 1;
+  return !lf ? undefined : !crlf ? 'lf' : crlf === lf ? 'crlf' : undefined;
 }
 
 /**
@@ -248,6 +285,30 @@ async function statusEntries(dir: string): Promise<{ xy: string; path: string }[
     .split('\0')
     .filter((e) => e.length > 3)
     .map((e) => ({ xy: e.slice(0, 2), path: e.slice(3) }));
+}
+
+/**
+ * What a folder holds beside its last commit, to tell later whether somebody worked in it: each changed file by what is in
+ * it, and new ones by name alone (a check writes its reports anew each time).
+ */
+export interface Held {
+  head: string;
+  files: Map<string, string>;
+}
+const NEW = 'new';
+export async function heldNow(dir: string): Promise<Held> {
+  const entries = await statusEntries(dir);
+  const files = await fingerprints(dir, entries.filter((e) => e.xy !== '??').map((e) => e.path));
+  for (const e of entries) if (e.xy === '??') files.set(e.path, NEW);
+  return { head: (await headCommit(dir)) ?? '', files };
+}
+/** The files that differ between the two, and those of commits made in between. */
+export async function changedSince(dir: string, was: Held): Promise<string[]> {
+  const now = await heldNow(dir);
+  const out = [...now.files].filter(([p, print]) => was.files.get(p) !== print).map(([p]) => p);
+  for (const [p, print] of was.files) if (print !== NEW && !now.files.has(p)) out.push(p);
+  if (now.head !== was.head) out.push(...(await namesBetween(dir, was.head, now.head)));
+  return [...new Set(out)];
 }
 
 /** New files that are in no commit and not ignored. */

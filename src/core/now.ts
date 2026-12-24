@@ -1,6 +1,6 @@
 // What goes on in a conversation right now, in few words: what the session map shows of it. Made from the room alone, so the
 // window can tell it of the open session, and the server of the others.
-import { plain, stuckParts } from './jobs';
+import { jobParts, plain, stuckParts } from './jobs';
 import { listens, type ChatMessage, type Job, type JobPart, type RoomSnapshot } from './types';
 
 /** work: a turn or a task of its own runs. wait: it asked the user something. error: its last turn failed. rest: none of these. */
@@ -71,15 +71,20 @@ export function nowOf(room: RoomSnapshot): SessionNow {
   if (job && (job.state === 'plan' || job.state === 'work' || job.state === 'stopped' || job.state === 'ready')) {
     const parts = job.parts.filter((p) => p.state !== 'dropped');
     now.job = { step: jobStep(job), leaderId: job.leaderId, done: parts.filter((p) => p.state === 'passed').length, parts: parts.map((p) => ({ agentId: p.agentId, title: p.title, at: partStep(job, p) })), ...(job.state === 'stopped' && { stopped: true }) };
-    for (const p of job.parts) if (p.reviewer && p.state === 'review') agents[p.reviewer] = { doing: 'work', note: `「${p.title}」 리뷰`, ...(p.reviewer !== p.agentId && { with: p.agentId }) };
+    if (job.state === 'work')
+      for (const p of jobParts(job)) {
+        if (p.reviewer && p.state === 'review') agents[p.reviewer] = { doing: 'work', note: `「${p.title}」 리뷰`, ...(p.reviewer !== p.agentId && { with: p.agentId }) };
+        if (p.state === 'judge') agents[job.leaderId] = { doing: 'work', note: `「${p.title}」 리뷰를 보고 정해요` };
+      }
     const stuck = stuckParts(job)[0];
     if (stuck) now.wait = { kind: 'stuck', agentId: stuck.agentId, text: `「${stuck.title}」에서 막혔어요` };
     else if (job.state === 'ready') now.wait = { kind: 'ready', agentId: job.leaderId, text: '결과를 보고 합칠지 정해 주세요' };
     else if (job.state === 'plan') now.wait = { kind: 'plan', agentId: job.leaderId, text: '계획을 보고 시작해 주세요' };
   }
 
-  // An answer that ends in a question, with nobody at work any more.
-  if (!now.wait && last && last.author !== 'user' && last.kind === 'text' && !last.streaming && !Object.keys(agents).length && !room.queue.length) {
+  // An answer that ends in a question, with nobody at work any more. What the leader says to a job's card ("시작을 눌러 줄래?") is
+  // no question of its own: the card asks, and once it was answered nobody waits.
+  if (!now.wait && last && !last.job && last.author !== 'user' && last.kind === 'text' && !last.streaming && !Object.keys(agents).length && !room.queue.length) {
     const line = asksWith(last.text);
     if (line) now.wait = { kind: 'question', agentId: last.author, text: line };
   }

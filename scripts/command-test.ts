@@ -120,6 +120,11 @@ const acts = ['cat a > b', 'echo x >> a.ts', "sed -i 's/a/b/' a.ts", 'sed -n "1w
   // Quotes that only seem to be a search's.
   'echo "use grep"; rm x; echo "done"', "echo 'grep '; rm x; echo ' '", 'grep "a\\" ; rm x ; echo "', "rg 'a' src; rm b", 'rg "$(rm a)" src', "rg 'x' --pre 'rm'", "bash -c \"rg 'a' b; rm c\"", 'cmd /c "rg \'a & del b\' src"', "rg 'a' src > b", "env 'rm' a",
 ];
+// Running the tests is no reading, but for an advisor it is nothing to warn of.
+const runs = ['npm test', 'npm.cmd test 2>&1 | tail -5', 'npm run test:unit', 'cat package.json; node --version; node --test a.test.js 2>&1 | tail -15', 'python -m pytest -x', 'cargo test'];
+const more = ['npm test -- -u', 'npm run testify', 'node x.js --test', 'npm test > out.txt', 'npm test; node x.js', 'rm -rf dist && npm test', 'jest --updateSnapshot'];
+const mixedUp = [...runs.filter((c) => onlyReads(c, cwd, has) || !onlyReads(c, cwd, has, true)), ...more.filter((c) => onlyReads(c, cwd, has, true))];
+check(!mixedUp.length, 'the tests are told from what does more', mixedUp.join(' | '));
 const unsure = [...looks.filter((c) => !onlyReads(c, cwd, has)), ...acts.filter((c) => onlyReads(c, cwd, has))];
 check(!unsure.length, 'a command that only looks is told from one that may change something', unsure.join(' | '));
 

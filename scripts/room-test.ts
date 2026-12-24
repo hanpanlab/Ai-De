@@ -528,7 +528,7 @@ if (mine()) {
   await t.post('@b 다시');
   check(asked.join() === 'yes,no', "the app's own tool is allowed an advisor, a command that is not is refused", asked.join());
   const notices = t.room.snapshot().messages.filter((m) => m.kind === 'system');
-  check(notices.filter((m) => m.text.includes('⚠')).map((m) => `${m.text} [${m.detail}]`).join() === '⚠ B은(는) 의견만 내는 역할인데 파일을 고쳤어요. [git push\nnpm test\nrm a\nnpm run zap\nsrc/a.ts]', 'those that may change something are told of once, in a short line with the commands apart', JSON.stringify(notices));
+  check(notices.filter((m) => m.text.includes('⚠')).map((m) => `${m.text} [${m.detail}]`).join() === '⚠ B은(는) 의견만 내는 역할인데 파일을 고쳤어요. [git push\nrm a\nnpm run zap\nsrc/a.ts]', 'those that may change something are told of once, in a short line with the commands apart; running the tests is not', JSON.stringify(notices));
   await t.post('@b 또');
   await t.post('@b 한 번 더');
   const [short, long] = t.room.snapshot().messages.filter((m) => m.kind === 'error');
@@ -2840,6 +2840,12 @@ if (mine()) {
   const at = (n: ReturnType<typeof nowOf>) => `${n.job?.step}:${n.job?.parts.map((x) => x.at).join('')}:${n.job?.done}:${n.wait?.kind ?? ''}`;
   const seen = [job('plan', [part('todo')]), job('work', [part('todo'), part('work'), part('review', { reviewer: 'b' }), part('passed'), part('dropped')]), job('work', [part('stuck'), part('work')]), job('work', [part('passed')], { whole: part('work') }), job('ready', [part('passed')]), job('merged', [part('passed')])].map(at);
   check(seen.join(' ') === '0:0:0:plan 1:0123:1: 1:11:0:stuck 2:2:1: 3:3:1:ready undefined:undefined:undefined:', 'a split goal shows its step, its parts and what it asks', seen.join(' '));
+
+  // The words beside its card ask for a click on it, and are no question once that was given.
+  const asked = (state: string, more = {}) => room([m('a', '카드를 보고 시작을 눌러 줄래?', { job: { id: 'j', title: 't', goal: '', leaderId: 'a', state, parts: [part('passed')], finish: '', ms: 0, ...more } as unknown as Job })]);
+  const looked = asked('work', { whole: part('review', { reviewer: 'b' }) });
+  const decides = asked('work', { whole: part('judge', { reviewer: 'b' }) });
+  check(!looked.wait && looked.agents.b?.doing === 'work' && looked.agents.b.with === 'a' && !decides.wait && decides.agents.a?.doing === 'work' && !asked('dropped').wait && asked('plan').wait?.kind === 'plan', 'while the whole is reviewed somebody is at work, and nobody waits for an answer', JSON.stringify([looked, decides]));
 
   const taken: Place[] = [];
   let alone = 0;

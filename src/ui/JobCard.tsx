@@ -261,7 +261,7 @@ function PartRow({ j, p, limit }: { j: Job; p: JobPart; limit: number }) {
   const from = p.by === 'user' ? '나' : p.by === 'check' ? '확인 명령' : p.by === j.leaderId ? '리더' : name(p.by);
   // After the last decision only what came of it counts.
   if (j.state === 'ready' || j.state === 'merged') {
-    const more = [p.tries > 0 && !whole && `${p.tries === 1 ? '한 번' : p.tries === 2 ? '두 번' : `${p.tries}번`} 다시 고쳤어요`, !p.reviewer && p.say].filter(Boolean).join('. ');
+    const more = [p.tries > 0 && !whole && `${p.tries === 1 ? '한 번' : p.tries === 2 ? '두 번' : `${p.tries}번`} 다시 고쳤어요`, !p.reviewer && p.say, p.left && `리더가 그대로 두기로 한 지적: ${p.left}`].filter(Boolean).join('. ');
     return (
       <Row agentId={p.agentId} title={p.title} right={right}>
         <div className="d">{[p.result?.replace(/\.$/, ''), more].filter(Boolean).join('. ')}</div>
@@ -430,6 +430,7 @@ function Result({ j, t }: { j: Job; t: TaskInfo | undefined }) {
         </>
       )}
       {j.whole?.asIs && j.whole.say && <div>{j.whole.say}</div>}
+      {j.whole?.left && <div>리더가 그대로 두기로 한 지적: {j.whole.left}</div>}
       {j.note && <div>{j.note}</div>}
     </div>
   );

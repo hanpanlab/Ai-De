@@ -2250,25 +2250,27 @@ export class Room implements FolderSession {
     }
   }
 
-  /** Whether a command only looks at files, or isn't told yet. `whole`: all of it, where the event has only its start. */
-  private looks(t: ToolEvent, cwd: string, whole?: string): boolean {
+  /** Whether a command only looks at files, or isn't told yet. `whole`: all of it, where the event has only its start. `tests`: see onlyReads. */
+  private looks(t: ToolEvent, cwd: string, whole?: string, tests = false): boolean {
     if (!t.brief) return t.status !== 'completed';
     const command = whole ?? t.brief;
-    return !command.endsWith('…') && command.length < MAX_INPUT && onlyReads(command, cwd);
+    return !command.endsWith('…') && command.length < MAX_INPUT && onlyReads(command, cwd, undefined, tests);
   }
 
   /** Whether a tool that ran did more than read. `cwd`: the folder its agent is in. */
-  private changed(t: ToolEvent, cwd: string, d?: ToolDetail): boolean {
+  private changed(t: ToolEvent, cwd: string, d?: ToolDetail, tests = false): boolean {
     if (t.mcpServer === BRIDGE_SERVER) return false; // asking another agent is not an edit
     if (!t.kind || !['edit', 'delete', 'move', 'execute'].includes(t.kind)) return false;
     if (t.status === 'failed' || t.status === 'pending') return false;
     if (t.kind === 'edit' && isPlanFile(t, cwd)) return false;
-    return !(t.kind === 'execute' && this.looks(t, cwd, d?.command));
+    return !(t.kind === 'execute' && this.looks(t, cwd, d?.command, tests));
   }
 
   /** Tells the user of an advisor that did more than read, once for an answer (`msg`). `cwd`: the folder it is in. */
   private checkAdvisorTool(profile: AgentProfile, role: Role, msg: ChatMessage, t: ToolEvent, d?: ToolDetail, cwd = this.projectDir): void {
-    if (role !== 'advisor' || !this.changed(t, cwd, d)) return;
+    if (role !== 'advisor' || !this.changed(t, cwd, d, true)) return;
+    // A review of a job's part tries things out in a folder of its own, where what came of it is looked up at the end (askAside).
+    if (msg.review?.taskId && msg.side && t.kind === 'execute' && !readCommand(d?.command ?? t.brief ?? '', cwd, tempDirs()).careful.length) return;
     const seen = this.warned.get(msg) ?? { tools: new Set<string>() };
     this.warned.set(msg, seen);
     if (seen.tools.has(t.id)) return;
@@ -2566,9 +2568,11 @@ export class Room implements FolderSession {
     const profile = this.profile(agentId);
     if (!profile?.enabled) throw new Error('연결이 끊겨 있어요');
     const msg = this.addMessage({ author: agentId, kind: 'text', text: '', streaming: true, taskId: t.id, side: true, review: { authorId: t.agentId, taskId: t.id } });
+    let was: G.Held | undefined;
     try {
       // A review runs tests too, and what they leave in the folder is not the user's.
       await workBegins(t.worktree).catch(() => undefined);
+      was = await G.heldNow(t.worktree).catch(() => undefined);
       // Stopped meanwhile, when there was no agent yet to stop.
       if (halted.aborted) throw new Error('중단했어요');
       const r = await this.taskSession(profile, t, msg, 'advisor', this.preamble(profile, 'advisor', taskDir(t), this.instructionsFor(profile)) + prompt);
@@ -2587,6 +2591,8 @@ export class Room implements FolderSession {
       if (job) this.jobs.spend(job, msg.usage);
       this.emitMessage(msg, true);
       await this.endTaskSession(t);
+      const changed = was && !this.warned.get(msg)?.notice ? await G.changedSince(t.worktree, was).catch(() => []) : [];
+      if (changed.length) this.system(`⚠ ${profile.name}이(가) 리뷰하는 동안 작업 폴더의 파일이 바뀌었어요.`, false, undefined, clip(changed.join('\n')));
       await workEnds(t.worktree).catch(() => undefined);
     }
   }

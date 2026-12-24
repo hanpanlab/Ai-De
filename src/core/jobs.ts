@@ -284,6 +284,12 @@ export const againBrief = (whole: boolean): string =>
 
 const cut = (diff: string): string => (diff.length > DIFF_MAX ? `${diff.slice(0, DIFF_MAX)}\n(길어서 앞부분만 보여 줘. 나머지는 폴더의 파일을 직접 읽어.)` : diff || '(바뀐 파일이 없어)');
 
+/** Whether what it was last sent back for came from a review. */
+const reviewed = (p: JobPart): boolean => !!p.last && p.tries > 0 && p.by !== 'check' && p.by !== 'user';
+
+/** Without it a review goes on to files nobody would make, one stranger than the other. */
+const ORDINARY = '- 사람이 평소처럼 쓸 때 생기는 문제가 중요해. 일부러 이상하게 만든 파일이나 값을 넣어야만 생기는 문제는, 데이터가 사라지거나 보안이 뚫리는 게 아니면 넘어가.';
+
 function reviewPrompt(j: Job, p: JobPart, diff: string, outside: string[], clashed: string[] = []): string {
   const whole = p === j.whole;
   return [
@@ -295,8 +301,9 @@ function reviewPrompt(j: Job, p: JobPart, diff: string, outside: string[], clash
     ...(clashed.length ? [`충돌이 나서 리더가 맞춘 파일: ${clashed.slice(0, 20).join(', ')}. 양쪽에서 한 일이 다 살아 있는지 먼저 봐.`] : []),
     ...(outside.length ? [`맡은 파일이 아닌데 고친 파일: ${outside.slice(0, 10).join(', ')}`] : []),
     `- ${whole ? '' : '완료 기준을 채웠는지, '}버그나 빠진 처리가 있는지만 봐. 취향 차이와 맡은 일 밖의 것, 드물게만 생기는 작은 불편은 적지 마.`,
+    ORDINARY,
     // Read afresh each time, an agent finds something smaller every time: it would go round until the limit.
-    ...(p.last && p.tries && p.by !== 'check' && p.by !== 'user' ? ['- 다시 보는 거야. 지난번에 고쳐 달라고 한 것이 고쳐졌는지와, 고치면서 새로 생긴 큰 문제만 봐. 지난번에 적지 않은 것을 이제 와서 적지 마.'] : []),
+    ...(reviewed(p) ? ['- 다시 보는 거야. 지난번에 고쳐 달라고 한 것이 고쳐졌는지와, 고치면서 새로 생긴 큰 문제만 봐. 지난번에 적지 않은 것을 이제 와서 적지 마.'] : []),
     '- 고칠 게 없으면 "LGTM" 한 단어로만 답해.',
     '- 고칠 게 있으면 첫 줄에 사용자도 볼 한 문장을 존댓말(해요체)로 쓰고, 다음 줄부터 무엇을 어떻게 고칠지 짧게 적어. 이 글이 그대로 전달돼.',
     '- 파일을 고치거나 무언가를 바꾸는 명령을 실행하지 마. 필요하면 읽기만 해. @이름은 쓰지 마.',
@@ -304,13 +311,18 @@ function reviewPrompt(j: Job, p: JobPart, diff: string, outside: string[], clash
   ].join('\n');
 }
 
-function judgePrompt(j: Job, p: JobPart, reviewer: string, found: string, diff: string): string {
+/** `own`: the leader did it itself, and it was sent back before. */
+function judgePrompt(j: Job, p: JobPart, own: boolean, reviewer: string, found: string, diff: string): string {
   return [
-    `[리더가 정할 차례] 네가 나눠 맡긴 작업을 @${reviewer}가 리뷰했어. 다시 시킬지 네가 정해.`,
+    own
+      ? `[리더가 정할 차례] 지난 리뷰대로 고친 네 작업을 @${reviewer}가 다시 리뷰했어. 또 고칠지, 이대로 끝낼지 네가 정해.`
+      : `[리더가 정할 차례] 네가 나눠 맡긴 작업을 @${reviewer}가 리뷰했어. 다시 시킬지 네가 정해.`,
     `전체 목표: ${j.goal || j.title}`,
-    `맡긴 일 (@${p.agentId}):\n${partText(p)}`,
+    p === j.whole ? `합치면서 하기로 한 일: ${j.finish || '서로 연결하기'}` : `맡긴 일 (@${p.agentId}):\n${partText(p)}`,
     `@${reviewer}의 리뷰:\n${found.slice(0, 6000)}`,
+    ...(own ? ['- 네가 한 일이라고 봐주지 마. LGTM으로 끝내면 이 리뷰의 첫 문장이 사용자가 보는 카드에 나와.'] : []),
     '- 리뷰가 맞는지 파일을 직접 보고, 꼭 고쳐야 할 것만 골라. 완료 기준을 채웠고 큰 문제가 없으면 넘어가.',
+    ORDINARY,
     '- 고칠 게 없으면 "LGTM" 한 단어로만 답해.',
     `- 고쳐야 하면 첫 줄에 사용자도 볼 한 문장을 존댓말(해요체)로 쓰고, 다음 줄부터 무엇을 어떻게 고칠지 적어. 이 글이 그대로 @${p.agentId}에게 전달돼.`,
     '- 파일을 고치거나 무언가를 바꾸는 명령을 실행하지 마.',
@@ -778,13 +790,18 @@ export class Jobs {
       }
     }
     if (!found) return this.pass(j, p, undefined, why);
-    if (found.by !== leader && p.agentId !== leader && this.h.agent(leader)) {
+    // The leader's own work goes back once without a word. After that it decides too, or it would go round until the limit.
+    const own = p.agentId === leader;
+    if (found.by !== leader && (!own || reviewed(p)) && this.h.agent(leader)) {
       p.state = 'judge';
       this.save(j);
       try {
-        const answer = await this.h.ask(leader, t, judgePrompt(j, p, found.by, found.text, diff));
+        const answer = await this.h.ask(leader, t, judgePrompt(j, p, own, found.by, found.text, diff));
         if (!live()) return;
-        if (isFine(answer)) return this.pass(j, p, found.by, '리뷰에서 나온 말은 있었지만 리더가 이대로 두기로 했어요');
+        if (isFine(answer)) {
+          this.pass(j, p, found.by, '리뷰에서 나온 말은 있었지만 리더가 이대로 두기로 했어요', own ? lineOf(found.text) : undefined);
+          return;
+        }
         found = { by: leader, text: answer };
       } catch {
         // The review itself goes back then.
@@ -794,9 +811,10 @@ export class Jobs {
     this.sendBack(j, p, t, found.by, lineOf(found.text), found.text);
   }
 
-  private pass(j: Job, p: JobPart, reviewer: string | undefined, say?: string): void {
+  private pass(j: Job, p: JobPart, reviewer: string | undefined, say?: string, left?: string): void {
     p.state = 'passed';
     p.reviewer = reviewer;
+    p.left = left;
     this.over(p);
     p.say = say;
     p.by = undefined;
@@ -810,7 +828,7 @@ export class Jobs {
   }
 
   private redo(j: Job, p: JobPart, t: TaskInfo, by: string, say: string, all: string): void {
-    Object.assign(p, { state: 'work', by, say, last: all, reviewer: undefined, asIs: undefined });
+    Object.assign(p, { state: 'work', by, say, last: all, reviewer: undefined, asIs: undefined, left: undefined });
     this.clock(j, true);
     this.save(j);
     // In line, not run here: a failure to put it there leaves the part waiting for the user.

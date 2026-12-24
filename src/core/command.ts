@@ -527,8 +527,21 @@ function withoutPatterns(command: string): string {
   return out;
 }
 
-/** Whether all a command does is look: every program in it only reads, and nothing is written to a file. Not sure is no. */
-export function onlyReads(whole: string, cwd: string, has?: (name: string) => boolean): boolean {
+/** A project's tests as its own command runs them; not where it is told to write what it finds (snapshots, reports). */
+const runsTests = ({ name, args }: Program): boolean => {
+  const words = args.join(' ');
+  if (/(^| )(-u|-o|--(update|output|report|junit|snapshot-update|test-update)\S*)( |$)/i.test(words)) return false;
+  if (/^(npm|pnpm|yarn|bun)$/.test(name)) return /^(run )?test(:[\w-]+)*( |$)/.test(words);
+  if (name === 'node') return /^--test( |$)/.test(words);
+  if (/^python3?$/.test(name)) return /^-m (pytest|unittest)( |$)/.test(words);
+  return /^(cargo|go|dotnet)$/.test(name) ? /^test( |$)/.test(words) : /^(pytest|vitest|jest|mocha)$/.test(name);
+};
+
+/**
+ * Whether all a command does is look: every program in it only reads, and nothing is written to a file. Not sure is no.
+ * `tests`: running the project's tests is looking too.
+ */
+export function onlyReads(whole: string, cwd: string, has?: (name: string) => boolean, tests = false): boolean {
   if (whole.length > MAX_READ) return false;
   // A shell further in is not a reader: what it is told to do is in quotes, which are left out below.
   const command = withoutShell(whole);
@@ -547,7 +560,7 @@ export function onlyReads(whole: string, cwd: string, has?: (name: string) => bo
   if (feeds.some((f, i) => f && !programs[i].args.some((a) => a.toLowerCase() === programs[i + 1]?.name) && !/^-?$/.test(programs[i].args.join('')))) return false;
   // A value alone: `$PSVersionTable.PSVersion`.
   if (!programs.length && !names.length) return /^\$[\w:]+(\.\w+)*$/.test(command);
-  return programs.every((p, i) => justReads(p, command, !!feeds[i - 1]));
+  return programs.every((p, i) => justReads(p, command, !!feeds[i - 1]) || (tests && !p.own && runsTests(p)));
 }
 
 /** Longer than anyone reads, or this can in a moment. */

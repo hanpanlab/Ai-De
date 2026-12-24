@@ -123,10 +123,11 @@ if (mine()) {
   let sent = '';
   let seen = '';
   const t = await open('happy', {
-    review: (_p, { ev }) => {
+    review: (p, { ev }) => {
       const run = (id: string, command: string) => (ev.onTool({ id, title: 'Bash', kind: 'execute', status: 'in_progress' }), ev.onTool({ id, title: command, brief: command, kind: 'execute', status: 'completed' }));
       run('r', 'cat due.ts | head -5');
-      run('w', "sed -i 's/a/b/' due.ts");
+      run('w', 'node -e "1"');
+      if (p.includes('맡은 일:\n검색')) run('x', 'rm -rf ../../other');
       return 'LGTM';
     },
     whole: (_p, { cwd }) => {
@@ -167,7 +168,8 @@ if (mine()) {
   const news = () => t.systemMsgs().filter((x) => !x.startsWith('⚠'));
   const warned = t.systemMsgs().filter((x) => x.startsWith('⚠'));
   check(!news().length && t.room.snapshot().messages.filter((x) => x.taskId).every((x) => x.side), 'the runs and reviews are not news in the conversation', news().join(' | '));
-  check(warned.length > 0 && warned.every((x) => x.endsWith('은(는) 의견만 내는 역할인데 파일을 바꿨을 수도 있어요.')) && t.room.snapshot().messages.filter((m) => m.kind === 'system' && m.text.startsWith('⚠')).every((m) => /^(sed -i 's\/a\/b\/' due\.ts\n?)+$/.test(m.detail ?? '')), 'but a review that may have changed a file is; one that only looks is not', warned.join(' | '));
+  const details = t.room.snapshot().messages.filter((m) => m.kind === 'system' && m.text.startsWith('⚠')).map((m) => `${m.text.slice(3)} ${m.detail}`);
+  check(details.join() === '은(는) 의견만 내는 역할인데 파일을 바꿨을 수도 있어요. rm -rf ../../other', 'but a review that reaches out of its folder is; one that only tried something in it is not', details.join(' | '));
   const whole = t.room.snapshot().tasks.find((x) => x.job?.whole)!;
   check(JSON.parse(seen).whole.taskId === whole.id, 'while the leader puts it together, the card knows which task to follow', seen.slice(-200));
   check(t.room.snapshot().messages.some((x) => x.text === '먼저 볼게요.\n\n**마감일**을 고를 수 있어요.\n- due.ts'), 'what is said after a step is a paragraph of its own');
@@ -942,6 +944,75 @@ if (mine()) {
   await until(() => !!stopping, 'a review begins', 60000);
   const how = await Promise.race([stopping, sleep(15000).then(() => 'still going')]);
   check(how === 'stopped' && j.state === 'stopped' && !t.kinds('review').length, 'a job stopped as a review begins starts none', `${how} ${j.state} ${t.kinds('review').length}`);
+  await t.room.dispose();
+}
+
+// The leader's own work, reviewed: what was found goes back once without a word, and after that the leader decides, or it would
+// go round until the limit. What it lets be is on the card.
+if (mine()) {
+  const t = await open(
+    'enough',
+    {
+      review: (p, { n, cwd }) => {
+        if (!p.includes('합치면서 고친')) return 'LGTM';
+        if (n === 3) put(cwd, 'main.ts', 'tried\n'), put(cwd, 'try.mjs', '1\n');
+        return n === 1 ? '버튼이 안 눌려요.\nmain.ts를 고쳐.' : n === 2 ? '저장이 안 돼요.' : '이상한 파일을 넣으면 멈춰요.\n검사를 더 넣어.';
+      },
+      judge: (_p, { n }) => (n === 1 ? '저장되게 해 주세요.' : 'LGTM'),
+      whole: (_p, { cwd, n }) => (put(cwd, 'main.ts', `export const x = 1; // ${n}\n`), '다 됐어요.'),
+    },
+    { redoLimit: 2 },
+  );
+  await t.post('나눠 줘');
+  await t.room.jobs.start(t.job().id);
+  await until(() => t.job().state === 'ready' || t.job().whole?.state === 'stuck', 'the whole has been looked at three times', 60000);
+  await t.idle('idle after the reviews');
+  const j = t.job();
+  const looks = t.kinds('review').filter((x) => x.prompt.includes('합치면서 고친'));
+  const judged = t.kinds('judge');
+  check(j.state === 'ready' && j.whole!.tries === 2 && looks.length === 3 && t.kinds('whole').length === 3 && !j.whole!.asIs, 'the leader ends the review of its own work', JSON.stringify([j.state, j.whole]));
+  check(judged.length === 2 && judged.every((x) => x.id === 'a' && x.prompt.includes('봐주지 마') && x.prompt.includes('합치면서 하기로 한 일')) && judged[0].prompt.includes('저장이 안 돼요'), 'but only from the second look on, and it knows whose work it is', judged[0]?.prompt.slice(0, 400));
+  check(t.kinds('whole')[1].prompt.includes('버튼이 안 눌려요') && t.kinds('whole')[2].prompt.includes('저장되게 해 주세요'), 'what still has to be mended goes back in its words');
+  check(j.whole!.left === '이상한 파일을 넣으면 멈춰요.' && j.parts.every((p) => !p.left), 'the user is told what was let be', JSON.stringify(j.whole!.left));
+  const told = t.room.snapshot().messages.filter((m) => m.kind === 'system' && m.text.startsWith('⚠'));
+  check(told.length === 1 && told[0].text.endsWith('이(가) 리뷰하는 동안 작업 폴더의 파일이 바뀌었어요.') && told[0].detail?.split('\n').sort().join() === 'main.ts,try.mjs', 'a review that changed files in its folder is told of, with their names', JSON.stringify(told.map((m) => [m.text, m.detail])));
+  check([...looks, ...judged].every((x) => x.prompt.includes('일부러 이상하게 만든')), 'both know what is not worth another round');
+  await t.room.jobs.change(j.id, '글자를 크게 해 줘');
+  check(t.job().whole!.left === undefined, 'a change the user asks for starts afresh');
+  await until(() => t.job().state === 'ready', 'ready again', 60000);
+  await t.idle('idle after the change');
+  await t.room.dispose();
+}
+
+// A script an agent wrote turns all line endings of a file over: the commit has them as they were. Meant to be so, it stays.
+if (mine()) {
+  const crlf = (s: string) => s.replace(/\n/g, '\r\n');
+  const lines = 'one\ntwo\nthree\nfour\n';
+  const t = await open('ends', {
+    work: {
+      '마감일 넣기': (_p, { cwd }) => {
+        put(cwd, 'lf.txt', crlf(lines + 'five\n'));
+        put(cwd, 'crlf.txt', lines + 'five\n');
+        put(cwd, 'only.txt', crlf(lines));
+        put(cwd, 'mixed.txt', lines + 'five\r\n');
+        put(cwd, 'new.txt', crlf(lines));
+        return '했어요.';
+      },
+      '검색 넣기': (_p, { cwd }) => (put(cwd, '.gitattributes', '* -text\n'), put(cwd, 'rules.txt', crlf(lines + 'five\n')), '했어요.'),
+    },
+  });
+  await G.git(t.dir, ['config', 'core.autocrlf', 'false']);
+  for (const f of ['lf.txt', 'only.txt', 'mixed.txt', 'rules.txt']) put(t.dir, f, lines);
+  put(t.dir, 'crlf.txt', crlf(lines));
+  await G.commitFolder(t.dir, 'texts');
+  await t.post('나눠 줘');
+  await t.room.jobs.start(t.job().id);
+  await until(() => t.job().state === 'ready', 'ready with the texts', 60000);
+  await t.idle('idle with the texts');
+  const at = async (f: string) => (await G.git(t.dir, ['show', `${t.room.snapshot().tasks.find((x) => x.job?.whole)!.branch}:${f}`])).stdout;
+  const got = Object.fromEntries(await Promise.all(['lf.txt', 'crlf.txt', 'only.txt', 'mixed.txt', 'new.txt', 'rules.txt'].map(async (f) => [f, await at(f)] as const)));
+  check(got['lf.txt'] === lines + 'five\n' && got['crlf.txt'] === crlf(lines + 'five\n'), 'line endings turned over beside a change are as they were, both ways', JSON.stringify(got));
+  check(got['only.txt'] === crlf(lines) && got['new.txt'] === crlf(lines) && got['mixed.txt'] === lines + 'five\r\n' && got['rules.txt'] === crlf(lines + 'five\n'), 'not where nothing else changed, in a new file, in some lines only, or with new rules for them', JSON.stringify(got));
   await t.room.dispose();
 }
 
