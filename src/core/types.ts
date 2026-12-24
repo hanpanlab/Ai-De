@@ -161,8 +161,9 @@ export interface ReplyTo {
 
 /** What an answer proposes the user says next: over the message box when there is something to decide, else in it. */
 export interface Next {
-  /** What it asks; the answer ends with it too. `say` are then the answers offered, the recommended one first. */
+  /** What it asks; the answer ends with it too. */
   ask?: string;
+  /** With a question, or more than one: the answers offered, the recommended one first. Else what the user may want to say. */
   say: string[];
 }
 

@@ -5,8 +5,7 @@ import { isFileLink, linkedFile, linkedLine } from '../core/links';
 import { mdParts } from '../core/mdparts';
 import { callAt } from '../core/mention';
 import { QUICK_EMOJI, shownSoFar, withoutAsk } from '../core/reactions';
-import { plain } from '../core/jobs';
-import { canRetry, proposing } from '../core/now';
+import { canRetry, cardAsks, proposing } from '../core/now';
 import { listens, MAX_ATTACHMENTS, type AgentProfile, type Attachment, type ChatMessage, type PermissionRequestInfo, type PlanEntry, type ReplyTo, type ToolDetail, type ToolEvent, type TurnStep } from '../core/types';
 import { token } from './api';
 import { Boundary } from './Boundary';
@@ -959,7 +958,7 @@ function NextCard({ m, profiles, busy, onSay }: { m: ChatMessage; profiles: Agen
           <Avatar name={name} color={p.color} icon={agentIcon(p)} size={20} />
         </span>
       )}
-      <b>{plain(m.next!.ask!)}</b>
+      <b>{cardAsks(m)}</b>
       <div className="says">
         {m.next!.say.map((t, i) => (
           <button key={t} type="button" className={`btn${i ? '' : ' primary'}`} disabled={busy} title={`누르면 ${name}에게 이 말을 보내요`} onClick={() => onSay(t)}>
@@ -1104,8 +1103,8 @@ function Composer({ profiles, next, onFree }: { profiles: AgentProfile[]; /** Th
 
   const free = !text && !atts.length && !reply && !summarizing && profiles.length > 0;
   useLayoutEffect(() => onFree(free), [free]);
-  const asks = free && next?.next?.ask ? next : undefined;
-  const ghost = free && next?.next && !next.next.ask ? next.next.say[0] : '';
+  const asks = free && cardAsks(next) ? next : undefined;
+  const ghost = free && next?.next && !asks ? next.next.say[0] : '';
   const say = (t: string) =>
     sendOnce(async () => {
       // For the one that asked, where the others would get it too.

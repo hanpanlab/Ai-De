@@ -2,6 +2,7 @@
 // answer does it: "/react m12 👍", "/reply m12" or "/next 지금 커밋할까요? | 커밋해 줘 | 화면부터 볼래". That works for every
 // kind of agent, with tools or without. The lines are taken out of the answer.
 import { plain } from './jobs';
+import { asksWith } from './now';
 import type { Next } from './types';
 
 /** Offered in the window; agents may use any emoji. */
@@ -54,11 +55,19 @@ const MAX_NEXT = 200;
 /** Some agents copy the marks around the example too. */
 const NEXT = /^\s*`?\/next[ \t]+(\S.*?)`?\s*$/i;
 
-/** "question | answer | answer": something to decide. Without answers: what the user may want to say, for the message box. */
+/** A question somebody left the mark off. */
+const ASKS = /(?:까요?|나요|[은는인]가요|[할을]지)[.!]*$/;
+
+/**
+ * "question | answer | answer": something to decide. Without answers: what the user may want to say, for the message box.
+ * Agents leave the question out at times, and give answers only.
+ */
 function nextOf(line: string): Next | undefined {
-  const [first, ...rest] = line.split(/[|｜]/).map((x) => x.trim());
-  if (!rest.length) return first.length <= MAX_NEXT ? { say: [first] } : undefined;
-  return first ? { ask: first, say: [...new Set(rest)].filter((x) => x && x.length <= MAX_SAY).slice(0, MAX_SAYS) } : undefined;
+  const parts = line.split(/[|｜]/).map((x) => x.trim());
+  if (parts.length === 1) return line.length <= MAX_NEXT ? { say: parts } : undefined;
+  const ask = asksWith(parts[0]) || ASKS.test(parts[0]) ? parts.shift() : undefined;
+  const say = [...new Set(parts)].filter((x) => x && x.length <= MAX_SAY).slice(0, MAX_SAYS);
+  return ask || say.length ? { ...(ask && { ask }), say } : undefined;
 }
 
 /** The answer with its question as its last words, so that it stays in the conversation once the card is gone. */

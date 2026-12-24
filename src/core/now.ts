@@ -58,6 +58,10 @@ export function proposing(room: RoomSnapshot): ChatMessage | undefined {
   return last.job || room.messages.some((m) => m.job && jobLive(m.job)) ? undefined : last;
 }
 
+/** What the card of an answer's proposal asks; none when that is for the message box. */
+export const cardAsks = (m: ChatMessage | undefined): string | undefined =>
+  m?.next?.ask ? plain(m.next.ask) : m?.next && m.next.say.length > 1 ? '어떻게 할까요?' : undefined;
+
 const jobStep = (j: Job): number => (j.state === 'plan' ? 0 : j.state === 'ready' ? 3 : j.whole ? 2 : 1);
 const partStep = (j: Job, p: JobPart): number => (j.state === 'plan' ? 0 : j.state === 'ready' ? 3 : p.state === 'passed' ? (j.whole ? 2 : 3) : p.state === 'todo' ? 0 : p.state === 'work' || p.state === 'stuck' ? 1 : 2);
 
@@ -95,7 +99,7 @@ export function nowOf(room: RoomSnapshot): SessionNow {
   // An answer that ends in a question, with nobody at work any more. What the leader says to a job's card ("시작을 눌러 줄래?") is
   // no question of its own: the card asks, and once it was answered nobody waits.
   if (!now.wait && last && !last.job && last.author !== 'user' && last.kind === 'text' && !last.streaming && !Object.keys(agents).length && !room.queue.length) {
-    const line = last.next?.ask ? plain(last.next.ask) : asksWith(last.text);
+    const line = (!last.next?.ask && asksWith(last.text)) || cardAsks(last);
     if (line) now.wait = { kind: 'question', agentId: last.author, text: line };
   }
   const ask = room.permissions.find((p) => p.careful) ?? room.permissions[0];
