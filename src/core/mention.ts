@@ -16,6 +16,8 @@ export interface Call {
 
 const EVERYONE = ['all', '모두', '전원'];
 const WORD = /[A-Za-z0-9_-]/;
+/** What may follow a name that ends in a number of its own ("Claude 2"): "@Claude 2개만" is said to Claude. */
+const AFTER_NUMBER = /^(?:$|[^\p{L}\p{N}_-]|(?:에게|에겐|한테|께|이랑|랑|하고|와|과|이가|가(?!지)|은|는|을|를|의|도|만|야|아|님)(?![\p{L}\p{N}]))/u;
 
 /** The name as it stands there: 2 written just so, 1 in other capitals, 0 not. A name in Korean ends by itself, since what follows is usually a particle ("@모두에게"). */
 function reads(text: string, from: number, name: string): 0 | 1 | 2 {
@@ -23,6 +25,7 @@ function reads(text: string, from: number, name: string): 0 | 1 | 2 {
   const said = text.slice(from, from + name.length);
   if (said.toLowerCase() !== name.toLowerCase()) return 0;
   if (WORD.test(name.at(-1)!) && WORD.test(text[from + name.length] ?? '')) return 0;
+  if (/ \d+$/.test(name) && !AFTER_NUMBER.test(text.slice(from + name.length, from + name.length + 4))) return 0;
   return said === name ? 2 : 1;
 }
 

@@ -150,6 +150,8 @@ export interface Seat {
   name: string;
   color: string;
   icon?: IconName;
+  /** Which of its AI it is, for one more of it: the sign on its laptop. */
+  n?: number;
   doing: Doing;
   /** Only listens. */
   quiet?: boolean;
@@ -193,13 +195,13 @@ export interface RoomLook {
 /** What makes two robots look the same. A movement that this one does not make is left out. */
 export function robotName({ seat: s, flip, asleep, beat, hot }: Robot): string {
   const pose = `${s.doing === 'work' && beat.tick ? 't' : ''}${s.doing === 'wait' && beat.tock ? 'n' : ''}${beat.wink && eyesOf(poseOf(s, asleep, beat)) ? 'w' : ''}`;
-  return [s.color, s.icon ?? letter(s), s.doing, s.quiet ? 'q' : '', asleep ? 'z' : '', flip ? 'f' : '', hot ? 'h' : '', pose].join('|');
+  return [s.color, s.n ?? s.icon ?? letter(s), s.doing, s.quiet ? 'q' : '', asleep ? 'z' : '', flip ? 'f' : '', hot ? 'h' : '', pose].join('|');
 }
 const poseOf = (s: Seat, asleep: boolean, beat: Beat): Pose =>
   s.doing === 'work' ? (beat.tick ? 'work2' : 'work') : s.doing === 'wait' ? (beat.tock ? 'wait2' : 'wait') : s.doing === 'error' ? 'error' : s.quiet ? 'hear' : asleep ? 'asleep' : 'rest';
 /** The open eyes in a cell. */
 const eyesOf = (pose: Pose): XY[] | undefined => (pose === 'hear' ? [[180, 134], [230, 149]] : pose.startsWith('w') ? [[191, 133], [241, 148]] : undefined);
-const letter = (s: Seat) => (s.name.trim()[0] ?? '?').toUpperCase();
+const letter = (s: Seat) => (s.n ? String(s.n) : (s.name.trim()[0] ?? '?').toUpperCase());
 
 /** What a robot with its desk takes, from the desk's place. */
 export const ROBOT_BOX: Box = { left: -84, right: 84, top: -138, bottom: 28 };
@@ -242,7 +244,7 @@ export function drawRobot(g: Pen, { seat: s, flip, asleep, beat, hot }: Robot): 
       g.translate(-8, -8);
       const sign = broken ? '#ffe3e4' : lit ? mix(s.color, '#0b0e16', 0.12) : '#6a6f94';
       if (broken) ink(g, new Path2D('M8 3 V9 M8 12.4 V12.8'), { line: sign, width: 2.6 });
-      else if (s.icon) for (const p of iconShapes(s.icon)) ink(g, new Path2D(p.d), p.filled ? { fill: sign } : { line: sign, width: 1.7 });
+      else if (s.icon && !s.n) for (const p of iconShapes(s.icon)) ink(g, new Path2D(p.d), p.filled ? { fill: sign } : { line: sign, width: 1.7 });
       else {
         g.font = "700 14px 'Segoe UI', 'Malgun Gothic', sans-serif";
         g.textAlign = 'center';

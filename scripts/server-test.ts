@@ -530,6 +530,30 @@ try {
     check(kept2 === ids[1] && meant === ids[0] && !lost.ok, 'what a window asks for goes to the session it shows, not to the one opened since', [kept2, meant, lost.error].join(' | '));
     const nobody = await api('room.member', { id: 'nobody', on: true });
     check(!nobody.ok && (await members()) === ids[1], 'an agent that is not there can not join', nobody.error);
+    // One more of an AI: only in the session it was put in, also when that is read from its file again.
+    const more = await api('room.twin', { of: ids[1], review: true, model: 'm', effort: 'high' });
+    await api('room.settings', { patch: { twins: [] } });
+    const models = (s: any) => s.config.profiles.map((p: any) => p.model ?? '').join();
+    const modelsBefore = models(await st());
+    const its = await api('agents.setModel', { id: more.result, model: 'n', effort: 'low', inSession: two });
+    const blank = (await api('session.new', {})).result;
+    const without = (await st()).room.settings;
+    const away = path.join(base, 'away');
+    mkdirSync(away, { recursive: true });
+    await api('project.open', { dir: away });
+    await api('project.open', { dir: proj });
+    await api('session.switch', { id: two });
+    const opened = await st();
+    const twins = JSON.stringify(opened.room.settings.twins);
+    check(
+      more.result === `${ids[1]}-2` && its.ok && twins === JSON.stringify([{ id: `${ids[1]}-2`, model: 'n', effort: 'low', review: true }]) && opened.room.settings.memberIds.join() === `${ids[1]},${ids[1]}-2` && models(opened) === modelsBefore,
+      'one more of an AI keeps its place and its own model in its session',
+      `${more.error ?? ''}${its.error ?? ''} ${twins} ${opened.room.settings.memberIds}`,
+    );
+    check(!without.twins && without.memberIds.join() === ids[1] && !without.listenerIds.length, 'a new session begins without it', JSON.stringify(without));
+    const off = await api('room.member', { id: more.result, on: false });
+    check(off.ok && (await members()) === ids[1] && !(await st()).room.settings.twins?.length, 'and it can be taken out again', off.error);
+    await api('session.delete', { id: blank });
     // A project from 0.9.2 or before: no members named. Every connected agent took part in every conversation.
     const other = path.join(base, 'other');
     mkdirSync(other, { recursive: true });

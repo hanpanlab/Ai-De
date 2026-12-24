@@ -1,8 +1,10 @@
 // Stands in for src/ui/api.ts: a server that runs in the page, with made-up sessions whose AIs work at the same time.
+import type { ModelEntry } from '../../src/core/effort';
 import { nowOf } from '../../src/core/now';
 import { DEFAULT_PROFILES, EXTRA_PRESETS } from '../../src/core/presets';
 import { connectedProfile, PROVIDERS } from '../../src/core/providers';
 import { directives, withAsk } from '../../src/core/reactions';
+import { agentBy, twinId, withoutTwins } from '../../src/core/twins';
 import { castOf, DEFAULT_SETTINGS, type AgentProfile, type ChatMessage, type Job, type JobPart, type PermissionRequestInfo, type RoomSettings, type RoomSnapshot, type TaskInfo, type ToolEvent } from '../../src/core/types';
 import type { InstallInfo, ToolState } from '../../src/server/tools';
 import type { SessionMeta } from '../../src/ui/store';
@@ -33,7 +35,14 @@ const grok: AgentProfile = { ...connectedProfile([], PROVIDERS.find((v) => v.id 
 const profiles: AgentProfile[] = [...DEFAULT_PROFILES.map((p) => ({ ...p, enabled: true })), gpt, grok];
 /** The programs on this made-up PC: Claude Code and Codex. */
 const tools = Object.fromEntries((['claude', 'codex', 'agy', 'grok', 'kimi', 'qwen'] as const).map((id) => [id, { cli: id !== 'kimi' && id !== 'qwen' }])) as ToolState;
-const nameOf = (id: string) => profiles.find((p) => p.id === id)?.name ?? id;
+const nameOf = (id: string) => agentBy(profiles, id)?.name ?? id;
+/** As each agent lists them: GPT and Gemini with how hard they think in the name, Claude without. */
+const steps = (id: string, name: string, open: string, close: string, levels: string[]) => levels.map((x) => ({ id: `${id}${open}${x}${close}`, name: `${name} (${x})` }));
+const modelLists: Record<string, ModelEntry[]> = {
+  claude: [['default', 'Default (recommended)'], ['opus', 'Opus 5.5'], ['sonnet', 'Sonnet 5.5'], ['haiku', 'Haiku 5.5'], ['claude-haiku-4-5', 'Haiku 4.5']].map(([id, name]) => ({ id, name })),
+  gpt: ['6.3 Astra', '6.2 Astra', '6.2 Sol', '6 Luna'].flatMap((x) => steps(`gpt-${x.toLowerCase().replace(' ', '-')}`, x, '[', ']', ['low', 'medium', 'high', 'xhigh', 'max'])),
+  gemini: ['Neon', 'Carbon'].flatMap((x) => steps(`gemini-4-${x.toLowerCase()}`, `Gemini ${x}`, '-', '', ['high', 'medium', 'low'])),
+};
 
 interface Session {
   meta: SessionMeta;
@@ -70,7 +79,7 @@ const tell = (s: Session, ev: any) => {
   tellSessions();
 };
 const fullState = () => ({
-  config: { profiles, recentProjects: DIRS, guideSeen: true, keepRunning: true, lastProject: DIR },
+  config: { profiles: [...profiles], modelLists, recentProjects: DIRS, guideSeen: true, keepRunning: true, lastProject: DIR },
   secretNames: [],
   room: { ...active.room, messages: [...active.room.messages] },
   sessions: sessionsState(),
@@ -399,7 +408,7 @@ async function post(s: Session, text: string, replyTo?: string): Promise<void> {
   put(s, say('user', text, r && { reply: { id: r.id, n: r.n, author: r.author, text: r.text.slice(0, 200) } }));
   touch(s);
   const st = s.room.settings;
-  const named = st.memberIds.filter((x) => new RegExp(`@(${x}|all)\\b`).test(text));
+  const named = st.memberIds.filter((x) => new RegExp(`@(${x}|all)(?![\\w-])`).test(text));
   const uncalled = st.mode === 'chat' ? st.memberIds.filter((x) => !st.listenerIds?.includes(x)) : [st.leaderId ?? st.memberIds[0]];
   const who = (named.length ? named : uncalled).filter(Boolean);
   // One after the other in a conversation, however many conversations go on at once.
@@ -466,7 +475,7 @@ const actions: Record<string, (b: any) => unknown> = {
     return true;
   },
   'session.new': () => {
-    const s = add('새 세션', 0, { ...active.room.settings, mode: 'chat' });
+    const s = add('새 세션', 0, { ...withoutTwins(active.room.settings), mode: 'chat' });
     s.meta.createdAt = s.meta.updatedAt = Date.now();
     active = s;
     tellAll();
@@ -552,7 +561,14 @@ const actions: Record<string, (b: any) => unknown> = {
   },
   'room.member': (b) => {
     const { memberIds } = active.room.settings;
-    actions['room.settings']({ patch: { memberIds: [...memberIds.filter((x) => x !== b.id), ...(b.on ? [b.id] : [])] } });
+    const stays = memberIds.filter((x) => x !== b.id && (b.on || agentBy(profiles, x)?.of !== b.id));
+    actions['room.settings']({ patch: { memberIds: [...stays, ...(b.on ? [b.id] : [])], twins: active.room.settings.twins?.filter((t) => stays.includes(t.id)) } });
+  },
+  'room.twin': ({ of, ...pick }) => {
+    const { memberIds, listenerIds = [], twins = [] } = active.room.settings;
+    const id = twinId(profiles, twins, of)!;
+    actions['room.settings']({ patch: { memberIds: [...memberIds, id], listenerIds: [...listenerIds, id], twins: [...twins, { id, ...pick }] } });
+    return id;
   },
   'perm.answer': (b) => active.answers.get(b.id)?.(b.optionId),
   'msg.react': (b) => {
@@ -603,7 +619,12 @@ const actions: Record<string, (b: any) => unknown> = {
     j.whole = undefined;
     void work(active, m, 0.6);
   },
-  'agents.setModel': () => null,
+  'agents.setModel': ({ id, model, effort }) => {
+    const { twins } = active.room.settings;
+    if (twins?.some((t) => t.id === id)) return actions['room.settings']({ patch: { twins: twins.map((t) => (t.id === id ? { ...t, model, effort } : t)) } });
+    profiles.splice(0, profiles.length, ...profiles.map((p) => (p.id === id ? { ...p, model, effort } : p)));
+    tellAll();
+  },
   'tools.look': () => null,
   'tools.install': (b) => {
     const info: InstallInfo = { tool: b.tool, app: !!b.app, state: 'running', startedAt: Date.now() };

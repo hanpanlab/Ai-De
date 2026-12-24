@@ -4,6 +4,7 @@ import { stuckParts } from '../core/jobs';
 import { nowOf, type SessionNow } from '../core/now';
 import { nowIn, sectorsOf, standing } from './sessions';
 import type { UiState } from './store';
+import { profileOf } from './util';
 
 const PREF_KEY = 'ai-de.notify';
 
@@ -88,7 +89,7 @@ export function useNotifications(state: UiState) {
     if (session) elsewhere.current.set(session, seenOf(nowOf(room)));
     // First look at a room (connect, another session): what is already there is not news.
     if (!was || was.session !== session) return;
-    const name = (id: string) => state.config?.profiles.find((p) => p.id === id)?.name ?? id;
+    const name = (id: string) => profileOf(state, id)?.name ?? id;
 
     for (const p of room.permissions) {
       if (!was.perms.has(p.id)) show(`승인이 필요해요 · ${name(p.agentId)}`, p.about ?? p.title, 'ai-de-perm');

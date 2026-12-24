@@ -10,12 +10,13 @@ import { cleanHooks, copyIntoTask, failText, runHook, type HookResult } from './
 import { ProjectFolder, type FolderSession } from './folder';
 import { asksLineEnds, saysLineEnds } from './lineends';
 import { callAt, callsIn, type Call } from './mention';
-import { againBrief, decides, jobLive, Jobs, leaderRules, liveNote, partText, planFromLines, readPlan, REDO_LIMITS, wholeBrief, wholeText, workBrief, type JobHost, type Plan } from './jobs';
+import { againBrief, decides, jobLive, Jobs, leaderRules, liveNote, partText, planFromLines, readPlan, REDO_LIMITS, SAME_AI, wholeBrief, wholeText, workBrief, type JobHost, type Plan } from './jobs';
 import { canRetry } from './now';
 import { newFolder, notMade, workBegins, workEnds } from './ignored';
 import { realInside, within } from './paths';
 import { directives, emojiOf, MAX_GIVEN, MAX_REACTIONS, withAsk } from './reactions';
 import { MAX_INPUT } from './tooldetail';
+import { agentBy, alike, MAX_SAME, onlyReviews, twinId, withTwins, type Twin } from './twins';
 import {
   castOf,
   DEFAULT_SETTINGS,
@@ -336,6 +337,9 @@ function processKey(p: AgentProfile): string {
   return JSON.stringify({ ...p, note: undefined, color: undefined, instructions: undefined });
 }
 
+/** What takes another program, or another start of it: not the model. */
+const programKey = (p: AgentProfile): string => processKey({ ...p, model: undefined, effort: undefined });
+
 /** A check stopped before its command ran. */
 const STOPPED: HookResult = { ok: false, code: null, output: '', timedOut: false, stopped: true, ms: 0 };
 /** The code of an error: the project has another commit now than the one a merge was checked with. */
@@ -529,7 +533,10 @@ function stripCode(text: string): string {
 export class Room implements FolderSession {
   readonly projectDir: string;
   readonly folder: ProjectFolder;
+  /** The connected AIs, and this session's own: one more of some of them. */
   private profiles: AgentProfile[];
+  /** The connected AIs. */
+  private own: AgentProfile[];
   private settings: RoomSettings;
   private messages: ChatMessage[];
   /** The number of the newest message. */
@@ -616,8 +623,9 @@ export class Room implements FolderSession {
 
   constructor(private opts: RoomOptions) {
     this.projectDir = opts.projectDir;
-    this.profiles = opts.profiles;
     this.settings = { ...DEFAULT_SETTINGS, ...(opts.settings ?? {}) };
+    this.own = opts.profiles;
+    this.profiles = withTwins(this.own, this.settings.twins);
     // A project opened for the first time: in group chat nobody edits until chosen, so a first request to change
     // something would get opinions only. The first agent edits. Without members named, every connected agent takes part.
     if (!opts.settings?.memberIds) this.settings.memberIds = opts.profiles.filter((p) => p.enabled).map((p) => p.id);
@@ -1024,10 +1032,10 @@ export class Room implements FolderSession {
 
   /**
    * Who takes part from now on. One that leaves loses its session here: when it comes back it gets the recent conversation
-   * again, as history: what was said while it was away was not for it.
+   * again, as history: what was said while it was away was not for it. One more of an AI leaves with it.
    */
   async setMembers(ids: string[]): Promise<void> {
-    const next = this.profiles.filter((p) => ids.includes(p.id)).map((p) => p.id);
+    const next = this.profiles.filter((p) => ids.includes(p.id) && (!p.of || ids.includes(p.of))).map((p) => p.id);
     const gone = this.settings.memberIds.filter((id) => !next.includes(id));
     const came = next.filter((id) => !this.settings.memberIds.includes(id));
     const busy = gone.find((id) => this.active === id || this.asking?.to === id || this.asking?.from === id);
@@ -1042,6 +1050,39 @@ export class Room implements FolderSession {
       this.forgetAllowed(id, '');
       await this.dropDriver(id);
     }
+    this.keepTwins(this.settings.twins?.filter((t) => this.settings.memberIds.includes(t.id)));
+  }
+
+  isTwin(id: string): boolean {
+    return !!this.settings.twins?.some((t) => t.id === id);
+  }
+
+  private keepTwins(twins: Twin[] | undefined): void {
+    if ((twins?.length ?? 0) !== (this.settings.twins?.length ?? 0)) this.updateSettings({ twins });
+    this.profiles = withTwins(this.own, twins);
+  }
+
+  /** One more of an AI that takes part. In group chat it speaks when it is called, so that not every message is answered twice. */
+  addTwin(of: string, pick: Omit<Twin, 'id'>): string {
+    const base = this.members().find((p) => p.id === of && !p.of);
+    if (!base) throw new Error('이 세션에 참가하는 AI만 하나 더 넣을 수 있어요');
+    const id = twinId(this.own, this.settings.twins, of);
+    if (!id) throw new Error(`같은 AI는 한 세션에 ${MAX_SAME}명까지 넣을 수 있어요`);
+    const { memberIds, executorIds, listenerIds = [] } = this.settings;
+    const but = (ids: string[]) => ids.filter((x) => x !== id);
+    this.keepTwins([...(this.settings.twins ?? []), { id, ...pick }]);
+    this.updateSettings({ ...this.castWith([...but(memberIds), id]), executorIds: but(executorIds), listenerIds: [...but(listenerIds), id] });
+    this.joins(id);
+    this.emitStatus();
+    return id;
+  }
+
+  /** The model of one more of an AI, and how hard it thinks (left out: as it was). */
+  async setTwin(id: string, model: string, effort?: string): Promise<void> {
+    const twins = this.settings.twins?.map((t) => (t.id === id ? { ...t, model: model.trim() || undefined, effort: effort === undefined ? t.effort : effort || undefined } : t));
+    this.checkProfiles(this.own, twins);
+    this.updateSettings({ twins });
+    await this.updateProfiles(this.own);
   }
 
   /** These members, with whoever leads now still leading: a leader nobody picked is the first member, which may change. */
@@ -1059,12 +1100,12 @@ export class Room implements FolderSession {
   }
 
   private profile(id: string): AgentProfile | undefined {
-    return this.profiles.find((p) => p.id === id);
+    return agentBy(this.profiles, id);
   }
 
   /**
-   * Agents whose running session these profiles would end, and those whose only change is the model (switched on the
-   * running session when the driver can).
+   * Agents whose running session these profiles would end, and those whose only change is the model or how hard it thinks
+   * (switched on the running session when the driver can).
    */
   private changedAgents(profiles: AgentProfile[]): { restart: string[]; model: string[] } {
     const out = { restart: [] as string[], model: [] as string[] };
@@ -1073,34 +1114,38 @@ export class Room implements FolderSession {
       const old = this.profile(id);
       if (!now || !now.enabled || !old) out.restart.push(id);
       else if (processKey(now) === processKey(old)) continue;
-      else if (d.setModel && processKey({ ...now, model: undefined }) === processKey({ ...old, model: undefined })) out.model.push(id);
+      else if (d.setModel && programKey(now) === programKey(old)) out.model.push(id);
       else out.restart.push(id);
     }
     return out;
   }
 
   /** Throws when saving these profiles would change the session of an agent that is answering right now. */
-  checkProfiles(profiles: AgentProfile[]): void {
-    const c = this.changedAgents(profiles);
+  checkProfiles(own: AgentProfile[], twins = this.settings.twins): void {
+    const c = this.changedAgents(withTwins(own, twins));
     const busy = [...c.restart, ...c.model].find((id) => this.active === id || this.asking?.to === id || this.asking?.from === id);
     if (busy) throw new Error(`${this.profile(busy)?.name ?? busy}이(가) 답하는 중이라 실행 설정을 바꿀 수 없어요. 끝나거나 중단한 뒤에 저장해 주세요.`);
   }
 
-  async updateProfiles(profiles: AgentProfile[]): Promise<void> {
-    this.checkProfiles(profiles);
+  async updateProfiles(own: AgentProfile[]): Promise<void> {
+    this.checkProfiles(own);
+    const profiles = withTwins(own, this.settings.twins);
     const { restart, model } = this.changedAgents(profiles);
     // What was allowed was for the program that asked.
     for (const old of this.profiles) {
       const now = profiles.find((p) => p.id === old.id);
-      if (!now?.enabled || processKey({ ...now, model: undefined }) !== processKey({ ...old, model: undefined })) this.forgetAllowed(old.id);
+      if (!now?.enabled || programKey(now) !== programKey(old)) this.forgetAllowed(old.id);
     }
     const came = profiles.filter((p) => p.enabled && !this.profile(p.id)?.enabled).map((p) => p.id);
+    this.own = own;
     this.profiles = profiles;
     const changed = [...restart];
     for (const id of model) {
       const d = this.drivers.get(id)!;
-      const ok = await d.setModel!(profiles.find((p) => p.id === id)!.model).catch(() => false);
-      if (!ok) changed.push(id);
+      const now = profiles.find((p) => p.id === id)!;
+      const ok = await d.setModel!(now.model, now.effort).catch(() => false);
+      if (ok) this.opts.onDriverStarted?.(id, d);
+      else changed.push(id);
     }
     for (const id of changed) await this.dropDriver(id);
     for (const p of profiles) if (!this.cursor.has(p.id)) this.joins(p.id);
@@ -1150,12 +1195,13 @@ export class Room implements FolderSession {
   }
 
   leaderId(): string | undefined {
-    const members = this.members();
+    const members = this.members().filter((p) => !onlyReviews(this.settings, p.id));
     if (this.settings.leaderId && members.some((p) => p.id === this.settings.leaderId)) return this.settings.leaderId;
     return members[0]?.id;
   }
 
   roleOf(agentId: string): Role {
+    if (onlyReviews(this.settings, agentId)) return 'advisor';
     if (this.settings.mode === 'chat') return this.settings.executorIds.includes(agentId) && !listens(this.settings, agentId) ? 'leader' : 'advisor';
     return agentId === this.leaderId() ? 'leader' : 'advisor';
   }
@@ -1185,7 +1231,7 @@ export class Room implements FolderSession {
   private parseTasks(lines: string[], byUser: boolean): { agentIds: string[]; description: string }[] {
     const out: { agentIds: string[]; description: string }[] = [];
     const members = this.members();
-    const on = byUser ? this.connected() : members.map((p) => p.id);
+    const on = (byUser ? this.connected() : members.map((p) => p.id)).filter((id) => !onlyReviews(this.settings, id));
     const may = this.profiles.filter((p) => on.includes(p.id));
     const others = this.profiles.filter((p) => !on.includes(p.id));
     for (const line of lines) {
@@ -1195,7 +1241,7 @@ export class Room implements FolderSession {
       const agentIds: string[] = [];
       for (let c = callAt(rest, 0, may, others, true); c && /\s/.test(rest[c.end] ?? ''); c = callAt(rest, 0, may, others, true)) {
         if (byUser) this.oneOf(rest.slice(0, c.end), c);
-        const add = c.all ? members.map((p) => p.id) : c.here && c.ids.length === 1 ? c.ids : [];
+        const add = c.all ? members.map((p) => p.id).filter((id) => on.includes(id)) : c.here && c.ids.length === 1 ? c.ids : [];
         if (!add.length) break;
         for (const id of add) if (!agentIds.includes(id)) agentIds.push(id);
         rest = rest.slice(c.end).trimStart();
@@ -1743,6 +1789,7 @@ export class Room implements FolderSession {
       '[Ai-De 안내]',
       `너는 Ai-De 대화방의 참가자 "${profile.name}"(호출 이름 @${profile.id})야. 이 방에는 사용자와 여러 AI 에이전트가 함께 있어.`,
       `참가자: ${people}`,
+      ...(profile.of ? [`너는 @${profile.of}와(과) 같은 AI지만 따로 대화하는 다른 참가자야. 그쪽 말을 네 말로 여기지 마.`] : []),
       `작업 폴더: ${cwd}`,
       '규칙:',
       '- 대화방의 새 메시지는 [대화방 새 메시지] 블록으로 전달되고, 네 답은 그대로 방에 올라가.',
@@ -1877,7 +1924,7 @@ export class Room implements FolderSession {
     this.setStep();
     const job = this.jobs.live();
     const extra = item.review
-      ? await this.reviewBlock(item.review).catch((e) => `[자동 리뷰 요청] 변경 내용을 읽지 못했어 (${e?.message ?? e}). 리뷰는 건너뛰어도 돼.\n`)
+      ? await this.reviewBlock(item.review, profile).catch((e) => `[자동 리뷰 요청] 변경 내용을 읽지 못했어 (${e?.message ?? e}). 리뷰는 건너뛰어도 돼.\n`)
       : (item.note ?? (job && roleNow() === 'leader' ? liveNote(job) : ''));
     if (turn.stopped) return;
     const delta = this.collectDelta(profile.id);
@@ -1988,7 +2035,7 @@ export class Room implements FolderSession {
       }
     }
     if (failed || turn.stopped) return;
-    if (msg.files && this.settings.autoReview && !item.review) this.enqueueReview({ authorId: profile.id, before: msg.files.before, after: msg.files.after }, turn.round);
+    if (msg.files && this.reviewing && !item.review) this.enqueueReview({ authorId: profile.id, before: msg.files.before, after: msg.files.after }, turn.round);
     // An AI named in what it asks the user has not been called yet.
     const text = msg.next?.ask ? msg.text.slice(0, -msg.next.ask.length) : msg.text;
     if (turn.leads && roleNow() === 'leader' && this.settings.mode === 'parallel') await this.takePlan(msg, turn);
@@ -2184,8 +2231,19 @@ export class Room implements FolderSession {
   private pickReviewer(authorId: string): string | undefined {
     const others = this.members().filter((p) => p.id !== authorId);
     const chosen = this.settings.reviewerId ? others.find((p) => p.id === this.settings.reviewerId) : undefined;
-    // One that only listens costs nothing until it is called: it reviews only when the user has chosen it for that.
-    return (chosen ?? others.find((p) => !listens(this.settings, p.id)))?.id;
+    if (chosen) return chosen.id;
+    const author = this.profile(authorId);
+    const reviews = (p: AgentProfile) => onlyReviews(this.settings, p.id);
+    // One that only listens costs nothing until it is called: it reviews only when the user has chosen it for that, or
+    // put it here to review. Another company's AI sees what the author's own kind overlooks.
+    return others
+      .filter((p) => reviews(p) || !listens(this.settings, p.id))
+      .sort((a, b) => Number(alike(a, author)) - Number(alike(b, author)) || Number(reviews(b)) - Number(reviews(a)))[0]?.id;
+  }
+
+  /** What an agent changes gets reviewed: the project does that, or this session has somebody for it. */
+  private get reviewing(): boolean {
+    return this.settings.autoReview || this.members().some((p) => onlyReviews(this.settings, p.id));
   }
 
   /** Puts a review of the author's changes at the front of the queue. */
@@ -2201,7 +2259,7 @@ export class Room implements FolderSession {
     this.emitStatus();
   }
 
-  private async reviewBlock(r: ReviewRequest): Promise<string> {
+  private async reviewBlock(r: ReviewRequest, by: AgentProfile): Promise<string> {
     const who = `@${r.authorId}`;
     let diff = '';
     let truncated = false;
@@ -2230,6 +2288,7 @@ export class Room implements FolderSession {
           '- 문제가 없으면 "LGTM" 한 단어로만 답해.',
           `- 고쳐야 할 게 있으면 답 맨 앞에 ${who} 를 붙여. 그러면 ${who}가 고쳐.`,
         ];
+    if (alike(this.profile(r.authorId), by)) lines.push(SAME_AI);
     lines.push('- 파일을 고치거나 무언가를 바꾸는 명령을 실행하지 마. 필요하면 파일을 읽기만 해.');
     if (truncated) lines.push('- 변경이 길어서 앞부분만 보여 줘. 나머지는 파일을 직접 읽어.');
     return `${lines.join('\n')}\n\`\`\`diff\n${diff || '(변경 내용을 읽지 못했어)'}\n\`\`\`\n`;
@@ -2241,7 +2300,7 @@ export class Room implements FolderSession {
   listAgents(callerId: string): string {
     const role: Record<Role, string> = { leader: '리더/실행 담당', advisor: '자문', worker: '작업자' };
     return this.members()
-      .map((p) => `@${p.id} (${p.name})${p.id === callerId ? ' - 너' : ''} · 역할: ${role[this.roleOf(p.id)]}${listens(this.settings, p.id) ? '(듣기 중. @로 부르면 답해)' : ''}${p.driver === 'api' ? ' · API' : ''}`)
+      .map((p) => `@${p.id} (${p.name})${p.id === callerId ? ' - 너' : ''} · 역할: ${role[this.roleOf(p.id)]}${onlyReviews(this.settings, p.id) ? '(리뷰만 해. 작업은 맡기지 마)' : listens(this.settings, p.id) ? '(듣기 중. @로 부르면 답해)' : ''}${p.driver === 'api' ? ' · API' : ''}`)
       .join('\n');
   }
 
@@ -2365,7 +2424,7 @@ export class Room implements FolderSession {
     const open = this.jobs.live();
     if (open && open.state !== 'plan') throw new Error(`먼저 나눠 맡긴 「${open.title}」이 아직 끝나지 않았어. 사용자가 그 일을 프로젝트에 합치거나 버린 뒤에 새로 나눌 수 있어. 작은 일이면 네가 직접 해.`);
     if (!this.gitRepo || !(await G.headCommit(this.projectDir))) throw new Error('이 폴더에는 git 커밋이 없어서 나눠 맡길 수 없어. 네가 직접 해.');
-    const plan = readPlan(args, this.members(), callerId, this.projectDir);
+    const plan = readPlan(args, this.members().filter((p) => !onlyReviews(this.settings, p.id)), callerId, this.projectDir);
     if (!mine()) throw new Error('차례가 끝나서 받지 못했어.');
     turn.plan = plan;
     return this.settings.taskApproval === false
@@ -2596,7 +2655,7 @@ export class Room implements FolderSession {
     return {
       settings: () => this.settings,
       members: () => this.members(),
-      agent: (id) => this.profiles.find((p) => p.id === id && p.enabled),
+      agent: (id) => (this.profile(id)?.enabled ? this.profile(id) : undefined),
       leaderId: () => this.leaderId(),
       messages: () => this.messages,
       tasks: () => this.tasks,
@@ -3198,7 +3257,7 @@ export class Room implements FolderSession {
         true,
       );
       // A group is compared by the user; a review of each would cost one more turn per agent.
-      if (committed && this.settings.autoReview && !task.group && !task.job) this.reviewTask(task);
+      if (committed && this.reviewing && !task.group && !task.job) this.reviewTask(task);
     } catch (e: any) {
       if (!taskEnded(task) && !this.discarding.has(task.id)) {
         const why = toldError(e);

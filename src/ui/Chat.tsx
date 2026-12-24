@@ -18,7 +18,8 @@ import { ContextControl, LongHint } from './Context';
 import { MembersControl } from './Members';
 import { ApprovalControl, ModeControl } from './RoomControls';
 import { summarizer, WAITS_FILES } from './sessions';
-import { agentIcon, Avatar, clearWantedMessage, Detail, DiffView, exportConversation, leaderOf, membersOf, onFocusMessage, onUiCommand, profileOf, roleOf, sendUiCommand, subject, takeWantedMessage, timeText, usageText, useApp, useDraft, useModalKeys, useNextShown, useOneAtATime } from './util';
+import { nth } from '../core/twins';
+import { agentIcon, agentsIn, Avatar, clearWantedMessage, Detail, DiffView, exportConversation, leaderOf, membersOf, onFocusMessage, onUiCommand, profileOf, roleOf, sendUiCommand, subject, takeWantedMessage, timeText, usageText, useApp, useDraft, useModalKeys, useNextShown, useOneAtATime } from './util';
 
 const KIND_LABEL: Record<string, string> = { edit: '파일 수정', execute: '명령 실행', delete: '삭제', move: '이동', read: '읽기', search: '검색', fetch: '웹', switch_mode: '모드 전환' };
 
@@ -42,7 +43,7 @@ const DRAWN = 60;
 export function Chat() {
   const { state, act, toast, openFile } = useApp();
   const room = state.room!;
-  const profiles = state.config?.profiles ?? [];
+  const profiles = agentsIn(state);
   const listRef = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
 
@@ -354,7 +355,7 @@ function FindBar({ listRef, onClose }: { listRef: React.RefObject<HTMLDivElement
 function EmptyHint() {
   const { state, openConnect } = useApp();
   const room = state.room!;
-  const profiles = state.config?.profiles ?? [];
+  const profiles = agentsIn(state);
   const leader = leaderOf(profiles, room.settings);
   const names = membersOf(profiles, room.settings).map((p) => '@' + p.id);
   const talking = names.filter((n) => !listens(room.settings, n.slice(1)));
@@ -521,7 +522,7 @@ const Message = memo(function Message({ m, profile, acts, inCard, again }: { m: 
   const text = m.streaming ? shownSoFar(m.text) : inCard && m.next?.ask ? withoutAsk(m.text, m.next.ask) : m.text;
   return (
     <div className={`msg${m.kind === 'error' ? ' error' : ''}`} data-mid={m.id}>
-      <Avatar name={name} color={color} icon={agentIcon(profile)} size={24} />
+      <Avatar name={name} color={color} icon={agentIcon(profile)} n={nth(profile)} size={24} />
       <div className="body">
         <div className="head">
           <span className="who">{name}</span>
@@ -581,7 +582,7 @@ export function SideMessage({ m }: { m: ChatMessage }) {
   return (
     <div className={`side-msg${m.kind === 'error' ? ' error' : ''}`}>
       <div className="head">
-        <Avatar name={name} color={p?.color ?? '#888'} icon={agentIcon(p)} size={18} />
+        <Avatar name={name} color={p?.color ?? '#888'} icon={agentIcon(p)} n={nth(p)} size={18} />
         <span className="who">{name}</span>
         {m.review && <span className="task-tag review">{m.review.authorId === m.author ? '확인' : '리뷰'}</span>}
         <span className="time">{timeText(m.ts)}</span>
@@ -927,7 +928,7 @@ function NextCard({ m, profiles, busy, onSay }: { m: ChatMessage; profiles: Agen
     <div className="next-card" role="group" aria-label={`${name}의 질문`}>
       {profiles.length > 1 && p && (
         <span title={`${name}의 질문`}>
-          <Avatar name={name} color={p.color} icon={agentIcon(p)} size={20} />
+          <Avatar name={name} color={p.color} icon={agentIcon(p)} n={nth(p)} size={20} />
         </span>
       )}
       <b>{cardAsks(m)}</b>
@@ -1149,7 +1150,7 @@ function Composer({ profiles, next, onFree }: { profiles: AgentProfile[]; /** Th
         <div className="mention-pop">
           {candidates.map((c, i) => (
             <div key={c.id} className={i === pop.index ? 'on' : ''} onMouseDown={(e) => (e.preventDefault(), insert(c.id))}>
-              {pop.kind === '@' ? <Avatar name={c.name} color={c.color} icon={c.icon} size={20} /> : <Icon name="terminal" size={14} />}
+              {pop.kind === '@' ? <Avatar name={c.name} color={c.color} icon={c.icon} n={nth(profileOf(state, c.id))} size={20} /> : <Icon name="terminal" size={14} />}
               {pop.kind}
               {c.id} <span className="hint">{c.name}</span>
             </div>
@@ -1175,7 +1176,7 @@ function Composer({ profiles, next, onFree }: { profiles: AgentProfile[]; /** Th
         {reply && (
           <div className="replying">
             <Icon name="reply" size={14} />
-            <b>{reply.author === 'user' ? '내 메시지에' : `${state.config?.profiles.find((p) => p.id === reply.author)?.name ?? reply.author}에게`} 답장</b>
+            <b>{reply.author === 'user' ? '내 메시지에' : `${profileOf(state, reply.author)?.name ?? reply.author}에게`} 답장</b>
             <span>{reply.text.replace(/\s+/g, ' ')}</span>
             <button type="button" className="icon-btn" title="답장 취소 (Esc)" aria-label="답장 취소" onClick={() => (setReply(null), ref.current?.focus())}>
               <Icon name="close" size={14} />

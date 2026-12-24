@@ -2,6 +2,7 @@
 // and Anthropic (official SDK).
 import Anthropic from '@anthropic-ai/sdk';
 import { describeCall, runTool, TOOL_DEFS, type ToolCtx } from './api-tools';
+import { claudeEfforts, nearest } from './effort';
 import { postJson } from './longpost';
 import { cap, formatRawInput, MAX_INPUT, MAX_OUTPUT } from './tooldetail';
 import { inShort, NotSentError, shortError, TooLongError, type AgentDriver, type AgentProfile, type DriverEvents, type PromptExtra, type PromptImage, type PromptResult, type Role } from './types';
@@ -387,7 +388,8 @@ export class ApiDriver implements AgentDriver {
         messages: this.anthropicHistory,
         tools,
       };
-      if (this.profile.effort) params.output_config = { effort: this.profile.effort };
+      const effort = /claude/.test(model) ? nearest(this.profile.effort, claudeEfforts(model)) : this.profile.effort;
+      if (effort) params.output_config = { effort: effort as Anthropic.Beta.BetaOutputConfig['effort'] };
       if (cachesConversation(this.client.baseURL)) params.cache_control = { type: 'ephemeral' };
       if (supportsServerFallback(model)) {
         params.betas = ['server-side-fallback-2026-07-01'];
@@ -460,9 +462,9 @@ export class ApiDriver implements AgentDriver {
   }
 
   /** The next request uses the new model; the conversation so far stays. */
-  async setModel(model: string | undefined): Promise<boolean> {
+  async setModel(model: string | undefined, effort?: string): Promise<boolean> {
     if (!model?.trim()) return false;
-    this.profile = { ...this.profile, model: model.trim() };
+    this.profile = { ...this.profile, model: model.trim(), effort };
     return true;
   }
 

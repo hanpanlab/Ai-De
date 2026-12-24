@@ -1,3 +1,4 @@
+import type { ModelEntry } from '../core/effort';
 import type { SessionNow } from '../core/now';
 import type { AgentProfile, Cast, ChatMessage, PermissionRequestInfo, RoomSettings, RoomSnapshot, TaskInfo } from '../core/types';
 import type { GitHubLogin } from '../server/github';
@@ -12,7 +13,7 @@ export interface AppConfig {
   guideSeen?: boolean;
   keepRunning?: boolean;
   instructions?: string;
-  modelLists?: Record<string, { id: string; name: string }[]>;
+  modelLists?: Record<string, ModelEntry[]>;
 }
 
 export interface SessionMeta {

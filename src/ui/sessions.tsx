@@ -4,7 +4,8 @@ import { WAITS, isOld, nowOf, oldOf, type SessionNow, type WaitKind } from '../c
 import { listens, type AgentProfile, type RoomSettings } from '../core/types';
 import type { MenuEntry } from './Menu';
 import type { SectorState, SessionMeta, UiState } from './store';
-import { ago, exportConversation, leaderOf, membersOf, sendUiCommand, useApp } from './util';
+import { withTwins } from '../core/twins';
+import { ago, exportConversation, leaderOf, membersOf, profileOf, sendUiCommand, useApp } from './util';
 
 /** What goes on in a session: the open one from what the window has of it, the others as the server tells it. */
 export function nowIn(state: UiState, x: SessionMeta): SessionNow | undefined {
@@ -14,8 +15,8 @@ export function nowIn(state: UiState, x: SessionMeta): SessionNow | undefined {
 
 /** Who takes part in a session. */
 export function castIn(state: UiState, x: SessionMeta): AgentProfile[] {
-  const ids = x.id === state.sessions?.activeId ? state.room?.settings.memberIds : x.cast?.memberIds;
-  return (state.config?.profiles ?? []).filter((p) => p.enabled && ids?.includes(p.id));
+  const cast = x.id === state.sessions?.activeId ? state.room?.settings : x.cast;
+  return withTwins(state.config?.profiles ?? [], cast?.twins).filter((p) => p.enabled && cast?.memberIds?.includes(p.id));
 }
 
 /** Another session of the open folder where an agent answers: what changes the project's files or its git waits for it. */
@@ -69,7 +70,7 @@ export const WAITS_FILES = '파일 차례 대기 중';
 
 /** One line on how a session stands. */
 export function standing(state: UiState, x: SessionMeta, now: SessionNow | undefined): Standing {
-  const nameOf = (id: string | undefined) => state.config?.profiles.find((p) => p.id === id)?.name ?? 'AI';
+  const nameOf = (id: string | undefined) => profileOf(state, id)?.name ?? 'AI';
   if (now?.wait) return { text: WAIT_TEXT[now.wait.kind], tone: now.wait.kind === 'careful' ? 'err' : 'warn' };
   const at = Object.entries(now?.agents ?? {});
   const works = at.filter(([, a]) => a.doing === 'work');

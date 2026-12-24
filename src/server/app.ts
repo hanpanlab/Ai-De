@@ -19,6 +19,8 @@ import { isGitName, leaves, realInside, realOrSelf, within } from '../core/paths
 import { PROFILE_UPGRADES, upgradeSavedProfiles } from '../core/presets';
 import { killTree, nodeRuntime, onEnded, programPath, resolveCommand, run, runtimeDir, setToolsDir, startApart, which } from '../core/proc';
 import { TOOL_COMMANDS, TOOLS, type ToolId } from '../core/providers';
+import { modelChoices, type ModelEntry } from '../core/effort';
+import { agentBy, withoutTwins } from '../core/twins';
 import { BRIDGE_SERVER, Room, taskDir } from '../core/room';
 import { envCheck, gitIdentity, initRepo, leadsOut, risky, setGitIdentity, type EnvItem, type WindowInfo } from './envcheck';
 import { castOf, MAX_ATTACHMENTS, MAX_FIND, shortError, toldError, type AgentProfile, type Attachment, type Cast, type ChatMessage, type PrStatus, type RoomEvent, type RoomSettings, type StartSetup, type TaskInfo, type ToolDetail } from '../core/types';
@@ -86,7 +88,7 @@ export interface AppConfig {
    */
   trustedRepos?: Record<string, string>;
   /** Models each agent offered when it last started or was checked, for the model picker. */
-  modelLists?: Record<string, { id: string; name: string }[]>;
+  modelLists?: Record<string, ModelEntry[]>;
   /** One-time profile changes this config has had (PROFILE_UPGRADES), so each runs once. */
   upgrades?: string[];
 }
@@ -1042,7 +1044,7 @@ export class App {
       worktreeRoot: path.join(this.dataDir, 'worktrees', proj.hash),
       onDriverStarted: (id, driver) => {
         const models = driver.describe?.().models;
-        if (models?.length) this.rememberModels(id, models);
+        if (models?.length) this.rememberModels(agentBy(this.config.profiles, id)?.of ?? id, models);
       },
       createDriver: (profile, cwd, log, ctx) =>
         profile.driver === 'api'
@@ -1130,7 +1132,7 @@ export class App {
     if (this.projects.get(proj.hash) !== proj) return;
     this.saveRoomFile(this.sessionFile(sessionId, proj.hash), JSON.stringify({ messages: d.messages }));
     // A new session begins with who takes part in the one the user is in, or was in last.
-    proj.data.settings = sessionId === proj.data.activeSession || !proj.data.settings ? d.settings : { ...d.settings, ...castOf(proj.data.settings) };
+    proj.data.settings = sessionId === proj.data.activeSession || !proj.data.settings ? withoutTwins(d.settings) : { ...d.settings, ...castOf(proj.data.settings) };
     const meta = proj.data.sessions.find((x) => x.id === sessionId);
     if (meta) {
       meta.cast = castOf(d.settings);
@@ -1197,8 +1199,8 @@ export class App {
     const proj = this.project;
     const meta = proj?.data.sessions.find((x) => x.id === id);
     if (!proj || !meta) throw new Error('없는 대화예요');
-    const names = new Map(this.config.profiles.map((p) => [p.id, p.name]));
-    const who = (a: string) => (a === 'user' ? '나' : a === 'system' ? 'Ai-De' : `${names.get(a) ?? a} (@${a})`);
+    const nameOf = (id: string) => agentBy(this.config.profiles, id)?.name ?? id;
+    const who = (a: string) => (a === 'user' ? '나' : a === 'system' ? 'Ai-De' : `${nameOf(a)} (@${a})`);
     const when = (ts: number) => new Date(ts).toLocaleString('ko-KR', { dateStyle: 'medium', timeStyle: 'short' });
     const messages = this.sessionMessages(id);
     const lines: string[] = [`# ${meta.title}`, '', `- 프로젝트: \`${proj.dir}\``, `- 내보낸 때: ${when(Date.now())}`, `- 메시지: ${messages.length}개`, ''];
@@ -1215,7 +1217,7 @@ export class App {
       lines.push(m.text || (m.reacted ? `${m.reacted.join(' ')} 로 반응했어요` : ''), '');
       if (m.detail) lines.push(...fenced(m.detail), '');
       if (m.job) lines.push(`*나눠 맡긴 일: ${m.job.title}*`, '', ...m.job.parts.map((p) => `- ${p.title} (${who(p.agentId)})${p.result ? `: ${p.result}` : ''}`), '');
-      if (m.reactions?.length) lines.push(m.reactions.map((r) => `${r.emoji} ${r.by.map((x) => (x === 'user' ? '나' : (names.get(x) ?? x))).join(', ')}`).join(' · '), '');
+      if (m.reactions?.length) lines.push(m.reactions.map((r) => `${r.emoji} ${r.by.map((x) => (x === 'user' ? '나' : nameOf(x))).join(', ')}`).join(' · '), '');
       if (m.attachments?.length) lines.push(...m.attachments.map((a) => `*(첨부 이미지: ${a.name})*`), '');
       if (m.tools?.length) lines.push(`<details><summary>도구 ${m.tools.length}개</summary>`, '', ...m.tools.map((t) => `- ${t.title}${t.status === 'failed' ? ' (실패)' : ''}`), '', '</details>', '');
       if (m.files?.changes?.length) lines.push(`*바뀐 파일: ${m.files.changes.map((c) => `\`${c.path}\``).join(', ')}*`, '');
@@ -1712,9 +1714,14 @@ export class App {
     return list;
   }
 
-  /** Picks an agent's model (empty: the agent's default). A running session switches when the agent allows it. */
-  async setModel(id: string, model: string): Promise<void> {
-    const profiles = this.config.profiles.map((p) => (p.id === id ? { ...p, model: model.trim() || undefined } : p));
+  /**
+   * Picks an agent's model (empty: the agent's default) and how hard it thinks (left out: as it was). A running session
+   * switches when the agent allows it. The second one of an AI has its own, in the session it is in.
+   */
+  async setModel(id: string, model: string, effort?: string, session?: string): Promise<void> {
+    const room = this.rooms().find((r) => r.id === session);
+    if (room?.isTwin(id)) return room.setTwin(id, model, effort);
+    const profiles = this.config.profiles.map((p) => (p.id === id ? { ...p, model: model.trim() || undefined, ...(effort === undefined ? {} : { effort: effort || undefined }) } : p));
     const p = profiles.find((x) => x.id === id);
     if (!p) throw new Error('없는 AI예요');
     if (p.driver === 'api' && !p.model) throw new Error('API로 연결한 AI는 모델을 골라야 해요');
@@ -1849,7 +1856,7 @@ export class App {
         await Promise.race([driver.start(), stopped]);
         const info = driver.describe();
         this.rememberModels(profile.id, info.models);
-        return { ...info, modelFound: want && info.models.length ? info.models.some((m) => m.id === want) : undefined, ms: Date.now() - started };
+        return { ...info, modelFound: want && info.models.length ? modelChoices(profile, info.models).some((c) => c.id === want || Object.values(c.at ?? {}).includes(want)) : undefined, ms: Date.now() - started };
       };
       return await this.trial(profile, look, (l) => lines.push(l.slice(0, 500))).catch((e: any) => {
         const tail = lines.filter((l) => !/^연결됨/.test(l)).slice(-6);
@@ -1866,19 +1873,23 @@ export class App {
     this.checks.get(checkId)?.(new Error('확인을 멈췄어요'));
   }
 
-  /** Keeps an agent's model list for the picker. */
-  rememberModels(id: string, models: { id: string; name: string }[]): void {
+  /** Keeps an agent's model list for the picker. How hard a model can think is told only while it is in use: what was told before stays. */
+  rememberModels(id: string, models: ModelEntry[]): void {
     if (!id || !models.length) return;
     const prev = this.config.modelLists?.[id];
-    if (prev && JSON.stringify(prev) === JSON.stringify(models)) return;
-    this.config.modelLists = { ...(this.config.modelLists ?? {}), [id]: models.slice(0, 300) };
+    const next = models.slice(0, 300).map((m) => {
+      const efforts = m.efforts ?? prev?.find((x) => x.id === m.id)?.efforts;
+      return { id: m.id, name: m.name, ...(efforts ? { efforts } : {}) };
+    });
+    if (prev && JSON.stringify(prev) === JSON.stringify(next)) return;
+    this.config.modelLists = { ...(this.config.modelLists ?? {}), [id]: next };
     this.saveConfig();
     this.broadcast({ type: 'state', state: this.state() });
   }
 
   updateSettings(patch: Partial<RoomSettings>, room = this.requireRoom()): RoomSettings {
-    // Members come and go through setMembers, which also ends their processes.
-    const { memberIds: _, ...rest } = patch;
+    // Members come and go through setMembers and addTwin, which also see to their processes.
+    const { memberIds: _, twins: _twins, ...rest } = patch;
     return room.updateSettings(rest);
   }
 
@@ -1892,7 +1903,7 @@ export class App {
 
   /** One agent joins or leaves: by itself, so that two quick clicks don't undo each other. */
   async setMember(id: string, on: boolean, room = this.requireRoom()): Promise<void> {
-    if (!this.config.profiles.some((p) => p.id === id)) throw new Error('없는 AI예요');
+    if (!this.config.profiles.some((p) => p.id === id) && !room.isTwin(id)) throw new Error('없는 AI예요');
     const now = room.snapshot().settings.memberIds.filter((x) => x !== id);
     // One the user has disconnected may still be on the list: only the one that joins is connected.
     await this.setMembers(on ? [...now, id] : now, on ? [id] : [], room);

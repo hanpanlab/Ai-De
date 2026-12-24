@@ -1,4 +1,6 @@
 // Shared types for the Ai-De core. No Electron imports here: core must run headless.
+import type { ModelEntry } from './effort';
+import type { Twin } from './twins';
 
 export type Role = 'advisor' | 'leader' | 'worker';
 export type RoomMode = 'chat' | 'lead' | 'parallel';
@@ -29,14 +31,16 @@ export interface AgentProfile {
   /** Name of the secret holding the API key (stored encrypted by the app). */
   apiKeyRef?: string;
   maxTokens?: number;
-  /** Anthropic API only: output_config.effort. */
-  effort?: 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+  /** How hard the model thinks (see effort.ts), for an agent that takes it apart from the model. None: the model's default. */
+  effort?: string;
   /** API only: send attached images to the model (the model must take images). Default: on for Anthropic, off for OpenAI-compatible. */
   sendImages?: boolean;
   /** Free-form note shown in the UI (e.g. "미검증"). Not sent to the agent. */
   note?: string;
   /** Instructions sent to this agent only. */
   instructions?: string;
+  /** One more of this AI in a session (see twins.ts). Never saved: the session makes it. */
+  of?: string;
 }
 
 /** An MCP server handed to ACP agents at session start (from plugins). Either command (stdio) or url (http). */
@@ -470,16 +474,16 @@ export interface TaskHooks {
 }
 
 /** The settings that belong to one conversation: who takes part, and as what. The others are the project's. */
-export const CAST_KEYS = ['memberIds', 'leaderId', 'executorIds', 'listenerIds', 'reviewerId'] as const;
+export const CAST_KEYS = ['memberIds', 'leaderId', 'executorIds', 'listenerIds', 'reviewerId', 'twins'] as const;
 export type Cast = Pick<RoomSettings, (typeof CAST_KEYS)[number]>;
 
 export function castOf(s: Partial<RoomSettings>): Partial<Cast> {
-  return { memberIds: s.memberIds, leaderId: s.leaderId, executorIds: s.executorIds, listenerIds: s.listenerIds, reviewerId: s.reviewerId };
+  return { memberIds: s.memberIds, leaderId: s.leaderId, executorIds: s.executorIds, listenerIds: s.listenerIds, reviewerId: s.reviewerId, twins: s.twins };
 }
 
 /** Whether a member only listens: it hears the conversation, and answers when it is called by name. The other modes have no such thing: there only the leader answers uncalled. */
-export function listens(s: Pick<RoomSettings, 'mode' | 'listenerIds'>, id: string): boolean {
-  return s.mode === 'chat' && !!s.listenerIds?.includes(id);
+export function listens(s: Pick<RoomSettings, 'mode' | 'listenerIds' | 'twins'>, id: string): boolean {
+  return s.mode === 'chat' && (!!s.listenerIds?.includes(id) || !!s.twins?.some((t) => t.id === id && t.review));
 }
 
 export interface RoomSettings {
@@ -491,6 +495,8 @@ export interface RoomSettings {
   executorIds: string[];
   /** Chat mode: agents that only listen until they are called by name; then they give opinions, whatever `executorIds` says. */
   listenerIds?: string[];
+  /** Those of the members that are one more of an AI, here only. */
+  twins?: Twin[];
   autoApproveEdits: boolean;
   autoApproveCommands: boolean;
   /** Max agent turns triggered by one user message. */
@@ -498,7 +504,7 @@ export interface RoomSettings {
   maxConcurrentTasks: number;
   /** After an agent changes files, another agent reviews the diff. */
   autoReview: boolean;
-  /** Reviewer for autoReview; empty: the first other enabled agent. */
+  /** Reviewer for autoReview; empty: the room picks one (see pickReviewer). */
   reviewerId?: string;
   /** Setup and merge commands for parallel tasks. */
   hooks?: TaskHooks;
@@ -699,10 +705,11 @@ export interface AgentDriver {
   /** Changes when the agent's conversation memory starts over (a new session or process). */
   sessionKey?(): string;
   /**
-   * Switches the model, keeping the conversation: on the running session, or for the next one. False when it can't
-   * (the agent doesn't offer that model live, or going back to its default), and the driver has to start over.
+   * Switches the model and how hard it thinks, keeping the conversation: on the running session, or for the next one.
+   * False when it can't (the agent doesn't offer that model live, or going back to its default), and the driver has to
+   * start over.
    */
-  setModel?(model: string | undefined): Promise<boolean>;
+  setModel?(model: string | undefined, effort?: string): Promise<boolean>;
   /** Whether the running session has something the agent can shorten (see compact). */
   canCompact?(): boolean;
   /**
@@ -713,7 +720,7 @@ export interface AgentDriver {
   /** Set by the room: called when the running session is gone with its program, and what it remembered with it. */
   onGone?: () => void;
   /** What the started session offers (ACP agents). */
-  describe?(): { agent: string; models: { id: string; name: string }[]; currentModel?: string; modes: string[]; images: boolean };
+  describe?(): { agent: string; models: ModelEntry[]; currentModel?: string; modes: string[]; images: boolean };
 }
 
 export const DEFAULT_SETTINGS: RoomSettings = {

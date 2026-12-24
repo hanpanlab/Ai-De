@@ -5,7 +5,8 @@ import { jobParts, partGoing, partSays, plain, stuckParts, testsPassed } from '.
 import type { ChatMessage, Job, JobPart, TaskInfo } from '../core/types';
 import { call } from './api';
 import { Icon } from './icons';
-import { agentIcon, Avatar, DiffView, leaderOf, membersOf, object, profileOf, useApp, useDraft, useOneAtATime } from './util';
+import { nth, onlyReviews } from '../core/twins';
+import { agentIcon, agentsIn, Avatar, DiffView, leaderOf, membersOf, object, profileOf, useApp, useDraft, useOneAtATime } from './util';
 
 const COUNT = ['', '', '둘이', '셋이', '넷이', '다섯이', '여섯이'];
 
@@ -61,7 +62,7 @@ function Row({ agentId, title, right, children, onClick, open }: { agentId: stri
   return (
     <div className="it">
       <span title={name}>
-        <Avatar name={name} color={p?.color ?? '#888'} icon={agentIcon(p)} size={22} />
+        <Avatar name={name} color={p?.color ?? '#888'} icon={agentIcon(p)} n={nth(p)} size={22} />
       </span>
       <div>
         {onClick ? (
@@ -84,9 +85,10 @@ type Edit = { at: number; title: string; work: string; done: string; agentId: st
 
 function PlanCard({ j }: { j: Job }) {
   const { state, act, toast } = useApp();
-  const profiles = state.config?.profiles ?? [];
+  const profiles = agentsIn(state);
   const members = membersOf(profiles, state.room!.settings);
-  const nameOf = (id: string) => profiles.find((p) => p.id === id)?.name ?? id;
+  const workers = members.filter((p) => !onlyReviews(state.room!.settings, p.id));
+  const nameOf = (id: string) => profileOf(state, id)?.name ?? id;
   // What was changed and not started yet stays while the reader looks elsewhere.
   const [edited, setEdited] = useDraft<Edit[] | null>(`job:${j.id}:plan`, null);
   const items = edited ?? j.parts.map((p, at): Edit => ({ at, title: p.title, work: p.work, done: p.done, agentId: p.agentId }));
@@ -96,7 +98,7 @@ function PlanCard({ j }: { j: Job }) {
   const set = (at: number, patch: Partial<Edit>) => setEdited(items.map((x) => (x.at === at ? { ...x, ...patch } : x)));
   const who = new Set(items.map((x) => x.agentId)).size;
   const leader = leaderOf(profiles, state.room!.settings) ?? j.leaderId;
-  const ready = items.length > 0 && items.every((x) => x.title.trim() && x.work.trim() && members.some((p) => p.id === x.agentId));
+  const ready = items.length > 0 && items.every((x) => x.title.trim() && x.work.trim() && workers.some((p) => p.id === x.agentId));
   return (
     <div className="orc" tabIndex={-1}>
       <div className="top">
@@ -112,8 +114,8 @@ function PlanCard({ j }: { j: Job }) {
           right={
             <span className="who2">
               <select aria-label={`「${x.title}」 맡을 AI`} value={x.agentId} disabled={busy} onChange={(e) => set(x.at, { agentId: e.target.value })}>
-                {!members.some((p) => p.id === x.agentId) && <option value={x.agentId}>{nameOf(x.agentId)} (참가 안 함)</option>}
-                {members.map((p) => (
+                {!workers.some((p) => p.id === x.agentId) && <option value={x.agentId}>{nameOf(x.agentId)} (참가 안 함)</option>}
+                {workers.map((p) => (
                   <option key={p.id} value={p.id}>
                     {p.name}
                   </option>

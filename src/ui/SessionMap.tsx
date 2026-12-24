@@ -16,6 +16,7 @@ import { AROUND, COLORS, hueOf } from './sectorart';
 import { meets, settle, type Lot, type XY } from './sectors';
 import { castIn, foldOld, nowIn, sectorsOf, standing, urgency, useSessionActs } from './sessions';
 import type { SectorState } from './store';
+import { nth } from '../core/twins';
 import { agentIcon, folderName, useApp } from './util';
 
 const STEPS = ['계획', '작업', '확인', '합치기'];
@@ -114,7 +115,7 @@ export function SessionMap({ open, onOpen, onStart, onFolder }: MapProps) {
       const look: RoomLook = {
         seats: cast.map((p) => {
           const does = now?.agents[p.id];
-          return { id: p.id, name: p.name, color: p.color, icon: agentIcon(p), doing: does?.doing ?? 'rest', quiet: listeners.includes(p.id) || undefined, note: does?.note, with: does?.with, leader: now?.job?.parts.some((j) => j.agentId === p.id) ? now.job.leaderId : undefined };
+          return { id: p.id, name: p.name, color: p.color, icon: agentIcon(p), n: nth(p), doing: does?.doing ?? 'rest', quiet: listeners.includes(p.id) || undefined, note: does?.note, with: does?.with, leader: now?.job?.parts.some((j) => j.agentId === p.id) ? now.job.leaderId : undefined };
         }),
         wait: now?.wait?.kind,
         board: now?.job?.parts,

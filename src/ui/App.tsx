@@ -30,7 +30,8 @@ import { useNotifications } from './notify';
 import { nowOf } from '../core/now';
 import { initialState, reducer, type SessionMeta } from './store';
 import type { GitStatus } from '../server/gitops';
-import { AppCtx, Detail, focusMessage, folderName, membersOf, offerDraft, onUiCommand, sendUiCommand, subject, useApp, useGitVersion, useModalKeys, useNextShown, useSmall, type Ctx, type DialogOpts, type FolderPickOpts, type Panel, type RightTab } from './util';
+import { withTwins } from '../core/twins';
+import { agentsIn, AppCtx, Detail, focusMessage, folderName, membersOf, offerDraft, onUiCommand, profileOf, sendUiCommand, subject, useApp, useGitVersion, useModalKeys, useNextShown, useSmall, type Ctx, type DialogOpts, type FolderPickOpts, type Panel, type RightTab } from './util';
 
 interface DialogState extends DialogOpts {
   input?: { value: string; placeholder?: string };
@@ -462,7 +463,7 @@ export function App() {
     // A card waits, over the message box: there is nothing to write.
     if (wait && wait.kind !== 'question' && (!w.agent || wait.agentId === w.agent)) return inChat.current('focus-card');
     if (!w.agent) return inChat.current('focus-composer');
-    if (membersOf(state.config?.profiles ?? [], room.settings).length > 1) offerDraft(room.projectDir, `chat:${w.session}:text`, `@${w.agent} `);
+    if (membersOf(agentsIn(state), room.settings).length > 1) offerDraft(room.projectDir, `chat:${w.session}:text`, `@${w.agent} `);
     const own = room.messages.filter((m) => !m.side);
     const last = own.findLast((m) => m.author === w.agent);
     if (last && last !== own.at(-1)) focusMessage(last.id);
@@ -483,9 +484,9 @@ export function App() {
   newSession.current = async (from) => {
     if (from) {
       const cast = { ...state.room!.settings, ...(from.id === activeId ? {} : from.cast) };
-      const agentId = summarizer(state.config?.profiles ?? [], cast);
+      const agentId = summarizer(withTwins(state.config?.profiles ?? [], cast.twins), cast);
       if (!agentId) return toast('이 세션에 참가하는 AI가 없어요');
-      const p = state.config?.profiles.find((x) => x.id === agentId);
+      const p = profileOf(state, agentId);
       const ok = await ctx.confirm({
         title: '이어받아서 시작하기',
         body: `${subject(p?.name ?? agentId)} 「${from.title}」의 대화를 요약하고, 그 요약으로 새 세션을 시작해요. AI가 한 번 답하는 만큼 사용량이 들어요. 원래 세션은 그대로 남아요.`,

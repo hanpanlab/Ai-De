@@ -173,6 +173,10 @@ const noop = () => undefined;
   check('anthropic: API 키 헤더', first?.headers['authorization'] === 'Bearer test-key' || first?.headers['x-api-key'] === 'test-key');
   check('anthropic: fallback 베타 헤더', String(first?.headers['anthropic-beta'] ?? '').includes('server-side-fallback-2026-07-01'));
   check('anthropic: fallbacks=default, effort=high', first?.body.fallbacks === 'default' && first?.body.output_config?.effort === 'high');
+  const was = seen.anthropic.length;
+  for (const [model, effort] of [['claude-opus-4-6', 'xhigh'], ['claude-haiku-4-5', 'high'], ['claude-opus-5-5', undefined]] as const) await d.setModel(model, effort), await d.prompt('목록 보여 줘', events([]));
+  const efforts = [...new Set(seen.anthropic.slice(was).map((x) => `${x.body.model}:${x.body.output_config?.effort}`))].join();
+  check('anthropic: 모델에 없는 강도는 보내지 않음', efforts === 'claude-opus-4-6:high,claude-haiku-4-5:undefined,claude-opus-5-5:undefined', efforts);
   const second = seen.anthropic[1]?.body;
   check('anthropic: 두 번째 요청에 assistant 블록 원본 + tool_result', second?.messages?.[1]?.content?.[1]?.type === 'tool_use' && second?.messages?.[2]?.content?.[0]?.type === 'tool_result');
 }

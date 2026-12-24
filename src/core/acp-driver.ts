@@ -3,6 +3,7 @@ import type { ChildProcess } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { commandIn, oneLine } from './command';
+import { nearest, type ModelEntry } from './effort';
 import { JsonRpcPeer } from './jsonrpc';
 import { killTree, missingProgram, resolveCommand, spawnResolved, tooOld } from './proc';
 import { acpToolUpdate, formatRawInput, IN_TERMINAL, imagesOf } from './tooldetail';
@@ -173,6 +174,9 @@ function commandOf(tc: any, kind: string | undefined, title: string, paths: stri
   return { command: found.command, about: found.about, beside: more || undefined };
 }
 
+/** What can be chosen for one of a session's options; they may come in groups. */
+const valuesOf = (opt: any): { value: unknown; name?: unknown }[] => (Array.isArray(opt?.options) ? opt.options : []).flatMap((o: any) => (Array.isArray(o?.options) ? o.options : [o]));
+
 export class AcpDriver implements AgentDriver {
   private child?: ChildProcess;
   private rpc?: JsonRpcPeer;
@@ -228,19 +232,22 @@ export class AcpDriver implements AgentDriver {
   private agentInfo = '';
 
   /** What the started session offers: models and modes to pick from, and whether it takes images. */
-  describe(): { agent: string; models: { id: string; name: string }[]; currentModel?: string; modes: string[]; images: boolean } {
+  describe(): { agent: string; models: ModelEntry[]; currentModel?: string; modes: string[]; images: boolean } {
     const s = this.session ?? {};
-    let models: { id: string; name: string }[] = (s.models?.availableModels ?? []).map((m: any) => ({ id: String(m.modelId), name: String(m.name ?? m.modelId) }));
+    let models: ModelEntry[] = (s.models?.availableModels ?? []).map((m: any) => ({ id: String(m.modelId), name: String(m.name ?? m.modelId) }));
     let currentModel: string | undefined = s.models?.currentModelId;
-    const opt = (s.configOptions ?? []).find((o: any) => o?.id === 'model');
+    const opt = this.option('model');
     if (!models.length && opt) {
-      models = (opt.options ?? []).map((o: any) => ({ id: String(o.value), name: String(o.name ?? o.value) }));
+      models = valuesOf(opt).map((o) => ({ id: String(o.value), name: String(o.name ?? o.value) }));
       currentModel = opt.currentValue ?? currentModel;
     }
+    currentModel = this.liveModel ?? currentModel;
+    // How hard it can think is said only of the model in use.
+    if (Array.isArray(s.configOptions)) models = models.map((m) => (m.id === currentModel ? { ...m, efforts: this.efforts().filter((x) => x !== 'default') } : m));
     return {
       agent: this.agentInfo,
       models,
-      currentModel: this.liveModel ?? currentModel,
+      currentModel,
       modes: ((s.modes?.availableModes ?? []) as any[]).map((m) => String(m?.id)).filter(Boolean),
       images: this.imageOk,
     };
@@ -248,6 +255,55 @@ export class AcpDriver implements AgentDriver {
 
   /** The model set on the running session, when it changed after the start. */
   private liveModel?: string;
+
+  /** Something the session lets one choose, by its id or what it is for. */
+  private option(id: string, category?: string): any {
+    const all: any[] = this.session?.configOptions ?? [];
+    return all.find((o) => o?.id === id) ?? (category ? all.find((o) => o?.category === category) : undefined);
+  }
+
+  private efforts(): string[] {
+    return valuesOf(this.option('effort', 'thought_level')).map((o) => String(o.value));
+  }
+
+  /** Changes one of them; the agent answers with all of them as they are now (another model thinks in other steps). */
+  private async choose(id: string, value: string): Promise<void> {
+    const r: any = await this.rpc!.request('session/set_config_option', { sessionId: this.sessionId, configId: id, value }, 30000);
+    if (Array.isArray(r?.configOptions)) this.session = { ...this.session, configOptions: r.configOptions };
+  }
+
+  /** The model on the running session; false when it has none of that name. */
+  private async useModel(want: string): Promise<boolean> {
+    const models: any[] = this.session?.models?.availableModels ?? [];
+    // Codex lists a model with each of its efforts, and takes it without one too.
+    if (models.some((m) => m.modelId === want || String(m.modelId).startsWith(`${want}[`))) {
+      await this.rpc!.request('session/set_model', { sessionId: this.sessionId, modelId: want }, 30000);
+      // It comes with an effort: its own, or the one in its name.
+      this.effortSet = false;
+    } else if (valuesOf(this.option('model')).some((o) => o.value === want)) await this.choose('model', want);
+    else return false;
+    this.liveModel = want;
+    this.log(`모델: ${want}`);
+    return true;
+  }
+
+  /** An effort was set on this session: without one, it is not at its default any more. */
+  private effortSet = false;
+
+  /** How hard the profile wants it to think, as far as the model in use can; false when it can't go back to its default. */
+  private async applyEffort(): Promise<boolean> {
+    const opt = this.option('effort', 'thought_level');
+    if (!opt || (!this.profile.effort && !this.effortSet)) return true;
+    const levels = this.efforts();
+    const want = nearest(this.profile.effort, levels.filter((x) => x !== 'default')) || (levels.includes('default') ? 'default' : '');
+    if (!want) return false;
+    if (want !== opt.currentValue) {
+      await this.choose(String(opt.id), want);
+      this.log(`추론 강도: ${want}`);
+    }
+    this.effortSet = want !== 'default';
+    return true;
+  }
 
   sessionKey(): string {
     return `${this.instance}:${this.epoch}`;
@@ -461,33 +517,22 @@ export class AcpDriver implements AgentDriver {
     return { exited };
   }
 
-  async setModel(model: string | undefined): Promise<boolean> {
+  async setModel(model: string | undefined, effort?: string): Promise<boolean> {
     const want = model?.trim() || undefined;
-    if (!this.rpc || !this.sessionId) {
-      this.profile = { ...this.profile, model: want };
-      return true;
-    }
-    // The agent's own default has no id to go back to on a running session.
-    if (!want) return false;
-    const models: any[] = this.session?.models?.availableModels ?? [];
-    const opt = (this.session?.configOptions ?? []).find((o: any) => o.id === 'model');
+    const was = this.profile;
+    this.profile = { ...was, model: want, effort };
+    if (!this.rpc || !this.sessionId) return true;
     try {
-      if (models.some((m) => m.modelId === want)) {
-        await this.rpc.request('session/set_model', { sessionId: this.sessionId, modelId: want }, 30000);
-      } else if (opt && (opt.options ?? []).some((o: any) => o.value === want)) {
-        await this.rpc.request('session/set_config_option', { sessionId: this.sessionId, configId: 'model', value: want }, 30000);
-      } else {
-        return false;
+      // The agent's own default has an id to go back to only where it lists one (Claude).
+      if (want !== was.model) {
+        if (!(await this.useModel(want ?? 'default'))) return false;
+        this.missingModel = undefined;
       }
+      return await this.applyEffort();
     } catch (e: any) {
       this.log(`모델 바꾸기 실패: ${e.message}`);
       return false;
     }
-    this.profile = { ...this.profile, model: want };
-    this.missingModel = undefined;
-    this.liveModel = want;
-    this.log(`모델: ${want}`);
-    return true;
   }
 
   /** The model that was asked for but isn't used: the agent doesn't have it, or didn't take it. */
@@ -495,28 +540,19 @@ export class AcpDriver implements AgentDriver {
 
   private async applyModel(): Promise<void> {
     const want = this.profile.model?.trim();
-    this.missingModel = undefined;
-    if (!want || !this.rpc || !this.sessionId) return;
+    this.missingModel = this.liveModel = undefined;
+    this.effortSet = false;
+    if (!this.rpc || !this.sessionId) return;
     try {
-      const models: any[] = this.session?.models?.availableModels ?? [];
-      if (models.some((m) => m.modelId === want)) {
-        await this.rpc.request('session/set_model', { sessionId: this.sessionId, modelId: want }, 30000);
-        this.liveModel = want;
-        this.log(`모델: ${want}`);
-        return;
+      if (want && !(await this.useModel(want))) {
+        this.missingModel = want;
+        this.log(`모델 "${want}"을 이 AI가 지원하지 않아서 기본 모델을 써요`);
       }
-      const opt = (this.session?.configOptions ?? []).find((o: any) => o.id === 'model');
-      if (opt && (opt.options ?? []).some((o: any) => o.value === want)) {
-        await this.rpc.request('session/set_config_option', { sessionId: this.sessionId, configId: 'model', value: want }, 30000);
-        this.liveModel = want;
-        this.log(`모델: ${want}`);
-        return;
-      }
-      this.log(`모델 "${want}"을 이 AI가 지원하지 않아서 기본 모델을 써요`);
     } catch (e: any) {
+      this.missingModel = want;
       this.log(`모델 설정 실패: ${e.message}`);
     }
-    this.missingModel = want;
+    await this.applyEffort().catch((e) => this.log(`추론 강도 설정 실패: ${e.message}`));
   }
 
   /**
@@ -799,6 +835,9 @@ export class AcpDriver implements AgentDriver {
     // ends with its report. Only what it does is shown.
     if (parent && !String(u.sessionUpdate).startsWith('tool_call')) return;
     switch (u.sessionUpdate) {
+      case 'config_option_update':
+        if (Array.isArray(u.configOptions) && params.sessionId === this.sessionId) this.session = { ...this.session, configOptions: u.configOptions };
+        break;
       case 'agent_message_chunk':
         if (u.content?.type === 'text' && ev) ev.onText(u.content.text);
         break;

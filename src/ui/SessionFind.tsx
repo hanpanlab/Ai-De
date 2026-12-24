@@ -4,7 +4,7 @@ import { useRef, useState } from 'react';
 import { Icon } from './icons';
 import { arrowKeys } from './Menu';
 import { sectorsOf, useSessionHits, type Hit } from './sessions';
-import { ago, folderName, useApp } from './util';
+import { ago, folderName, profileOf, useApp } from './util';
 
 /** How many sessions are listed before anything is typed, and how many names and lines after. */
 const MOST = 8;
@@ -29,7 +29,7 @@ export function SessionFind({ onOpen }: { onOpen: (dir: string, id: string, mess
     .sort((a, b) => b.x.updatedAt - a.x.updatedAt)
     .slice(0, MOST);
   const said = q ? (hits ?? []).filter((h) => h.messageId && has(h.snippet, q)).slice(0, LINES) : [];
-  const nameOf = (author: string) => (author === 'user' ? '나' : author === 'system' ? '알림' : (state.config?.profiles.find((p) => p.id === author)?.name ?? author));
+  const nameOf = (author: string) => (author === 'user' ? '나' : author === 'system' ? '알림' : (profileOf(state, author)?.name ?? author));
 
   /** What was said is looked for in the open folder only. */
   const elsewhere = sectors.length > 1 ? ` · ${folderName(here)}에서만` : '';

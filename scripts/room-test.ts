@@ -30,6 +30,7 @@ import { copyIntoTask } from '../src/core/hooks';
 import { directives, emojiOf, QUICK_EMOJI, shownSoFar, withAsk, withoutAsk } from '../src/core/reactions';
 import { Room } from '../src/core/room';
 import { callAt, callsIn } from '../src/core/mention';
+import { agentBy, withoutTwins } from '../src/core/twins';
 import { asksWith, canRetry, cardAsks, isOld, nowOf, oldOf, proposing } from '../src/core/now';
 import { closeStep } from '../src/ui/closing';
 import { placeIn, type Place as FilePlace } from '../src/ui/place';
@@ -3419,6 +3420,66 @@ if (mine()) {
   check(proposing(t.room.snapshot())?.author === 'a', 'its question waits for the user');
   await t.room.setMembers(['b', 'c']);
   check(!proposing(t.room.snapshot()), 'and goes when it leaves: another one would get the reply');
+  await t.room.dispose();
+}
+
+// The same AI once more in a session: it reviews, or shares the work, and belongs to that session alone.
+if (mine()) {
+  const edits = async (_p: string, _r: string, _n: number, { cwd }: any) => (writeFileSync(path.join(cwd, 'x.txt'), String(Math.random())), '고쳤어요');
+  const t = await makeRoom('twin', { mode: 'chat', memberIds: ['a'], executorIds: ['a'], maxHops: 8 }, { a: edits, b: () => 'LGTM', 'a-2': () => 'LGTM', 'a-3': () => 'A 3의 답' });
+  const set = () => t.room.snapshot().settings;
+  const who = (from = 0) => t.agentMsgs().slice(from).map((m) => m.author).join();
+  const thrown = (f: () => unknown) => {
+    try {
+      f();
+      return '';
+    } catch (e: any) {
+      return String(e.message);
+    }
+  };
+  await t.post('고쳐 줘');
+  const alone = who();
+  const id = t.room.addTwin('a', { review: true, model: 'small', effort: 'high' });
+  const [, one] = t.room.members();
+  check(alone === 'a' && id === 'a-2' && one.name === 'A 2' && one.model === 'small' && one.effort === 'high' && one.of === 'a' && one.color !== t.room.members()[0].color, 'one more of an AI joins, with a model of its own', JSON.stringify(one));
+  await t.post('또 고쳐 줘');
+  check(who(1) === 'a,a-2' && !!t.agentMsgs().at(-1)!.review && t.drivers['a-2']!.roles.join() === 'advisor', 'what the AI changes is reviewed, though the project does not ask for it', who(1));
+  check(/너와 같은 AI가 쓴/.test(t.drivers['a-2']!.prompts[0]) && /@a와\(과\) 같은 AI지만/.test(t.drivers['a-2']!.prompts[0]) && t.drivers['a-2']!.profile.model === 'small', 'told that its own kind wrote it', t.drivers['a-2']!.prompts[0].slice(0, 300));
+  await t.post('@A 2 어때?');
+  await t.post('@A 2개만 골라');
+  check(who(3).startsWith('a-2,a'), 'it answers when it is called by its name, which a count is not', who(3));
+  t.room.updateSettings({ mode: 'lead', leaderId: 'a-2' });
+  check(t.room.roleOf('a-2') === 'advisor' && t.room.leaderId() === 'a' && /@a-2 .*리뷰만/.test(t.room.listAgents('a')), 'it never leads', t.room.listAgents('a'));
+  t.room.updateSettings({ mode: 'chat' });
+
+  // Another company's AI sees more; a second one that works is only one more to choose from.
+  const reviewer = (of: string) => (t.room as any).pickReviewer(of);
+  await t.room.setMembers(['a', 'a-2', 'b']);
+  const other = reviewer('a');
+  t.room.updateSettings({ reviewerId: 'a-2' });
+  const chosen = reviewer('a');
+  t.room.updateSettings({ reviewerId: undefined });
+  check(other === 'b' && chosen === 'a-2' && reviewer('b') === 'a-2', "another company's AI reviews first, unless one is chosen", [other, chosen, reviewer('b')].join());
+  const third = t.room.addTwin('a', { review: false });
+  const full = thrown(() => t.room.addTwin('a', { review: false }));
+  check(third === 'a-3' && /3명까지/.test(full) && /참가하는 AI만/.test(thrown(() => t.room.addTwin('c', {}))) && t.room.members().map((p) => p.id).join() === 'a,a-2,a-3,b', 'three of one AI at most', full);
+  const n = t.agentMsgs().length;
+  await t.post('모두 어때?');
+  check(!who(n).includes('a-3') && who(n).startsWith('a,'), 'in group chat it waits to be called', who(n));
+
+  // Its model is its own; the program and its account are those of its AI.
+  await t.room.setTwin('a-2', 'big', '');
+  await t.room.updateProfiles(profiles.map((p) => (p.id === 'a' ? { ...p, name: '에이', model: 'other' } : p)));
+  const now = t.room.members().map((p) => `${p.id}:${p.name}:${p.model ?? ''}:${p.effort ?? ''}`).join(' ');
+  check(now.startsWith('a:에이:other: a-2:에이 2:big: a-3:에이 3::'), 'its model is changed apart, its name goes with its AI', now);
+  const fresh = withoutTwins({ ...set(), leaderId: 'a-2' });
+  check(!fresh.twins && fresh.memberIds.join() === 'a,b' && !fresh.leaderId && !fresh.listenerIds!.length, 'a new session begins without them', JSON.stringify(fresh.memberIds));
+  await t.room.setMembers(['a', 'a-3', 'b']);
+  check(set().twins?.map((x) => x.id).join() === 'a-3' && t.drivers['a-2']!.disposed, 'taken out, it is gone', JSON.stringify(set().twins));
+  check(t.room.addTwin('a', { review: true }) === 'a-2', 'and its number is free again');
+  await t.room.setMembers(['b']);
+  check(!set().twins?.length && t.room.members().map((p) => p.id).join() === 'b', 'they leave with their AI', set().memberIds.join());
+  check(agentBy(t.room.members(), 'b-2')?.name === 'B 2' && !agentBy(t.room.members(), 'z-2'), 'one that has left still has its name');
   await t.room.dispose();
 }
 

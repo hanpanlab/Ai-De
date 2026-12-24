@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react';
 import { providerOf } from '../core/providers';
+import { agentBy, onlyReviews, withTwins } from '../core/twins';
 import { listens, type AgentProfile, type DiffComment, type Role, type RoomSettings, type UsageInfo } from '../core/types';
 import { Icon, type IconName } from './icons';
 import type { Place } from './place';
@@ -198,8 +199,18 @@ export function useGitVersion(): number {
   return v;
 }
 
-export function profileOf(state: UiState, id: string): AgentProfile | undefined {
-  return state.config?.profiles.find((p) => p.id === id);
+let agents: { from: AgentProfile[]; twins: string; all: AgentProfile[] } = { from: [], twins: '', all: [] };
+/** The connected AIs, and those of the open session that are one more of them. The same list as long as nothing of it changes. */
+export function agentsIn(state: UiState): AgentProfile[] {
+  const from = state.config?.profiles ?? agents.from;
+  const twins = JSON.stringify(state.room?.settings.twins ?? []);
+  if (from !== agents.from || twins !== agents.twins) agents = { from, twins, all: withTwins(from, state.room?.settings.twins) };
+  return agents.all;
+}
+
+/** An AI by its call name, whether or not it takes part here. */
+export function profileOf(state: UiState, id: string | undefined): AgentProfile | undefined {
+  return agentBy(agentsIn(state), id);
 }
 
 /** The agents that take part in the open conversation. */
@@ -208,12 +219,13 @@ export function membersOf(profiles: AgentProfile[], settings: RoomSettings): Age
 }
 
 export function leaderOf(profiles: AgentProfile[], settings: RoomSettings): string | undefined {
-  const members = membersOf(profiles, settings);
+  const members = membersOf(profiles, settings).filter((p) => !onlyReviews(settings, p.id));
   if (settings.leaderId && members.some((p) => p.id === settings.leaderId)) return settings.leaderId;
   return members[0]?.id;
 }
 
 export function roleOf(profiles: AgentProfile[], settings: RoomSettings, id: string): Role {
+  if (onlyReviews(settings, id)) return 'advisor';
   if (settings.mode === 'chat') return settings.executorIds.includes(id) && !listens(settings, id) ? 'leader' : 'advisor';
   return id === leaderOf(profiles, settings) ? 'leader' : 'advisor';
 }
@@ -245,10 +257,12 @@ export const aiIcon = (id: string | undefined): IconName | undefined => (id === 
 export const agentIcon = (p: AgentProfile | undefined): IconName | undefined => p && aiIcon(providerOf(p)?.id);
 
 /** The mark of an agent or an AI: its picture, or the first letter of its name when there is none. */
-export function Avatar({ name, color, icon, size = 28 }: { name: string; color: string; icon?: IconName; size?: number }) {
+/** `n`: which of its AI it is, for one more of it. */
+export function Avatar({ name, color, icon, size = 28, n }: { name: string; color: string; icon?: IconName; size?: number; n?: number }) {
   return (
     <div className="avatar" style={{ background: color, width: size, height: size }}>
       {icon ? <Icon name={icon} size={Math.round(size * 0.7)} /> : (name.trim()[0] ?? '?').toUpperCase()}
+      {n && <i className="nth">{n}</i>}
     </div>
   );
 }

@@ -12,7 +12,7 @@ import { toldError } from '../core/types';
 import type { GitFile, GitStatus } from '../server/gitops';
 import { call } from './api';
 import { answering } from './sessions';
-import { bumpGit, DiffView, LoadFailed, membersOf, NoRepo, useApp, useDraft, useGitVersion, type RightTab } from './util';
+import { agentsIn, bumpGit, DiffView, LoadFailed, membersOf, NoRepo, useApp, useDraft, useGitVersion, type RightTab } from './util';
 
 const TABS: { id: RightTab; label: string }[] = [
   { id: 'diff', label: '변경' },
@@ -77,7 +77,7 @@ const NONE: string[] = [];
 function GitFlow({ viewed, onView, onFiles, onReady, onDone, onReload }: { viewed?: GitFile; onView: (f: GitFile | undefined) => void; onFiles: (l: GitFile[]) => void; onReady: () => void; onDone: () => void; onReload: () => void }) {
   const { state, act, toast, promptText, confirm } = useApp();
   const room = state.room!;
-  const members = membersOf(state.config?.profiles ?? [], room.settings);
+  const members = membersOf(agentsIn(state), room.settings);
   const gv = useGitVersion();
   const [st, setSt] = useState<GitStatus | null>(null);
   // Files start checked, so what is kept is the ones the user unchecked.
@@ -411,7 +411,7 @@ function Terminal() {
 
 function Logs() {
   const { state, act } = useApp();
-  const profiles = state.config?.profiles ?? [];
+  const profiles = agentsIn(state);
   const [agentId, setAgentId] = useState(profiles[0]?.id ?? '');
   const [initial, setInitial] = useState<string[]>([]);
   useEffect(() => {

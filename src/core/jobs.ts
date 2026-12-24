@@ -2,6 +2,7 @@
 // the check command, a review by another agent, sending a part back, putting the parts together, and asking the user where
 // that ends. The leader only decides; the order of things and its limits are kept here. The room does the work itself
 // (task folders, agents, git) through JobHost. No Node here: the window uses the helpers too.
+import { alike, onlyReviews } from './twins';
 import type { AgentProfile, ChatMessage, Job, JobPart, RoomSettings, RoomSnapshot, TaskInfo } from './types';
 
 export const MAX_PARTS = 6;
@@ -316,7 +317,10 @@ const reviewed = (p: JobPart): boolean => !!p.last && p.tries > 0 && !!p.by && p
 const ORDINARY = '- 사람이 평소처럼 쓸 때 생기는 문제가 중요해. 일부러 이상하게 만든 파일이나 값을 넣어야만 생기는 문제는, 데이터가 사라지거나 보안이 뚫리는 게 아니면 넘어가.';
 
 /** `since`: what has changed since the last review, when that is all there is to look at. */
-function reviewPrompt(j: Job, p: JobPart, diff: string, outside: string[], clashed: string[] = [], since = ''): string {
+/** For a reviewer that is the same AI as the author: it would find the same things right. */
+export const SAME_AI = '- 너와 같은 AI가 쓴 거야. 같은 데서 틀리기 쉬우니 맞을 거라고 여기지 말고 파일을 직접 읽어서 확인해.';
+
+function reviewPrompt(j: Job, p: JobPart, same: boolean, diff: string, outside: string[], clashed: string[] = [], since = ''): string {
   const whole = p === j.whole;
   return [
     `[리뷰 요청] @${p.agentId}가 ${whole ? '나눠서 한 작업들을 합치면서 고친' : '맡은 작업에서 고친'} 내용이야. 지금 폴더에 그 결과가 있어.`,
@@ -328,6 +332,7 @@ function reviewPrompt(j: Job, p: JobPart, diff: string, outside: string[], clash
     ...(outside.length ? [`맡은 파일이 아닌데 고친 파일: ${outside.slice(0, 10).join(', ')}`] : []),
     `- ${whole ? '' : '완료 기준을 채웠는지, '}버그나 빠진 처리가 있는지만 봐. 취향 차이와 맡은 일 밖의 것, 드물게만 생기는 작은 불편은 적지 마.`,
     ORDINARY,
+    ...(same ? [SAME_AI] : []),
     // Read afresh each time, an agent finds something smaller every time: it would go round until the limit.
     ...(reviewed(p) ? ['- 다시 보는 거야. 지난번에 고쳐 달라고 한 것이 고쳐졌는지와, 고치면서 새로 생긴 큰 문제만 봐. 지난번에 적지 않은 것을 이제 와서 적지 마.'] : []),
     ...(since ? ['- 아래에는 지난번 리뷰 뒤에 고친 것만 있어. 그 전 것은 이미 봤으니 다시 보지 않아도 돼. 필요하면 폴더에서 읽어.'] : []),
@@ -621,7 +626,7 @@ export class Jobs {
     // changed, by the parts' places in that plan.
     let parts = j.parts;
     if (Array.isArray(edits)) {
-      const on = new Set(this.h.members().map((p) => p.id));
+      const on = new Set(this.h.members().map((p) => p.id).filter((id) => !onlyReviews(this.h.settings(), id)));
       const next = new Map<JobPart, JobPart>();
       for (const e of edits.slice(0, MAX_PARTS)) {
         const old = j.parts[Number(e?.at)];
@@ -817,10 +822,12 @@ export class Jobs {
     const since = reviewed(p) && p.seen ? await this.h.since(t, p.seen).catch(() => '') : '';
     p.seen = await this.h.tip(t);
     if (!live()) return;
-    // Not the leader where there is somebody else: it decides about what they find.
+    // Not the leader where there is somebody else: it decides about what they find. Then another company's AI before one
+    // that is like the author.
     const others = this.h.members().filter((x) => x.id !== p.agentId);
     const chosen = this.h.settings().reviewerId;
-    others.sort((a, b) => Number(b.id === chosen) - Number(a.id === chosen) || Number(a.id === leader) - Number(b.id === leader));
+    const same = (x: AgentProfile) => alike(x, this.h.agent(p.agentId));
+    others.sort((a, b) => Number(b.id === chosen) - Number(a.id === chosen) || Number(a.id === leader) - Number(b.id === leader) || Number(same(a)) - Number(same(b)));
     let found: { by: string; text: string } | undefined;
     let why = '리뷰할 다른 AI가 없어서 리뷰는 건너뛰었어요';
     for (const r of others) {
@@ -828,7 +835,7 @@ export class Jobs {
       p.reviewer = r.id;
       this.save(j);
       try {
-        const answer = await this.h.ask(r.id, t, reviewPrompt(j, p, diff, outside, t.clashed, since.trim() && since));
+        const answer = await this.h.ask(r.id, t, reviewPrompt(j, p, same(r), diff, outside, t.clashed, since.trim() && since));
         if (!live()) return;
         if (isFine(answer)) return this.pass(j, p, r.id);
         found = { by: r.id, text: answer };

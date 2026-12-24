@@ -4,7 +4,8 @@ import { useState } from 'react';
 import type { AgentProfile, ContextInfo } from '../core/types';
 import { Icon } from './icons';
 import { PopButton } from './Menu';
-import { agentIcon, Avatar, membersOf, money, tokens, useApp } from './util';
+import { nth } from '../core/twins';
+import { agentIcon, agentsIn, Avatar, membersOf, money, tokens, useApp } from './util';
 
 /** From here on it is time to make room, and from here on it is urgent. */
 const FULL = 0.7;
@@ -18,7 +19,7 @@ const colour = (n: number) => (n >= BRIM ? 'var(--err)' : n >= FULL ? 'var(--war
 function useContexts(): { p: AgentProfile; c: ContextInfo; full?: number }[] {
   const { state } = useApp();
   const room = state.room!;
-  return membersOf(state.config?.profiles ?? [], room.settings)
+  return membersOf(agentsIn(state), room.settings)
     .flatMap((p) => (room.context[p.id] ? [{ p, c: room.context[p.id], full: filled(room.context[p.id]) }] : []))
     .sort((a, b) => (b.full ?? 0) - (a.full ?? 0));
 }
@@ -54,7 +55,7 @@ export function ContextControl({ onSummarize }: { onSummarize: () => void }) {
           <div className="pop-title">컨텍스트 사용량</div>
           {all.map(({ p, c, full }) => (
             <div key={p.id} className="fill-row">
-              <Avatar name={p.name} color={p.color} icon={agentIcon(p)} size={24} />
+              <Avatar name={p.name} color={p.color} icon={agentIcon(p)} n={nth(p)} size={24} />
               <div className="fill-main">
                 <b>{p.name}</b>
                 <span>

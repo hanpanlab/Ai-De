@@ -68,7 +68,11 @@ export function Popover({ anchor, onClose, children, align = 'start', side = 'bo
     document.addEventListener('keydown', key, true);
     window.addEventListener('scroll', place, true);
     window.addEventListener('resize', place);
+    // A part of it that opens by itself makes it taller.
+    const grown = new ResizeObserver(place);
+    if (ref.current) grown.observe(ref.current);
     return () => {
+      grown.disconnect();
       document.removeEventListener('pointerdown', down, true);
       document.removeEventListener('keydown', key, true);
       window.removeEventListener('scroll', place, true);

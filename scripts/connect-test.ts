@@ -10,6 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { AcpDriver } from '../src/core/acp-driver';
 import { listApiModels } from '../src/core/api-driver';
+import { modelPick } from '../src/core/effort';
 import { ALL_PRESETS, DEFAULT_PROFILES, PROFILE_UPGRADES, upgradeSavedProfiles } from '../src/core/presets';
 import { cliProgram, missingProgram, resolveCommand, setAppRoot, setToolsDir, tooOld, which } from '../src/core/proc';
 import { agentOf, chatModels, connectedProfile, providerOf, PROVIDERS, recommendModel, TOOL_COMMANDS, TOOLS, usesWay, withProfile, type ToolId } from '../src/core/providers';
@@ -71,6 +72,25 @@ const way = (id: string, kind: string) => of(id).ways.find((w) => w.kind === kin
   check(pick('claude', ['claude-opus-5-5', 'claude-sonnet-5-6', 'claude-opus-5-6', 'claude-haiku-5-5']) === 'claude-opus-5-6', 'the newest Opus is picked, whichever that is');
   check(pick('claude', ['claude-opus-4-20250514', 'claude-opus-4-1-20250805', 'claude-opus-4-6']) === 'claude-opus-4-6' && pick('qwen', ['qwen-plus-2025-07-28', 'qwen3.6-plus', 'qwen3-coder-plus-2025-09-23']) === 'qwen3.6-plus', 'a date in a name is not its version');
   check(pick('openrouter', ['a/b', 'c/d']) === undefined && chatModels(['x', 'text-embedding-3', 'whisper-1']).join() === 'x', 'nothing known: the user picks, out of the chat models');
+
+  // The model and how hard it thinks are picked apart, however the agent lists them.
+  const list = (...names: string[]) => names.map((name) => ({ id: name.toLowerCase().replace(/ \((\w+)\)$/, '[$1]').replace(/ /g, '-'), name }));
+  const codexList = list('6.3 Astra (low)', '6.3 Astra (high)', '6.3 Astra (persistent)', '6 Sol (low)', '6 Sol (medium)');
+  const cx = modelPick({ driver: 'acp', command: '$codex', model: '6.3-astra[high]' }, codexList);
+  const said = (x: ReturnType<typeof modelPick>) => `${x.models.map((m) => m.name).join()} | ${x.model} | ${x.efforts.map((e) => e.name).join()} | ${x.effort}`;
+  check(said(cx) === '기본 모델,6.3 Astra,6 Sol | 6.3-astra | 기본,낮음,높음,Persistent | high', 'GPT: each model once, its efforts apart', said(cx));
+  check(cx.withEffort('low').model === '6.3-astra[low]' && cx.withEffort('').model === '6.3-astra' && cx.withModel('6-sol').model === '6-sol[medium]' && cx.withModel('').model === '' && !cx.withModel('6-sol').effort, 'and what is picked is the entry of the two', JSON.stringify([cx.withEffort('low'), cx.withModel('6-sol')]));
+  const plain = (effort?: string) => modelPick({ driver: 'acp', command: '$codex', effort }, codexList);
+  check(said(plain('high')) === '기본 모델,6.3 Astra,6 Sol |  | 기본,낮음,보통,높음 | high' && JSON.stringify([plain().withEffort('high'), plain('high').withModel('6.3-astra'), cx.withModel('')]) === '[{"model":"","effort":"high"},{"model":"6.3-astra[high]","effort":""},{"model":"","effort":"high"}]', 'its default model takes an effort too', said(plain('high')));
+  const gemini = ['high', 'xhigh', 'medium', 'low'].map((x) => ({ id: `gemini-4-neon-${x}`, name: `Gemini Neon (${x[0].toUpperCase()}${x.slice(1)})` }));
+  const gm = modelPick({ driver: 'acp', command: 'agy.exe', model: 'gemini-4-neon-high' }, [...gemini, { id: 'gemini-x', name: 'Gemini X' }]);
+  check(said(gm) === '기본 모델,Gemini Neon,Gemini X | gemini-4-neon | 낮음,보통,높음,매우 높음 | high' && gm.withModel('gemini-x').model === 'gemini-x', 'Gemini: in order, whatever its list has first', said(gm));
+  const claudeList = [{ id: 'default', name: 'Default (recommended)' }, { id: 'opus', name: 'Opus' }, { id: 'claude-haiku-4-5-20251001', name: 'Haiku 4.5' }, { id: 'odd', name: 'Odd', efforts: ['low', 'high'] }];
+  const cl = (model?: string, effort?: string) => modelPick({ driver: 'acp', command: '$claude', model, effort }, claudeList);
+  check(said(cl()) === '기본 모델,Opus,Haiku 4.5,Odd |  | 기본,낮음,보통,높음,매우 높음,최대 | ' && !cl('claude-haiku-4-5-20251001').efforts.length, 'Claude: none for a model that has none, and its default once', said(cl()));
+  check(cl('odd', 'max').effort === 'high' && cl('odd', 'max').withModel('opus').effort === 'max' && cl('gone', 'low').models[1].id === 'gone', 'a step the model lacks is the next one below, and comes back with a model that has it', JSON.stringify(cl('odd', 'max').withModel('opus')));
+  const byName = (model: string) => modelPick({ driver: 'api', apiFormat: 'anthropic', model }, []).efforts.length;
+  check(byName('claude-opus-5-6') === 6 && byName('claude-opus-4-6') === 5 && !byName('claude-sonnet-4-5-20250929') && !modelPick({ driver: 'api', apiFormat: 'openai', model: 'gpt-6' }, []).efforts.length, 'over the API: by the name of the model');
 
   const gpt = connectedProfile([], of('gpt'), way('gpt', 'cli'));
   check(gpt.id === 'gpt' && gpt.enabled && gpt.command === '$codex' && gpt.modes?.advisor === 'read-only', 'connecting an AI makes its agent, on', JSON.stringify(gpt));

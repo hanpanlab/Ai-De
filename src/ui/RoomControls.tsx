@@ -2,9 +2,10 @@
 // together (mode), and what they may do without asking (approval).
 import { listens, type AgentProfile, type RoomMode, type RoomSettings } from '../core/types';
 import { REDO_LIMITS } from '../core/jobs';
+import { onlyReviews } from '../core/twins';
 import { Icon, type IconName } from './icons';
 import { arrowKeys, PopButton } from './Menu';
-import { leaderOf, useApp } from './util';
+import { leaderOf, subject, useApp } from './util';
 
 export const MODES: { id: RoomMode; label: string; icon: IconName; text: string }[] = [
   { id: 'chat', label: '그룹 채팅', icon: 'chat', text: '여러 AI와 한 대화에서 이야기해요. 「수정 가능」인 AI만 파일을 고치고, 「듣기」인 AI는 부를 때만 답해요.' },
@@ -24,10 +25,13 @@ export function ModeControl({ profiles }: { profiles: AgentProfile[] }) {
   const mode = MODES.find((m) => m.id === s.mode) ?? MODES[0];
   const patch = (p: Partial<RoomSettings>) => act('room.settings', { patch: p });
   const leader = leaderOf(profiles, s);
-  const agentSelect = (value: string, onChange: (id: string) => void, auto?: string) => (
+  // One that is here for it reviews whether or not the project has its changes reviewed.
+  const own = profiles.find((p) => onlyReviews(s, p.id));
+  const reviews = !!s.autoReview || !!own;
+  const agentSelect = (value: string, onChange: (id: string) => void, from = profiles, auto?: string) => (
     <select className="sel" value={value} onChange={(e) => onChange(e.target.value)}>
       {auto && <option value="">{auto}</option>}
-      {profiles.map((p) => (
+      {from.map((p) => (
         <option key={p.id} value={p.id}>
           {p.name}
         </option>
@@ -40,13 +44,13 @@ export function ModeControl({ profiles }: { profiles: AgentProfile[] }) {
       side="top"
       popClass="ctl-pop"
       title="대화 방식"
-      now={`${mode.label}${s.autoReview && !lead ? ', 자동 리뷰' : ''}`}
+      now={`${mode.label}${reviews && !lead ? ', 자동 리뷰' : ''}`}
       button={
         <>
           <Icon name={mode.icon} />
           <span className="ctl-text">
             {mode.label}
-            {s.autoReview && !lead && ' · 자동 리뷰'}
+            {reviews && !lead && ' · 자동 리뷰'}
           </span>
           <Icon name="chevronDown" size={12} />
         </>
@@ -69,7 +73,7 @@ export function ModeControl({ profiles }: { profiles: AgentProfile[] }) {
           {s.mode !== 'chat' && (
             <label className="opt" title="파일을 고치는 AI">
               <span>리더</span>
-              {agentSelect(leader ?? '', (id) => void patch({ leaderId: id }))}
+              {agentSelect(leader ?? '', (id) => void patch({ leaderId: id }), profiles.filter((p) => !onlyReviews(s, p.id)))}
             </label>
           )}
           {lead && (
@@ -92,17 +96,17 @@ export function ModeControl({ profiles }: { profiles: AgentProfile[] }) {
           )}
           {!lead && (
             <>
-              <label className="opt" title="AI가 파일을 바꾸면 다른 AI가 그 변경을 읽기 전용으로 리뷰해요. 고칠 게 있으면 작성자에게 돌려보내요.">
+              <label className="opt" title={own && !s.autoReview ? `이 세션에는 리뷰만 하는 ${subject(own.name)} 있어요. 끄려면 참가자에서 빼 주세요.` : 'AI가 파일을 바꾸면 다른 AI가 그 변경을 읽기 전용으로 리뷰해요. 고칠 게 있으면 작성자에게 돌려보내요.'}>
                 <span>자동 리뷰</span>
-                <input type="checkbox" checked={!!s.autoReview} onChange={(e) => void patch({ autoReview: e.target.checked })} />
+                <input type="checkbox" checked={reviews} disabled={!!own && !s.autoReview} onChange={(e) => void patch({ autoReview: e.target.checked })} />
               </label>
-              {s.autoReview && (
+              {reviews && (
                 <label className="opt" title="리뷰할 AI">
                   <span>리뷰어</span>
-                  {agentSelect(s.reviewerId ?? '', (id) => void patch({ reviewerId: id }), '자동')}
+                  {agentSelect(s.reviewerId ?? '', (id) => void patch({ reviewerId: id }), profiles, '자동')}
                 </label>
               )}
-              {s.autoReview && !s.reviewerId && profiles.some((p) => listens(s, p.id)) && <div className="hint quiet-note">「듣기」인 AI는 리뷰어로 고를 때만 리뷰해요.</div>}
+              {reviews && !s.reviewerId && profiles.some((p) => listens(s, p.id) && !onlyReviews(s, p.id)) && <div className="hint quiet-note">「듣기」인 AI는 리뷰어로 고를 때만 리뷰해요.</div>}
               <label className="opt" title="메시지 하나에 AI끼리 주고받을 수 있는 최대 횟수">
                 <span>AI끼리 최대 왕복</span>
                 <select className="sel" value={s.maxHops} onChange={(e) => void patch({ maxHops: Number(e.target.value) })}>

@@ -4,7 +4,7 @@ import { Chevron, Icon } from './icons';
 import { findAgain, FindText, takeAsked } from './FindText';
 import { MenuButton } from './Menu';
 import { nowIn, standing, useSessionActs, useSessionHits, type Hit } from './sessions';
-import { ago, bumpFs, focusMessage, onUiCommand, timeText, useApp, useDraft, useFsVersion } from './util';
+import { ago, bumpFs, focusMessage, onUiCommand, profileOf, timeText, useApp, useDraft, useFsVersion } from './util';
 
 /** Whether the file tree is unfolded: folded the first time, then as the user left it. */
 const FILES_KEY = 'ai-de.files';
@@ -216,7 +216,7 @@ function Sessions() {
     if (h.sessionId !== sessions.activeId && (await act('session.switch', { id: h.sessionId })) === undefined) return;
     if (h.messageId) focusMessage(h.messageId);
   };
-  const nameOf = (author: string) => (author === 'user' ? '나' : author === 'system' ? '알림' : (state.config?.profiles.find((p) => p.id === author)?.name ?? author));
+  const nameOf = (author: string) => (author === 'user' ? '나' : author === 'system' ? '알림' : (profileOf(state, author)?.name ?? author));
 
   return (
     <div className="side-section sessions">

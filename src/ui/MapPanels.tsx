@@ -7,7 +7,8 @@ import { Icon } from './icons';
 import { MenuButton, PopButton } from './Menu';
 import { castIn, failedIn, urgency, type Standing } from './sessions';
 import type { SectorState, SessionMeta, UiState } from './store';
-import { ago, agentIcon, Avatar, folderName, onUiCommand, subject, useApp, useDraft, useOneAtATime } from './util';
+import { nth } from '../core/twins';
+import { agentIcon, ago, Avatar, folderName, onUiCommand, profileOf, subject, useApp, useDraft, useOneAtATime } from './util';
 
 /** A session as the lists show it. */
 export interface Row {
@@ -19,7 +20,7 @@ export interface Row {
 
 /** What a waiting session asks, with who asks it: "Claude가 파일을 지우려고 해요". */
 function asks(state: UiState, now: SessionNow): string {
-  const nameOf = (id: string | undefined) => state.config?.profiles.find((p) => p.id === id)?.name;
+  const nameOf = (id: string | undefined) => profileOf(state, id)?.name;
   if (!now.wait) return `${subject(nameOf(failedIn(now)) ?? 'AI')} 오류로 멈췄어요`;
   const { agentId, text, wants } = now.wait;
   const name = nameOf(agentId);
@@ -111,7 +112,7 @@ export function StartBox({ sectors, colors, first, onStart, onFolder, ref }: { s
   const profiles = (state.config?.profiles ?? []).filter((p) => p.enabled);
   // Who took part in the last session there.
   const last = target.dir === here ? target.list.find((x) => x.id === state.sessions?.activeId) : [...target.list].sort((a, b) => b.updatedAt - a.updatedAt)[0];
-  const usual = last ? castIn(state, last).map((p) => p.id) : [];
+  const usual = last ? castIn(state, last).flatMap((p) => (p.of ? [] : p.id)) : [];
   const ids = picked ? profiles.filter((p) => picked.includes(p.id)).map((p) => p.id) : usual.length ? usual : profiles.slice(0, 1).map((p) => p.id);
   const members = profiles.filter((p) => ids.includes(p.id));
 
@@ -231,7 +232,7 @@ function Pick({ p, on, change }: { p: AgentProfile; on: boolean; change: (on: bo
   return (
     <div className={`member${on ? '' : ' off'}`}>
       <span className="who">
-        <Avatar name={p.name} color={p.color} icon={agentIcon(p)} size={24} />
+        <Avatar name={p.name} color={p.color} icon={agentIcon(p)} n={nth(p)} size={24} />
       </span>
       <span className="m-main">
         <span className="m-name">{p.name}</span>

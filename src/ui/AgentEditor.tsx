@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ALL_PRESETS } from '../core/presets';
 import { profileFromEntry, type RegistryEntry } from '../core/acp-registry';
+import { modelPick, type ModelEntry } from '../core/effort';
 import type { AgentProfile, Role } from '../core/types';
 import { Chevron } from './icons';
 import { call } from './api';
@@ -34,7 +35,7 @@ export function AgentEditor({ id, onClose }: { id: string; onClose: () => void }
   /** The name a typed key is saved under. Without one (no key, or one from the environment) nothing typed is used. */
   const keyRef = p.driver === 'api' ? p.apiKeyRef?.trim() : undefined;
   const keyName = keyRef && !keyRef.startsWith('env:') ? keyRef : undefined;
-  type Check = { agent: string; models: { id: string; name: string }[]; currentModel?: string; modes: string[]; images: boolean; modelFound?: boolean; ms: number };
+  type Check = { agent: string; models: ModelEntry[]; currentModel?: string; modes: string[]; images: boolean; modelFound?: boolean; ms: number };
   const [check, setCheck] = useState<{ id: string; result?: Check; error?: string; detail?: string } | null>(null);
   const checking = !!check && !check.result && !check.error;
   const [saving, setSaving] = useState(false);
@@ -67,6 +68,10 @@ export function AgentEditor({ id, onClose }: { id: string; onClose: () => void }
     setArgsText((next.args ?? []).join('\n'));
     setEnvText(envToText(next.env));
   };
+  // As the agent lists them: at the check just made, or when it last answered here as it is set up now.
+  const models = check?.result?.models ?? (existing && existing.driver === p.driver && existing.command === p.command ? (state.config?.modelLists?.[existing.id] ?? []) : []);
+  const pick = modelPick(p, models);
+  const choose = (x: { model: string; effort: string }) => setP((o) => ({ ...o, model: x.model || undefined, effort: x.effort || undefined }));
   const setMode = (role: Role, v: string) => setP((o) => ({ ...o, modes: { ...(o.modes ?? {}), [role]: v } }));
 
   const applyPreset = (value: string) => {
@@ -212,7 +217,29 @@ export function AgentEditor({ id, onClose }: { id: string; onClose: () => void }
           <label>이름</label>
           <input className="inp" value={p.name} onChange={(e) => set('name', e.target.value)} placeholder="Claude" />
           <label>모델</label>
-          <input className="inp" value={p.model ?? ''} onChange={(e) => set('model', e.target.value)} placeholder={p.driver === 'acp' ? '비우면 AI 기본 모델' : '모델 이름'} />
+          {p.driver === 'acp' && models.length ? (
+            <select className="sel" aria-label="모델" value={pick.model} onChange={(e) => choose(pick.withModel(e.target.value))}>
+              {pick.models.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.name}
+                </option>
+              ))}
+            </select>
+          ) : (
+            <input className="inp" value={p.model ?? ''} onChange={(e) => set('model', e.target.value)} placeholder={p.driver === 'acp' ? '비우면 AI 기본 모델' : '모델 이름'} />
+          )}
+          {pick.efforts.length > 0 && (
+            <>
+              <label>추론 강도</label>
+              <select className="sel" aria-label="추론 강도" title="높을수록 오래 생각하고 사용량도 늘어요" value={pick.effort} onChange={(e) => choose(pick.withEffort(e.target.value))}>
+                {pick.efforts.map((x) => (
+                  <option key={x.id} value={x.id}>
+                    {x.name}
+                  </option>
+                ))}
+              </select>
+            </>
+          )}
           {keyName && (
             <>
               <label>API 키</label>
@@ -274,19 +301,6 @@ export function AgentEditor({ id, onClose }: { id: string; onClose: () => void }
                   <input className="inp" value={p.apiKeyRef ?? ''} onChange={(e) => set('apiKeyRef', e.target.value)} placeholder="openai (또는 env:OPENAI_API_KEY)" />
                   <label>최대 토큰</label>
                   <input className="inp" type="number" value={p.maxTokens ?? ''} onChange={(e) => set('maxTokens', e.target.value ? Number(e.target.value) : undefined)} placeholder="비우면 기본값" />
-                  {p.apiFormat === 'anthropic' && (
-                    <>
-                      <label>effort</label>
-                      <select className="sel" value={p.effort ?? ''} onChange={(e) => set('effort', (e.target.value || undefined) as any)}>
-                        <option value="">기본</option>
-                        {['low', 'medium', 'high', 'xhigh', 'max'].map((x) => (
-                          <option key={x} value={x}>
-                            {x}
-                          </option>
-                        ))}
-                      </select>
-                    </>
-                  )}
                   <label>이미지</label>
                   <label className="check">
                     <input type="checkbox" checked={p.sendImages ?? p.apiFormat === 'anthropic'} onChange={(e) => set('sendImages', e.target.checked)} />

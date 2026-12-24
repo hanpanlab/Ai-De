@@ -360,6 +360,29 @@ for (const mode of ['nomode', 'modefail']) {
   await t.d.dispose();
 }
 
+// How hard it thinks, taken apart from the model: as far as the model in use can, and back to its default.
+{
+  const t = make('efforts', 'leader', undefined, undefined, { model: 'big', effort: 'xhigh' });
+  await t.d.start();
+  const said = () => t.logs.filter((x) => /^(모델|추론 강도)/.test(x)).join(', ');
+  const told = () => t.d.describe().models.map((m) => `${m.id}:${m.efforts?.join('/') ?? '?'}`).join(' ');
+  const first = [said(), told()].join(' | ');
+  const kept = await t.d.setModel('default', 'xhigh');
+  const next = [said(), told()].join(' | ');
+  const none = await t.d.setModel('small', 'xhigh');
+  const small = told();
+  const back = [await t.d.setModel('big', 'low'), await t.d.setModel('big', undefined), await t.d.setModel(undefined, undefined)];
+  check(first === '모델: big, 추론 강도: xhigh | default:? small:? big:low/medium/high/xhigh/max', 'an effort of its own is set with the model', first);
+  check(kept && next.endsWith('모델: default, 추론 강도: high | default:low/high/max small:? big:?'), 'a model without that step thinks the next one below', next);
+  check(none && small === 'default:? small: big:?', 'one that has no steps is said to have none', small);
+  check(back.every(Boolean) && said().endsWith('모델: big, 추론 강도: low, 추론 강도: default, 모델: default'), 'and it goes back to its default without starting over', said());
+  const c = make('levels', 'leader', undefined, undefined, { effort: 'max' });
+  await c.d.start();
+  const own = c.logs.includes('추론 강도: high');
+  check(own && (await c.d.setModel('m-1[high]')) && !c.d.missingModel && !(await c.d.setModel(undefined)), 'with efforts in the names of its models, its default one takes one too', c.logs.join(' / '));
+  await Promise.all([t, c].map((x) => x.d.dispose()));
+}
+
 // Made an advisor while it answers: it stops there, and goes on only once it is in the advisor's mode.
 {
   const run = async (mode: string) => {

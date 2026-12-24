@@ -1212,6 +1212,8 @@ async function terminals(): Promise<void> {
     }
     return false;
   };
+  // A command typed before the first prompt is not seen as one, and on a busy PC that prompt takes seconds.
+  for (let i = 0; i < 100 && !pieces.some((x) => x.id === ps.id && x.data.replace(/\x1b\][^\x07]*\x07/g, '').includes('>')); i++) await sleep(300);
   const ready = await till(false);
   const first = t.commandId(ps.id);
   t.input(ps.id, 'Start-Sleep 8\r');
