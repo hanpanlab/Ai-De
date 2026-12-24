@@ -959,7 +959,7 @@ function NextCard({ m, profiles, busy, onSay }: { m: ChatMessage; profiles: Agen
         </span>
       )}
       <b>{cardAsks(m)}</b>
-      <div className="says">
+      <div className="answers">
         {m.next!.say.map((t, i) => (
           <button key={t} type="button" className={`btn${i ? '' : ' primary'}`} disabled={busy} title={`누르면 ${name}에게 이 말을 보내요`} onClick={() => onSay(t)}>
             {t}
@@ -1265,7 +1265,7 @@ function Composer({ profiles, next, onFree }: { profiles: AgentProfile[]; /** Th
             }}
           />
           {ghost && (
-            <div className="ghost">
+            <div className="composer-hint">
               <span aria-hidden>{ghost}</span>
               <button type="button" tabIndex={-1} title="추천한 말을 입력창에 넣어요. 보내기는 직접 눌러 주세요" onClick={takeGhost}>
                 Tab

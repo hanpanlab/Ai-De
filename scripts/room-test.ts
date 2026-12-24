@@ -2707,6 +2707,12 @@ if (mine()) {
   await u.post('물어봐');
   check(got === '괜찮아.\n\n더 볼까?' && u.agentMsgs().every((x) => !x.next), 'what one agent asks another goes to that one', got);
   await u.room.dispose();
+
+  // A rule for ".ghost" alone, meant for the grey text, took every ".btn.ghost" out of its place, and no click reached one.
+  const css = readFileSync('src/ui/styles.css', 'utf8').replace(/\/\*[^]*?\*\//g, '');
+  const kinds = new Set([...css.matchAll(/\.btn\.([\w-]+)/g)].map((x) => x[1]));
+  const loose = [...css.matchAll(/([^{}]+)\{/g)].flatMap((x) => x[1].split(',')).map((x) => x.trim()).filter((x) => kinds.has(/^\.([\w-]+)(?![\w.-])/.exec(x)?.[1] ?? ''));
+  check(kinds.has('ghost') && !loose.length, 'no rule for something else reaches a kind of button', `${[...kinds].join()} | ${loose.join(' | ')}`);
 }
 
 if (mine()) {
