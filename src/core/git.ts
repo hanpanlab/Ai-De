@@ -2,6 +2,7 @@
 import { createHash } from 'node:crypto';
 import { createReadStream, existsSync, promises as fsp, readFileSync } from 'node:fs';
 import path from 'node:path';
+import { giveBack, setsLineEnds, turnedOver } from './lineends';
 import { run } from './proc';
 import { shortError } from './types';
 
@@ -154,40 +155,36 @@ export async function commitAll(wt: string, message: string, agentName: string, 
   return { committed: true, held };
 }
 
-/**
- * Gives a file its line endings back when all of them were turned over beside another change: a script an agent wrote does
- * that on Windows (Python's open() writes CRLF), and every line of the file would count as changed. A file with nothing else
- * changed was meant to be so, and with the project's rules for it (.gitattributes, .editorconfig) so may all of them.
- * Git compares what it would store, so what core.autocrlf does in the folder alone is no change. A failure leaves all as it is.
- */
+/** Before a task's folder is committed: see lineends. Git compares what it would store, so what core.autocrlf does in the folder alone is no change. */
 async function sameLineEnds(wt: string, keep?: Map<string, string>): Promise<void> {
-  const counts = async (...more: string[]) => {
-    const r = await git(wt, ['--no-optional-locks', 'diff', '--numstat', '-z', '--no-renames', '--no-ext-diff', '--diff-filter=M', ...more, 'HEAD'], LONG_MS);
-    return new Map(r.code === 0 ? zList(r.stdout).flatMap((l) => { const m = /^(\d+)\t(\d+)\t([^]+)$/.exec(l); return m ? [[m[3], Number(m[1]) + Number(m[2])] as const] : []; }) : []);
-  };
   if (await merging(wt)) return;
-  const all = await counts();
-  if (!all.size) return;
-  const real = await counts('--ignore-cr-at-eol');
-  const turned = [...all].filter(([p, n]) => (real.get(p) ?? 0) > 0 && real.get(p)! < n && !keep?.has(p)).map(([p]) => p);
-  if (!turned.length || (await statusEntries(wt)).some((e) => /(^|\/)\.(gitattributes|editorconfig)$/.test(e.path))) return;
+  const all = await turnedOver(async (...more) => {
+    const r = await git(wt, ['--no-optional-locks', 'diff', '--numstat', '-z', '--no-renames', '--no-ext-diff', '--diff-filter=M', ...more, 'HEAD'], LONG_MS);
+    return r.code === 0 ? r.stdout : '';
+  });
+  const turned = all.filter((p) => !keep?.has(p));
+  if (!turned.length || setsLineEnds((await statusEntries(wt)).map((e) => e.path))) return;
   for (const p of turned) {
     const was = await git(wt, ['cat-file', 'blob', `HEAD:${p}`], LONG_MS);
-    const file = path.join(wt, p);
-    if (was.code !== 0 || !(await fsp.lstat(file).catch(() => undefined))?.isFile()) continue;
-    const now = await fsp.readFile(file).catch(() => undefined);
-    // Byte for byte, whatever the encoding.
-    const text = now?.toString('latin1');
-    const from = lineEnds(was.stdout);
-    if (!text || !from || lineEnds(text) === from || !lineEnds(text)) continue;
-    await fsp.writeFile(file, Buffer.from(from === 'lf' ? text.replace(/\r\n/g, '\n') : text.replace(/\n/g, '\r\n'), 'latin1')).catch(() => undefined);
+    if (was.code === 0) await giveBack(path.join(wt, p), was.stdout);
   }
 }
-/** The one way all lines of a text end; undefined when they differ, or there are none. */
-function lineEnds(text: string): 'lf' | 'crlf' | undefined {
-  const lf = text.split('\n').length - 1;
-  const crlf = text.split('\r\n').length - 1;
-  return !lf ? undefined : !crlf ? 'lf' : crlf === lf ? 'crlf' : undefined;
+
+/**
+ * Those of a folder's files that git has as they are on the disk, committed or staged: what an agent put there with other
+ * line endings would only change once more. All of them when git can't tell.
+ */
+export async function heldAsTheyAre(dir: string, files: string[]): Promise<Set<string>> {
+  if (await merging(dir)) return new Set(files);
+  const left = new Set(files);
+  for (const batch of batches(files)) {
+    const [changed, unknown] = await Promise.all([
+      git(dir, ['--no-optional-locks', '--literal-pathspecs', 'diff', '--name-only', '-z', '--relative', '--no-renames', '--no-ext-diff', '--', ...batch], LONG_MS),
+      git(dir, ['--no-optional-locks', '--literal-pathspecs', 'ls-files', '--others', '-z', '--', ...batch], LONG_MS),
+    ]);
+    for (const r of [changed, unknown]) if (r.code === 0) for (const p of zList(r.stdout)) left.delete(p);
+  }
+  return left;
 }
 
 /**

@@ -8,6 +8,7 @@ import { onlyReads, readCommand, type CommandReading } from './command';
 import * as G from './git';
 import { cleanHooks, copyIntoTask, failText, runHook, type HookResult } from './hooks';
 import { ProjectFolder, type FolderSession } from './folder';
+import { asksLineEnds } from './lineends';
 import { callAt, callsIn, type Call } from './mention';
 import { againBrief, decides, jobLive, Jobs, leaderRules, liveNote, partText, planFromLines, readPlan, REDO_LIMITS, wholeBrief, wholeText, workBrief, type JobHost, type Plan } from './jobs';
 import { canRetry } from './now';
@@ -1910,7 +1911,8 @@ export class Room implements FolderSession {
     // session changed meanwhile was not this turn.
     const before = this.folder.tryHold(turn, this) && turn.edits === this.folder.edits ? turn.before : null;
     if (before) this.setStep('saving');
-    const after = before ? await this.snap(`@${profile.id} 차례 뒤`) : null;
+    let after = before ? await this.snap(`@${profile.id} 차례 뒤`) : null;
+    if (before && after && before !== after) after = await this.sameLineEnds(turn, before, after, `@${profile.id} 차례 뒤`);
     turn.after = after;
     if (before && after && before !== after) {
       try {
@@ -2042,6 +2044,16 @@ export class Room implements FolderSession {
     }
     this.lockedNoted = locked;
     return r.id;
+  }
+
+  /** Files whose line endings a turn turned over get them back (see lineends): the checkpoint after it is then a new one. */
+  private async sameLineEnds(turn: Turn, before: string, after: string, label: string): Promise<string> {
+    if (asksLineEnds(turn.round?.text ?? '')) return after;
+    const held = async (files: string[]) => (this.gitRepo ? G.heldAsTheyAre(this.projectDir, files) : new Set<string>());
+    const files = await this.opts.checkpoints!.sameLineEnds(before, after, held).catch(() => []);
+    if (!files.length) return after;
+    this.opts.note?.('차례', `줄바꿈을 원래대로 되돌림: ${files.length}개`);
+    return (await this.snap(label)) ?? after;
   }
 
   private requireCheckpoints(): Checkpoints {

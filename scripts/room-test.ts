@@ -13,6 +13,7 @@ import remarkGfm from 'remark-gfm';
 import { Checkpoints } from '../src/core/checkpoints';
 import * as G from '../src/core/git';
 import { mcpServerOf } from '../src/core/acp-driver';
+import { asksLineEnds } from '../src/core/lineends';
 import { isFileLink, linkedFile, linkedLine } from '../src/core/links';
 import { mdParts } from '../src/core/mdparts';
 import { runTool } from '../src/core/api-tools';
@@ -3206,6 +3207,71 @@ if (mine()) {
   const then = await merge(old.id);
   check(/확인 실패/.test(first?.message) && then?.code === 'UNCOMMITTED' && /파일이 1개 있어요: later\.log/.test(then.message), 'one from an earlier version starts its list at the first look', `${first?.message} | ${then?.message}`);
   await t.room.dispose();
+}
+
+// A script an agent runs in the project itself turns all line endings of a file over: after its turn they are as they were.
+if (mine()) {
+  console.log('\nLine endings turned over in the project');
+  const crlf = (s: string) => s.replace(/\n/g, '\r\n');
+  const lines = 'one\ntwo\nthree\nfour\n';
+  const more = lines + 'five\n';
+  const old = { 'lf.txt': lines, 'crlf.txt': crlf(lines), 'only.txt': lines, 'mixed.txt': lines, 'done.txt': lines, 'staged.txt': lines, 'rules.txt': lines };
+  const write = (dir: string, files: Record<string, string>) => Object.entries(files).forEach(([f, text]) => writeFileSync(path.join(dir, f), text));
+  const at = (dir: string, f: string) => readFileSync(path.join(dir, f), 'utf8');
+  const t = await makeRoom('ends', { mode: 'chat', memberIds: ['a'], executorIds: ['a'] }, {
+    a: (_p, _r, n, { cwd }) => {
+      if (n === 1) {
+        write(cwd, { 'done.txt': crlf(more) });
+        git(cwd, 'commit', '-qam', 'by the agent');
+        write(cwd, { 'staged.txt': crlf(more) });
+        git(cwd, 'add', 'staged.txt');
+        write(cwd, { 'lf.txt': crlf(more), 'crlf.txt': more, 'only.txt': crlf(lines), 'mixed.txt': lines + 'five\r\n', 'new.txt': crlf(lines), 'untracked.txt': crlf(more) });
+      } else if (n === 2) write(cwd, { 'lf.txt': crlf(more + 'six\n') });
+      else if (n === 3) write(cwd, { 'lf.txt': crlf(more + 'six\nseven\n') });
+      else write(cwd, { '.editorconfig': '[*]\nend_of_line = crlf\n', 'rules.txt': crlf(more) });
+      return '했어요.';
+    },
+  }, { git: true });
+  write(t.dir, old);
+  git(t.dir, 'add', '.');
+  git(t.dir, 'commit', '-qm', 'texts');
+  write(t.dir, { 'untracked.txt': lines });
+  await t.post('한 줄 더 넣어 줘');
+  const got = Object.fromEntries([...Object.keys(old), 'new.txt', 'untracked.txt'].map((f) => [f, at(t.dir, f)]));
+  check(got['lf.txt'] === more && got['crlf.txt'] === crlf(more) && got['untracked.txt'] === more, 'those of a file with another change are as they were, both ways, whether git knows it or not', JSON.stringify(got));
+  check(got['only.txt'] === crlf(lines) && got['mixed.txt'] === lines + 'five\r\n' && got['new.txt'] === crlf(lines), 'not where nothing else changed, in some lines only, or in a new file');
+  check(got['done.txt'] === crlf(more) && got['staged.txt'] === crlf(more) && !/done|staged/.test(git(t.dir, 'diff', '--name-only')), 'what the agent committed or staged stays as it is there', git(t.dir, 'status', '--short'));
+  await t.post('한 줄 더');
+  const files = t.agentMsgs().at(-1)!.files!;
+  check(files.added === 1 && files.removed === 0 && at(t.dir, 'lf.txt') === more + 'six\n', 'its message counts the one line that is new', `+${files.added} -${files.removed}`);
+  check(!(await t.room.checkpointPreview(files.after)).changes.length, 'and its checkpoint is what is on the disk');
+  await t.post('lf.txt를 CRLF로 바꾸고 한 줄 더');
+  check(at(t.dir, 'lf.txt') === crlf(more + 'six\nseven\n'), 'one the user asked for stays');
+  const asked = ['줄바꿈을 LF로', '줄 바꿈 통일해 줘', 'CRLF로 바꿔줘', 'fix the line endings', 'eol 맞춰'];
+  const other = ['self 를 고쳐 줘', '한 줄 더 넣어 줘', '셸프 화면', 'golf.ts 고쳐 줘', 'half 값'];
+  check(asked.every(asksLineEnds) && !other.some(asksLineEnds), 'what speaks of them, and what does not', JSON.stringify([asked.filter((x) => !asksLineEnds(x)), other.filter(asksLineEnds)]));
+  await t.post('규칙도 넣어 줘');
+  check(at(t.dir, 'rules.txt') === crlf(more), 'with new rules for them they were meant to change');
+  await t.room.dispose();
+
+  // Without git in the project, and in a folder inside a larger repository.
+  const bare = await makeRoom('ends-bare', { mode: 'chat', memberIds: ['a'], executorIds: ['a'] }, { a: (_p, _r, _n, { cwd }) => (write(cwd, { 'lf.txt': crlf(more) }), '했어요.') });
+  write(bare.dir, { 'lf.txt': lines });
+  await bare.post('한 줄 더 넣어 줘');
+  check(at(bare.dir, 'lf.txt') === more, 'the same without git in the project', JSON.stringify(at(bare.dir, 'lf.txt')));
+  await bare.room.dispose();
+  const top = path.join(base, 'ends-sub');
+  mkdirSync(path.join(top, 'proj'), { recursive: true });
+  write(path.join(top, 'proj'), { 'lf.txt': lines, 'done.txt': lines });
+  git(top, 'init', '-q', '-b', 'main');
+  git(top, 'add', '.');
+  git(top, 'commit', '-qm', 'base');
+  const sub = await makeRoom('ends-sub', { mode: 'chat', memberIds: ['a'], executorIds: ['a'] }, {
+    a: (_p, _r, _n, { cwd }) => (write(cwd, { 'done.txt': crlf(more) }), git(cwd, 'commit', '-qam', 'by the agent'), write(cwd, { 'lf.txt': crlf(more) }), '했어요.'),
+  });
+  await sub.post('한 줄 더 넣어 줘');
+  check(at(sub.dir, 'lf.txt') === more && at(sub.dir, 'done.txt') === crlf(more), 'and in a folder inside a repository', JSON.stringify([at(sub.dir, 'lf.txt'), at(sub.dir, 'done.txt')]));
+  await sub.room.dispose();
 }
 
 // A git that has just ended can still hold a task's folder for a moment. rmSync gives up at once, whatever maxRetries says.

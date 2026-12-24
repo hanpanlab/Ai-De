@@ -6,6 +6,7 @@ import { spawn } from 'node:child_process';
 import { existsSync, lstatSync, mkdirSync, promises as fsp, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { giveBack, setsLineEnds, turnedOver } from './lineends';
 import { endAt, killTree, programPath } from './proc';
 import type { FileChange, KeptFile } from './types';
 
@@ -568,6 +569,36 @@ export class Checkpoints {
     return this.lock(async () => {
       if (!(await this.valid(from)) || !(await this.valid(to))) throw new Error(GONE);
       return this.changesInner(from, to);
+    });
+  }
+
+  /**
+   * Gives the files a turn changed between these checkpoints their line endings back (see lineends), and says which. `to` is
+   * the last one made. `held`: those that stay as they are.
+   */
+  sameLineEnds(from: string, to: string, held: (files: string[]) => Promise<Set<string>>): Promise<string[]> {
+    return this.lock(async () => {
+      if (!(await this.valid(from)) || !(await this.valid(to))) return [];
+      const turned = await turnedOver(async (...more) => {
+        const r = await this.run(['diff', '--numstat', '-z', '--no-renames', '--no-ext-diff', '--diff-filter=M', ...more, from, to]);
+        return r.code === 0 ? r.stdout : '';
+      });
+      if (!turned.length || setsLineEnds((await this.changesInner(from, to)).map((c) => c.path))) return [];
+      // A checkpoint may hold an old copy of a file another program had open; one saved since is somebody else's by now.
+      const leave = new Set([
+        ...(await this.skippedIn(from)),
+        ...(await this.skippedIn(to)),
+        ...(await this.savedSince(turned.map((p) => ({ path: p, status: 'M' })))).map((c) => c.path),
+        ...(await held(turned)),
+      ]);
+      const links = new Map<string, boolean>();
+      const out: string[] = [];
+      for (const p of turned) {
+        if (leave.has(p) || this.linkOn(p, links)) continue;
+        const was = await this.run(['cat-file', 'blob', `${from}:${p}`]);
+        if (was.code === 0 && (await giveBack(path.join(this.workTree, p), was.stdout))) out.push(p);
+      }
+      return out;
     });
   }
 
