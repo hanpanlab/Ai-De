@@ -8,6 +8,7 @@ import { onlyReads, readCommand, type CommandReading } from './command';
 import * as G from './git';
 import { cleanHooks, copyIntoTask, failText, runHook, type HookResult } from './hooks';
 import { ProjectFolder, type FolderSession } from './folder';
+import { callAt, callsIn, type Call } from './mention';
 import { againBrief, jobLive, Jobs, leaderRules, liveNote, partText, planFromLines, readPlan, REDO_LIMITS, wholeBrief, wholeText, workBrief, type JobHost, type Plan } from './jobs';
 import { canRetry } from './now';
 import { newFolder, notMade, workBegins, workEnds } from './ignored';
@@ -234,7 +235,6 @@ const MAX_LISTED = 200;
 /** Automatic reviews per user message (each fix gets re-reviewed, up to this many). */
 const MAX_REVIEWS = 2;
 /** Names that call every agent. */
-const EVERYONE = new Set(['all', '모두', '전원']);
 const REVIEW_DIFF_MAX = 40_000;
 
 /** The files a restore left alone, for the restore notice. */
@@ -1116,23 +1116,19 @@ export class Room implements FolderSession {
 
   // ---------------------------------------------------------------- user input
 
-  parseMentions(text: string, allowAll: boolean, among = this.members()): string[] {
-    const ids = new Map(among.map((p) => [p.id.toLowerCase(), p.id]));
-    const out: string[] = [];
-    // The Korean ones end by themselves, since what follows is usually a particle ("@모두에게").
-    const re = /(^|[^\w@])@(모두|전원|[A-Za-z0-9][A-Za-z0-9_-]*)/g;
-    let m: RegExpExecArray | null;
-    const clean = stripCode(text);
-    while ((m = re.exec(clean))) {
-      const key = m[2].toLowerCase();
-      if (allowAll && EVERYONE.has(key)) {
-        for (const p of this.members()) if (!out.includes(p.id)) out.push(p.id);
-        continue;
-      }
-      const id = ids.get(key);
-      if (id && !out.includes(id)) out.push(id);
-    }
-    return out;
+  /** What a text calls with "@", by call name or shown name, outside code. `all`: @all counts too. */
+  private calls(text: string, all: boolean): Call[] {
+    return callsIn(stripCode(text), this.members(), this.profiles.filter((p) => !this.isMember(p.id)), all);
+  }
+
+  /** Those of the conversation a text calls. A name that two of them share calls neither. */
+  parseMentions(text: string, all: boolean): string[] {
+    return [...new Set(this.calls(text, all).flatMap((c) => (c.here && (c.all || c.ids.length === 1) ? c.ids : [])))];
+  }
+
+  /** The user is asked which one is meant, where a name is that of several. */
+  private oneOf(name: string, call: Call): void {
+    if (!call.all && call.ids.length > 1) throw new Error(`「${name.slice(1)}」이라는 이름을 쓰는 AI가 여럿이에요. 이렇게 불러 주세요: ${call.ids.map((id) => `@${id}`).join(', ')}`);
   }
 
   /**
@@ -1143,18 +1139,20 @@ export class Room implements FolderSession {
   private parseTasks(lines: string[], byUser: boolean): { agentIds: string[]; description: string }[] {
     const out: { agentIds: string[]; description: string }[] = [];
     const members = this.members();
-    const ids = new Map((byUser ? this.connected() : members.map((p) => p.id)).map((id) => [id.toLowerCase(), id]));
+    const on = byUser ? this.connected() : members.map((p) => p.id);
+    const may = this.profiles.filter((p) => on.includes(p.id));
+    const others = this.profiles.filter((p) => !on.includes(p.id));
     for (const line of lines) {
       const m = /^\s*\/task\s+(@.+)$/i.exec(line);
       if (!m) continue;
       let rest = m[1];
       const agentIds: string[] = [];
-      for (let a = /^@([A-Za-z0-9_-]+|모두|전원)\s+/i.exec(rest); a; a = /^@([A-Za-z0-9_-]+|모두|전원)\s+/i.exec(rest)) {
-        const key = a[1].toLowerCase();
-        const add = EVERYONE.has(key) ? members.map((p) => p.id) : ids.has(key) ? [ids.get(key)!] : [];
+      for (let c = callAt(rest, 0, may, others, true); c && /\s/.test(rest[c.end] ?? ''); c = callAt(rest, 0, may, others, true)) {
+        if (byUser) this.oneOf(rest.slice(0, c.end), c);
+        const add = c.all ? members.map((p) => p.id) : c.here && c.ids.length === 1 ? c.ids : [];
         if (!add.length) break;
         for (const id of add) if (!agentIds.includes(id)) agentIds.push(id);
-        rest = rest.slice(a[0].length);
+        rest = rest.slice(c.end).trimStart();
       }
       if (agentIds.length && rest.trim()) out.push({ agentIds, description: rest.trim() });
     }
@@ -1169,8 +1167,11 @@ export class Room implements FolderSession {
     if (replyTo && !target) throw new Error('답장할 메시지가 대화에 없어요. 답장을 취소하고 보내 주세요.');
     const { lines, rest: withoutTasks } = splitTaskLines(trimmed);
     const called = this.parseMentions(withoutTasks, true);
+    const calls = this.calls(withoutTasks, true).map((c) => ({ ...c, name: stripCode(withoutTasks).slice(c.at, c.end) }));
+    for (const c of calls) if (c.here) this.oneOf(c.name, c);
     // Called by name, but not here: without a word the others would get what was meant for it.
-    const absent = this.parseMentions(withoutTasks, false, this.profiles.filter((p) => !this.isMember(p.id))).map((id) => `@${id}`).join(', ');
+    const absent = [...new Set(calls.filter((c) => !c.here).map((c) => c.name))].join(', ');
+    const tasks = this.parseTasks(lines, true);
     if (absent && !called.length) throw new Error(`이 대화에 참가하지 않는 AI예요: ${absent}. 입력창 아래의 참가자 목록에서 참가시키거나, @를 빼고 보내 주세요.`);
     this.roundUser = this.addMessage({
       author: 'user',
@@ -1181,7 +1182,6 @@ export class Room implements FolderSession {
     });
     this.reviewsLeft = MAX_REVIEWS;
 
-    const tasks = this.parseTasks(lines, true);
     for (const t of tasks) void this.createTasks(t.agentIds, t.description, 'user');
     // These lines go to nobody below, so one that made no task must not just vanish.
     const missed = lines.length - tasks.length;

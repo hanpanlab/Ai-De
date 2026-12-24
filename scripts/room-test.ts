@@ -27,6 +27,7 @@ import { Terminals } from '../src/server/terminals';
 import { copyIntoTask } from '../src/core/hooks';
 import { directives, emojiOf, QUICK_EMOJI, shownSoFar } from '../src/core/reactions';
 import { Room } from '../src/core/room';
+import { callAt, callsIn } from '../src/core/mention';
 import { asksWith, canRetry, isOld, nowOf, oldOf } from '../src/core/now';
 import { closeStep } from '../src/ui/closing';
 import { placeIn, type Place as FilePlace } from '../src/ui/place';
@@ -2817,6 +2818,40 @@ if (mine()) {
   } finally {
     for (const [k, d] of had) d ? Object.defineProperty(globalThis, k, d) : delete g[k];
   }
+}
+
+// Called by the name the user sees, not only by the call name. The longest name counts, and one that is here comes first.
+if (mine()) {
+  const n = (id: string, name: string) => ({ id, name });
+  const here = [n('codex', 'GPT'), n('claude', '클로드'), n('local', 'My AI')];
+  const others = [n('gpt', 'GPT (API)'), n('gem', '제미나이')];
+  const who = (text: string, all = true) => callsIn(text, here, others, all).map((c) => `${c.here ? '' : '!'}${c.ids.join('+')}${text.slice(c.at, c.end)}`).join(' ');
+  const reads: [string, string][] = [
+    ['@GPT 봐 줘', 'codex@GPT'], ['@gpt에게 물어봐', 'codex@gpt'], ['@codex, @클로드가 봐 줘', 'codex@codex claude@클로드'], ['@GPT (API) 봐 줘', '!gpt@GPT (API)'], ['@GPT (API 문서) 봐 줘', 'codex@GPT'],
+    ['@my ai 해 줘', 'local@my ai'], ['@제미나이는?', '!gem@제미나이'], ['@모두에게', 'codex+claude+local@모두'], ['@GPTs @GPT-5 @gpt_x', ''], ['me@GPT.com @@GPT @types/node @media', ''],
+  ];
+  const off = reads.filter(([text, want]) => who(text) !== want);
+  check(!off.length && who('@모두 @GPT', false) === 'codex@GPT', 'names after @ are read as the user sees them', off.map(([text, want]) => `${text}: ${who(text)} (${want})`).join(' | '));
+  const twins = [n('one', 'GPT'), n('two', 'GPT'), n('gpt', 'Other')];
+  check(callAt('@GPT', 0, twins)?.ids.join() === 'one,two' && callAt('@gpt', 0, twins)?.ids.join() === 'gpt' && callAt('@two', 0, twins)?.ids.join() === 'two', 'a name of two is told as such, a call name written just so is not');
+
+  const names = (list: [string, string][]) => ['a', 'b', 'c'].map((id, i) => ({ id, name: list[i][1], enabled: true, driver: 'acp', color: '#fff' }) as unknown as AgentProfile);
+  const say = (id: string) => async () => `${id} 답`;
+  const t = await makeRoom('names', { mode: 'chat', memberIds: ['a', 'b'] }, { a: say('a'), b: say('b'), c: say('c') }, { git: true, profiles: names([['a', '클로드'], ['b', 'GPT'], ['c', 'GPT (API)']]) });
+  const answered = () => t.agentMsgs().map((m) => m.author).join();
+  await t.post('@GPT 봐 줘');
+  check(answered() === 'b', 'only the one called by its shown name answers', answered());
+  const no = (text: string) => { try { return t.room.postUser(text), ''; } catch (e: any) { return String(e.message); } };
+  check(no('@GPT (API) 봐 줘').includes('참가하지 않는 AI예요: @GPT (API).') && answered() === 'b', 'one that is not here is told of by the name that was written', no('@GPT (API) 봐 줘'));
+  t.room.postUser('/task @클로드 @GPT (API) 할 일');
+  await until(() => t.room.snapshot().tasks.length === 2, 'two tasks', 15000);
+  check(t.room.snapshot().tasks.map((x) => `${x.agentId} ${x.title}`).join() === 'a 할 일,c 할 일', 'a /task line takes shown names too', JSON.stringify(t.room.snapshot().tasks.map((x) => [x.agentId, x.title])));
+  await until(() => t.room.snapshot().tasks.every((x) => x.status === 'done' && !x.stage), 'the two tasks have ended', 30000);
+  await t.settled();
+  await t.room.updateProfiles(names([['a', 'GPT'], ['b', 'GPT'], ['c', 'GPT (API)']]));
+  const before = t.room.snapshot().messages.length;
+  check(no('@GPT 봐 줘').includes('@a, @b') && no('/task @GPT 해 줘').includes('@a, @b') && t.room.snapshot().messages.length === before, 'where two share the name, the user is asked which one, and nothing is sent', no('@GPT 봐 줘'));
+  await t.room.dispose();
 }
 
 // The session map: what a session shows of itself, and where a new one goes.

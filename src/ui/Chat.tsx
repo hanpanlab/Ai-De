@@ -3,6 +3,7 @@ import Markdown, { defaultUrlTransform, type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { isFileLink, linkedFile, linkedLine } from '../core/links';
 import { mdParts } from '../core/mdparts';
+import { callAt } from '../core/mention';
 import { QUICK_EMOJI, shownSoFar } from '../core/reactions';
 import { canRetry } from '../core/now';
 import { listens, MAX_ATTACHMENTS, type AgentProfile, type Attachment, type ChatMessage, type PermissionRequestInfo, type PlanEntry, type ReplyTo, type ToolDetail, type ToolEvent, type TurnStep } from '../core/types';
@@ -1077,11 +1078,16 @@ function Composer({ profiles }: { profiles: AgentProfile[] }) {
       if (state.sessions?.activeId) await exportConversation(act, state.sessions.activeId);
       return;
     }
-    const sum = /^\/summary(?:\s+@([\w-]+))?\s*$/.exec(t);
-    if (!ready.length && sum) {
+    const sum = /^\/summary(?:\s+(@.*))?$/.exec(t);
+    // A name is all that may follow it: with more, it is a message.
+    const to = sum?.[1] ?? '';
+    const by = callAt(to, 0, profiles);
+    const named = by?.end === to.length;
+    if (!ready.length && sum && (!to || named || /^@[\w-]+$/.test(to))) {
+      if (named && by!.ids.length > 1) return toast(`이름이 같은 AI가 여럿이에요. 이렇게 적어 주세요: ${by!.ids.map((id) => `/summary @${id}`).join(', ')}`);
       setPop(null);
       // Only the command leaves the box: the next question may be in it by now.
-      if (await summarize(sum[1])) setText((now) => (now.startsWith(text) ? now.slice(text.length).trimStart() : now));
+      if (await summarize(named ? by!.ids[0] : to.slice(1) || undefined)) setText((now) => (now.startsWith(text) ? now.slice(text.length).trimStart() : now));
       return;
     }
     setPop(null);
