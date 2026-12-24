@@ -159,6 +159,13 @@ export interface ReplyTo {
   detail?: string;
 }
 
+/** What an answer proposes the user says next: over the message box when there is something to decide, else in it. */
+export interface Next {
+  /** What it asks; the answer ends with it too. `say` are then the answers offered, the recommended one first. */
+  ask?: string;
+  say: string[];
+}
+
 export interface ChatMessage {
   id: string;
   ts: number;
@@ -199,6 +206,7 @@ export interface ChatMessage {
   reply?: ReplyTo;
   /** Agent message without text: the emoji it reacted with instead of answering. */
   reacted?: string[];
+  next?: Next;
   /** The leader's message: a goal it splits among agents, from the plan to the merge, shown as one card. */
   job?: Job;
   /** A run or a review of a job's part: the card tells how it goes, and the 작업 tab shows it; the conversation doesn't. */

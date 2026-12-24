@@ -1,6 +1,7 @@
 // Stands in for src/ui/api.ts: a server that runs in the page, with made-up sessions whose AIs work at the same time.
 import { nowOf } from '../../src/core/now';
 import { DEFAULT_PROFILES, EXTRA_PRESETS } from '../../src/core/presets';
+import { directives, withAsk } from '../../src/core/reactions';
 import { castOf, DEFAULT_SETTINGS, type AgentProfile, type ChatMessage, type Job, type JobPart, type PermissionRequestInfo, type RoomSettings, type RoomSnapshot, type TaskInfo, type ToolEvent } from '../../src/core/types';
 import type { SessionMeta } from '../../src/ui/store';
 
@@ -122,6 +123,9 @@ async function answer(s: Session, agentId: string, steps: ToolEvent[], text: str
     await sleep(70);
   }
   m.streaming = false;
+  const { next, ...d } = directives(m.text);
+  m.text = next?.ask ? withAsk(d.text, next.ask) : d.text;
+  if (on()) m.next = next;
   s.meta.answered = m.doneTs = Date.now();
   if (!on()) m.text ||= '(중단했어요)';
   touch(s);
@@ -281,7 +285,7 @@ const old = (age: number) => ({ ts: T0 - age, doneTs: T0 - age + 48_000 });
 const done = add('완료 표시와 삭제', 3 * HOUR, { memberIds: ['claude', 'gemini'], executorIds: ['claude'] }, [
   say('user', '할 일을 누르면 완료 표시가 되고, 옆에 지우는 버튼도 있으면 좋겠어.', old(3 * HOUR + 4 * MIN)),
   say('claude', '넣었어요. 할 일을 누르면 줄이 그어지고, 마우스를 올리면 오른쪽에 지우기 버튼이 보여요. 지운 뒤 5초 동안은 되돌릴 수 있어요.', { ...old(3 * HOUR + 2 * MIN), tools: [read('src/TodoItem.tsx'), edit('src/TodoItem.tsx', 38, 6), edit('src/store.ts', 21, 2), run('npm test')] }),
-  say('gemini', '되돌리기까지 확인했어요. 여러 개를 빠르게 지워도 순서가 그대로예요. LGTM', old(3 * HOUR)),
+  say('gemini', '되돌리기까지 확인했어요. 여러 개를 빠르게 지워도 순서가 그대로예요. LGTM', { ...old(3 * HOUR), next: { say: ['이제 마감일이 가까운 순서로 정렬해 줘'] } }),
 ]);
 
 const job = add('마감일, 검색, 다크 모드', MIN, { mode: 'parallel', memberIds: ['claude', 'gemini', 'gpt'], maxConcurrentTasks: 3 }, [say('user', '할 일 앱에 마감일, 검색, 다크 모드를 넣어 줘.', { ts: T0 - 9 * MIN })]);
@@ -310,7 +314,7 @@ const job = add('마감일, 검색, 다크 모드', MIN, { mode: 'parallel', mem
 
 const login = add('로그인 화면', 4 * MIN, { memberIds: ['gpt'], executorIds: ['gpt'], leaderId: 'gpt' }, [
   say('user', '로그인 화면을 만들어 줘.', { ts: T0 - 7 * MIN }),
-  say('gpt', '화면 틀은 만들었어요. 이어서 하기 전에 하나만 정해 주세요.\n\n- **이메일과 비밀번호**: 익숙하지만, 비밀번호 찾기도 만들어야 해요\n- **메일로 받은 링크**: 비밀번호가 없어서 간단해요\n\n어느 쪽으로 할까요?', { ts: T0 - 5 * MIN, doneTs: T0 - 4 * MIN, tools: [read('src/App.tsx'), edit('src/Login.tsx', 64)] }),
+  say('gpt', '화면 틀은 만들었어요. 이어서 하기 전에 하나만 정해 주세요.\n\n- **이메일과 비밀번호**: 익숙하지만, 비밀번호 찾기도 만들어야 해요\n- **메일로 받은 링크**: 비밀번호가 없어서 간단해요\n\n어느 쪽으로 할까요?', { ts: T0 - 5 * MIN, doneTs: T0 - 4 * MIN, tools: [read('src/App.tsx'), edit('src/Login.tsx', 64)], next: { ask: '어느 쪽으로 할까요?', say: ['이메일과 비밀번호로 해 줘', '메일 링크로 해 줘'] } }),
 ]);
 
 const pay = add('결제 오류 고치기', 2 * MIN, { memberIds: ['claude', 'gpt'], executorIds: ['claude'] }, [say('user', '결제가 두 번 되는 오류가 있어. 고쳐 줘.', { ts: T0 - 6 * MIN })]);
@@ -337,7 +341,7 @@ void (async () => {
   m.doneTs = Date.now();
   put(pay, m);
   pay.room.activeAgentId = undefined;
-  if (yes === 'yes') await answer(pay, 'claude', [run('npm test -- pay')], '다시 확인했어요. 버튼을 연달아 눌러도 결제는 한 번만 돼요. 테스트 6개가 모두 통과했어요.', { pace: 5000 });
+  if (yes === 'yes') await answer(pay, 'claude', [run('npm test -- pay')], '다시 확인했어요. 버튼을 연달아 눌러도 결제는 한 번만 돼요. 테스트 6개가 모두 통과했어요.\n\n/next 지금 커밋할까요? | 커밋해 줘 | 바뀐 곳부터 볼래', { pace: 5000 });
   else await answer(pay, 'claude', [], '지우지 않고 그대로 뒀어요. 기록이 남아 있어도 고친 내용은 그대로예요.');
 })();
 

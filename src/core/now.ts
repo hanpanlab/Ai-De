@@ -1,6 +1,6 @@
 // What goes on in a conversation right now, in few words: what the session map shows of it. Made from the room alone, so the
 // window can tell it of the open session, and the server of the others.
-import { jobParts, plain, stuckParts } from './jobs';
+import { jobLive, jobParts, plain, stuckParts } from './jobs';
 import { listens, type ChatMessage, type Job, type JobPart, type RoomSnapshot } from './types';
 
 /** work: a turn or a task of its own runs. wait: it asked the user something. error: its last turn failed. rest: none of these. */
@@ -48,6 +48,16 @@ export function canRetry(messages: readonly ChatMessage[], m: ChatMessage): bool
   return !messages.slice(messages.indexOf(m) + 1).some((x) => !x.side && (x.author === 'user' || x.author === m.author));
 }
 
+/**
+ * The answer whose proposal the user is to see now: the last one, with nobody at work any more. Not while a card waits: a
+ * command to allow, or a job, asks for something else.
+ */
+export function proposing(room: RoomSnapshot): ChatMessage | undefined {
+  const last = room.messages.findLast((m) => !m.side && m.kind !== 'system');
+  if (!last?.next || last.streaming || room.activeAgentId || room.queue.length || room.asking || room.permissions.length) return undefined;
+  return last.job || room.messages.some((m) => m.job && jobLive(m.job)) ? undefined : last;
+}
+
 const jobStep = (j: Job): number => (j.state === 'plan' ? 0 : j.state === 'ready' ? 3 : j.whole ? 2 : 1);
 const partStep = (j: Job, p: JobPart): number => (j.state === 'plan' ? 0 : j.state === 'ready' ? 3 : p.state === 'passed' ? (j.whole ? 2 : 3) : p.state === 'todo' ? 0 : p.state === 'work' || p.state === 'stuck' ? 1 : 2);
 
@@ -85,7 +95,7 @@ export function nowOf(room: RoomSnapshot): SessionNow {
   // An answer that ends in a question, with nobody at work any more. What the leader says to a job's card ("시작을 눌러 줄래?") is
   // no question of its own: the card asks, and once it was answered nobody waits.
   if (!now.wait && last && !last.job && last.author !== 'user' && last.kind === 'text' && !last.streaming && !Object.keys(agents).length && !room.queue.length) {
-    const line = asksWith(last.text);
+    const line = last.next?.ask ? plain(last.next.ask) : asksWith(last.text);
     if (line) now.wait = { kind: 'question', agentId: last.author, text: line };
   }
   const ask = room.permissions.find((p) => p.careful) ?? room.permissions[0];

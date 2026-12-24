@@ -282,6 +282,15 @@ details.thought div { white-space: pre-wrap; border-left: 2px solid var(--line-2
 .composer-box { container-type: inline-size; border: 1px solid var(--line-2); background: var(--panel); border-radius: 12px; padding: 10px 10px 8px; display: flex; flex-direction: column; gap: 4px; }
 .composer-box:focus-within { border-color: var(--accent-2); }
 .composer textarea { width: 100%; background: none; border: 0; outline: none; resize: none; min-height: 44px; max-height: 220px; padding: 0 4px; font-size: 14px; }
+.composer-text { position: relative; }
+.ghost { position: absolute; inset: 1px 4px auto; display: flex; align-items: center; gap: 8px; font-size: 14px; color: var(--text-3); pointer-events: none; }
+.ghost span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
+.ghost button { flex: none; font-size: 11px; line-height: 1; color: var(--text-2); background: var(--panel-2); border: 1px solid var(--line-2); border-radius: 5px; padding: 4px 7px; cursor: pointer; pointer-events: auto; }
+.ghost button:hover { color: var(--text); }
+.next-card { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; padding: 12px 14px; background: var(--panel); border: 1px solid var(--line-2); border-radius: 12px; }
+.next-card b { flex: 0 1 auto; min-width: 0; font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
+.next-card .says { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-left: auto; }
+.next-card .btn { padding: 5px 13px; white-space: normal; overflow-wrap: anywhere; }
 .composer-box.drop { border-color: var(--accent); background: #18213a; }
 .thumbs { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 6px; }
 /* Many pictures scroll in the box, so the message and the buttons under them stay in a small window. */

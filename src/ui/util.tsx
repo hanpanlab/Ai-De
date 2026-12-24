@@ -163,6 +163,23 @@ export function useOneAtATime(): [boolean, (f: () => Promise<unknown>) => Promis
   return [busy, run];
 }
 
+// Whether what an AI proposes to do next is shown: the menu switches it, the message box follows.
+const NEXT_KEY = 'ai-de.next';
+const nextListeners = new Set<() => void>();
+export function useNextShown(): [boolean, (on: boolean) => void] {
+  const on = useSyncExternalStore(
+    (l) => (nextListeners.add(l), () => void nextListeners.delete(l)),
+    () => localStorage.getItem(NEXT_KEY) !== 'off',
+  );
+  return [
+    on,
+    (v) => {
+      localStorage.setItem(NEXT_KEY, v ? 'on' : 'off');
+      for (const l of nextListeners) l();
+    },
+  ];
+}
+
 // Git state is read in the header and the changes tab; any git action or finished turn asks both to read it again.
 let gitVersion = 0;
 const gitListeners = new Set<(v: number) => void>();

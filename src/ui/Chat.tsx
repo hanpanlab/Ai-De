@@ -4,8 +4,9 @@ import remarkGfm from 'remark-gfm';
 import { isFileLink, linkedFile, linkedLine } from '../core/links';
 import { mdParts } from '../core/mdparts';
 import { callAt } from '../core/mention';
-import { QUICK_EMOJI, shownSoFar } from '../core/reactions';
-import { canRetry } from '../core/now';
+import { QUICK_EMOJI, shownSoFar, withoutAsk } from '../core/reactions';
+import { plain } from '../core/jobs';
+import { canRetry, proposing } from '../core/now';
 import { listens, MAX_ATTACHMENTS, type AgentProfile, type Attachment, type ChatMessage, type PermissionRequestInfo, type PlanEntry, type ReplyTo, type ToolDetail, type ToolEvent, type TurnStep } from '../core/types';
 import { token } from './api';
 import { Boundary } from './Boundary';
@@ -17,7 +18,7 @@ import { PopButton } from './Menu';
 import { MembersControl } from './Members';
 import { ApprovalControl, ModeControl } from './RoomControls';
 import { summarizer, WAITS_FILES } from './sessions';
-import { agentIcon, Avatar, clearWantedMessage, Detail, DiffView, exportConversation, leaderOf, membersOf, onFocusMessage, onUiCommand, profileOf, roleOf, sendUiCommand, subject, takeWantedMessage, timeText, usageText, useApp, useDraft, useModalKeys, useOneAtATime } from './util';
+import { agentIcon, Avatar, clearWantedMessage, Detail, DiffView, exportConversation, leaderOf, membersOf, onFocusMessage, onUiCommand, profileOf, roleOf, sendUiCommand, subject, takeWantedMessage, timeText, usageText, useApp, useDraft, useModalKeys, useNextShown, useOneAtATime } from './util';
 
 const KIND_LABEL: Record<string, string> = { edit: '파일 수정', execute: '명령 실행', delete: '삭제', move: '이동', read: '읽기', search: '검색', fetch: '웹', switch_mode: '모드 전환' };
 
@@ -155,6 +156,14 @@ export function Chat() {
     setWanted(null);
   }, [wanted, room.messages]);
 
+  const [shown] = useNextShown();
+  /** Nothing is in the message box, and something may be sent: only then there is a proposal over it or in it. */
+  const [free, setFree] = useState(true);
+  const next = shown ? proposing(room) : undefined;
+  // While its turn still saves what it changed, the question waits for its card, instead of showing in the answer for a moment.
+  const end = all.at(-1);
+  const inCard = shown && free ? (next ?? (end && !end.streaming && end.author === room.activeAgentId ? end : undefined))?.id : undefined;
+
   /** A link to a file opens it here: to the browser it would be an address of this app, which has no such page. */
   const onLink = (e: MouseEvent<HTMLDivElement>) => {
     const href = (e.target as Element).closest?.('a')?.getAttribute('href');
@@ -183,7 +192,7 @@ export function Chat() {
           </button>
         )}
         {(start ? all.slice(start) : all).map((m) => (
-          <Message key={m.id} m={m} profile={byId.get(m.author)} acts={acts} again={m.kind === 'error' && room.activeAgentId !== m.author && !room.queue.includes(m.author) && canRetry(all, m)} />
+          <Message key={m.id} m={m} profile={byId.get(m.author)} acts={acts} inCard={m.id === inCard} again={m.kind === 'error' && room.activeAgentId !== m.author && !room.queue.includes(m.author) && canRetry(all, m)} />
         ))}
       </div>
       {room.permissions.length > 0 && (
@@ -193,7 +202,7 @@ export function Chat() {
           ))}
         </div>
       )}
-      <Composer profiles={membersOf(profiles, room.settings)} />
+      <Composer profiles={membersOf(profiles, room.settings)} next={next} onFree={setFree} />
     </section>
   );
 }
@@ -509,7 +518,7 @@ const MdPart = memo(function MdPart({ id, text, next }: { id: string; text: stri
   );
 });
 
-const Message = memo(function Message({ m, profile, acts, again }: { m: ChatMessage; profile?: AgentProfile; acts: MessageActs; /** It ended in an error, and can be asked for again. */ again?: boolean }) {
+const Message = memo(function Message({ m, profile, acts, inCard, again }: { m: ChatMessage; profile?: AgentProfile; acts: MessageActs; /** What it asks is on the card over the message box. */ inCard?: boolean; /** It ended in an error, and can be asked for again. */ again?: boolean }) {
   if (m.kind === 'system') {
     return (
       <div className={`sys ${m.share ? 'share' : ''}`} data-mid={m.id}>
@@ -538,6 +547,7 @@ const Message = memo(function Message({ m, profile, acts, again }: { m: ChatMess
   }
   const name = profile?.name ?? m.author;
   const color = profile?.color ?? '#888';
+  const text = m.streaming ? shownSoFar(m.text) : inCard && m.next?.ask ? withoutAsk(m.text, m.next.ask) : m.text;
   return (
     <div className={`msg${m.kind === 'error' ? ' error' : ''}`} data-mid={m.id}>
       <Avatar name={name} color={color} icon={agentIcon(profile)} size={24} />
@@ -572,7 +582,7 @@ const Message = memo(function Message({ m, profile, acts, again }: { m: ChatMess
         {!!m.attachments?.length && <Thumbs list={m.attachments} />}
         {m.reacted && <div className="reacted">{m.reacted.join(' ')} 로 반응했어요</div>}
         <div className="md">
-          {mdParts(m.streaming ? shownSoFar(m.text) : m.text).map((part, i) => (
+          {mdParts(text).map((part, i) => (
             <MdPart key={i} id={`${m.id}-${i}`} text={part} next={i > 0} />
           ))}
           {m.streaming && <span className="cursor" />}
@@ -938,7 +948,30 @@ function BusyNote() {
 type PendingAttachment = Attachment & { pending?: boolean };
 const NO_ATTS: PendingAttachment[] = [];
 
-function Composer({ profiles }: { profiles: AgentProfile[] }) {
+/** What the last answer asks, over the message box: a click sends one of its answers as the user's own words. */
+function NextCard({ m, profiles, busy, onSay }: { m: ChatMessage; profiles: AgentProfile[]; busy: boolean; onSay: (text: string) => void }) {
+  const p = profiles.find((x) => x.id === m.author);
+  const name = p?.name ?? m.author;
+  return (
+    <div className="next-card" role="group" aria-label={`${name}의 질문`}>
+      {profiles.length > 1 && p && (
+        <span title={`${name}의 질문`}>
+          <Avatar name={name} color={p.color} icon={agentIcon(p)} size={20} />
+        </span>
+      )}
+      <b>{plain(m.next!.ask!)}</b>
+      <div className="says">
+        {m.next!.say.map((t, i) => (
+          <button key={t} type="button" className={`btn${i ? '' : ' primary'}`} disabled={busy} title={`누르면 ${name}에게 이 말을 보내요`} onClick={() => onSay(t)}>
+            {t}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function Composer({ profiles, next, onFree }: { profiles: AgentProfile[]; /** The answer that proposes what comes next. */ next?: ChatMessage; onFree: (free: boolean) => void }) {
   const { act, state, toast, confirm } = useApp();
   // Each conversation keeps its own unsent message.
   const chat = state.sessions?.activeId ?? '';
@@ -1068,6 +1101,27 @@ function Composer({ profiles }: { profiles: AgentProfile[] }) {
   const uploading = atts.length > ready.length;
   const canSend = (!!text.trim() || ready.length > 0) && !uploading && !summarizing && !sending;
   const busy = !!state.room?.activeAgentId || !!state.room?.queue.length || !!state.room?.asking;
+
+  const free = !text && !atts.length && !reply && !summarizing && profiles.length > 0;
+  useLayoutEffect(() => onFree(free), [free]);
+  const asks = free && next?.next?.ask ? next : undefined;
+  const ghost = free && next?.next && !next.next.ask ? next.next.say[0] : '';
+  const say = (t: string) =>
+    sendOnce(async () => {
+      // For the one that asked, where the others would get it too.
+      const get = rs?.mode === 'chat' ? profiles.filter((p) => !listens(rs, p.id)).map((p) => p.id) : [rs && leaderOf(profiles, rs)];
+      const alone = get.length === 1 && get[0] === asks!.author;
+      if ((await act('room.post', { text: t, replyTo: alone || !profiles.some((p) => p.id === asks!.author) ? undefined : asks!.id })) !== undefined) ref.current?.focus();
+    });
+  const takeGhost = () => {
+    setText(ghost);
+    requestAnimationFrame(() => {
+      const el = ref.current;
+      el?.focus();
+      if (el) el.selectionStart = el.selectionEnd = el.value.length;
+    });
+  };
+
   const send = async () => {
     const t = text.trim();
     if ((!t && !ready.length) || uploading || summarizing) return;
@@ -1129,6 +1183,7 @@ function Composer({ profiles }: { profiles: AgentProfile[] }) {
           ))}
         </div>
       )}
+      {asks && <NextCard m={asks} profiles={profiles} busy={sending} onSay={(t) => void say(t)} />}
       <div
         className={`composer-box ${dragging ? 'drop' : ''}`}
         onDragOver={(e) => {
@@ -1155,54 +1210,70 @@ function Composer({ profiles }: { profiles: AgentProfile[] }) {
           </div>
         )}
         {atts.length > 0 && <Thumbs list={atts} onRemove={removeAtt} />}
-        <textarea
-          ref={ref}
-          className="composer-input"
-          value={text}
-          rows={2}
-          placeholder={state.room!.settings.mode === 'parallel' ? '목표를 적어 주세요. 예: 할 일 앱에 마감일과 검색을 넣어 줘.' : '할 일이나 질문을 적어 주세요. @로 AI, /로 명령을 골라요.'}
-          onPaste={(e) => {
-            const files = [...e.clipboardData.files].filter((f) => f.type.startsWith('image/'));
-            if (!files.length) return;
-            e.preventDefault();
-            void attach(files);
-          }}
-          onChange={(e) => {
-            setText(e.target.value);
-            updatePop(e.target.value, e.target.selectionStart);
-          }}
-          onKeyDown={(e) => {
-            if (e.nativeEvent.isComposing) return; // Korean IME: don't send mid-composition
-            if (pop && candidates.length) {
-              if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-                e.preventDefault();
-                const d = e.key === 'ArrowDown' ? 1 : -1;
-                setPop({ ...pop, index: (pop.index + d + candidates.length) % candidates.length });
-                return;
-              }
-              if (e.key === 'Enter' || e.key === 'Tab') {
-                e.preventDefault();
-                insert(candidates[pop.index].id);
-                return;
-              }
-              if (e.key === 'Escape') {
-                e.preventDefault();
-                setPop(null);
-                return;
-              }
-            }
-            // Takes the reply back first; the next Esc stops the agents as always.
-            if (e.key === 'Escape' && reply) {
+        <div className="composer-text">
+          <textarea
+            ref={ref}
+            className="composer-input"
+            value={text}
+            rows={2}
+            aria-label={ghost ? `추천: ${ghost} (Tab을 누르면 입력돼요)` : undefined}
+            placeholder={ghost ? '' : state.room!.settings.mode === 'parallel' ? '목표를 적어 주세요. 예: 할 일 앱에 마감일과 검색을 넣어 줘.' : '할 일이나 질문을 적어 주세요. @로 AI, /로 명령을 골라요.'}
+            onPaste={(e) => {
+              const files = [...e.clipboardData.files].filter((f) => f.type.startsWith('image/'));
+              if (!files.length) return;
               e.preventDefault();
-              setReply(null);
-              return;
-            }
-            if (e.key === 'Enter' && !e.shiftKey) {
-              e.preventDefault();
-              void send();
-            }
-          }}
-        />
+              void attach(files);
+            }}
+            onChange={(e) => {
+              setText(e.target.value);
+              updatePop(e.target.value, e.target.selectionStart);
+            }}
+            onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing) return; // Korean IME: don't send mid-composition
+              if (pop && candidates.length) {
+                if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                  e.preventDefault();
+                  const d = e.key === 'ArrowDown' ? 1 : -1;
+                  setPop({ ...pop, index: (pop.index + d + candidates.length) % candidates.length });
+                  return;
+                }
+                if (e.key === 'Enter' || e.key === 'Tab') {
+                  e.preventDefault();
+                  insert(candidates[pop.index].id);
+                  return;
+                }
+                if (e.key === 'Escape') {
+                  e.preventDefault();
+                  setPop(null);
+                  return;
+                }
+              }
+              if (e.key === 'Tab' && ghost && !e.shiftKey && !e.ctrlKey && !e.altKey) {
+                e.preventDefault();
+                takeGhost();
+                return;
+              }
+              // Takes the reply back first; the next Esc stops the agents as always.
+              if (e.key === 'Escape' && reply) {
+                e.preventDefault();
+                setReply(null);
+                return;
+              }
+              if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
+                void send();
+              }
+            }}
+          />
+          {ghost && (
+            <div className="ghost">
+              <span aria-hidden>{ghost}</span>
+              <button type="button" tabIndex={-1} title="추천한 말을 입력창에 넣어요. 보내기는 직접 눌러 주세요" onClick={takeGhost}>
+                Tab
+              </button>
+            </div>
+          )}
+        </div>
         <div className="composer-foot">
           <button className="icon-btn" title="이미지 첨부 (붙여넣기·끌어 놓기도 돼요)" aria-label="이미지 첨부" onClick={() => fileRef.current?.click()}>
             <Icon name="clip" />

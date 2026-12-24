@@ -30,7 +30,7 @@ import { useNotifications } from './notify';
 import { nowOf } from '../core/now';
 import { initialState, reducer, type SessionMeta } from './store';
 import type { GitStatus } from '../server/gitops';
-import { AppCtx, Detail, focusMessage, folderName, membersOf, offerDraft, onUiCommand, sendUiCommand, subject, useApp, useGitVersion, useModalKeys, useSmall, type Ctx, type DialogOpts, type FolderPickOpts, type Panel, type RightTab } from './util';
+import { AppCtx, Detail, focusMessage, folderName, membersOf, offerDraft, onUiCommand, sendUiCommand, subject, useApp, useGitVersion, useModalKeys, useNextShown, useSmall, type Ctx, type DialogOpts, type FolderPickOpts, type Panel, type RightTab } from './util';
 
 interface DialogState extends DialogOpts {
   input?: { value: string; placeholder?: string };
@@ -589,6 +589,7 @@ export function App() {
     if (dir) await act('project.open', { dir });
   };
 
+  const [nextShown, showNext] = useNextShown();
   const toggleBell = async () => {
     const err = await bell.click();
     if (err) toast(err);
@@ -661,6 +662,7 @@ export function App() {
               room && { label: '시작 구성', icon: 'layers', title: '참가할 AI, 모드, 터미널과 명령, 미리보기를 저장해 두고 한 번에 적용해요', onClick: () => setPanel('setups') },
               'line',
               { label: '알림', icon: bell.active ? 'bell' : 'bellOff', hint: bell.active ? '켜짐' : '꺼짐', title: bell.title, onClick: () => void toggleBell() },
+              { label: '다음 행동 추천', icon: 'signpost', hint: nextShown ? '켜짐' : '꺼짐', title: nextShown ? '답이 끝나면 AI가 묻는 것과 고를 답을 입력창 위에, 이어서 할 만한 말을 입력창 안에 보여 줘요. 누르면 꺼져요.' : '꺼도 AI가 묻는 말은 대화에 그대로 보여요. 누르면 켜져요.', onClick: () => showNext(!nextShown) },
               { label: '환경 점검', icon: 'pulse', title: 'git, GitHub CLI, Node.js, AI, 터미널이 제대로 준비됐는지 확인해요', onClick: () => setPanel('env') },
               { label: 'AI 로그', icon: 'list', title: 'AI 프로세스의 로그 (문제 진단용)', onClick: () => ctx.showTab('logs') },
               { label: '문제 알리기', icon: 'flag', title: '무슨 일이 있었는지 적고, 버전과 최근 로그를 모아 복사하거나 저장해요', onClick: () => setPanel('report') },
@@ -943,6 +945,7 @@ const SHORTCUTS: [string, string][] = [
   ['Ctrl+M', '지도와 대화 오가기'],
   ['Ctrl+Tab', '방금 보던 세션으로 가기'],
   ['Ctrl+L', '입력창으로 가기'],
+  ['Tab', '입력창의 회색 추천 글 넣기'],
   ['Ctrl+B', '오른쪽 패널 열고 닫기'],
   ['Ctrl+/', '이 단축키 목록'],
   ['@이름', '특정 AI 부르기'],

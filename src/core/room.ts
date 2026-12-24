@@ -13,7 +13,7 @@ import { againBrief, decides, jobLive, Jobs, leaderRules, liveNote, partText, pl
 import { canRetry } from './now';
 import { newFolder, notMade, workBegins, workEnds } from './ignored';
 import { realInside, within } from './paths';
-import { directives, emojiOf, MAX_GIVEN, MAX_REACTIONS } from './reactions';
+import { directives, emojiOf, MAX_GIVEN, MAX_REACTIONS, withAsk } from './reactions';
 import { MAX_INPUT } from './tooldetail';
 import {
   castOf,
@@ -942,13 +942,15 @@ export class Room implements FolderSession {
   }
 
   /**
-   * Does what the "/react" and "/reply" lines of a finished answer say, and takes them out of it. `answered` is the
-   * message it answers, for a reaction that names none. Numbers of messages that aren't there are passed over.
+   * Does what the "/react", "/reply" and "/next" lines of a finished answer say, and takes them out of it. `answered` is
+   * the message it answers, for a reaction that names none. Numbers of messages that aren't there are passed over.
+   * `proposes`: the user is next, so what it proposes is for them.
    */
-  private applyDirectives(msg: ChatMessage, answered?: ChatMessage): void {
+  private applyDirectives(msg: ChatMessage, answered?: ChatMessage, proposes = false): void {
     const d = directives(msg.text);
+    msg.text = d.next?.ask ? withAsk(d.text, d.next.ask) : d.text;
+    if (proposes && d.next?.say.length) msg.next = d.next;
     if (!d.reacts.length && d.reply === undefined) return;
-    msg.text = d.text;
     const find = (n?: number) => {
       const m = n === undefined ? answered : this.messages.find((x) => x.n === n);
       return m && m !== msg && m.kind !== 'system' ? m : undefined;
@@ -1644,6 +1646,9 @@ export class Room implements FolderSession {
         ? [
             '- 메시지 앞의 [m12] 같은 표시는 메시지 번호야. 답에 `/react m12 👍` 한 줄을 따로 쓰면 그 메시지에 이모지로 반응하고, `/reply m12` 한 줄을 쓰면 네 답이 그 메시지에 대한 답장으로 보여. 이 줄은 방에 글로 나오지 않아.',
             '- 리액션은 공감, 동의, 확인처럼 글로 쓸 것까지는 없을 때 가끔 써. 덧붙일 말이 없으면 리액션만 남겨도 돼. 질문이나 할 일에는 꼭 글로 답해. 리액션은 누구의 차례도 시작하지 않아.',
+            '- 사용자가 이어서 할 말이 뚜렷하면 답의 맨 끝에 `/next` 한 줄을 따로 써. 방에 글로 나오지 않고, 사용자가 눌러서 보낼 수 있게 보여. 뚜렷하지 않거나 다른 에이전트를 부르는 답이면 쓰지 마.',
+            '  - 사용자가 정해야 할 것이 있으면 질문과 답을 `|`로 나눠 써: `/next 지금 커밋할까요? | 커밋해 줘 | 화면부터 볼래`. 답은 2~3개, 추천하는 것부터, 사용자가 너에게 하는 말로 짧게 써. 누르면 그 글이 그대로 사용자의 메시지가 돼. 이 질문은 답의 글에 또 쓰지 마.',
+            '  - 정할 것은 없고 이어서 시킬 만한 일이 있으면 사용자가 할 말만 써: `/next 이제 마감일 순으로 정렬해 줘`. 입력창에 흐린 글로 보여.',
           ]
         : []),
       this.roleText(role, profile),
@@ -1809,7 +1814,8 @@ export class Room implements FolderSession {
       msg.streaming = false;
       msg.doneTs = Date.now();
       if (!failed) this.turnEnd = `${turn.stopped ? '중단됨' : ended} · 도구 ${msg.tools?.length ?? 0}개 · 답 ${msg.text.length}자`;
-      if (!failed) this.applyDirectives(msg, item.review ? undefined : (delta.fresh.findLast((m) => m.author === item.askedBy) ?? delta.fresh.at(-1)));
+      // Cut off by a stop, a proposal may be half of one.
+      if (!failed) this.applyDirectives(msg, item.review ? undefined : (delta.fresh.findLast((m) => m.author === item.askedBy) ?? delta.fresh.at(-1)), !item.review && !turn.stopped);
       // Cancelled without a stop: some agents end their turn when a request is refused.
       if (!msg.text.trim() && turn.plan && !failed && !turn.stopped) msg.text = PLAN_SAID;
       if (!msg.text.trim() && !msg.reacted) msg.text = turn.stopped ? '(중단됨)' : ended === 'cancelled' ? '(요청이 거부돼서 여기서 멈췄어요. 대신 어떻게 할지 알려 주세요.)' : '(빈 응답)';
@@ -1852,7 +1858,8 @@ export class Room implements FolderSession {
     }
     if (failed || turn.stopped) return;
     if (msg.files && this.settings.autoReview && !item.review) this.enqueueReview({ authorId: profile.id, before: msg.files.before, after: msg.files.after });
-    const text = msg.text;
+    // An AI named in what it asks the user has not been called yet.
+    const text = msg.next?.ask ? msg.text.slice(0, -msg.next.ask.length) : msg.text;
     if (turn.leads && roleNow() === 'leader' && this.settings.mode === 'parallel') await this.takePlan(msg, turn);
     this.route(profile, roleNow(), text, msg, item);
   }

@@ -1,5 +1,8 @@
-// Emoji reactions and replies to one message. Agents have no buttons, so a line in an answer does it: "/react m12 👍" or
-// "/reply m12". That works for every kind of agent, with tools or without. The lines are taken out of the answer.
+// Emoji reactions, replies to one message, and what the user may want to say next. Agents have no buttons, so a line in an
+// answer does it: "/react m12 👍", "/reply m12" or "/next 지금 커밋할까요? | 커밋해 줘 | 화면부터 볼래". That works for every
+// kind of agent, with tools or without. The lines are taken out of the answer.
+import { plain } from './jobs';
+import type { Next } from './types';
 
 /** Offered in the window; agents may use any emoji. */
 export const QUICK_EMOJI = ['👍', '👎', '❤️', '😂', '🎉', '🔥', '👀', '🤔', '😮', '😢', '🙏', '✅'];
@@ -40,25 +43,61 @@ export interface Directives {
   /** `to` is a message's number; none means the message being answered. */
   reacts: { to?: number; emoji: string }[];
   reply?: number;
+  next?: Next;
+}
+
+/** Answers a question can offer, and how long one of them, or a proposal for the message box, may be. */
+const MAX_SAYS = 3;
+const MAX_SAY = 80;
+const MAX_NEXT = 200;
+
+/** Some agents copy the marks around the example too. */
+const NEXT = /^\s*`?\/next[ \t]+(\S.*?)`?\s*$/i;
+
+/** "question | answer | answer": something to decide. Without answers: what the user may want to say, for the message box. */
+function nextOf(line: string): Next | undefined {
+  const [first, ...rest] = line.split(/[|｜]/).map((x) => x.trim());
+  if (!rest.length) return first.length <= MAX_NEXT ? { say: [first] } : undefined;
+  return first ? { ask: first, say: [...new Set(rest)].filter((x) => x && x.length <= MAX_SAY).slice(0, MAX_SAYS) } : undefined;
+}
+
+/** The answer with its question as its last words, so that it stays in the conversation once the card is gone. */
+export function withAsk(text: string, ask: string): string {
+  if (text.endsWith(ask)) return text;
+  const at = text.lastIndexOf('\n') + 1;
+  // Asked in the answer already, in bold.
+  return plain(text.slice(at)).trim() === plain(ask) ? text.slice(0, at) + ask : `${text}\n\n${ask}`.trim();
+}
+
+/** And without it, while the card asks. An answer that is nothing else keeps it. */
+export function withoutAsk(text: string, ask: string): string {
+  return (text.endsWith(ask) && text.slice(0, -ask.length).trimEnd()) || text;
 }
 
 const FENCE = /^\s{0,3}(```+|~~~+)/;
 
 /**
- * Reads the "/react" and "/reply" lines of an answer; words after the emoji or the number stay as text. Lines in code
- * blocks, and ones that say something else, are left alone.
+ * Reads the "/react", "/reply" and "/next" lines of an answer; words after the emoji or the number stay as text. Lines in
+ * code blocks, and ones that say something else, are left alone.
  */
 export function directives(answer: string): Directives {
   const out: Directives = { text: answer, reacts: [] };
-  if (!/^[ \t]*\/re(act|ply)\b/im.test(answer)) return out;
+  if (!/^[ \t]*`?\/(react|reply|next)\b/im.test(answer)) return out;
   const kept: string[] = [];
   let fence = '';
   let took = false;
+  let any = false;
   for (const line of answer.split(/\r?\n/)) {
     const f = FENCE.exec(line)?.[1];
     if (f && !fence) fence = f;
     else if (f && f[0] === fence[0] && f.length >= fence.length) fence = '';
     else if (!fence) {
+      const next = NEXT.exec(line);
+      if (next) {
+        out.next ??= nextOf(next[1]);
+        took = any = true;
+        continue;
+      }
       const m = /^\s*\/(react|reply)(?:\s+\[?m?(\d{1,9})\]?(?=\s|$))?\s*(.*)$/i.exec(line);
       if (m) {
         const to = m[2] ? Number(m[2]) : undefined;
@@ -69,6 +108,7 @@ export function directives(answer: string): Directives {
           for (const emoji of list) out.reacts.push({ to, emoji });
           if (rest) kept.push(rest);
           took = !rest;
+          any = true;
           continue;
         }
       }
@@ -78,14 +118,14 @@ export function directives(answer: string): Directives {
     if (line.trim()) took = false;
     kept.push(line);
   }
-  if (out.reacts.length || out.reply !== undefined) out.text = kept.join('\n').trim();
+  if (any) out.text = kept.join('\n').trim();
   return out;
 }
 
 /** What to show of an answer still coming in: without its lines, and without one just being written. */
 export function shownSoFar(text: string): string {
   const at = text.lastIndexOf('\n') + 1;
-  const last = text.slice(at).trimStart().toLowerCase();
-  const begun = last.startsWith('/') && (['/react', '/reply'].some((c) => c.startsWith(last)) || /^\/re(act|ply)\s+\[?m?\d*\]?\s*$/.test(last));
+  const last = text.slice(at).trimStart().replace(/^`/, '').toLowerCase();
+  const begun = last.startsWith('/') && (['/react', '/reply', '/next'].some((c) => c.startsWith(last)) || /^\/(re(act|ply)\s+\[?m?\d*\]?\s*$|next\s)/.test(last));
   return directives(begun ? text.slice(0, at) : text).text;
 }

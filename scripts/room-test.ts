@@ -25,10 +25,10 @@ import { AGY_INSTALL_URL, missingProgram, resolveCommand } from '../src/core/pro
 import { initRepo } from '../src/server/envcheck';
 import { Terminals } from '../src/server/terminals';
 import { copyIntoTask } from '../src/core/hooks';
-import { directives, emojiOf, QUICK_EMOJI, shownSoFar } from '../src/core/reactions';
+import { directives, emojiOf, QUICK_EMOJI, shownSoFar, withAsk, withoutAsk } from '../src/core/reactions';
 import { Room } from '../src/core/room';
 import { callAt, callsIn } from '../src/core/mention';
-import { asksWith, canRetry, isOld, nowOf, oldOf } from '../src/core/now';
+import { asksWith, canRetry, isOld, nowOf, oldOf, proposing } from '../src/core/now';
 import { closeStep } from '../src/ui/closing';
 import { placeIn, type Place as FilePlace } from '../src/ui/place';
 import { closed as closedFile, MOST, moved, NONE, opened as openedFile, restored, tabNames } from '../src/ui/filetabs';
@@ -2646,6 +2646,63 @@ if (mine()) {
   old.reactAsUser('x', '👍');
   check(old.snapshot().messages.map((m) => m.n).join() === '1,9,10' && marks(old.snapshot().messages[0]) === '👍user', 'messages without a number get one', old.snapshot().messages.map((m) => m.n).join());
   await old.dispose();
+}
+
+// What the user may want to say next: a "/next" line at the end of an answer, a question with its answers or a proposal.
+if (mine()) {
+  console.log('\nWhat an answer proposes next');
+  const next = (x: string) => JSON.stringify(directives(x).next ?? null);
+  const card = directives('검색을 넣었어요.\r\n\r\n/next 지금 커밋할까요? | 커밋해 줘 | 화면부터 볼래');
+  check(card.text === '검색을 넣었어요.' && JSON.stringify(card.next) === '{"ask":"지금 커밋할까요?","say":["커밋해 줘","화면부터 볼래"]}', 'a question with its answers is read and taken out', JSON.stringify(card));
+  check(next('했어요.\n`/next 이제 정렬해 줘`') === '{"say":["이제 정렬해 줘"]}' && next('/next 하나 ｜ 둘 ｜ 둘 ｜ | 셋 | 넷 | 다섯') === '{"ask":"하나","say":["둘","셋","넷"]}', 'a proposal without a question is one for the message box; three answers at most, none twice', next('/next 하나 ｜ 둘 ｜ 둘 ｜ | 셋 | 넷 | 다섯'));
+  const long = '가'.repeat(90);
+  check(next(`/next 어때요? | ${long} | 좋아`) === '{"ask":"어때요?","say":["좋아"]}' && next(`/next ${long.repeat(3)}`) === 'null' && directives(`답\n/next ${long.repeat(3)}`).text === '답' && next('/next | 응') === 'null', 'what is too long for a button or the box is left out, and an answer to nothing');
+  const code = '이렇게 써요.\n```\n/next 질문 | 답\n```\n/nextjs 폴더예요.\n- /next 는 목록이에요.';
+  check(directives(code).text === code && next(code) === 'null' && next('/next 처음\n/next 나중') === '{"say":["처음"]}', 'code and other text stay; of two lines the first counts', directives(code).text);
+  check(['답\n/n', '답\n/next', '답\n/next 지금 커', '답\n`/next 지금 커밋할까요? | 커', '답\n/next 가 | 나\n'].every((x) => shownSoFar(x).trim() === '답') && shownSoFar('답\n/new') === '답\n/new', 'a line being written is not shown');
+  check(
+    [withAsk('했어요.', '할까요?'), withAsk('했어요. 할까요?', '할까요?'), withAsk('했어요.\n\n**할까요?**', '할까요?'), withAsk('', '할까요?')].map((x) => x.replace(/\n/g, '/')).join(' ') === '했어요.//할까요? 했어요. 할까요? 했어요.//할까요? 할까요?' &&
+      withoutAsk('했어요.\n\n할까요?', '할까요?') === '했어요.' && withoutAsk('할까요?', '할까요?') === '할까요?' && withoutAsk('했어요.', '할까요?') === '했어요.',
+    'the question ends the answer, once; without it the answer is as before, but never empty',
+  );
+
+  const g = gate();
+  const t = await makeRoom('next', { mode: 'lead', leaderId: 'a' }, {
+    a: async (_p, _r, n) => {
+      if (n === 4) await g.wait;
+      return ['넣었어요.\n\n/next @b에게 리뷰를 맡길까요? | 맡겨 줘 | 아니', '맡길게요. @b 봐 줘', '고쳤어요.\n/next 이제 정렬해 줘', '하는 중이에요.\n/next 이대로 | 그'][n - 1];
+    },
+    b: () => '좋아요.\n/next 더 볼까요? | 응 | 아니',
+  });
+  const snap = () => t.room.snapshot();
+  await t.post('검색을 넣어 줘');
+  const [m] = t.agentMsgs();
+  check(m.text === '넣었어요.\n\n@b에게 리뷰를 맡길까요?' && m.next?.say.join() === '맡겨 줘,아니' && proposing(snap())?.id === m.id && !t.drivers.b?.prompts.length, 'the question stays in the conversation, and an AI named in it is not called', JSON.stringify([m.text, m.next]));
+  const wait = nowOf(snap()).wait;
+  check(wait?.kind === 'question' && wait.text === '@b에게 리뷰를 맡길까요?' && t.drivers.a.prompts[0].includes('/next 지금 커밋할까요?'), 'the session waits with that question; the agents are told how to ask', JSON.stringify(wait));
+  await t.post('맡겨 줘');
+  const said = t.agentMsgs();
+  check(fmt(said) === 'a → a → b → a' && t.drivers.a.prompts[2].includes('좋아요.\n\n더 볼까요?'), 'another agent gets the question with the answer', fmt(said));
+  check(proposing(snap())?.next?.say.join() === '이제 정렬해 줘' && !proposing(snap())!.next!.ask && !nowOf(snap()).wait && said[3].text === '고쳤어요.', 'only the last answer proposes, and a proposal is nothing to wait for', JSON.stringify(proposing(snap())?.next));
+  const perm = { id: 'p', agentId: 'a', title: 'x', options: [] } as never;
+  const job = (state: string) => ({ ...snap(), messages: [{ ...m, job: { state } as unknown as Job }, ...snap().messages] });
+  check(!proposing({ ...snap(), permissions: [perm] }) && !proposing({ ...snap(), activeAgentId: 'b' }) && !proposing({ ...snap(), queue: ['b'] }) && !proposing(job('ready')) && !!proposing(job('merged')), 'not while a command or a job waits for the user, or somebody is at work');
+  t.room.postUser('더 해 줘');
+  await until(() => t.drivers.a.prompts.length === 4, 'a starts');
+  check(!proposing(snap()), 'the user has said something: it is gone');
+  t.room.stop();
+  g.open();
+  await t.settled();
+  const cut = t.agentMsgs().at(-1)!;
+  check(!cut.next && !cut.text.includes('/next') && !proposing(snap()), 'one that was stopped proposes nothing', JSON.stringify([cut.text, cut.next]));
+  await t.room.dispose();
+
+  // An answer to another agent, and a review, are not for the user.
+  let got = '';
+  const u = await makeRoom('nextAsk', { mode: 'lead', leaderId: 'a' }, { a: async () => ((got = await u.room.askAgent('a', 'b', '괜찮아?')), '고마워.'), b: () => '괜찮아.\n/next 더 볼까? | 응' });
+  await u.post('물어봐');
+  check(got === '괜찮아.\n\n더 볼까?' && u.agentMsgs().every((x) => !x.next), 'what one agent asks another goes to that one', got);
+  await u.room.dispose();
 }
 
 if (mine()) {
