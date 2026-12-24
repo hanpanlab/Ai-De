@@ -180,13 +180,14 @@ export class ApiDriver implements AgentDriver {
     }
   }
 
+  /** Also in the middle of an answer, when the room asks: it waits for the end of it by itself. */
   canCompact(): boolean {
-    return !this.busy && this.history().length > 0;
+    return this.history().length > 0;
   }
 
   /** The model sums up the conversation so far, and only that is kept of it. */
   async compact(): Promise<boolean> {
-    if (!this.canCompact()) throw new Error('지금은 줄일 수 없어요');
+    if (this.busy || !this.canCompact()) throw new Error('지금은 줄일 수 없어요');
     const history = this.history();
     const role = this.role;
     let said = '';

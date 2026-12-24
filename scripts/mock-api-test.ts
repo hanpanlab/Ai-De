@@ -69,7 +69,7 @@ const server = http.createServer(async (req, res) => {
       const thinking = JSON.stringify(body.messages).includes('THINK_TEST') ? { reasoning_content: '생각한 내용' } : {};
       res.end(JSON.stringify({ choices: [{ finish_reason: 'tool_calls', message: { role: 'assistant', content: null, ...thinking, tool_calls: [call] } }] }));
     } else {
-      res.end(JSON.stringify({ choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: `도구 결과: ${String(last.content).slice(0, 80)}` } }] }));
+      res.end(JSON.stringify({ choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: `도구 결과: ${String(last.content).slice(0, 80)}` } }], usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 } }));
     }
     return;
   }
@@ -171,7 +171,9 @@ for (const apiFormat of ['openai', 'anthropic'] as const) {
   const d = new ApiDriver(p, dir, getSecret, noop);
   await d.setRole('leader');
   const empty = d.canCompact();
-  await d.prompt('파인애플 하나', events([]));
+  // The room asks when the usage comes, in the middle of the answer: the button is there or not by what it hears then.
+  const during: boolean[] = [];
+  await d.prompt('파인애플 하나', { ...events([]), onUsage: () => during.push(d.canCompact()) });
   await d.prompt('파인애플 둘', events([]));
   const last = (): any[] => (apiFormat === 'openai' ? seen.openai.at(-1).messages.filter((m: any) => m.role !== 'system') : seen.anthropic.at(-1)!.body.messages);
   d.profile = { ...p, model: 'refuse' };
@@ -185,6 +187,7 @@ for (const apiFormat of ['openai', 'anthropic'] as const) {
   const text = JSON.stringify(last());
   check(`${apiFormat}: 줄이면 앞의 대화 대신 요약만 보냄`, !empty && ok && !text.includes('파인애플') && text.includes('네가 요약한 것') && last()[1].role === 'assistant' && JSON.stringify(last()[2]).includes('그다음'), text.slice(0, 200));
   check(`${apiFormat}: 줄이지 못하면 대화가 그대로 남음`, !!why && kept === 8, `${why} ${kept}`);
+  check(`${apiFormat}: 답하는 중에 사용량을 알릴 때도 줄일 수 있다고 함`, during.length > 0 && during.every(Boolean), `${during}`);
   check(`${apiFormat}: 줄이는 동안 또 줄이지 않음`, /지금은 줄일 수 없어요/.test(twice), twice);
 }
 
