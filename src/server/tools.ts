@@ -80,11 +80,20 @@ export class Tools {
   /** What each program said its version is, by its file. */
   private versions = new Map<string, string | undefined>();
 
-  /** Which programs are on this PC. */
+  /** What was found last. Looking takes every folder of PATH for every program, and holds up the server for so long. */
+  private found?: ToolState;
+  /** Counts the installs that ended: what was looked up before one is old. */
+  private ended = 0;
+
+  /** Which programs are on this PC, as of the last look or install. */
   list(): ToolState {
+    return (this.found ??= this.stateOf(cliProgram));
+  }
+
+  private stateOf(find: (id: ToolId) => string | undefined): ToolState {
     const out = {} as ToolState;
     for (const id of Object.keys(TOOLS) as ToolId[]) {
-      const file = cliProgram(id);
+      const file = find(id);
       const version = file && this.versions.get(file);
       const min = TOOLS[id].min;
       out[id] = { cli: !!file, version, old: (!!min && !!version && olderThan(version, min)) || undefined, app: appCopy(id)?.version };
@@ -92,17 +101,20 @@ export class Tools {
     return out;
   }
 
-  /** Asks the programs that need a lowest version for theirs, and says what there is. */
+  /** Looks for the programs again, asks those that need a lowest version for theirs, and says what there is. */
   async look(): Promise<ToolState> {
+    const { ended } = this;
     // One updated outside the app meanwhile starts by the same .cmd as before.
     forgetVersions(true);
-    await Promise.all(
-      (Object.keys(TOOLS) as ToolId[]).map(async (id) => {
-        const file = TOOLS[id].min ? cliProgram(id) : undefined;
-        if (file) this.versions.set(file, await programVersion(file));
-      }),
-    );
-    return this.list();
+    const files = new Map<ToolId, string | undefined>();
+    for (const id of Object.keys(TOOLS) as ToolId[]) {
+      files.set(id, cliProgram(id));
+      // Others get their turn between two programs.
+      await new Promise((r) => setImmediate(r));
+    }
+    await Promise.all([...files].map(async ([id, file]) => file && TOOLS[id].min && this.versions.set(file, await programVersion(file))));
+    if (ended !== this.ended) return this.list();
+    return (this.found = this.stateOf((id) => files.get(id)));
   }
 
   installs(): InstallInfo[] {
@@ -124,6 +136,8 @@ export class Tools {
     const end = (state: InstallInfo['state'], error?: string) => {
       run.info = { ...run.info, state, error };
       run.child = undefined;
+      this.ended++;
+      this.found = undefined;
       this.changed(run.info);
     };
     run.over = (app ? this.fromNpm(id, npm!.pkg, npm!.bin, run) : this.official(id, run)).then(

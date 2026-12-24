@@ -138,9 +138,10 @@ async function startedTwice(gap: number | 'closing') {
     for (let i = 0; i < 150 && !(await call(first, 'state')).result?.room; i++) await sleep(100);
     // A window connects, the agent starts, the window goes: the server closes 20 s later.
     const window = new AbortController();
-    await fetch(`http://127.0.0.1:${first.port}/api/events?t=${first.token}`, { signal: window.signal });
+    const held = await fetch(`http://127.0.0.1:${first.port}/api/events?t=${first.token}`, { signal: window.signal });
     await call(first, 'room.post', { text: '@fake 안녕' });
     await sleep(1500);
+    if (!held.ok) throw new Error('the window could not connect');
     window.abort();
     for (let i = 0; i < 600 && !said.includes('종료해요'); i++) await sleep(50);
     answered = (await call(first, 'ping')).ok === true;
@@ -380,7 +381,9 @@ try {
   // 14. Two windows closed at the same moment: the second is the last one, though the first is still there.
   {
     const windows = [new AbortController(), new AbortController()];
-    for (const [i, w] of windows.entries()) await fetch(`http://127.0.0.1:${port}/api/events?t=${token}&w=win${i}`, { signal: w.signal });
+    // Held: one that nothing refers to any more is closed when memory is cleaned up, and its window with it.
+    const open: Response[] = [];
+    for (const [i, w] of windows.entries()) open.push(await fetch(`http://127.0.0.1:${port}/api/events?t=${token}&w=win${i}`, { signal: w.signal }));
     // The one above may take a moment to be gone.
     await sleep(300);
     const said = [];
@@ -389,6 +392,7 @@ try {
     await api('app.stays', { win: 'win0' });
     const other = (await api('app.closing', { win: 'win1' })).result?.keep;
     check(other === false, 'once the user has said no in the first, the second is not the last any more', String(other));
+    check(open.length === 2 && open.every((r) => r.ok), 'both windows were there');
     for (const w of windows) w.abort();
   }
 

@@ -9,8 +9,16 @@ export const setsLineEnds = (files: string[]): boolean => files.some((f) => /(^|
 /** Whether a request speaks of line endings: then what became of them was asked for. */
 export const asksLineEnds = (text: string): boolean => /줄\s?바꿈|개행|줄\s?끝|\b(cr)?lf\b|\beol\b|line[ -]?(ending|break)|newline/i.test(text);
 
-/** Whether an agent says that it changed them on purpose: more narrowly, for "줄바꿈" may as well be about a screen. */
-export const saysLineEnds = (text: string): boolean => /\b(cr)?lf\b|\beol\b|line[ -]?ending|(줄\s?바꿈|개행)\s?(문자|형식|방식|코드)/i.test(text);
+const KIND = String.raw`(?:\b(?:cr)?lf\b|(?:줄\s?바꿈|개행)\s?(?:문자|형식|방식|코드))`;
+const DID = String.raw`(?:바꿨|바꾸었|바꾼|바꿈|바꿉|바꿀게|바꿔서|바꿔\s?[놨놓뒀둔썼]|맞췄|맞춘|맞춰서|맞춰\s?[놨놓뒀둔]|고쳤|(?:변환|통일|전환|저장)(?:했|한|함|합|할게|해서|해\s?[놨놓뒀둔]|(?=\s*(?:[.,)]|$))))(?!을|다면|으면|는지)`;
+/** An agent's own doing: "바꿨어" or "converted to LF", not "바뀌었어" or "was converted". */
+const MEANT = [new RegExp(`${KIND}.{0,30}?${DID}`, 'i'), /(?<!\b(?:is|are|was|were|been|be|got|gets)\s(?:\w+\s)?)\b(?:convert|chang|normali[sz]|switch)(?:ed|ing)\b.{0,60}\b(?:(?:cr)?lf|line[ -]?endings?|eol)\b/i];
+const NOT_MEANT = /돌려|되돌|원래대로|실수|모르게|저절로|자동으로|\b(?:may|might|could|would|if|not|never|accident\w*|restor\w*|revert\w*)\b|n't\b/i;
+/**
+ * Whether an agent says that it changed them on purpose. One that only speaks of them, or warns that they may have changed,
+ * did not mean to, and it speaks of them a lot once it was told that the app gave them back.
+ */
+export const saysLineEnds = (text: string): boolean => text.split(/(?<=[.!?])\s+|\n/).some((s) => MEANT.some((m) => m.test(s)) && !NOT_MEANT.test(s));
 
 /** Changed files with more changed than their line endings, and those too. `numstat`: git's `--numstat -z` of the change, with these options more; '' when it failed. */
 export async function turnedOver(numstat: (...more: string[]) => Promise<string>): Promise<string[]> {

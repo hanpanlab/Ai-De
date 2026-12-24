@@ -176,11 +176,13 @@ if (mine()) {
   for (const [what, fn] of [['merge', () => t.room.mergeTask(whole.id)], ['discard', () => t.room.discardTask(whole.id)], ['follow-up', () => t.room.followUpTask(whole.id, 'x')], ['sync', () => t.room.syncTask(whole.id)], ['PR', () => t.room.beginPr(whole.id)]] as const)
     check((await refusal(fn)).includes('카드에서 정해'), `the tab leaves it to the card: ${what}`);
   check((await t.room.taskDiff(whole.id)).includes('due.ts'), 'its changes can be looked at');
+  t.room.updateSettings({ hooks: { copy: [], setup: '', check: '', postMerge: 'cd .', dev: '' } });
   check((await t.room.jobs.merge(id)) === true && t.job().state === 'merged', 'the user puts it in the project');
   check(read(t.dir, 'due.ts') === 'export const due = 1;\n' && !!read(t.dir, 'find.ts') && read(t.dir, 'main.ts')!.includes('connected') && !(await G.hasChanges(t.dir)), 'then the project has it all');
   const s = t.room.snapshot();
   check(s.tasks.every((x) => x.status === 'merged' && !existsSync(x.worktree)) && !git(t.dir, 'branch', '--list', 'ai-de/*').trim(), 'folders and branches are gone', git(t.dir, 'branch', '--list', 'ai-de/*'));
-  check(news().length === 1 && news()[0].includes('「할 일 앱 다듬기」 결과를 프로젝트에 합쳤어요'), 'one notice says so', news().join(' | '));
+  await until(() => news().length > 1, 'the command after it is done', 20000);
+  check(news().length === 2 && news()[0].includes('「할 일 앱 다듬기」 결과를 프로젝트에 합쳤어요') && news()[1].includes('병합 후 명령'), 'one notice says so, before the one of the command after it', news().join(' | '));
   await t.post('고마워');
   const now = t.kinds('main').at(-1)!.prompt;
   check(now.includes('다 됐어요') && now.includes('합쳤어요') && !now.includes('[나눠 맡긴 일]') && !now.includes('LGTM'), 'the leader hears in the conversation how it ended', now.slice(-600));

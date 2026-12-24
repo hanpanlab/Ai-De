@@ -208,6 +208,10 @@ interface QueueItem {
   agentId: string;
   /** The message that called it, the first of them when more came while it waited: that one is never left out as old. */
   about?: ChatMessage;
+  /** What the user sent it while it waited: its turn answers that too. */
+  more?: ChatMessage[];
+  /** The user's message it all began with, when another agent or a review calls. */
+  round?: ChatMessage;
   /** "user", an agent id, or "review" for automatic reviews (no advisor-return routing). */
   askedBy?: string;
   review?: ReviewRequest;
@@ -282,7 +286,7 @@ interface Turn {
   after?: string | null;
   /** The user's message it answers. */
   round?: ChatMessage;
-  /** More of the user's messages, sent while it began and answered with it. */
+  /** More of the user's messages that it answers, sent while it waited or began. */
   also?: ChatMessage[];
   /** The project's files are asked for, for this turn to change; false when it was stopped first. */
   files?: Promise<boolean>;
@@ -1293,6 +1297,7 @@ export class Room implements FolderSession {
     const waiting = this.queue.find((q) => q.agentId === item.agentId && !!q.review === !!item.review);
     if (waiting) {
       if (!item.open) waiting.open = undefined;
+      if (item.about?.author === 'user' && item.about !== waiting.about) (waiting.more ??= []).push(item.about);
       return false;
     }
     this.queue.push(item);
@@ -1818,7 +1823,7 @@ export class Room implements FolderSession {
       out += this.reactionNews(profile.id, [...history, ...delta]);
       const ends = this.endsNews.get(profile.id);
       if (ends)
-        out += `[줄바꿈] 네가 지난 차례에 고친 파일의 줄바꿈이 통째로 바뀌어 있어서 Ai-De가 원래대로 돌려놨어: ${ends.slice(0, 10).join(', ')}${ends.length > 10 ? ` 외 ${ends.length - 10}개` : ''}. 일부러 바꾸는 거면 답에 LF나 CRLF로 바꾼다고 적어. 그러면 그대로 둬.\n`;
+        out += `[줄바꿈] 네가 지난 차례에 고친 파일의 줄바꿈이 통째로 바뀌어 있어서 Ai-De가 원래대로 돌려놨어: ${ends.slice(0, 10).join(', ')}${ends.length > 10 ? ` 외 ${ends.length - 10}개` : ''}. 일부러 바꾸는 거면 답에 "줄바꿈을 LF로 바꿨어"처럼 적어. 그러면 그대로 둬.\n`;
     }
     if (extra) out += extra;
     out += `(지금 네 역할: ${role === 'leader' ? '리더/실행 담당' : role === 'advisor' ? '자문 - 수정 금지' : '작업자'})`;
@@ -1844,8 +1849,8 @@ export class Room implements FolderSession {
     this.activeDriver = driver;
     this.step = 'saving';
     this.emitStatus();
-    // The message this turn is about: another one may be sent while the point is saved.
-    const round = this.roundUser;
+    // The user's message this turn is about, which need not be the last one: others may be waiting their turn.
+    const round = item.about?.author === 'user' ? item.about : (item.round ?? this.roundUser);
     if (role === 'leader' && !asksFirst(profile) && !(await this.takeFiles(turn))) return;
     turn.edits = this.folder.edits;
     turn.before = await this.snap(`@${profile.id} 차례 전`);
@@ -1855,6 +1860,7 @@ export class Room implements FolderSession {
       round.checkpoint = turn.before;
       this.emitMessage(round, true);
     }
+    this.alsoAnswers(turn, item.more);
     if (turn.stopped) return;
     // Start the session before writing the prompt: a new one (after a crash, a kill or a settings change) needs the
     // introduction and recent history again. A stop during a slow start ends the turn before anything is sent.
@@ -1881,8 +1887,7 @@ export class Room implements FolderSession {
     if (within.length) {
       this.queue = this.queue.filter((q) => !within.includes(q));
       this.emitStatus();
-      turn.also = within.map((q) => q.about!).filter((m) => m.author === 'user' && !m.checkpoint);
-      if (turn.before) for (const m of turn.also) (m.checkpoint = turn.before), this.emitMessage(m, true);
+      this.alsoAnswers(turn, within.flatMap((q) => [q.about!, ...(q.more ?? [])]));
     }
     const intro = { was: this.introduced.has(profile.id), ins: this.insSeen.get(profile.id), role: this.roleSeen.get(profile.id) };
     // A review is an extra turn: the room's new messages are context only and stay unread for the reviewer's own turn.
@@ -1983,7 +1988,7 @@ export class Room implements FolderSession {
       }
     }
     if (failed || turn.stopped) return;
-    if (msg.files && this.settings.autoReview && !item.review) this.enqueueReview({ authorId: profile.id, before: msg.files.before, after: msg.files.after });
+    if (msg.files && this.settings.autoReview && !item.review) this.enqueueReview({ authorId: profile.id, before: msg.files.before, after: msg.files.after }, turn.round);
     // An AI named in what it asks the user has not been called yet.
     const text = msg.next?.ask ? msg.text.slice(0, -msg.next.ask.length) : msg.text;
     if (turn.leads && roleNow() === 'leader' && this.settings.mode === 'parallel') await this.takePlan(msg, turn);
@@ -2015,11 +2020,24 @@ export class Room implements FolderSession {
   /** The user's message whose answers have changed no files yet: its checkpoint moves on past what other sessions change. */
   private fresh?: { m: ChatMessage; edits: number };
 
+  /** The turn answers these too: those that nothing has answered yet are undone to where it began. */
+  private alsoAnswers(turn: Turn, more: ChatMessage[] = []): void {
+    for (const m of more) {
+      if (m.author !== 'user' || m === turn.round || turn.also?.includes(m)) continue;
+      (turn.also ??= []).push(m);
+      if (!turn.before || m.checkpoint) continue;
+      m.checkpoint = turn.before;
+      this.emitMessage(m, true);
+    }
+  }
+
   /** Without a checkpoint there is nothing to go back to: the one from before would undo what the others did. */
   private beginAt(turn: Turn, checkpoint: string | null | undefined): void {
+    const was = turn.before;
     turn.edits = this.folder.edits;
     turn.before = checkpoint;
-    for (const m of turn.also ?? []) (m.checkpoint = checkpoint ?? undefined), this.emitMessage(m, true);
+    // One an earlier turn answered keeps the point from before that.
+    for (const m of turn.also ?? []) if (m.checkpoint === was) (m.checkpoint = checkpoint ?? undefined), this.emitMessage(m, true);
     if (!turn.round || this.fresh?.m !== turn.round) return;
     this.fresh.edits = turn.edits;
     turn.round.checkpoint = checkpoint ?? undefined;
@@ -2171,14 +2189,14 @@ export class Room implements FolderSession {
   }
 
   /** Puts a review of the author's changes at the front of the queue. */
-  private enqueueReview(review: ReviewRequest): void {
+  private enqueueReview(review: ReviewRequest, round?: ChatMessage): void {
     if (this.reviewsLeft <= 0) return;
     const reviewer = this.pickReviewer(review.authorId);
     if (!reviewer) return;
     // A review is a turn of its own; a turn the reviewer already has waiting keeps its place and its purpose.
     if (this.queued(reviewer, true) || this.hopsLeft <= 0) return;
     this.hopsLeft--;
-    this.queue.unshift({ agentId: reviewer, askedBy: 'review', review });
+    this.queue.unshift({ agentId: reviewer, askedBy: 'review', review, round });
     this.reviewsLeft--;
     this.emitStatus();
   }
@@ -2367,7 +2385,7 @@ export class Room implements FolderSession {
       // The card says it better.
       msg.text = said.rest.trim() || PLAN_SAID;
     }
-    await this.jobs.propose(msg, turn.plan ?? planFromLines(lines), this.roundUser?.text ?? '');
+    await this.jobs.propose(msg, turn.plan ?? planFromLines(lines), [turn.round, ...(turn.also ?? [])].flatMap((m) => m?.text ?? []).join('\n\n'));
   }
 
   /** `text`: as the agent wrote it (a plan's lines leave the message). */
@@ -2398,7 +2416,7 @@ export class Room implements FolderSession {
         return;
       }
       this.hopsLeft--;
-      this.enqueue(t);
+      this.enqueue({ ...t, round: this.turn?.round });
     }
   }
 

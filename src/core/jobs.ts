@@ -1164,9 +1164,10 @@ export class Jobs {
       }
       j.state = 'merged';
       this.save(j);
-      await this.tidy();
+      // Said before anything else is waited for: the command after a merge runs already, and tells when it is done.
       const s = j.size;
       this.h.say(`「${j.title}」 결과를 프로젝트에 합쳤어요.${s ? ` 파일 ${s.files}개, ${s.added}줄 추가, ${s.removed}줄 삭제.` : ''}`);
+      await this.tidy();
       return true;
     });
     at.over = run.catch(() => undefined);

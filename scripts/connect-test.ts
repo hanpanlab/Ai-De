@@ -243,6 +243,17 @@ if (process.platform === 'win32') {
   check((await tools.look()).codex.version === '0.200.0' && cx.env.CODEX_PATH === path.join(bin, 'codex.exe') && /codex-acp\.mjs$/.test(cx.args[0]) && existsSync(cx.args[0]), 'a Codex elsewhere on PATH is used, through its adapter', `${cx.args[0]} ${cx.env.CODEX_PATH}`);
   check(!cx.shell && (await tooOld('$codex')) === undefined, 'and one new enough is started');
 
+  // The window is told of them at every step: looking again each time held the app up.
+  const listed = tools.list();
+  renameSync(path.join(bin, 'codex.exe'), path.join(bin, 'codex.away'));
+  const kept = tools.list().codex.cli;
+  let turns = 0;
+  const others = setInterval(() => turns++, 0);
+  const looked = await tools.look();
+  clearInterval(others);
+  check(tools.list() === looked && listed.codex.cli && kept && !looked.codex.cli && turns > 2, 'what is on the PC is looked for when asked to, and others get their turn meanwhile', `${kept} ${looked.codex.cli} ${turns}`);
+  renameSync(path.join(bin, 'codex.away'), path.join(bin, 'codex.exe'));
+
   // npm's own command file on PATH, as npm writes it.
   const npmBin = path.join(base, 'npm-global');
   const pkg = path.join(npmBin, 'node_modules', '@anthropic-ai', 'claude-code');

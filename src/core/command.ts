@@ -655,6 +655,8 @@ export function readCommand(whole: string, cwd: string, temp: string[] = [], bes
     if (careful.length) facts.push({ level: 'careful', text: '인터넷에 연결해요' });
     careful.push('network');
   }
+  // Said on the card's first line, what is wiped still needs a word on whether it can come back.
+  if (careful[0] === 'data') facts.unshift({ level: 'careful', text: '지운 데이터는 되돌리기로 못 살려요' });
   const far = reaches(`${command}\n${beside}`, cwd, temp, runs.programs);
   const out = far.other !== undefined;
   if (careful.includes('delete') && (out || far.temp)) facts.unshift({ level: 'careful', text: '작업 폴더 밖에서 지운 건 되돌리기로 못 살려요' });

@@ -81,6 +81,8 @@ check(read('npm run x', 'url: https://registry.example.com').careful.join() === 
 const rm = read('rm -rf /c/Users/me/AppData/Local/Temp/tmp.x; git status');
 check(rm.wants === '파일을 지우려고 해요' && rm.facts[0].text === '작업 폴더 밖에서 지운 건 되돌리기로 못 살려요' && rm.facts[0].level === 'careful' && !facts('rm -rf /c/Users/me/AppData/Local/Temp/tmp.x').includes('파일을 지워요'), "a deletion outside the folder says that restoring won't bring it back, and nothing twice", JSON.stringify(rm));
 check(facts('rm a.txt') === '' && facts('rm a.txt && git push') === '인터넷이나 다른 컴퓨터로 내보내요', 'the first line names one thing to be careful with, the rest is listed', facts('rm a.txt && git push'));
+const wiped = '지운 데이터는 되돌리기로 못 살려요';
+check(facts('docker compose down -v').startsWith(wiped) && read('docker compose down -v').facts[0].level === 'careful' && !facts('rm a.txt && docker compose down -v').includes(wiped) && facts('rm a.txt && docker compose down -v').includes('저장된 데이터를 지워요. 되돌리기로 못 살려요'), 'wiped data does not come back, said once, wherever it stands', facts('docker compose down -v'));
 const edge = read('T=$(mktemp -d)\n"/c/Program Files/Microsoft/Edge/Application/msedge.exe" x\nnode "$T/a.js"');
 check(edge.wants === '명령을 실행하려고 해요' && edge.facts.map((f) => `${f.level}:${f.text}`).join() === 'note:임시 폴더를 써요,note:프로그램 실행: Edge 브라우저, Node', 'programs and the temporary folder are named', JSON.stringify(edge));
 check(facts('cat ~/.ssh/config').endsWith('작업 폴더 밖에 접근해요: ~/.ssh/config'), 'the place outside is named whole', facts('cat ~/.ssh/config'));
