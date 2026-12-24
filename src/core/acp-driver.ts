@@ -66,7 +66,7 @@ function inWords(name: string, e: any): any {
   const brief =
     sessionLost(e) || /\bexited\b/i.test(said)
       ? `${name}의 프로그램이 꺼져서 답을 끝내지 못했어요.`
-      : /\blimit\b|quota|\b429\b|too many requests/i.test(said)
+      : /quota|\b429\b|too many requests|\blimit\b/i.test(said) && !/context|token|too long/i.test(said)
         ? `${name}의 사용 한도에 걸렸어요.`
         : `${name}이(가) 답을 끝내지 못했어요.`;
   return inShort(e, brief, said.replace(/^session\/prompt: /, ''));
