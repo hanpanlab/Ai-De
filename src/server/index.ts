@@ -656,6 +656,7 @@ const actions: Record<string, Handler> = {
   'task.reveal': (b) => app.taskReveal(String(b.id), String(b.rel ?? '')),
   'task.cancel': (b) => app.taskRoom(String(b.id), at(b)).cancelTask(String(b.id)),
   'task.merge': (b) => app.taskRoom(String(b.id), at(b)).mergeTask(String(b.id), { skipCheck: b.skipCheck === true, dropUncommitted: b.dropUncommitted === true }),
+  'hooks.offer': async (b) => (await at(b).offerCheck()) ?? null,
   'task.check': (b) => app.taskRoom(String(b.id), at(b)).checkTask(String(b.id)),
   'task.discard': (b) => app.taskRoom(String(b.id), at(b)).discardTask(String(b.id)),
   'task.diff': async (b) => ({ diff: await at(b).taskDiff(String(b.id)) }),
@@ -663,7 +664,7 @@ const actions: Record<string, Handler> = {
   'task.sync': (b) => app.taskRoom(String(b.id), at(b)).syncTask(String(b.id)),
   'schedule.run': async (b) => (await at(b).runScheduleNow(String(b.id ?? ''))).map((t) => t.id),
   // What the user decides on the card of a job the leader split; `at` is a part's place in it, or 'whole'.
-  'job.start': (b) => at(b).jobs.start(String(b.id), b.parts, b.commit === true),
+  'job.start': (b) => at(b).jobs.start(String(b.id), b.parts, b.commit === true, b.check === true),
   'job.alone': (b) => at(b).jobs.alone(String(b.id)),
   'job.again': (b) => at(b).jobs.again(String(b.id), b.at, b.leader === true),
   'job.skip': (b) => at(b).jobs.skip(String(b.id), b.at),

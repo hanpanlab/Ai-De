@@ -718,6 +718,8 @@ kbd { font: 12px var(--mono); background: var(--panel-2); border: 1px solid var(
 .orc .say .add { color: var(--ok); }
 .orc .say .del { color: var(--err); }
 .orc .say .left { margin: 2px 0 0; padding-left: 18px; }
+.orc .say .take-up { display: block; margin: 7px 0 2px; }
+.orc .say code { font: 12px var(--mono); }
 .orc .say .commit { display: flex; align-items: flex-start; gap: 7px; margin-top: 8px; color: var(--text); cursor: pointer; }
 .orc .say .commit input { margin-top: 3px; }
 .orc .say .commit small { display: block; color: var(--text-3); font-size: 12px; }

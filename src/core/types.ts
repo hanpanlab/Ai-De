@@ -245,6 +245,8 @@ export interface Job {
   base?: string;
   /** While planned: the project's files not committed yet, which the parts would not have. */
   dirty?: { total: number; names: string[] };
+  /** While planned, in a project without a check command: what it could be checked with. */
+  offer?: CheckOffer;
   /** Why it stopped, or something to know about it. */
   note?: string;
   /** Time it has taken: finished stretches, and when the one under way began. */
@@ -459,6 +461,12 @@ export interface TaskCheck {
   command: string;
   /** The end of what the command printed. */
   output: string;
+}
+
+/** The project's own tests as a check command, with the command that makes a fresh folder ready for them ('' for none). */
+export interface CheckOffer {
+  setup: string;
+  check: string;
 }
 
 /** Commands and files for task folders, set per project by the user (kept in the app's data, never read from the repository). */

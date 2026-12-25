@@ -6,7 +6,8 @@ import path from 'node:path';
 import type { Checkpoints } from './checkpoints';
 import { onlyReads, readCommand, type CommandReading } from './command';
 import * as G from './git';
-import { cleanHooks, copyIntoTask, failText, runHook, type HookResult } from './hooks';
+import { offerCheck } from './checkoffer';
+import { cleanHooks, copyIntoTask, EMPTY_HOOKS, failText, runHook, type HookResult } from './hooks';
 import { ProjectFolder, type FolderSession } from './folder';
 import { asksLineEnds, saysLineEnds } from './lineends';
 import { callAt, callsIn, type Call } from './mention';
@@ -25,6 +26,7 @@ import {
   type AgentProfile,
   type Attachment,
   type ChatMessage,
+  type CheckOffer,
   type DiffComment,
   type DriverEvents,
   type FileChange,
@@ -2691,6 +2693,11 @@ export class Room implements FolderSession {
         void this.pump();
       },
       dirty: () => G.changedPaths(this.projectDir),
+      offerCheck: () => this.offerCheck(),
+      takeCheck: (offer) => {
+        const own = this.settings.hooks ?? EMPTY_HOOKS;
+        if (!own.check) this.updateSettings({ hooks: { ...own, setup: own.setup || offer.setup, check: offer.check } });
+      },
       uncommitted: () => G.changedInside(this.projectDir),
       commitProject: async () => {
         const alone = () => {
@@ -3617,6 +3624,13 @@ export class Room implements FolderSession {
     } finally {
       this.noteLeftover(t, await G.removeWorktree(this.projectDir, at.worktree));
     }
+  }
+
+  /** What the project could be checked with, for one without a check command. A setup command it has is not offered another. */
+  async offerCheck(): Promise<CheckOffer | undefined> {
+    if (this.settings.hooks?.check || !this.gitRepo) return undefined;
+    const offer = await offerCheck(this.projectDir);
+    return offer && this.settings.hooks?.setup ? { ...offer, setup: '' } : offer;
   }
 
   /** The check command on demand, in a finished task's folder. */

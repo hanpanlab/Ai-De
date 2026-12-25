@@ -1,12 +1,12 @@
 // The card of a goal the leader split (「리더에게 맡기기」): the plan to say yes to, how the parts go, what to do about one that
 // is stuck, and the last decision. One card, which changes in place; see src/core/jobs.ts for what happens behind it.
 import { useEffect, useState, type ReactNode } from 'react';
-import { jobParts, partGoing, partSays, plain, stuckParts, testsPassed } from '../core/jobs';
+import { jobParts, partGoing, partSays, plain, stillLetBe, stuckParts, testsPassed } from '../core/jobs';
 import type { ChatMessage, Job, JobPart, TaskInfo } from '../core/types';
 import { call } from './api';
 import { Icon } from './icons';
 import { nth, onlyReviews } from '../core/twins';
-import { agentIcon, agentsIn, Avatar, DiffView, leaderOf, membersOf, object, profileOf, useApp, useDraft, useOneAtATime } from './util';
+import { agentIcon, agentsIn, Avatar, DiffView, leaderOf, membersOf, object, offerDraft, profileOf, sendUiCommand, useApp, useDraft, useOneAtATime } from './util';
 
 const COUNT = ['', '', '둘이', '셋이', '넷이', '다섯이', '여섯이'];
 
@@ -94,6 +94,8 @@ function PlanCard({ j }: { j: Job }) {
   const items = edited ?? j.parts.map((p, at): Edit => ({ at, title: p.title, work: p.work, done: p.done, agentId: p.agentId }));
   const [open, setOpen] = useState<number | null>(null);
   const [commit, setCommit] = useState(false);
+  const [check, setCheck] = useState(false);
+  const offer = state.room!.settings.hooks?.check ? undefined : j.offer;
   const [busy, once] = useOneAtATime();
   const set = (at: number, patch: Partial<Edit>) => setEdited(items.map((x) => (x.at === at ? { ...x, ...patch } : x)));
   const who = new Set(items.map((x) => x.agentId)).size;
@@ -178,6 +180,22 @@ function PlanCard({ j }: { j: Job }) {
             </span>
           </label>
         )}
+        {offer && (
+          <label className="commit">
+            <input type="checkbox" checked={check} disabled={busy} onChange={(e) => setCheck(e.target.checked)} />
+            <span>
+              작업이 끝날 때마다 <code>{offer.check}</code>로 확인하기
+              <small>
+                {offer.setup && (
+                  <>
+                    새 작업 폴더에서 <code>{offer.setup}</code> 명령부터 실행해요.{' '}
+                  </>
+                )}
+                작업 탭에 저장되고, 거기서 바꿀 수 있어요.
+              </small>
+            </span>
+          </label>
+        )}
         {j.note && <div className="warn">{j.note}</div>}
       </div>
       <div className="acts2">
@@ -186,7 +204,7 @@ function PlanCard({ j }: { j: Job }) {
           disabled={busy || !ready}
           onClick={() =>
             once(async () => {
-              if ((await act('job.start', { id: j.id, parts: edited ?? undefined, commit })) === undefined) return;
+              if ((await act('job.start', { id: j.id, parts: edited ?? undefined, commit, check: check && !!offer })) === undefined) return;
               setEdited(null);
               if (commit && j.dirty) toast('먼저 커밋하고 시작했어요', 'info');
             })
@@ -417,8 +435,8 @@ function StuckCard({ j }: { j: Job }) {
 
 // ---------------------------------------------------------------- the last decision
 
-/** What the check command said, how much changed. */
-function Result({ j, t }: { j: Job; t: TaskInfo | undefined }) {
+/** What the check command said, how much changed. `children`: about the remarks that were let be. */
+function Result({ j, t, children }: { j: Job; t: TaskInfo | undefined; children?: ReactNode }) {
   const s = j.size;
   const left = j.whole?.left?.split('\n') ?? [];
   const passed = t?.check?.ok ? testsPassed(t.check.output) : undefined;
@@ -444,6 +462,7 @@ function Result({ j, t }: { j: Job; t: TaskInfo | undefined }) {
           </ul>
         </div>
       )}
+      {children}
       {j.note && <div>{j.note}</div>}
     </div>
   );
@@ -458,6 +477,22 @@ function ReadyCard({ j }: { j: Job }) {
   // Folded, what was written waits.
   const [asking, setAsking] = useState(ask !== '');
   const merged = j.state === 'merged';
+  const chat = state.sessions?.activeId ?? '';
+  const [, setText] = useDraft(`chat:${chat}:text`, '');
+  const letBe = stillLetBe(j, state.room!.messages);
+  // Only written down for the user, who may want some of it, or to say more: before the merge for the leader to change in
+  // what it put together, after it as a new request.
+  const takeUp = () => {
+    const list = letBe.map((x) => `- ${x}`).join('\n');
+    if (!merged) {
+      const add = `그대로 둔 지적도 고쳐 줘.\n${list}`;
+      if (!ask.includes(add)) setAsk(ask.trim() ? `${ask.trimEnd()}\n\n${add}` : add);
+      return setAsking(true);
+    }
+    const add = `「${j.title}」에서 그대로 둔 지적을 고쳐 줘.\n${list}`;
+    if (!offerDraft(state.room!.projectDir, `chat:${chat}:text`, add)) setText((old) => (old.includes(add) ? old : `${old.trimEnd()}\n\n${add}`));
+    sendUiCommand('focus-composer');
+  };
   // Made for the result as it was: the leader has changed it since.
   useEffect(() => setDiff(null), [t?.baseCommit, t?.diffStat, t?.runs]);
   const merge = () =>
@@ -487,7 +522,13 @@ function ReadyCard({ j }: { j: Job }) {
       </div>
       <Steps j={j} />
       {j.parts.map((p) => p.state !== 'dropped' && <PartRow key={p.taskId ?? p.title} j={j} p={p} limit={0} />)}
-      <Result j={j} t={t} />
+      <Result j={j} t={t}>
+        {letBe.length > 0 && (
+          <button type="button" className="btn small take-up" disabled={busy} title={merged ? '그대로 둔 지적을 입력창에 넣어요. 고쳐서 보낼 수 있어요' : '그대로 둔 지적을 고쳐 달라고 적어 줘요. 고쳐서 보낼 수 있어요'} onClick={takeUp}>
+            그대로 둔 지적 {letBe.length > 1 && `${letBe.length}개 `}고치기
+          </button>
+        )}
+      </Result>
       {merged && (
         <div className="say merged">
           <Icon name="check" size={14} />
@@ -519,7 +560,7 @@ function ReadyCard({ j }: { j: Job }) {
       )}
       {!merged && asking && (
         <div className="ask">
-          <textarea className="inp" rows={3} autoFocus placeholder="무엇을 어떻게 고칠지 적어 주세요. 리더가 합쳐 둔 결과에서 고치고 다시 확인해요." value={ask} readOnly={busy} onChange={(e) => setAsk(e.target.value)} />
+          <textarea className="inp" rows={3} autoFocus placeholder="무엇을 어떻게 고칠지 적어 주세요. 리더가 합쳐 둔 결과에서 고치고 다시 확인해요." value={ask} readOnly={busy} onFocus={(e) => e.target.setSelectionRange(ask.length, ask.length)} onChange={(e) => setAsk(e.target.value)} />
           <div className="row" style={{ gap: 6 }}>
             <button className="btn small primary" disabled={busy || !ask.trim()} onClick={send}>
               보내기

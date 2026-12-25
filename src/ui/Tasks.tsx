@@ -1,7 +1,7 @@
 // The tasks tab: parallel tasks in their own git worktrees, and the per-project commands that prepare, check and follow them.
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { jobLive, jobParts, partSays, type PartSays } from '../core/jobs';
-import type { DiffComment, RoomSnapshot, TaskHooks, TaskInfo, TaskSchedule, TaskSpent, TaskStage } from '../core/types';
+import type { CheckOffer, DiffComment, RoomSnapshot, TaskHooks, TaskInfo, TaskSchedule, TaskSpent, TaskStage } from '../core/types';
 import { durationText, SideMessage } from './Chat';
 import { call } from './api';
 import { Chevron, Icon } from './icons';
@@ -38,6 +38,15 @@ function HookSettings() {
   const [edited, setD] = useDraft<Draft | null>('hooks.edited', null);
   const d = edited ?? toDraft(hooks);
   const changed = JSON.stringify(d) !== JSON.stringify(toDraft(hooks));
+  // The project's own tests, where nothing is written yet.
+  const [offer, setOffer] = useState<CheckOffer | null>(null);
+  const project = state.room!.projectDir;
+  useEffect(() => {
+    let here = true;
+    setOffer(null);
+    if (open && !hooks.check) void call<CheckOffer | null>('hooks.offer').then((o) => here && setOffer(o), () => undefined);
+    return () => void (here = false);
+  }, [open, hooks.check, project]);
   const set = (k: keyof Draft) => (e: React.ChangeEvent<HTMLTextAreaElement | HTMLInputElement>) => setD({ ...d, [k]: e.target.value });
   const parts = [
     hooks.copy.length ? `복사 ${hooks.copy.length}개` : '',
@@ -77,6 +86,16 @@ function HookSettings() {
             병합 전 확인 명령 <span className="hint">작업 폴더에서 병합 직전에. 실패하면 병합하지 않아요</span>
             <textarea className="inp mono" rows={2} placeholder="npm test" value={d.check} onChange={set('check')} />
           </label>
+          {offer && !d.check.trim() && (
+            <button type="button" className="btn small offer" onClick={() => setD({ ...d, check: offer.check, setup: d.setup.trim() ? d.setup : offer.setup })}>
+              이 프로젝트의 테스트 넣기: <code>{offer.check}</code>
+              {offer.setup && !d.setup.trim() && (
+                <>
+                  , 준비 <code>{offer.setup}</code>
+                </>
+              )}
+            </button>
+          )}
           <label>
             병합 후 명령 <span className="hint">프로젝트 폴더에서 병합한 뒤에</span>
             <textarea className="inp mono" rows={2} placeholder="npm install" value={d.postMerge} onChange={set('postMerge')} />

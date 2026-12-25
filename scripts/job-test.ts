@@ -3,8 +3,9 @@
 // Usage: npx tsx scripts/job-test.ts [part/parts]   (needs git on PATH)
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { checkFrom, offerCheck } from '../src/core/checkoffer';
 import * as G from '../src/core/git';
-import { isFine, lineOf, planFromLines, readPlan, sizeOf, testsPassed } from '../src/core/jobs';
+import { isFine, lineOf, planFromLines, readPlan, sizeOf, stillLetBe, testsPassed } from '../src/core/jobs';
 import type { Room } from '../src/core/room';
 import { commitContext, commitFiles, gitStatus } from '../src/server/gitops';
 import type { AgentProfile, ChatMessage, DriverEvents, Job, RoomSettings } from '../src/core/types';
@@ -1107,6 +1108,111 @@ if (mine()) {
   const asked = await t.room.jobs.merge(id, {}).then(() => undefined, (e) => e);
   const went = await t.room.jobs.merge(id, { dropUncommitted: true });
   check(asked?.code === 'UNCOMMITTED' && !went && t.job().state === 'work' && read(t.dir, 'main.ts') === 'export const x = 1;\n', 'a check that passed thanks to a change by hand does not count once that is let go of', `${asked?.code} ${went} ${t.job().state} ${read(t.dir, 'main.ts')}`);
+  await t.room.dispose();
+}
+
+// A project without a check command: the plan offers its own tests as one, and the user's yes makes them that.
+if (mine()) {
+  const from = (names: string[], pkg?: unknown, on: string[] | undefined = undefined) => {
+    const o = checkFrom(new Set(names), pkg === undefined ? undefined : typeof pkg === 'string' ? pkg : JSON.stringify(pkg), (p) => !on || on.includes(p));
+    return o && [o.setup, o.check].join(' > ');
+  };
+  const test = (script: unknown, more: object = {}) => ({ scripts: { test: script }, devDependencies: { x: '1' }, ...more });
+  const found: [string | undefined, string | undefined][] = [
+    [from(['package-lock.json'], test('vitest run')), 'npm ci > npm test'],
+    [from([], test('vitest')), 'npm install > npm test'],
+    [from([], { scripts: { test: 'node --test' }, dependencies: {} }), ' > npm test'],
+    [from(['pnpm-lock.yaml'], test('vitest run')), 'pnpm install --frozen-lockfile > pnpm test'],
+    [from(['package-lock.json'], test('jest', { packageManager: 'pnpm@9.1.0' })), 'pnpm install > pnpm test'],
+    [from(['yarn.lock'], test('jest')), 'yarn install --frozen-lockfile > yarn test'],
+    [from(['yarn.lock', '.yarnrc.yml'], test('jest')), 'yarn install --immutable > yarn test'],
+    [from(['yarn.lock'], test('jest', { packageManager: 'yarn@4.5.0' })), 'yarn install --immutable > yarn test'],
+    [from(['bun.lock'], test('bun test')), 'bun install --frozen-lockfile > bun run test'],
+    [from([], '\ufeff' + JSON.stringify(test('jest --watchAll=false'))), 'npm install > npm test'],
+    [from(['Cargo.toml']), ' > cargo test'],
+    [from(['go.mod']), ' > go test ./...'],
+    // Nothing to run, something that never ends, or a program this PC does not have.
+    [from([], test('echo "Error: no test specified" && exit 1')), undefined],
+    [from([], { name: 'x' }), undefined],
+    [from([], '{ broken'), undefined],
+    [from([], 'null'), undefined],
+    [from([], test(3)), undefined],
+    ...['jest --watch', 'jest --watchAll', 'vitest watch', 'react-scripts test', 'ng test', 'vitest --ui', 'tsx --watch=true a.ts'].map((s): [string | undefined, undefined] => [from([], test(s)), undefined]),
+    [from(['pnpm-lock.yaml'], test('jest'), ['npm']), undefined],
+    [from(['Cargo.toml'], undefined, []), undefined],
+    [from(['README.md']), undefined],
+  ];
+  check(found.every(([a, b]) => a === b), 'which tests a project has, and what they need first', JSON.stringify(found.filter(([a, b]) => a !== b)));
+
+  const t = await open('offer', { work: { '검색 넣기': (_p, { cwd, n }) => (put(cwd, 'find.ts', n === 1 ? 'BAD\n' : 'ok\n'), '찾을 수 있어요.') } });
+  const plan = async (words: string) => {
+    await t.post(words);
+    return t.job();
+  };
+  check((await plan('마감일과 검색을 나눠 줘')).offer === undefined, 'a project without tests is offered nothing', JSON.stringify(t.job().offer));
+  put(t.dir, 'package.json', JSON.stringify({ scripts: { test: 'node check.cjs' } }));
+  put(t.dir, 'check.cjs', "const f = require('fs'); if (f.existsSync('find.ts') && f.readFileSync('find.ts', 'utf8').includes('BAD')) { console.log('Error: BAD'); process.exit(1); }\n");
+  check((await plan('다시 나눠 줘')).offer === undefined && t.job().dirty?.total === 2, 'nor one whose tests are in no commit: the task folders would not have them', JSON.stringify(t.job().offer));
+  git(t.dir, 'add', '.');
+  git(t.dir, 'commit', '-qm', 'tests');
+  check(JSON.stringify((await plan('또 나눠 줘')).offer) === '{"setup":"","check":"npm test"}', 'then the plan offers them', JSON.stringify(t.job().offer));
+  t.room.updateSettings({ hooks: { copy: ['x.env'], setup: 'cd .', check: '', postMerge: '', dev: 'npm run dev' } });
+  await t.room.jobs.start(t.job().id, undefined, false, true);
+  const now = t.room.snapshot().settings.hooks!;
+  check(JSON.stringify(now) === '{"copy":["x.env"],"setup":"cd .","check":"npm test","postMerge":"","dev":"npm run dev"}' && !t.job().offer, 'the yes makes them the check command, next to what the user had set', JSON.stringify(now));
+  await until(() => t.job().state === 'ready', 'ready', 90000);
+  await t.idle('idle after the offered check');
+  const j = t.job();
+  check(j.parts[1].tries === 1 && t.kinds('work').some((x) => x.prompt.includes('확인 명령(npm test)이 실패했어')) && j.whole!.checked?.command === 'npm test', 'and it checks the parts and the whole', JSON.stringify([j.parts[1], j.whole]));
+  check((await t.room.offerCheck()) === undefined, 'a project that has one is offered none');
+  await t.room.jobs.drop(j.id);
+  await t.room.dispose();
+
+  // Without the yes nothing is set. A folder inside a repository has its own tests, and the lock file of the workspace.
+  const u = await open('offer-no');
+  put(u.dir, 'package.json', JSON.stringify({ workspaces: ['app'] }));
+  put(u.dir, 'package-lock.json', '{}');
+  mkdirSync(path.join(u.dir, 'app'));
+  put(path.join(u.dir, 'app'), 'package.json', JSON.stringify({ scripts: { test: 'node --test' }, dependencies: { x: '1' } }));
+  git(u.dir, 'add', '.');
+  git(u.dir, 'commit', '-qm', 'workspace');
+  check((await offerCheck(u.dir)) === undefined && JSON.stringify(await offerCheck(path.join(u.dir, 'app'))) === '{"setup":"npm ci","check":"npm test"}', 'the tests are those of the folder that is open', JSON.stringify(await offerCheck(path.join(u.dir, 'app'))));
+  put(u.dir, 'package.json', JSON.stringify({ scripts: { test: 'node --test' } }));
+  git(u.dir, 'commit', '-qam', 'tests');
+  await u.post('나눠 줘');
+  const offered = u.job().offer?.check;
+  await u.room.jobs.start(u.job().id);
+  check(offered === 'npm test' && !u.room.snapshot().settings.hooks?.check && !u.job().offer, 'a plan started without the yes sets nothing', JSON.stringify([offered, u.room.snapshot().settings.hooks]));
+  await u.room.jobs.drop(u.job().id);
+  await u.room.dispose();
+}
+
+// What the leader let be, taken up by the user: in a change before the merge, or in a message after it.
+if (mine()) {
+  const t = await open('taken-up', {
+    lead: async (p, { n }, room) => {
+      if (!p.includes('나눠 줘') || n > 1) return '네';
+      await room.planTasks('a', { ...PLAN, tasks: PLAN.tasks.map((x, i) => (i ? x : { ...x, agent: 'a' })) });
+      return '나눴어요.';
+    },
+    review: (p, { n }) => (p.includes('마감일 넣기') && !p.includes('합치면서 고친') && n === 1 ? '색이 흐려요.' : 'LGTM'),
+    work: { '마감일 넣기': (_p, { cwd, n }) => (put(cwd, 'due.ts', `${n}\n`), `됐어요.${n > 1 ? '\n넘어간 지적: 색이 조금 흐려요.\n넘어간 지적: 이름이 길어요.' : ''}`) },
+  });
+  await t.post('마감일과 검색을 나눠 줘');
+  await t.room.jobs.start(t.job().id);
+  await until(() => t.job().state === 'ready', 'ready', 90000);
+  await t.idle('idle with remarks let be');
+  const said = () => stillLetBe(t.job(), t.room.snapshot().messages).join('|');
+  check(said() === '색이 조금 흐려요.|이름이 길어요.', 'what was let be in a part can be taken up', JSON.stringify([said(), t.job().parts[0]]));
+  await t.room.jobs.change(t.job().id, '그대로 둔 지적도 고쳐 줘.\n- 색이 조금 흐려요.');
+  check(t.job().parts[0].left === '이름이 길어요.' && t.kinds('whole').length >= 1, 'asked for before the merge, it is let be no longer', t.job().parts[0].left);
+  await until(() => t.job().state === 'ready', 'ready again', 90000);
+  await t.idle('idle after the change');
+  check(t.kinds('whole').at(-1)!.prompt.includes('- 색이 조금 흐려요.'), 'the leader hears of it', t.kinds('whole').at(-1)!.prompt.slice(-300));
+  await t.room.jobs.merge(t.job().id);
+  check(said() === '이름이 길어요.', 'what is left can be taken up after the merge too', said());
+  await t.post('「할 일 앱 다듬기」에서 그대로 둔 지적을 고쳐 줘.\n- 이름이 길어요.');
+  check(said() === '' && t.job().parts[0].left === '이름이 길어요.', 'once asked for in a message it is offered no more, and the card still tells of it', said());
   await t.room.dispose();
 }
 

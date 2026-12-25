@@ -3,7 +3,7 @@
 // that ends. The leader only decides; the order of things and its limits are kept here. The room does the work itself
 // (task folders, agents, git) through JobHost. No Node here: the window uses the helpers too.
 import { alike, onlyReviews } from './twins';
-import type { AgentProfile, ChatMessage, Job, JobPart, RoomSettings, RoomSnapshot, TaskInfo } from './types';
+import type { AgentProfile, ChatMessage, CheckOffer, Job, JobPart, RoomSettings, RoomSnapshot, TaskInfo } from './types';
 
 export const MAX_PARTS = 6;
 /** What the user may choose for "다시 시키기". */
@@ -304,6 +304,13 @@ export function splitLetBe(text: string): { rest: string; left: string[] } {
   });
   return { rest: rest.join('\n').trim(), left };
 }
+/** All the leader let be in a job, but for what the user has asked for since, in these messages of theirs. */
+export function stillLetBe(j: Job, messages: ChatMessage[]): string[] {
+  const all = [...new Set([...j.parts.filter((p) => p.state !== 'dropped'), j.whole].flatMap((p) => p?.left?.split('\n') ?? []))];
+  if (!all.length) return all;
+  const since = messages.slice(messages.findIndex((m) => m.job?.id === j.id) + 1).filter((m) => m.author === 'user');
+  return all.filter((l) => !since.some((m) => m.text.includes(l)));
+}
 const letBe = (p: JobPart, more: string[]): void => {
   if (more.length) p.left = [...new Set([...(p.left?.split('\n') ?? []), ...more])].join('\n');
 };
@@ -395,6 +402,10 @@ export interface JobHost {
   /** Those in the project's folder, which may lie inside a repository, named from it: what commitProject takes. */
   uncommitted(): Promise<string[]>;
   commitProject(): Promise<void>;
+  /** What the project could be checked with, when it has no check command. */
+  offerCheck(): Promise<CheckOffer | undefined>;
+  /** The user's yes to that: the project's check command from now on. */
+  takeCheck(offer: CheckOffer): void;
   head(): Promise<string | undefined>;
   /** Makes the part's task (p.taskId) and puts it in line. */
   start(j: Job, p: JobPart): Promise<void>;
@@ -612,14 +623,15 @@ export class Jobs {
     });
   }
 
-  /** What the project has that is not committed, as it is now. */
+  /** What the project has that is not committed, and what it could be checked with, as they are now. */
   private async look(j: Job): Promise<void> {
     const names = await this.h.uncommitted().catch(() => []);
     j.dirty = names.length ? { total: names.length, names: names.slice(0, 30) } : undefined;
+    j.offer = await this.h.offerCheck().catch(() => undefined);
   }
 
-  /** The user's yes to the plan, with what they changed in it. */
-  async start(id: string, edits?: unknown, commit = false): Promise<void> {
+  /** The user's yes to the plan, with what they changed in it, and to committing first and the check it offers. */
+  async start(id: string, edits?: unknown, commit = false, check = false): Promise<void> {
     const j = this.find(id);
     if (j.state !== 'plan') throw new Error(j.state === 'dropped' ? '취소한 계획이에요' : '이미 시작한 계획이에요');
     // Made aside: a plan that can't start yet stays as the leader made it, since the next click says again what the user
@@ -640,10 +652,10 @@ export class Jobs {
       if (!next.size) throw new Error('남은 작업이 없어요');
       parts = [...next.values()];
     }
-    await this.act(() => this.begin(j, commit, parts));
+    await this.act(() => this.begin(j, commit, parts, check ? j.offer : undefined));
   }
 
-  private async begin(j: Job, commit: boolean, parts = j.parts): Promise<void> {
+  private async begin(j: Job, commit: boolean, parts = j.parts, check?: CheckOffer): Promise<void> {
     // Set before anything is awaited: a second click finds it started. Told only once it has: a card that turned into the
     // running one and back would have lost what the user ticked, and the next click would start without the commit.
     j.state = 'work';
@@ -664,6 +676,9 @@ export class Jobs {
       throw e;
     }
     j.parts = parts;
+    j.offer = undefined;
+    // As the card said it, whatever is found now. One the user has set meanwhile stays.
+    if (check) this.h.takeCheck(check);
     // Agents are asked to work on the last commit; what isn't in it would be missed without a word.
     if (j.dirty) j.note = `커밋하지 않은 파일 ${j.dirty.total}개는 작업에 들어가지 않았어요.`;
     this.clock(j, true);
@@ -1106,6 +1121,8 @@ export class Jobs {
     if (!body) throw new Error('고칠 내용을 적어 주세요');
     j.state = 'work';
     j.whole!.tries = 0;
+    // Asked for now, what the leader let be in a part is no longer let be. The whole's own goes with the change (redo).
+    for (const x of j.parts) x.left = x.left?.split('\n').filter((l) => !body.includes(l)).join('\n') || undefined;
     this.redo(j, j.whole!, t, 'user', lineOf(body), body);
   }
 
