@@ -79,7 +79,7 @@ async function open(name: string, play: Play = {}, settings: Partial<RoomSetting
       await room.planTasks('a', PLAN);
       return '둘로 나눴어요.';
     };
-  const t = await makeRoom(name, { mode: 'parallel', leaderId: 'a', maxConcurrentTasks: 2, ...settings }, { a: script('a'), b: script('b'), c: script('c'), 'a-2': script('a-2') }, { git: true, profiles: three, ...extras });
+  const t = await makeRoom(name, { mode: 'parallel', leaderId: 'a', maxConcurrentTasks: 2, ...settings }, { a: script('a'), b: script('b'), c: script('c'), 'a-2': script('a-2'), 'a-3': script('a-3') }, { git: true, profiles: three, ...extras });
   room = t.room;
   const card = (): ChatMessage | undefined => room.snapshot().messages.findLast((m) => m.job);
   const job = (): Job => card()!.job!;
@@ -1118,21 +1118,21 @@ if (mine()) {
       lead: async (p, { n }, room) => {
         if (!p.includes('나눠 줘') || n > 1) return '네';
         const give = (one: string, two: string) => refusal(() => room.planTasks('a', { ...PLAN, tasks: PLAN.tasks.map((x, i) => ({ ...x, agent: i ? two : one })) }));
-        const no = await give('a-2', 'b');
+        const no = await give('a-3', 'b');
         const yes = await give('a', 'b');
-        return `나눴어요. [${no.includes('참가자가 아니야') && no.endsWith('쓸 수 있는 이름: a, b')}] [${yes}]`;
+        return `나눴어요. [${no.includes('참가자가 아니야') && no.endsWith('쓸 수 있는 이름: a, a-2, b')}] [${yes}]`;
       },
     },
-    { memberIds: ['a', 'a-2', 'b'], twins: [{ id: 'a-2', review: true }] },
+    { memberIds: ['a', 'a-2', 'a-3', 'b'], twins: [{ id: 'a-2' }, { id: 'a-3', review: true }] },
   );
   await t.post('나눠 줘');
   const said = t.card()?.text ?? '';
-  const refused = await refusal(() => t.room.jobs.start(t.job().id, [{ at: 0, title: 'x', work: 'x', done: '', agentId: 'a-2' }]));
+  const refused = await refusal(() => t.room.jobs.start(t.job().id, [{ at: 0, title: 'x', work: 'x', done: '', agentId: 'a-3' }]));
   check(said.includes('[true] []') && /맡을 AI를 골라/.test(refused), 'one that only reviews gets no part', `${said} | ${refused}`);
   await t.room.jobs.start(t.job().id);
   await until(() => t.job().state === 'ready', 'ready', 60000);
   const by = [...t.job().parts, t.job().whole!].map((p) => `${p.agentId}<${p.reviewer}`).join();
-  check(by === 'a<b,b<a-2,a<b', "the parts are reviewed by another company's AI first", by);
+  check(by === 'a<b,b<a-3,a<b', "the parts are reviewed by another company's AI first, then by the one that is there for it", by);
   await t.room.dispose();
 }
 

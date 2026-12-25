@@ -174,6 +174,8 @@ function commandOf(tc: any, kind: string | undefined, title: string, paths: stri
   return { command: found.command, about: found.about, beside: more || undefined };
 }
 
+/** A model with how hard it thinks in its name, as Codex lists them: gpt-6.3-astra[high]. */
+const EFFORT_IN_NAME = /\[[^\]]+\]$/;
 /** What can be chosen for one of a session's options; they may come in groups. */
 const valuesOf = (opt: any): { value: unknown; name?: unknown }[] => (Array.isArray(opt?.options) ? opt.options : []).flatMap((o: any) => (Array.isArray(o?.options) ? o.options : [o]));
 
@@ -275,11 +277,10 @@ export class AcpDriver implements AgentDriver {
   /** The model on the running session; false when it has none of that name. */
   private async useModel(want: string): Promise<boolean> {
     const models: any[] = this.session?.models?.availableModels ?? [];
-    // Codex lists a model with each of its efforts, and takes it without one too.
-    if (models.some((m) => m.modelId === want || String(m.modelId).startsWith(`${want}[`))) {
+    // Codex lists a model with each of its efforts; without one it takes it only as an option, and thinks as hard as before.
+    if (models.some((m) => m.modelId === want)) {
       await this.rpc!.request('session/set_model', { sessionId: this.sessionId, modelId: want }, 30000);
-      // It comes with an effort: its own, or the one in its name.
-      this.effortSet = false;
+      this.effortSet ||= EFFORT_IN_NAME.test(want);
     } else if (valuesOf(this.option('model')).some((o) => o.value === want)) await this.choose('model', want);
     else return false;
     this.liveModel = want;
@@ -289,19 +290,22 @@ export class AcpDriver implements AgentDriver {
 
   /** An effort was set on this session: without one, it is not at its default any more. */
   private effortSet = false;
+  /** How hard the agent thinks by itself, as the session began. */
+  private ownEffort = '';
 
   /** How hard the profile wants it to think, as far as the model in use can; false when it can't go back to its default. */
   private async applyEffort(): Promise<boolean> {
     const opt = this.option('effort', 'thought_level');
-    if (!opt || (!this.profile.effort && !this.effortSet)) return true;
+    if (!opt || EFFORT_IN_NAME.test(this.liveModel ?? '') || (!this.profile.effort && !this.effortSet)) return true;
     const levels = this.efforts();
-    const want = nearest(this.profile.effort, levels.filter((x) => x !== 'default')) || (levels.includes('default') ? 'default' : '');
+    const own = levels.includes('default');
+    const want = nearest(this.profile.effort || (own ? '' : this.ownEffort), levels.filter((x) => x !== 'default')) || (own ? 'default' : '');
     if (!want) return false;
     if (want !== opt.currentValue) {
       await this.choose(String(opt.id), want);
       this.log(`추론 강도: ${want}`);
     }
-    this.effortSet = want !== 'default';
+    this.effortSet = !!this.profile.effort && want !== 'default';
     return true;
   }
 
@@ -524,7 +528,7 @@ export class AcpDriver implements AgentDriver {
     if (!this.rpc || !this.sessionId) return true;
     try {
       // The agent's own default has an id to go back to only where it lists one (Claude).
-      if (want !== was.model) {
+      if (want !== (was.model?.trim() || undefined)) {
         if (!(await this.useModel(want ?? 'default'))) return false;
         this.missingModel = undefined;
       }
@@ -542,6 +546,7 @@ export class AcpDriver implements AgentDriver {
     const want = this.profile.model?.trim();
     this.missingModel = this.liveModel = undefined;
     this.effortSet = false;
+    this.ownEffort = String(this.option('effort', 'thought_level')?.currentValue ?? '');
     if (!this.rpc || !this.sessionId) return;
     try {
       if (want && !(await this.useModel(want))) {

@@ -378,9 +378,18 @@ for (const mode of ['nomode', 'modefail']) {
   check(back.every(Boolean) && said().endsWith('모델: big, 추론 강도: low, 추론 강도: default, 모델: default'), 'and it goes back to its default without starting over', said());
   const c = make('levels', 'leader', undefined, undefined, { effort: 'max' });
   await c.d.start();
-  const own = c.logs.includes('추론 강도: high');
-  check(own && (await c.d.setModel('m-1[high]')) && !c.d.missingModel && !(await c.d.setModel(undefined)), 'with efforts in the names of its models, its default one takes one too', c.logs.join(' / '));
-  await Promise.all([t, c].map((x) => x.d.dispose()));
+  const now = () => ((c.d as any).session.configOptions as any[]).map((o) => o.currentValue).join();
+  const own = now();
+  const reset = (await c.d.setModel(undefined, undefined)) && now();
+  check(own === 'm-1,high' && reset === 'm-1,medium', 'with efforts in the names of its models, its default one takes one too, and gives it back', `${own} ${reset} | ${c.logs.join(' / ')}`);
+  const steps: string[] = [];
+  for (const m of ['m-2[low]', 'm-2', 'm-1[high]', 'm-1']) steps.push(`${await c.d.setModel(m)} ${now()}`);
+  const live = c.d.sessionKey();
+  check(steps.join(' ') === 'true m-2,low true m-2,medium true m-1,high true m-1,medium' && !(await c.d.setModel(undefined)), 'a model without an effort is taken as an option, at its default again', steps.join(' '));
+  const u = make('levels', 'leader', undefined, undefined, { model: 'm-2' });
+  await u.d.start();
+  check(!u.d.missingModel && u.logs.includes('모델: m-2') && c.d.sessionKey() === live, 'also when the agent starts with it', u.logs.join(' / '));
+  await Promise.all([t, c, u].map((x) => x.d.dispose()));
 }
 
 // Made an advisor while it answers: it stops there, and goes on only once it is in the advisor's mode.

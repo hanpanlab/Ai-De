@@ -62,7 +62,7 @@ let model = 'fast';
 let effort = 'default';
 const STEPS = { default: ['low', 'high', 'max'], small: [], big: ['low', 'medium', 'high', 'xhigh', 'max'] };
 const select = (id, category, currentValue, values) => ({ id, category, type: 'select', currentValue, options: values.map((value) => ({ value, name: value })) });
-const options = () => model.startsWith('levels') ? [select('reasoning_effort', 'thought_level', effort, ['low', 'high'])] : [select('model', 'model', model, Object.keys(STEPS)), ...(STEPS[model].length ? [select('effort', 'thought_level', effort, ['default', ...STEPS[model]])] : [])];
+const options = () => mode === 'levels' ? [select('model', 'model', model, ['m-1', 'm-2']), select('reasoning_effort', 'thought_level', effort, model === 'm-1' ? ['low', 'medium', 'high'] : ['low', 'medium'])] : [select('model', 'model', model, Object.keys(STEPS)), ...(STEPS[model].length ? [select('effort', 'thought_level', effort, ['default', ...STEPS[model]])] : [])];
 let current = 'auto';
 const raw = (update) => send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 's1', update } });
 
@@ -124,8 +124,8 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     const result = { sessionId: 's1', modes: { currentModeId: 'auto', availableModes: modes } };
     if (mode === 'rich') result.models = { currentModelId: model, availableModels: [{ modelId: 'fast', name: 'Fast' }, { modelId: 'smart', name: 'Smart' }] };
     if (mode === 'efforts') (model = 'default'), (result.configOptions = options());
-    if (mode === 'levels') (model = 'levels'), (effort = 'low'), (result.configOptions = options());
-    if (mode === 'levels') result.models = { currentModelId: 'm-1[low]', availableModels: ['low', 'high'].map((x) => ({ modelId: `m-1[${x}]`, name: `M 1 (${x})` })) };
+    if (mode === 'levels') (model = 'm-1'), (effort = 'medium'), (result.configOptions = options());
+    if (mode === 'levels') result.models = { currentModelId: 'm-1[medium]', availableModels: ['1[low]', '1[medium]', '1[high]', '2[low]', '2[medium]'].map((x) => ({ modelId: `m-${x}`, name: `M ${x.replace('[', ' (').replace(']', ')')}` })) };
     if (mode === 'compact') raw({ sessionUpdate: 'available_commands_update', availableCommands: [{ name: 'review', description: 'x' }, { name: 'compact', description: 'x' }] });
     return send({ jsonrpc: '2.0', id: m.id, result });
   }
@@ -140,6 +140,13 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   // Claude Code's adapter after Claude Code itself ended ("lost" in its second answer, "lostidle" after its first).
   if (gone && String(m.method).startsWith('session/') && m.id !== undefined)
     return send({ jsonrpc: '2.0', id: m.id, error: { code: -32002, message: 'Resource not found', data: { sessionId: 's1' } } });
+  if (m.method === 'session/set_model' && mode === 'levels') {
+    const [, id, level] = /^(.+)\[(.+)\]$/.exec(m.params.modelId) ?? [];
+    if (!id) return send({ jsonrpc: '2.0', id: m.id, error: { code: -32603, message: 'Internal error' } });
+    (model = id), (effort = level);
+    raw({ sessionUpdate: 'config_option_update', configOptions: options() });
+    return send({ jsonrpc: '2.0', id: m.id, result: {} });
+  }
   if (m.method === 'session/set_model') {
     model = String(m.params?.modelId ?? model);
     return send({ jsonrpc: '2.0', id: m.id, result: {} });
@@ -147,7 +154,8 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   if (m.method === 'session/set_config_option') {
     const { configId, value } = m.params;
     if (!options().some((o) => o.id === configId && o.options.some((x) => x.value === value))) return send({ jsonrpc: '2.0', id: m.id, error: { code: -32602, message: `no ${configId} ${value}` } });
-    if (configId === 'model') (model = value), (effort = STEPS[model].includes(effort) ? effort : 'default');
+    if (configId === 'model' && mode === 'levels') model = value;
+    else if (configId === 'model') (model = value), (effort = STEPS[model].includes(effort) ? effort : 'default');
     else effort = value;
     return send({ jsonrpc: '2.0', id: m.id, result: { configOptions: options() } });
   }

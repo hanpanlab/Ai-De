@@ -823,11 +823,12 @@ export class Jobs {
     p.seen = await this.h.tip(t);
     if (!live()) return;
     // Not the leader where there is somebody else: it decides about what they find. Then another company's AI before one
-    // that is like the author.
+    // that is like the author, and of those the one that is here to review.
     const others = this.h.members().filter((x) => x.id !== p.agentId);
     const chosen = this.h.settings().reviewerId;
     const same = (x: AgentProfile) => alike(x, this.h.agent(p.agentId));
-    others.sort((a, b) => Number(b.id === chosen) - Number(a.id === chosen) || Number(a.id === leader) - Number(b.id === leader) || Number(same(a)) - Number(same(b)));
+    const reviews = (x: AgentProfile) => onlyReviews(this.h.settings(), x.id);
+    others.sort((a, b) => Number(b.id === chosen) - Number(a.id === chosen) || Number(a.id === leader) - Number(b.id === leader) || Number(same(a)) - Number(same(b)) || Number(reviews(b)) - Number(reviews(a)));
     let found: { by: string; text: string } | undefined;
     let why = '리뷰할 다른 AI가 없어서 리뷰는 건너뛰었어요';
     for (const r of others) {
