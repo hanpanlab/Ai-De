@@ -8,6 +8,7 @@ import os from 'node:os';
 import net, { type AddressInfo } from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { afterAwake } from '../core/awake';
 import { addBundledTools, programPath, setAppRoot, startApart } from '../core/proc';
 import type { ToolId } from '../core/providers';
 import { App } from './app';
@@ -308,7 +309,7 @@ console.log(`켜는 중: Ai-De ${appVersion}, Node ${process.version}, ${os.vers
 
 // ---------------------------------------------------------------- server
 
-const token = inheritedToken && /^[0-9a-f]{48}$/.test(inheritedToken) ? inheritedToken : randomBytes(24).toString('hex');
+let token = inheritedToken && /^[0-9a-f]{48}$/.test(inheritedToken) ? inheritedToken : randomBytes(24).toString('hex');
 /** For agents' Ai-De MCP servers (ask_agent); new every run, since agents restart with the server. */
 const bridgeKey = randomBytes(24);
 const signed = (who: string): string => `${who}.${createHmac('sha256', bridgeKey).update(who).digest('hex')}`;
@@ -331,7 +332,8 @@ let everConnected = false;
 /** Windows that were told another one stays, and when: on their way out, they don't count as that other one. */
 const leaving = new Map<string, number>();
 const LEAVE_MS = 5000;
-let idleTimer: NodeJS.Timeout | undefined;
+/** Calls off the end that comes when no window is left. */
+let stayOn: (() => void) | undefined;
 
 /** A start setup applied while no window was connected (on launch): its preview page and tab go to the first window. */
 let unsentSetup: string | undefined;
@@ -781,8 +783,8 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
     windows.set(res, win);
     everConnected = true;
     if (windowOpened === 'edge') loadingDone();
-    if (idleTimer) clearTimeout(idleTimer);
-    idleTimer = undefined;
+    stayOn?.();
+    stayOn = undefined;
     const ping = setInterval(() => res.write(': ping\n\n'), 15000);
     req.on('close', () => {
       clearInterval(ping);
@@ -934,10 +936,11 @@ async function probePreview(raw: string): Promise<boolean> {
 }
 
 function scheduleIdleExit(): void {
-  if (flag('--keep-alive') || !everConnected || clients.size > 0 || idleTimer) return;
-  idleTimer = setTimeout(() => {
+  if (flag('--keep-alive') || !everConnected || clients.size > 0 || stayOn) return;
+  // Windows cuts every connection when the PC goes to sleep, the window's too: it needs a moment after waking.
+  stayOn = afterAwake(20_000, 2000, () => {
     if (clients.size === 0) void shutdown('창이 닫혀서 종료해요');
-  }, 20000);
+  });
 }
 
 let shuttingDown = false;
@@ -989,6 +992,8 @@ const DEFAULT_PORT = 47615;
 const explicitPort = opt('--port');
 let wantPort = explicitPort ? Number(explicitPort) : DEFAULT_PORT;
 let listenTries = 0;
+/** The port the app had before its update is another program's now: this run has another one. */
+let moved = false;
 server.on('error', (e: any) => {
   // After an update the old server may still hold the port for a moment.
   if (e?.code === 'EADDRINUSE' && explicitPort && wantPort && listenTries < 25) {
@@ -996,7 +1001,13 @@ server.on('error', (e: any) => {
     setTimeout(() => server.listen(wantPort, '127.0.0.1'), 400);
     return;
   }
-  if ((e?.code === 'EADDRINUSE' || e?.code === 'EACCES') && !explicitPort && wantPort) {
+  if ((e?.code === 'EADDRINUSE' || e?.code === 'EACCES') && (!explicitPort || restartFrom) && wantPort) {
+    if (explicitPort) {
+      moved = true;
+      // A window that is still open goes on asking at the old port, with the old token: that is no secret any more.
+      token = randomBytes(24).toString('hex');
+      log.learn(token);
+    }
     wantPort = 0;
     server.listen(0, '127.0.0.1');
     return;
@@ -1036,12 +1047,14 @@ async function onListening(): Promise<void> {
       );
     }
   }
-  if (!flag('--no-open')) void openWindow(url);
+  // The windows from before the update can't find a server that moved.
+  if (moved && flag('--no-open')) app.warn('업데이트하는 사이에 다른 프로그램이 앱의 주소(포트)를 써서 새 창으로 열었어요. 「서버 연결 끊김」이라고 나오는 이전 창은 닫아 주세요.');
+  if (!flag('--no-open') || (moved && !flag('--keep-alive'))) void openWindow(url);
   // If the window never connects (Edge failed to open, etc.), don't leave the server running in the background.
   if (!flag('--keep-alive')) {
-    setTimeout(() => {
+    afterAwake(90_000, 2000, () => {
       if (!everConnected) void shutdown('창이 연결되지 않아서 종료해요');
-    }, 90000).unref();
+    });
   }
   // Look for updates shortly after start, then every 6 hours.
   setTimeout(() => void updater.check(), 15000).unref();

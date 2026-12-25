@@ -17,6 +17,7 @@ import { asksLineEnds, saysLineEnds } from '../src/core/lineends';
 import { isFileLink, linkedFile, linkedLine } from '../src/core/links';
 import { mdParts } from '../src/core/mdparts';
 import { runTool } from '../src/core/api-tools';
+import { afterAwake } from '../src/core/awake';
 import { leaves, within } from '../src/core/paths';
 import { AGY_COMMAND, ALL_PRESETS, DEFAULT_PROFILES, EXTRA_PRESETS, upgradeSavedProfiles } from '../src/core/presets';
 import { prForBranch, prStatus } from '../src/server/gitops';
@@ -2488,6 +2489,18 @@ if (mine()) {
 
 // The window's close button: hidden or closed as the setting says, and never the end of what runs without a word.
 if (mine()) {
+  // A lost server or window has a while to come back, in which the PC was awake (server/index.ts, App.tsx).
+  let fired = 0;
+  const from = performance.now();
+  afterAwake(400, 50, () => (fired = performance.now()));
+  afterAwake(400, 50, () => (fired = -1))();
+  await sleep(150);
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 600);
+  const woke = performance.now();
+  await sleep(200);
+  const early = fired;
+  await until(() => fired !== 0, 'the wait ends');
+  check(!early && fired - woke >= 390 && fired - from >= 990, 'time asleep does not count, and what was called off stays so', `${Math.round(fired - woke)} ms after waking`);
   const step = (f: Partial<Parameters<typeof closeStep>[0]>) => {
     const s = closeStep({ quit: false, connected: true, keeps: true, lost: [], ...f });
     return s.do === 'ask' ? s.body : s.do;

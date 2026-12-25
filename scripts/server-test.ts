@@ -4,6 +4,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { DEFAULT_PROFILES } from '../src/core/presets';
@@ -191,7 +192,72 @@ async function cameBack() {
   return { how, kept: /theirs/.test(readFileSync(config, 'utf8')) && JSON.parse(readFileSync(info, 'utf8')).pid === process.pid, late: (await late).slice(0, 200) };
 }
 
+const lockIn = (dir: string): { pid: number; port: number; token: string } | undefined => {
+  try {
+    return JSON.parse(readFileSync(path.join(dir, 'server.json'), 'utf8'));
+  } catch {
+    return undefined;
+  }
+};
+/** The PC sleeps for longer than a server without a window stays: Windows cuts the window's connection as it does. */
+async function slept() {
+  const dir = path.join(base, 'slept');
+  mkdirSync(dir, { recursive: true });
+  const [hang, go, stall] = ['hang', 'go', 'stall.mjs'].map((n) => path.join(dir, n));
+  writeFileSync(stall, `import { existsSync } from 'node:fs';\nconst nap = new Int32Array(new SharedArrayBuffer(4));\nsetInterval(() => { if (existsSync(${JSON.stringify(hang)})) while (!existsSync(${JSON.stringify(go)})) Atomics.wait(nap, 0, 0, 50); }, 50).unref();\n`);
+  const p = spawn(process.execPath, ['--import', `file:///${stall.replace(/\\/g, '/')}`, 'dist/server.js', '--no-open', '--port', '0'], {
+    cwd: path.resolve(import.meta.dirname, '..'),
+    env: { ...startEnv, AI_DE_DATA_DIR: dir, GIT_CONFIG_GLOBAL: gitGlobal },
+    stdio: 'ignore',
+  });
+  for (let i = 0; i < 150 && !lockIn(dir); i++) await sleep(100);
+  const l = lockIn(dir)!;
+  const window = async () => {
+    const gone = new AbortController();
+    const status = await fetch(`http://127.0.0.1:${l.port}/api/events?t=${l.token}`, { signal: gone.signal }).then((r) => r.status, () => 0);
+    return { status, close: () => gone.abort() };
+  };
+  const first = await window();
+  first.close();
+  await sleep(500);
+  writeFileSync(hang, '');
+  await sleep(21_000);
+  writeFileSync(go, '');
+  // A page tries again three seconds after it lost its server.
+  await sleep(3000);
+  const back = await window();
+  const alive = p.exitCode === null;
+  p.kill();
+  return { first: first.status, back: back.status, alive };
+}
+/** Started anew by an update, on a port that another program has taken by now. `from`: the server before it. */
+async function portTaken(from: string | undefined) {
+  const dir = path.join(base, `port-${from ?? 'none'}`);
+  mkdirSync(dir, { recursive: true });
+  const other = net.createServer((c) => c.destroy());
+  await new Promise<void>((r) => other.listen(0, '127.0.0.1', r));
+  const port = (other.address() as net.AddressInfo).port;
+  const old = 'ab'.repeat(24);
+  const p = spawn(process.execPath, ['dist/server.js', '--no-open', '--keep-alive', '--port', String(port)], {
+    cwd: path.resolve(import.meta.dirname, '..'),
+    env: { ...startEnv, AI_DE_DATA_DIR: dir, GIT_CONFIG_GLOBAL: gitGlobal, AI_DE_TOKEN: old, ...(from ? { AI_DE_RESTART_FROM: from } : {}) },
+    stdio: 'ignore',
+  });
+  for (let i = 0; i < 300 && !lockIn(dir) && p.exitCode === null; i++) await sleep(100);
+  const l = lockIn(dir);
+  const state = l && (await fetch(`http://127.0.0.1:${l.port}/api/state`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-ai-de-token': l.token }, body: '{}' }).then((r) => r.json(), () => undefined));
+  const how = { up: !!state?.ok, moved: !!l && l.port !== port, fresh: !!l && l.token !== old, told: (state?.result?.warnings ?? []).some((w: string) => w.includes('새 창으로 열었어요')), exit: p.exitCode };
+  p.kill();
+  other.close();
+  return how;
+}
+
 // Mostly waiting: it runs beside the rest.
+const nap = slept();
+nap.catch(() => undefined);
+// No process has the first number: the server before it is gone.
+const taken = Promise.all([portTaken('999999'), portTaken(undefined)]);
+taken.catch(() => undefined);
 const closing = startedTwice('closing');
 closing.catch(() => undefined);
 const back = cameBack();
@@ -839,6 +905,12 @@ try {
 
   const b = await back;
   check(b.how === 'ended' && b.kept, 'a server that hung until another one took over ends, and leaves the files to that one', JSON.stringify(b));
+
+  const s = await nap;
+  check(s.first === 200 && s.alive && s.back === 200, 'a PC that slept does not end the app: its window finds the server again', JSON.stringify(s));
+  const [updated, asked] = await taken;
+  check(updated.up && updated.moved && updated.fresh && updated.told, 'after an update whose port another program took, the app starts on a free one, with a new token', JSON.stringify(updated));
+  check(!asked.up && asked.exit === 1, 'a port the user asked for is not swapped for another', JSON.stringify(asked));
 
   // 6. Release updates check the download against the release's SHA256.
   const hex = 'ab'.repeat(32);

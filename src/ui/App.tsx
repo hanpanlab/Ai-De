@@ -27,6 +27,7 @@ import { SessionMap } from './SessionMap';
 import { nowIn, sectorsOf, summarizer, waitingIn } from './sessions';
 import { Sidebar } from './Sidebar';
 import { useNotifications } from './notify';
+import { afterAwake } from '../core/awake';
 import { nowOf } from '../core/now';
 import { initialState, reducer, type SessionMeta } from './store';
 import type { GitStatus } from '../server/gitops';
@@ -279,14 +280,13 @@ export function App() {
   }, [drawn]);
 
   // The server ended without a word while the window was hidden: nothing runs any more, so its icon goes too, unless the
-  // page holds something that isn't saved. An update's restart is over long before this.
+  // page holds something that isn't saved. An update's restart is over long before this, and a PC that slept doesn't count.
   useEffect(() => {
     if (state.connected || !everConnected) return;
-    const t = setTimeout(() => {
+    return afterAwake(180_000, 60_000, () => {
       // Nobody is asked here, so even a word or two counts.
       if (!unsavedNow().length && !drafted()) appWindow()?.postMessage('lost');
-    }, 180_000);
-    return () => clearTimeout(t);
+    });
   }, [state.connected, everConnected]);
 
   // A start setup was applied: its preview page and tab, here and in every other window of the app.
