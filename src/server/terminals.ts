@@ -51,12 +51,20 @@ interface Term {
   carry?: string;
   /**
    * What the shell runs by itself (Copy-Item, copy) is no program of its own to count: something runs from the user's
-   * Enter until the prompt is back. `prompts`: its prompt was known for one before the first Enter.
+   * Enter until the prompt is back. `last`: the end of the output since that Enter. `prompts`: its prompt was known for
+   * one before the first Enter, or is the shell's own ("C:\x>") when that Enter came before any text (`early`).
    */
   last: string;
   lastCut?: string;
   prompts?: boolean;
+  early?: boolean;
   entered?: boolean;
+  /**
+   * The output ends at the prompt. The command is over once that has stood for PROMPT_STANDS: one typed ahead only
+   * starts after the prompt, and output cut right after a ">" looks like one.
+   */
+  waiting?: boolean;
+  stands?: NodeJS.Timeout;
   /** How many lines were entered: another command in the same terminal is another one to ask about. */
   enters: number;
 }
@@ -72,6 +80,7 @@ const TYPE_MAX = 15000;
 const CONTROL = /\x1b\][^\x07\x1b]*(\x07|\x1b\\)|\x1b\[[0-9;?]*[ -\/]*[@-~]|\x1b[@-_]/g;
 const CUT_CONTROL = /\x1b(\][^\x07\x1b]*|\[[0-9;?]*[ -\/]*)?$/;
 const PROMPT_END = /[>$#%]$/;
+const PROMPT_STANDS = 5000;
 
 const SCROLLBACK = 256 * 1024;
 const MAX_TERMS = 8;
@@ -168,6 +177,7 @@ export class Terminals {
       clearTimeout(t.typeMax);
       t.typeLater = undefined;
       this.out(t, t.decoder.end() + (err.trim() ? `\r\n${err.trim().replace(/\n/g, '\r\n')}` : ''));
+      clearTimeout(t.stands);
       this.flush(t);
       t.info.alive = false;
       t.info.code = code ?? undefined;
@@ -182,7 +192,7 @@ export class Terminals {
   async running(): Promise<TermInfo[]> {
     const open = [...this.terms.values()].filter((t) => t.info.alive);
     const busy = await Promise.all(open.map((t) => this.programs(t).then((n) => n === undefined || n > (t.info.shell === 'bash' ? 2 : 1))));
-    return open.filter((t, i) => busy[i] || (t.prompts && t.entered)).map((t) => t.info);
+    return open.filter((t, i) => busy[i] || this.inShell(t)).map((t) => t.info);
   }
 
   /** Which command that is, for one told of before: another one entered since is not the same. */
@@ -190,17 +200,32 @@ export class Terminals {
     return `${id}#${this.terms.get(id)?.enters ?? 0}`;
   }
 
-  /** Follows the last line of a terminal, to know whether its shell waits at the prompt. */
+  /** The shell runs a command by itself, as far as its output tells. */
+  private inShell(t: Term): boolean {
+    return !!t.prompts && !!t.entered && !t.waiting;
+  }
+
+  /** Follows the end of a terminal's output, to know whether its shell waits at the prompt. */
   private follow(t: Term, s: string): void {
     // The end says it all, and there can be a lot of output.
     const raw = (t.lastCut ?? '') + s.slice(-2000);
     const cut = raw.match(CUT_CONTROL);
     t.lastCut = cut && cut[0].length < 1024 ? cut[0] : undefined;
     const text = (cut ? raw.slice(0, raw.length - cut[0].length) : raw).replace(CONTROL, '');
-    t.last = (t.last + text).slice(-300).split(/[\r\n]/).pop()!;
-    if (!PROMPT_END.test(t.last.trimEnd())) return;
-    if (!t.enters) t.prompts = true;
-    t.entered = false;
+    t.last = (t.last + text).slice(-1000);
+    // The shell's own prompt, however the width broke it: one that just fills it ends in an empty line.
+    const own = squeeze(t.info.cwd) + '>';
+    const shown = squeeze(t.last);
+    if (t.early && shown.includes(own)) t.prompts = true;
+    if (shown.endsWith(own) || PROMPT_END.test(t.last.split(/[\r\n]/).pop()!.trimEnd())) {
+      if (!t.enters) t.prompts = true;
+      t.waiting = true;
+      clearTimeout(t.stands);
+      if (t.entered) t.stands = setTimeout(() => (t.entered = false), PROMPT_STANDS);
+    } else if (text.includes('\n')) {
+      t.waiting = false;
+      clearTimeout(t.stands);
+    }
   }
 
   /** How many programs run in a terminal, its shell included (Git Bash is two). Undefined without an answer. */
@@ -264,9 +289,15 @@ export class Terminals {
     const t = this.terms.get(id);
     if (!t?.info.alive || !data) return;
     if (/[\r\n]/.test(data)) {
+      if (!t.enters && !t.last.trim()) t.early = true;
       t.enters++;
       t.entered = true;
+      t.waiting = false;
+      clearTimeout(t.stands);
       t.last = '';
+    } else if (t.waiting) {
+      // Typing the next one: a list of completions may open under it.
+      t.entered = false;
     }
     // In parts: the terminal host takes a part over 1MB for a broken pipe and ends, shell and all.
     for (let at = 0; at < data.length; ) {
@@ -281,6 +312,8 @@ export class Terminals {
   resize(id: string, cols: number, rows: number): void {
     const t = this.terms.get(id);
     if (!t?.info.alive) return;
+    // The screen is drawn anew, line breaks and all.
+    if (t.waiting) t.entered = false;
     const b = Buffer.alloc(4);
     b.writeUInt16LE(clamp(cols, 2, 1000, 80), 0);
     b.writeUInt16LE(clamp(rows, 1, 500, 24), 2);
@@ -341,6 +374,9 @@ function gitBash(): string | undefined {
   }
   return undefined;
 }
+
+/** Without spaces, line breaks and case. */
+const squeeze = (s: string) => s.replace(/\s+/g, '').toLowerCase();
 
 const q = (p: string) => (/\s/.test(p) ? `"${p}"` : p);
 

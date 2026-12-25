@@ -1361,7 +1361,7 @@ if (mine()) {
   const terms: any = new Terminals(path.join(base, 'term-data'), () => undefined);
   terms.input = (id: string) => sent.push({ at: Date.now(), id });
   const fakeTerm = (id: string) => {
-    const term: any = { info: { id, alive: true }, chunks: [], size: 0, pending: '', typeLater: 'npm run dev\r' };
+    const term: any = { info: { id, cwd: 'C:\\proj', alive: true }, chunks: [], size: 0, pending: '', last: '', enters: 0, typeLater: 'npm run dev\r' };
     // As open() does: the limit from the start, which output doesn't move.
     term.typeMax = setTimeout(() => terms.typeNow(term), 15000);
     return term;

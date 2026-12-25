@@ -1203,27 +1203,75 @@ async function terminals(): Promise<void> {
   }
   // What PowerShell runs by itself is no other program. Once it is over, the prompt is back.
   const ps = await t.open(dir, 'powershell', 80, 24);
-  const inShell = async () => (await t.running()).some((x) => x.id === ps.id);
-  const till = async (on: boolean) => {
+  // Typed before the first prompt, which on a busy PC takes seconds: the prompt comes first, and then the command runs.
+  const early = await t.open(dir, 'powershell', 80, 24);
+  t.input(early.id, 'Start-Sleep 8\r');
+  const pause = await t.open(dir, 'cmd', 80, 24);
+  t.input(pause.id, 'pause\r');
+  // A first prompt exactly as wide as the terminal ends in an empty line.
+  const wide = await t.open(dir, 'powershell', dir.length + 4, 24);
+  const till = async (x: { id: string }, on: boolean) => {
     for (let i = 0, same = 0; i < 80 && same < 3; i++) {
       await sleep(300);
-      same = (await inShell()) === on ? same + 1 : 0;
+      same = (await t.running()).some((y) => y.id === x.id) === on ? same + 1 : 0;
       if (same === 3) return true;
     }
     return false;
   };
-  // A command typed before the first prompt is not seen as one, and on a busy PC that prompt takes seconds.
-  for (let i = 0; i < 100 && !pieces.some((x) => x.id === ps.id && x.data.replace(/\x1b\][^\x07]*\x07/g, '').includes('>')); i++) await sleep(300);
-  const ready = await till(false);
-  const first = t.commandId(ps.id);
-  t.input(ps.id, 'Start-Sleep 8\r');
-  const during = await till(true);
-  const second = t.commandId(ps.id);
-  const after = await till(false);
-  check(ready && during && after && first !== second, 'and so does one the shell runs by itself, until its prompt is back', [ready, during, after, first, second].join());
+  const prompt = async (x: { id: string }) => {
+    for (let i = 0; i < 100 && !pieces.some((p) => p.id === x.id && p.data.replace(/\x1b\][^\x07]*\x07/g, '').includes('>')); i++) await sleep(300);
+  };
+  const [own, typed, paused, fits] = await Promise.all([
+    (async () => {
+      await prompt(ps);
+      const ready = await till(ps, false);
+      const first = t.commandId(ps.id);
+      t.input(ps.id, 'Start-Sleep 8\r');
+      return [ready, await till(ps, true), first !== t.commandId(ps.id), await till(ps, false)];
+    })(),
+    (async () => [await till(early, true), await till(early, false)])(),
+    (async () => {
+      const during = await till(pause, true);
+      t.input(pause.id, ' ');
+      return [during, await till(pause, false)];
+    })(),
+    (async () => {
+      await prompt(wide);
+      const ready = await till(wide, false);
+      t.input(wide.id, 'Start-Sleep 8\r');
+      return [ready, await till(wide, true), await till(wide, false)];
+    })(),
+  ]);
+  check(own.every(Boolean), 'and so does one the shell runs by itself, until its prompt is back', own.join());
+  check(typed.every(Boolean) && paused.every(Boolean), 'also when it was typed before the first prompt', `PowerShell: ${typed}, cmd: ${paused}`);
+  check(fits.every(Boolean), 'and in a folder whose prompt just fills the width', fits.join());
+  // Output cut right after a ">" looks like a prompt for a moment; a line half typed at a real one runs nothing.
+  const shell = { info: { id: 'x', cwd: dir, alive: true }, last: '', enters: 0, proc: { stdin: { write: () => true } } } as any;
+  const t2 = new Terminals(dir, () => undefined) as any;
+  t2.terms.set('x', shell);
+  const runs = () => t2.inShell(shell);
+  const seen: boolean[] = [];
+  const say = (s: string) => (t2.follow(shell, s), seen.push(runs()));
+  say(`PS ${dir}> `);
+  t2.input('x', 'Get-Content a.html\r');
+  say('Get-Content a.html\r\n<html>');
+  say('\r\n<body>\r\n');
+  say(`PS ${dir}> `);
+  check(seen.join() === 'false,false,true,false', 'output cut after a ">" is not taken for the prompt for good', seen.join());
+  t2.input('x', 'Get-D');
+  say('Get-D\r\nGet-Date   Get-Disk\r\n');
+  t2.input('x', '\r');
+  say(`\r\nPS ${dir}> `);
+  t2.resize('x', 100, 30);
+  say(`\x1b[HPS ${dir}> Get-D\x1b[K\r\nmore\x1b[K\r\n\x1b[K`);
+  t2.input('x', 'Start-Sleep 9\rStart-Sleep 9\r');
+  say(`Start-Sleep 9\r\n`);
+  say(`PS ${dir}> `);
+  say('Start-Sleep 9\r\n');
+  check(seen.slice(4).join() === 'false,false,false,true,false,true', 'neither completions nor a resize at the prompt are a command, and the second of two pasted lines is', seen.slice(4).join());
   check(open.length >= 2 && idle === '' && busy === all, 'a terminal counts as busy while a command runs in it, not at its prompt', `prompt: ${idle || 'none'}, command: ${busy} of ${all}`);
   // A window that missed some output gets it from the copy: each piece says where it starts, the copy where it ends.
-  const joined = t.list().filter((c) => c.info.id !== ps.id).map((c) => {
+  const joined = t.list().filter((c) => open.some((x) => x.id === c.info.id)).map((c) => {
     const mine = pieces.filter((p) => p.id === c.info.id);
     const whole = mine.map((p) => p.data).join('');
     let at = 0;
