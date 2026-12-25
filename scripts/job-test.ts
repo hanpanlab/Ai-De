@@ -1094,17 +1094,20 @@ if (mine()) {
 
 // A fix made in the whole's folder by hand while the check runs, and then let go of: what goes in has to pass by itself.
 if (mine()) {
-  const chk = `node -e "setTimeout(()=>{if(require('fs').readFileSync('main.ts','utf8').includes('BAD')){console.log('Error: BAD');process.exit(1)}},1500)"`;
+  const began = path.join(base, 'by-hand.txt').replace(/\\/g, '/');
+  mkdirSync(base, { recursive: true });
+  const chk = `node -e "require('fs').appendFileSync('${began}',process.cwd()+'|');setTimeout(()=>{if(require('fs').readFileSync('main.ts','utf8').includes('BAD')){console.log('Error: BAD');process.exit(1)}},1500)"`;
   const t = await open('by-hand', { whole: (_p, { cwd }) => (put(cwd, 'main.ts', 'BAD\n'), '다 됐어요.') }, { hooks: { copy: [], setup: '', check: chk, postMerge: '', dev: '' }, redoLimit: 0 });
   t.room.postUser('마감일과 검색을 나눠 줘');
   await until(() => !!t.card() && !t.room.isBusy(), 'the plan');
   const id = t.job().id;
   await t.room.jobs.start(id);
-  await until(() => t.job().whole?.state === 'check', 'the check of the whole', 40000);
-  await sleep(300);
+  await until(() => t.job().whole?.state === 'check', 'the check of the whole', 90000);
   const wt = t.room.snapshot().tasks.find((x) => x.id === t.job().whole!.taskId)!.worktree;
+  // Not a moment after the card says so: the app looks for changes by hand first, and would check without them.
+  await until(() => existsSync(began) && readFileSync(began, 'utf8').includes(path.basename(wt)), 'the command itself', 30000);
   put(wt, 'main.ts', 'fixed by hand\n');
-  await until(() => t.job().state === 'ready', 'ready', 20000);
+  await until(() => t.job().state === 'ready', 'ready', 90000);
   const asked = await t.room.jobs.merge(id, {}).then(() => undefined, (e) => e);
   const went = await t.room.jobs.merge(id, { dropUncommitted: true });
   check(asked?.code === 'UNCOMMITTED' && !went && t.job().state === 'work' && read(t.dir, 'main.ts') === 'export const x = 1;\n', 'a check that passed thanks to a change by hand does not count once that is let go of', `${asked?.code} ${went} ${t.job().state} ${read(t.dir, 'main.ts')}`);
