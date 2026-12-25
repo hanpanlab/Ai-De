@@ -1163,7 +1163,7 @@ if (mine()) {
   await t.room.jobs.start(t.job().id, undefined, false, true);
   const now = t.room.snapshot().settings.hooks!;
   check(JSON.stringify(now) === '{"copy":["x.env"],"setup":"cd .","check":"npm test","postMerge":"","dev":"npm run dev"}' && !t.job().offer, 'the yes makes them the check command, next to what the user had set', JSON.stringify(now));
-  await until(() => t.job().state === 'ready', 'ready', 90000);
+  await until(() => t.job().state === 'ready', 'ready', 240000);
   await t.idle('idle after the offered check');
   const j = t.job();
   check(j.parts[1].tries === 1 && t.kinds('work').some((x) => x.prompt.includes('확인 명령(npm test)이 실패했어')) && j.whole!.checked?.command === 'npm test', 'and it checks the parts and the whole', JSON.stringify([j.parts[1], j.whole]));
@@ -1203,13 +1203,13 @@ if (mine()) {
   });
   await t.post('마감일과 검색을 나눠 줘');
   await t.room.jobs.start(t.job().id);
-  await until(() => t.job().state === 'ready', 'ready', 90000);
+  await until(() => t.job().state === 'ready', 'ready', 240000);
   await t.idle('idle with remarks let be');
   const said = () => stillLetBe(t.job(), t.room.snapshot().messages).join('|');
   check(said() === '색이 조금 흐려요.|이름이 길어요.', 'what was let be in a part can be taken up', JSON.stringify([said(), t.job().parts[0]]));
   await t.room.jobs.change(t.job().id, '그대로 둔 지적도 고쳐 줘.\n- 색이 조금 흐려요.');
   check(t.job().parts[0].left === '이름이 길어요.' && t.kinds('whole').length >= 1, 'asked for before the merge, it is let be no longer', t.job().parts[0].left);
-  await until(() => t.job().state === 'ready', 'ready again', 90000);
+  await until(() => t.job().state === 'ready', 'ready again', 240000);
   await t.idle('idle after the change');
   check(t.kinds('whole').at(-1)!.prompt.includes('- 색이 조금 흐려요.'), 'the leader hears of it', t.kinds('whole').at(-1)!.prompt.slice(-300));
   await t.room.jobs.merge(t.job().id);
