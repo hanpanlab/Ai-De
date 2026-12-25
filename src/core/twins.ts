@@ -24,7 +24,7 @@ function shade(color: string, n: number): string {
   return `#${rgb.map((x) => Math.round(x + (to - x) * by).toString(16).padStart(2, '0')).join('')}`;
 }
 
-function asTwin(base: AgentProfile, id: string, t?: Twin): AgentProfile {
+function asTwin(base: AgentProfile, id: string, t?: Omit<Twin, 'id'>): AgentProfile {
   const n = Number(TWIN.exec(id)![2]);
   return { ...base, id, name: `${base.name} ${n}`, color: shade(base.color, n), model: t?.model ?? (base.driver === 'api' ? base.model : undefined), effort: t?.effort, note: undefined, of: base.id };
 }
@@ -37,12 +37,15 @@ export function withTwins(profiles: AgentProfile[], twins: readonly Twin[] | und
   return profiles.flatMap((p) => [p, ...more.filter((t) => TWIN.exec(t.id)?.[1] === p.id).map((t) => asTwin(p, t.id, t))]);
 }
 
-/** An AI by its call name, also one more of an AI that is in another session or has left this one. */
-export function agentBy(profiles: readonly AgentProfile[], id: string | undefined): AgentProfile | undefined {
+/**
+ * An AI by its call name, also one more of an AI that is in another session or has left this one: for its name, and
+ * with what it had of its own (`was`) to go on with its work. Such a call name may also be that of a deleted AI.
+ */
+export function agentBy(profiles: readonly AgentProfile[], id: string | undefined, was?: Omit<Twin, 'id'>): AgentProfile | undefined {
   const own = profiles.find((p) => p.id === id);
   if (own || !id) return own;
   const base = profiles.find((p) => p.id === TWIN.exec(id)?.[1]);
-  return base && asTwin(base, id);
+  return base && asTwin(base, id, was);
 }
 
 /** Which of its AI it is, for one that is one more of it. */

@@ -551,6 +551,12 @@ try {
       `${more.error ?? ''}${its.error ?? ''} ${twins} ${opened.room.settings.memberIds}`,
     );
     check(!without.twins && without.memberIds.join() === ids[1] && !without.listenerIds.length, 'a new session begins without it', JSON.stringify(without));
+    // A start setup can't name it: where its AI stays, it stays too, and only listens as before.
+    const usual = await api('setups.save', { setup: { name: '하나 더', agents: [ids[1]], settings: { executorIds: [ids[1]] }, terminals: [] } });
+    const put = await api('setups.apply', { id: usual.result.id });
+    const cast = (await st()).room.settings;
+    check(put.ok && JSON.stringify(cast.twins) === twins && cast.memberIds.join() === `${ids[1]},${more.result}` && cast.listenerIds.join() === more.result && cast.executorIds.join() === ids[1], 'a start setup leaves it with its AI', `${put.error ?? ''} ${JSON.stringify([cast.twins, cast.memberIds, cast.listenerIds, cast.executorIds])}`);
+    await api('setups.delete', { id: usual.result.id });
     const off = await api('room.member', { id: more.result, on: false });
     check(off.ok && (await members()) === ids[1] && !(await st()).room.settings.twins?.length, 'and it can be taken out again', off.error);
     await api('session.delete', { id: blank });

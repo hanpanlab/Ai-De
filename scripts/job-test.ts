@@ -1134,6 +1134,38 @@ if (mine()) {
   const by = [...t.job().parts, t.job().whole!].map((p) => `${p.agentId}<${p.reviewer}`).join();
   check(by === 'a<b,b<a-3,a<b', "the parts are reviewed by another company's AI first, then by the one that is there for it", by);
   await t.room.dispose();
+
+  // Taken out of the session while it works: it goes on, as the one it was.
+  const hold = gate();
+  const o = await open(
+    'twin-out',
+    {
+      lead: async (p, _c, room) => {
+        if (!p.includes('나눠 줘')) return '네';
+        await room.planTasks('a', { ...PLAN, tasks: PLAN.tasks.map((x, i) => ({ ...x, agent: i ? 'b' : 'a-2' })) });
+        return '나눴어요.';
+      },
+      work: {
+        '마감일': async (_p, { cwd, n }) => {
+          if (n === 1) await hold.wait;
+          put(cwd, 'due.ts', `// ${n}\n`);
+          return '했어요';
+        },
+      },
+      review: (p, { n }) => (/맡은 일:\n마감일/.test(p) && n === 1 ? '날짜가 저장되지 않아요. 고쳐 주세요.' : 'LGTM'),
+      judge: () => '고쳐야 해요',
+    },
+    { memberIds: ['a', 'a-2', 'b'], twins: [{ id: 'a-2', model: 'small', effort: 'low' }] },
+  );
+  await o.post('나눠 줘');
+  await o.room.jobs.start(o.job().id);
+  await until(() => o.kinds('work').some((x) => x.id === 'a-2'), 'the second one works', 20000);
+  await o.room.setMembers(['a', 'b']);
+  hold.open();
+  await until(() => o.job().state === 'ready', 'ready', 60000);
+  const ran = o.all.filter((x) => x.profile.id === 'a-2').map((x) => `${x.profile.name}:${x.profile.model}:${x.profile.effort}`).join();
+  check(ran === 'A 2:small:low,A 2:small:low' && o.job().parts[0].tries === 1, 'one more of an AI that is taken out finishes its part with its own model', `${ran} | ${o.job().parts.map((p) => `${p.state}:${p.tries}`)}`);
+  await o.room.dispose();
 }
 
 console.log(failed() ? `\n${failed()}개 실패` : '\n모두 통과');

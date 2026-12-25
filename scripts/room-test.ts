@@ -1983,6 +1983,14 @@ if (mine()) {
   t.room.updateSettings({ schedules: [...t.room.snapshot().settings.schedules!, { id: '', name: '늦게', time: '09:00', days: [0, 1, 2, 3, 4, 5, 6], agentIds: ['b'], description: '오래 걸리는 일', enabled: true } as any] });
   await t.room.runDueSchedules();
   check(tasks().length === 1, 'one made after its time today waits for tomorrow');
+  const flip = (enabled: boolean) => t.room.updateSettings({ schedules: t.room.snapshot().settings.schedules!.map((x, i) => (i === 1 ? { ...x, enabled } : x)) });
+  clock = at(8, 50, 18);
+  flip(false);
+  clock = at(9, 4, 18);
+  await t.room.runDueSchedules();
+  flip(true);
+  await t.room.runDueSchedules();
+  check(tasks().length === 1, 'and so does one turned off for today and on again just after its time');
   const late = t.room.snapshot().settings.schedules![1];
   const first = await t.room.runScheduleNow(late.id);
   await until(() => first[0]?.status === 'running' && !!hold, 'held task running', 30000);
@@ -3481,6 +3489,17 @@ if (mine()) {
   check(!set().twins?.length && t.room.members().map((p) => p.id).join() === 'b', 'they leave with their AI', set().memberIds.join());
   check(agentBy(t.room.members(), 'b-2')?.name === 'B 2' && !agentBy(t.room.members(), 'z-2'), 'one that has left still has its name');
   await t.room.dispose();
+
+  // An AI of the user's own making with such a call name, deleted: its answers are not tried again by the other one.
+  const made = { ...profiles[1], id: 'a-2', name: '다른 AI' };
+  const d = await makeRoom('twin-name', { mode: 'chat', memberIds: ['a', 'a-2'] }, { a: () => '네', 'a-2': () => Promise.reject(new Error('연결 실패')) }, { profiles: [...profiles, made] });
+  await d.post('@a-2 해 줘');
+  const failed = d.room.snapshot().messages.find((m) => m.author === 'a-2' && m.kind === 'error');
+  await d.room.updateProfiles(profiles);
+  const no = failed ? thrown(() => d.room.retry(failed.id)) : 'no error';
+  await d.settled();
+  check(/참가하지 않는 AI/.test(no) && !d.agentMsgs().some((m) => m.author === 'a-2' && m.kind !== 'error'), 'one with the call name of a deleted AI does not answer for it', no);
+  await d.room.dispose();
 }
 
 // A git that has just ended can still hold a task's folder for a moment. rmSync gives up at once, whatever maxRetries says.

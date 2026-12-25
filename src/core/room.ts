@@ -190,7 +190,8 @@ function cleanSchedules(raw: unknown, old: TaskSchedule[], now: number): TaskSch
       agentIds,
       description,
       enabled: r?.enabled !== false,
-      lastRun: same ? before.lastRun : now,
+      // Turned on again it waits for its next time, as a new one does.
+      lastRun: same && (before.enabled || r?.enabled === false) ? before.lastRun : now,
     });
   }
   return out;
@@ -1099,8 +1100,27 @@ export class Room implements FolderSession {
     await d?.dispose();
   }
 
+  /** An AI that can be asked here: a connected one, or one more of it in this session. */
   private profile(id: string): AgentProfile | undefined {
-    return agentBy(this.profiles, id);
+    return this.profiles.find((p) => p.id === id);
+  }
+
+  /** Who works on a task: also one more of an AI that has left the session since, as it was. */
+  private worker(t: TaskInfo): AgentProfile | undefined {
+    return t.twin ? agentBy(this.profiles, t.agentId, t.twin) : this.profile(t.agentId);
+  }
+
+  /** An AI by the name a job knows it by. */
+  private forJob(id: string): AgentProfile | undefined {
+    const left = this.tasks.findLast((t) => t.agentId === id && t.twin && this.mine(t));
+    const p = this.profile(id) ?? (left && this.worker(left));
+    return p?.enabled ? p : undefined;
+  }
+
+  /** What one more of an AI has of its own, for its task. */
+  private ownOf(id: string): Pick<TaskInfo, 'twin'> {
+    const t = this.settings.twins?.find((x) => x.id === id);
+    return t ? { twin: { model: t.model, effort: t.effort } } : {};
   }
 
   /**
@@ -1698,7 +1718,7 @@ export class Room implements FolderSession {
       return `[예약 실행${s ? `: ${s.name}` : ''}]`;
     }
     if (author === 'system') return '[Ai-De]';
-    const p = this.profile(author);
+    const p = agentBy(this.profiles, author);
     return p ? `@${p.id} (${p.name})` : `@${author}`;
   }
 
@@ -2655,7 +2675,7 @@ export class Room implements FolderSession {
     return {
       settings: () => this.settings,
       members: () => this.members(),
-      agent: (id) => (this.profile(id)?.enabled ? this.profile(id) : undefined),
+      agent: (id) => this.forJob(id),
       leaderId: () => this.leaderId(),
       messages: () => this.messages,
       tasks: () => this.tasks,
@@ -2735,7 +2755,7 @@ export class Room implements FolderSession {
       since: (t, commit) => G.diffRange(this.projectDir, commit, t.branch),
       files: (t) => G.namesBetween(this.projectDir, t.baseCommit, t.branch),
       latest: async (t) => {
-        if (!this.profile(t.agentId)?.enabled) throw new Error(`@${t.agentId} 연결이 끊겨 있어요. 다시 연결한 뒤에 합쳐 주세요.`);
+        if (!this.worker(t)?.enabled) throw new Error(`@${t.agentId} 연결이 끊겨 있어요. 다시 연결한 뒤에 합쳐 주세요.`);
         const state = this.jobs.of(t)?.job.state;
         await this.runEnded(t);
         this.lock(t, 'sync');
@@ -2808,8 +2828,8 @@ export class Room implements FolderSession {
 
   /** One question to an agent about a job's part: a session of its own, reading only, in the part's folder. */
   private async askAside(agentId: string, t: TaskInfo, prompt: string, halted: AbortSignal): Promise<string> {
-    const profile = this.profile(agentId);
-    if (!profile?.enabled) throw new Error('연결이 끊겨 있어요');
+    const profile = this.forJob(agentId);
+    if (!profile) throw new Error('연결이 끊겨 있어요');
     const msg = this.addMessage({ author: agentId, kind: 'text', text: '', streaming: true, taskId: t.id, side: true, review: { authorId: t.agentId, taskId: t.id } });
     let was: G.Held | undefined;
     try {
@@ -3057,6 +3077,7 @@ export class Room implements FolderSession {
       createdAt: Date.now(),
       createdBy,
       session: this.opts.sessionId,
+      ...this.ownOf(agentId),
       ...more,
     };
     this.tasks.push(task);
@@ -3080,7 +3101,7 @@ export class Room implements FolderSession {
     const most = this.settings.maxConcurrentTasks;
     for (const t of this.tasks) {
       if (t.status !== 'queued' || !this.mine(t)) continue;
-      if (!this.profile(t.agentId)?.enabled) {
+      if (!this.worker(t)?.enabled) {
         void this.endWithoutAgent(t);
         continue;
       }
@@ -3099,7 +3120,7 @@ export class Room implements FolderSession {
    * busy for ever.
    */
   private async endWithoutAgent(t: TaskInfo): Promise<void> {
-    const why = this.profile(t.agentId) ? `맡은 AI(@${t.agentId})의 연결이 끊겨 있어서 시작하지 못했어요.` : `맡은 AI(@${t.agentId})가 목록에 없어서 시작하지 못했어요.`;
+    const why = this.worker(t) ? `맡은 AI(@${t.agentId})의 연결이 끊겨 있어서 시작하지 못했어요.` : `맡은 AI(@${t.agentId})가 목록에 없어서 시작하지 못했어요.`;
     const f = t.followUp;
     if (f) {
       const left = await this.dropFollowUp(t, f);
@@ -3155,7 +3176,8 @@ export class Room implements FolderSession {
   }
 
   private async runTask(task: TaskInfo): Promise<void> {
-    const profile = this.profile(task.agentId);
+    Object.assign(task, this.ownOf(task.agentId));
+    const profile = this.worker(task);
     if (!profile?.enabled) return this.endWithoutAgent(task);
     // A follow-up works again in the folder the task already has.
     const f = task.followUp;
@@ -3417,7 +3439,7 @@ export class Room implements FolderSession {
     if ((await G.currentBranch(t.worktree).catch(() => undefined)) !== t.branch)
       throw new Error(`작업 폴더에 작업 브랜치(${t.branch})가 아닌 다른 것이 꺼내져 있어서 이어서 할 수 없어요. 작업 폴더의 터미널에서 git switch ${t.branch} 를 실행한 뒤 다시 해 주세요.`);
     ready();
-    const profile = this.profile(t.agentId);
+    const profile = this.worker(t);
     if (!profile || !profile.enabled) throw new Error(`@${t.agentId} AI가 연결돼 있지 않아요`);
     const list = cleanComments(comments);
     const body = text.trim().slice(0, 20000);
@@ -4030,7 +4052,7 @@ export class Room implements FolderSession {
       await this.accept(() => this.runEnded(t));
       return this.syncTask(id);
     }
-    const profile = this.profile(t.agentId);
+    const profile = this.worker(t);
     this.lock(t, 'sync');
     this.emitTasks();
     let conflict: { head: string; files: string[] } | undefined;

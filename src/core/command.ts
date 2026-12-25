@@ -87,14 +87,16 @@ function wipes(name: string, args: string[]): boolean {
   const said = args.filter((a) => !a.startsWith('-')).join(' ').toLowerCase();
   const has = (...options: string[]) => args.some((a) => options.includes(a));
   if (/^(docker|podman|docker-compose|podman-compose)$/.test(name))
-    return /(^|\s)(volume|container|system|network|pod)s?\s+(rm|remove|prune)\b|(^|\s)rm(\s|$)/.test(said) || (/(^|\s)down(\s|$)/.test(said) && has('-v', '--volumes'));
+    return /(^|\s)(volume|container|system|network|pod)s?\s+(rm|remove|prune)\b|(^|\s)rm(\s|$)/.test(said) || (/(^|\s)down(\s|$)/.test(said) && args.some((a) => /^(-[a-z]*v[a-z]*|--volumes(=(?!false$|0$|f$).*)?)$/i.test(a)));
   if (name === 'prisma') return /\bmigrate reset\b/.test(said) || has('--force-reset', '--accept-data-loss');
   if (name === 'dropdb' || name === 'dropuser') return true;
+  if (name === 'pg_restore') return has('-c', '--clean');
+  if (name === 'knex') return /\bmigrate:rollback\b/.test(said) && has('--all');
   if (name === 'mysqladmin' || name === 'mariadb-admin') return /(^|\s)drop(\s|$)/.test(said);
   if (name === 'wsl') return has('--unregister');
   if (/^(vagrant|minikube|kind|k3d|multipass)$/.test(name)) return /(^|\s)(destroy|delete)(\s|$)/.test(said);
   if (/^(supabase|dotnet|dotnet-ef|drizzle-kit|flyway|liquibase|alembic|neonctl|turso)$/.test(name)) return /\b(db reset|database drop|db destroy)\b|(^|\s)(drop|clean|dropall|downgrade)(\s|$)/.test(name === 'dotnet' ? said.replace(/\bclean\b/g, '') : said);
-  return /^(python3?|py)$/.test(name) && /\bmanage\.py (flush|reset_db|sqlflush)\b/.test(said);
+  return /^(python3?|py)$/.test(name) && /\bmanage\.py (flush|reset_db|sqlflush|migrate \w+ zero)\b/.test(said);
 }
 
 /** What about a program, by its name and what it is given, deserves a look. */
@@ -138,11 +140,11 @@ const RULES: { is: Careful; text: string; on: { test(text: string): boolean }[] 
       // What a database is told, in the command or in what goes into it.
       {
         test: (t) =>
-          cmd('psql|mysql|mariadb|sqlite3|sqlcmd|mongosh?|redis-cli|valkey-cli|cqlsh|duckdb|clickhouse-client|clickhouse').test(t) &&
+          cmd('psql|mysql|mariadb|sqlite3|sqlcmd|mongo(?:sh)?|redis-cli|valkey-cli|cqlsh|duckdb|clickhouse-client|clickhouse').test(t) &&
           /\b(drop|truncate)\s+(table|database|schema|index|view|collection|user|role|if|\w)|\bdelete\s+from\b|\bflush(all|db)\b|\b(dropDatabase|deleteMany|remove|drop)\(/i.test(t),
       },
       // Tasks of the frameworks, whatever starts them.
-      /(^|[\s"'])(db:(drop|reset|purge|wipe|truncate_all)|migrate:(fresh|reset|refresh)|schema:drop|ecto\.(drop|reset))(?=$|[\s:;&|)"'])/im,
+      /(^|[\s"'])(db:(drop|reset|purge|wipe|truncate_all|migrate:reset|seed:replant|(schema|structure):load)|migrate:(fresh|reset|refresh)|schema:drop|ecto\.(drop|reset))(?=$|[\s:;&|)"'])/im,
     ],
   },
   {

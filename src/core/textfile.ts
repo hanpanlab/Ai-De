@@ -7,6 +7,9 @@ export interface TextFile {
   encoding: 'utf8' | 'cp949';
 }
 
+/** Says at the start of a file that it is UTF-8: some Windows programs take it for CP949 without that. */
+export const BOM = '\ufeff';
+
 /** A file's text, or undefined when it isn't text this can write back byte for byte (a binary, UTF-16). */
 export function decodeText(bytes: Buffer): TextFile | undefined {
   if (bytes.includes(0)) return undefined;

@@ -410,6 +410,12 @@ for (const apiFormat of ['openai', 'anthropic'] as const) {
   check('cp949에 없는 글자는 쓰지 않음', !emoji.ok && /CP949/.test(emoji.output) && readFileSync(file).equals(before), emoji.output);
   const whole = await runTool('write_file', { path: 'old.cs', content: '새 내용\n' }, ctx);
   check('cp949 파일을 통째로 써도 cp949', whole.ok && text() === '새 내용\n');
+  // PowerShell 5.1 reads a script with Korean in it as UTF-8 only by its mark.
+  writeFileSync(path.join(dir, 'mark.ps1'), '\ufeff"가"\r\n');
+  const marked = await runTool('write_file', { path: 'mark.ps1', content: '"나"\n' }, ctx);
+  const mark = readFileSync(path.join(dir, 'mark.ps1'), 'utf8');
+  await runTool('write_file', { path: 'mark.ps1', content: '\ufeff"다"\n' }, ctx);
+  check('UTF-8 표시(BOM)가 있던 파일은 통째로 써도 그대로 있음', marked.ok && mark === '\ufeff"나"\n' && readFileSync(path.join(dir, 'mark.ps1'), 'utf8') === '\ufeff"다"\n', JSON.stringify(mark));
   writeFileSync(file, Buffer.from([0xff, 0xfe, 0x61, 0, 0x62, 0]));
   const utf16 = await runTool('edit_file', { path: 'old.cs', old_text: 'a', new_text: 'b' }, ctx);
   check('다른 인코딩은 고치지 않고 알림', !utf16.ok && readFileSync(file).length === 6, utf16.output);

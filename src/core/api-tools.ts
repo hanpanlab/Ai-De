@@ -8,7 +8,7 @@ import { Worker } from 'node:worker_threads';
 import { oneLine } from './command';
 import { isGitName, leaves } from './paths';
 import { killTree, onEnded, programPath } from './proc';
-import { cp949Codes, DECODE_SRC, decodeText, encodeText } from './textfile';
+import { BOM, cp949Codes, DECODE_SRC, decodeText, encodeText } from './textfile';
 
 export interface ToolDef {
   name: string;
@@ -371,8 +371,9 @@ export async function runTool(name: string, args: any, ctx: ToolCtx): Promise<To
         const last = await now();
         const late = inTheWay(last, first ? printOf(first) : '');
         if (late) return { ok: false, output: late };
-        // A file already there keeps its encoding.
-        const bytes = encodeText(content, (last && decodeText(last)?.encoding) ?? 'utf8');
+        // A file already there keeps its encoding, and its mark.
+        const was = last && decodeText(last);
+        const bytes = encodeText(was?.text.startsWith(BOM) && !content.startsWith(BOM) ? BOM + content : content, was?.encoding ?? 'utf8');
         if (!bytes) return { ok: false, output: cp949Refusal };
         await fs.writeFile(file, bytes);
         ctx.seen?.set(await nameOf(file), printOf(bytes));

@@ -335,6 +335,8 @@ export type TaskStatus = 'queued' | 'running' | 'done' | 'failed' | 'cancelled' 
 export interface TaskInfo {
   id: string;
   agentId: string;
+  /** For one more of an AI: the model and effort it had of its own, for when it has left the session. */
+  twin?: { model?: string; effort?: string };
   title: string;
   status: TaskStatus;
   branch: string;

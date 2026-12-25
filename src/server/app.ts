@@ -750,6 +750,7 @@ export class App {
     if (!s) throw new Error('없는 시작 구성이에요');
     if (room.isBusy()) throw new Error('AI가 응답 중이거나 병렬 작업이 돌고 있어요. 끝나거나 중단한 뒤에 적용해 주세요.');
     const failed: string[] = [];
+    const before = room.snapshot().settings;
     // Agents removed since the setup was saved are skipped; with none of its agents left, the members stay as they are.
     const known = new Set(this.config.profiles.map((p) => p.id));
     const on = new Set((s.agents ?? []).filter((x) => known.has(x)));
@@ -757,10 +758,15 @@ export class App {
     else if (on.size) {
       const gone = s.agents!.filter((x) => !known.has(x));
       if (gone.length) failed.push(`AI: 이제 없는 ${gone.join(', ')}은 빼고 적용했어요`);
-      await this.setMembers([...on]);
+      // One more of an AI can't be named in a setup: it stays where its AI does.
+      await this.setMembers([...on, ...(before.twins ?? []).map((t) => t.id)]);
     }
-    // Saved before there was listening: it says who edits, so nobody was only listening.
-    if (s.settings && Object.keys(s.settings).length) room.updateSettings({ ...(s.settings.executorIds ? { listenerIds: [] } : {}), ...s.settings });
+    if (s.settings && Object.keys(s.settings).length) {
+      // Saved before there was listening: it says who edits, so nobody was only listening.
+      const next = { ...(s.settings.executorIds ? { listenerIds: [] } : {}), ...s.settings };
+      for (const k of ['executorIds', 'listenerIds'] as const) if (next[k]) next[k] = [...next[k], ...(before[k] ?? []).filter((id) => room.isTwin(id))];
+      room.updateSettings(next);
+    }
     let opened = 0;
     let kept = 0;
     // Windows paths: the same folder may come back in another case.
